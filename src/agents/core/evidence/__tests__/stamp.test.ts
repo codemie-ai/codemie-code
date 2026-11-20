@@ -13,13 +13,22 @@ const mocks = vi.hoisted(() => ({
   resolveProfileIdentity: vi.fn(),
 }));
 
-vi.mock('../../hook-credentials.js', () => ({
-  resolveHookCredentials: async () => ({
-    cookies: { codemie_access_token: `h.${Buffer.from(JSON.stringify({ email: 'dev@example.com' })).toString('base64url')}.s` },
-    apiUrl: 'https://analytics.example.com',
-    timestamp: 0,
-  }),
-}));
+vi.mock('../../hook-credentials.js', async () => {
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+  return {
+    resolveHookCredentials: async () =>
+      toSSOAuth(
+        {
+          type: 'cookie',
+          record: {
+            cookies: { codemie_access_token: `h.${Buffer.from(JSON.stringify({ email: 'dev@example.com' })).toString('base64url')}.s` },
+            apiUrl: 'https://analytics.example.com',
+          },
+        },
+        'https://analytics.example.com',
+      ),
+  };
+});
 vi.mock('../../event-fields/identity-fields.js', () => ({
   resolveAnalyticsProject: mocks.resolveAnalyticsProject,
   loadHookConfig: mocks.loadHookConfig,
