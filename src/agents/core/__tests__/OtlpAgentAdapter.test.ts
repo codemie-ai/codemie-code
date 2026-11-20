@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnalyticsSourceError } from '@/utils/errors.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 // The real daemon-manager resolves its state file at load and the real cold start writes Claude Code's settings:
 // both land under a home of this file's own.
@@ -57,7 +58,7 @@ const readPinnedProjectNameMock = vi.fn();
 const pinProjectNameMock = vi.fn();
 const loadLocalConfigProfileMock = vi.fn();
 const loadGlobalConfigProfileMock = vi.fn();
-const getStoredPlatformCredentialsMock = vi.fn();
+const resolveSSOAuthMock = vi.fn();
 
 vi.mock('../hook-credentials.js', () => ({ resolveHookCredentials: resolveHookCredentialsMock }));
 vi.mock('../identity-resolver.js', async () => ({
@@ -77,9 +78,9 @@ vi.mock('@/utils/config.js', () => ({
     analyticsProjectOf: vi.fn(async () => undefined),
   },
 }));
-vi.mock('@/providers/core/codemie-auth-helpers.js', async () => ({
-  ...(await vi.importActual<typeof import('@/providers/core/codemie-auth-helpers.js')>('@/providers/core/codemie-auth-helpers.js')),
-  getStoredPlatformCredentials: getStoredPlatformCredentialsMock,
+vi.mock('@/providers/plugins/sso/auth/index.js', async () => ({
+  ...(await vi.importActual<typeof import('@/providers/plugins/sso/auth/index.js')>('@/providers/plugins/sso/auth/index.js')),
+  resolveSSOAuth: resolveSSOAuthMock,
 }));
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: getCurrentCliVersionMock }));
 vi.mock('../session-project-pin.js', () => ({
@@ -181,6 +182,10 @@ const AWS = 'AKIAIOSFODNN7EXAMPLE'; // gitleaks:allow
 const tokenWith = (claims: Record<string, unknown>): string =>
   `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
 
+/** A stored cookie login as the SSO resolver hands it out. */
+const cookieAuth = (cookies: Record<string, string>, apiUrl: string) =>
+  toSSOAuth({ type: 'cookie', record: { cookies, apiUrl } }, apiUrl);
+
 describe('OtlpAgentAdapter.processOtlpEvent', () => {
   const ensureOtlpProxy = vi.fn(async () => {});
   const forwardToSpool = vi.fn(async () => true);
@@ -199,11 +204,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     adapter = new FakeAdapter();
     detectGitBranchMock.mockResolvedValue('main');
     detectGitRemoteRepoMock.mockResolvedValue('org/repo');
-    resolveHookCredentialsMock.mockResolvedValue({
-      cookies: { codemie_access_token: tokenWith({ email: 'dev@example.com' }) },
-      apiUrl: 'https://api',
-      timestamp: 0,
-    });
+    resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'https://api'));
     resolveIdentityMock.mockResolvedValue({ developerName: 'dev@example.com', identitySource: 'jwt' });
     getActiveProfileNameMock.mockResolvedValue('work');
     configLoadMock.mockResolvedValue({ codeMieProject: 'proj-1' });
@@ -369,7 +370,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       configLoadMock.mockResolvedValue({ name: 'p', baseUrl: 'https://x.example.com/api', codeMieProject: 'proj-1' });
       readConnectionRecordMock.mockResolvedValue({ version: 1, profile: 'p', clientType: 'fake', updatedAt: '' });
       loadLocalConfigProfileMock.mockResolvedValue({ name: 'p' });
-      getStoredPlatformCredentialsMock.mockResolvedValue({ cookies: {}, apiUrl: 'https://api', timestamp: 0 });
+      resolveSSOAuthMock.mockResolvedValue(cookieAuth({ s: 'x' }, 'https://api'));
       readStateMock.mockResolvedValue(null);
       checkStatusMock.mockResolvedValue({ running: false, state: null });
       spawnDaemonMock.mockResolvedValue({ pid: process.pid, port: 4001, url: 'http://127.0.0.1:4001', startedAt: new Date().toISOString() });
@@ -1204,8 +1205,9 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
 
     it.each([
       ['no credentials', () => resolveHookCredentialsMock.mockResolvedValue(null)],
-      ['unparsable api url', () => resolveHookCredentialsMock.mockResolvedValue({ cookies: { codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, apiUrl: 'not a url', timestamp: 0 })],
-      ['no owner', () => resolveHookCredentialsMock.mockResolvedValue({ cookies: {}, apiUrl: 'https://api', timestamp: 0 })],
+      ['unparsable api url', () => resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'not a url'))],
+      // A login without an owner is normally held for replay (owner-pending.test.ts); with an API URL that cannot key a hold, there is nothing to hold.
+      ['no owner and nothing to hold', () => resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ s: 'x' }, 'not a url'))],
     ])('enqueues nothing and logs a reason code when %s', async (_n, arrange) => {
       arrange();
       const { logger } = await import('@/utils/logger.js');
@@ -1316,7 +1318,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
         expect(readRecords()).toHaveLength(1); // evidence persisted at hook time
         expect(finalize).toHaveBeenCalledWith(true);
         // bound to the exact login that stamped the record, and marked so replay lands it behind live hooks of the session
-        const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/core/types.js').SSOCredentials;
+        const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/plugins/sso/auth/types.js').SSOAuth;
         expect(entry.fp).toBe(credentialFingerprint(stamping));
         expect(entry.undelivered).toBe(true);
         // the options keep the evidence marker the daemon needs and ask the transport to report an unreceived batch
@@ -1328,7 +1330,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
         (adapter as HoldAdapter).inputs = { routing: { routed: true, routing_proof: 'proven' }, collection_generation: 0 } as never; // a recorded scope, as Claude Code stamps
         await start();
         const sent = forwardToSpool.mock.calls[0][0] as Record<string, unknown>[];
-        const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/core/types.js').SSOCredentials;
+        const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/plugins/sso/auth/types.js').SSOAuth;
         const recordsBefore = readRecords();
         expect(held()).toHaveLength(1);
 
@@ -1347,7 +1349,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       });
 
       it('fresh-start recovery: the event identity is the stamping login even though the daemon state appears or is absent at field resolution', async () => {
-        const creds = { cookies: { codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, apiUrl: 'https://api', timestamp: 0 };
+        const creds = cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'https://api');
         // Only the recorded-profile lookup finds the login (no daemon state); a plain lookup, as event fields would make, finds nothing.
         resolveHookCredentialsMock.mockImplementation(async (opts?: { recordedProfile?: boolean }) => (opts?.recordedProfile ? creds : null));
         (adapter as HoldAdapter).inputs = { routing: { routed: true, routing_proof: 'proven' }, recoverWithoutDaemon: true } as never;
@@ -1387,7 +1389,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       });
 
       it("a proxy-origin session held for its owner stores the project as project_at_cwd; a cwd one keeps the folder's", async () => {
-        resolveHookCredentialsMock.mockResolvedValue({ cookies: { session: 'opaque' }, apiUrl: 'https://api', timestamp: 0 });
+        resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ session: 'opaque' }, 'https://api'));
         readPinnedProjectNameMock.mockResolvedValue({ project: 'proxy-p', origin: 'proxy' });
         await start();
         expect(held()).toEqual([expect.objectContaining({ project_at_cwd: 'proxy-p', fields: expect.objectContaining({ po: 'p' }) })]);

@@ -17,7 +17,7 @@ import { checkProxyHealth } from '../cli/commands/proxy/health-check.js';
 import { DEFAULT_GATEWAY_KEY, readConnectionRecord } from '../cli/commands/proxy/daemon-manager.js';
 import { startAwaitingLoginListener, type AwaitingLoginListener } from '../cli/commands/proxy/awaiting-login-listener.js';
 import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors.js';
-import { getStoredPlatformCredentials } from '../providers/core/codemie-auth-helpers.js';
+import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
 import { startDetachedSsoLogin, type DetachedLoginOutcome } from '../providers/plugins/sso/sso.detached-login.js';
 import { sessionExpiredMessage } from '../providers/plugins/sso/proxy/plugins/sso-session-expiry.plugin.js';
 import { markAnalyticsAuthInvalid } from '../utils/analytics-auth-status.js';
@@ -120,12 +120,14 @@ async function promptSignIn(): Promise<string> {
 }
 
 async function credentialsAvailable(): Promise<boolean> {
-  const stored = await getStoredPlatformCredentials({
+  // Any stored SSO login counts, cookies or a JWT — the resolver only returns a usable,
+  // unexpired credential, so presence alone is the right check here.
+  const auth = await resolveSSOAuth({
     provider: config.provider,
     baseUrl: config.targetApiUrl,
     codeMieUrl: config.syncCodeMieUrl,
   });
-  return Boolean(stored?.credentials);
+  return auth !== null;
 }
 
 function healthPatch(): Record<string, unknown> {
