@@ -40,9 +40,15 @@ vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/providers/core/codemie-auth-helpers.js')>()),
   fetchCodeMieUserInfo,
 }));
-vi.mock('open', () => ({ default: vi.fn() }));
+vi.mock('open', () => ({ default: (...a: unknown[]) => openMock(...a) }));
 vi.mock('@/utils/analytics-auth-status.js', () => ({ clearAnalyticsAuthStatus: vi.fn() }));
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn() }));
+
+const { promptForPastedToken, openMock } = vi.hoisted(() => ({
+  promptForPastedToken: vi.fn(),
+  openMock: vi.fn(),
+}));
+vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken }));
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
 import { resolveSSOAuthForUrl } from '../auth/index.js';
@@ -287,5 +293,51 @@ describe('CodeMieSSO callback parsing', () => {
 
     expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CodeMieSSO.authenticate headless', () => {
+  const validToken = Buffer.from(JSON.stringify({ cookies: { _oauth2_proxy: 'x' } })).toString('base64');
+  beforeEach(() => {
+    storeSSOCredentials.mockReset();
+    promptForPastedToken.mockReset();
+    openMock.mockReset();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  it('stores credentials from a pasted token without starting a server or opening a browser', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    const sso = new CodeMieSSO();
+    const server = vi.spyOn(sso as never, 'startLocalServer');
+
+    const result = await sso.authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(result.success).toBe(true);
+    expect(server).not.toHaveBeenCalled();
+    expect(openMock).not.toHaveBeenCalled();
+    expect(storeSSOCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  it('prints the login URL even when quiet', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true, quiet: true });
+    const out = (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0])).join('\n');
+    expect(out).toContain('https://codemie.example.com/code-assistant-api/v1/auth/login/');
+  });
+
+  it('retries bad pastes up to 3 times, then fails with nothing stored and no input echoed', async () => {
+    promptForPastedToken.mockResolvedValue('garbage-input');
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(result.success).toBe(false);
+    expect(promptForPastedToken).toHaveBeenCalledTimes(3);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+    expect(result.error).not.toContain('garbage-input');
+  });
+
+  it('reports cancellation when the prompt aborts', async () => {
+    promptForPastedToken.mockRejectedValue(Object.assign(new Error('x'), { name: 'AbortError' }));
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(result).toEqual({ success: false, error: 'Authentication cancelled by user' });
   });
 });

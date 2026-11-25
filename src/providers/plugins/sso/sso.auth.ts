@@ -16,8 +16,12 @@ import { withVerifiedOwner } from '../../core/credential-owner.js';
 import { ensureApiBase } from '../../core/codemie-auth-helpers.js';
 import { logger } from '../../../utils/logger.js';
 import { deriveExpiresAt } from './auth/strategies/cookie.strategy.js';
-import { storeSSOAuth, clearSSOAuth, hasUsableCookies, buildCookieHeader } from './auth/index.js';
+import { storeSSOAuth, clearSSOAuth } from './auth/index.js';
 import type { SSOLoginResult } from './auth/index.js';
+import { parseSSOToken } from './sso.token-parser.js';
+import { promptForPastedToken } from './sso.paste-prompt.js';
+
+const HEADLESS_MAX_ATTEMPTS = 3;
 
 function escapeHtml(str: string): string {
   return str
@@ -75,33 +79,38 @@ export class CodeMieSSO {
     process.once('SIGTERM', sigtermHandler);
 
     try {
-      // 1. Start local callback server
-      const port = await this.startLocalServer();
-
-      // 2. Construct SSO URL (following plugin pattern)
-      const codeMieBase = ensureApiBase(config.codeMieUrl);
-      const ssoUrl = `${codeMieBase}/v1/auth/login/${port}`;
-
-      // 3. Launch browser
-      if (!config.quiet) {
-        console.log(chalk.white(`Opening browser for authentication...`));
-        console.log(chalk.dim(`  If browser does not open, visit: ${ssoUrl}`));
+      let result: SSOAuthResult;
+      if (config.headless) {
+        result = await this.authenticateHeadless(config);
       } else {
-        logger.info(`[SSO] Opening browser for authentication: ${ssoUrl}`);
-      }
-      if (process.platform === 'win32') {
-        // explorer.exe is Windows-native and has no PowerShell dependency,
-        // avoiding failures on machines where WDAC/AppLocker blocks Start-Process.
-        spawn('explorer.exe', [ssoUrl], { detached: true, stdio: 'ignore' }).unref();
-      } else {
-        await open(ssoUrl);
-      }
+        // 1. Start local callback server
+        const port = await this.startLocalServer();
 
-      // 4. Wait for callback with timeout and abort signal
-      const result = await this.waitForCallback(
-        config.timeout || 120000,
-        this.abortController.signal
-      );
+        // 2. Construct SSO URL (following plugin pattern)
+        const codeMieBase = ensureApiBase(config.codeMieUrl);
+        const ssoUrl = `${codeMieBase}/v1/auth/login/${port}`;
+
+        // 3. Launch browser
+        if (!config.quiet) {
+          console.log(chalk.white(`Opening browser for authentication...`));
+          console.log(chalk.dim(`  If browser does not open, visit: ${ssoUrl}`));
+        } else {
+          logger.info(`[SSO] Opening browser for authentication: ${ssoUrl}`);
+        }
+        if (process.platform === 'win32') {
+          // explorer.exe is Windows-native and has no PowerShell dependency,
+          // avoiding failures on machines where WDAC/AppLocker blocks Start-Process.
+          spawn('explorer.exe', [ssoUrl], { detached: true, stdio: 'ignore' }).unref();
+        } else {
+          await open(ssoUrl);
+        }
+
+        // 4. Wait for callback with timeout and abort signal
+        result = await this.waitForCallback(
+          config.timeout || 120000,
+          this.abortController.signal
+        );
+      }
 
       // 5. Store credentials if successful. The resolver picks cookie vs JWT and clears the other type's slot.
       const auth = result.success ? await storeSSOAuth(result, this.codeMieUrl) : null;
@@ -116,7 +125,7 @@ export class CodeMieSSO {
 
     } catch (error) {
       // Handle abort as user cancellation
-      if (error instanceof Error && error.name === 'AbortError') {
+      if (error instanceof Error && (error.name === 'AbortError' || error.message === 'AbortError')) {
         return {
           success: false,
           error: 'Authentication cancelled by user'
@@ -136,6 +145,50 @@ export class CodeMieSSO {
 
       this.cleanup();
     }
+  }
+
+  /**
+   * Paste-back login: print the login URL, read the pasted token (raw or full redirect URL).
+   * No server, no browser. Bounded retries under one overall deadline.
+   */
+  private async authenticateHeadless(config: SSOAuthConfig): Promise<SSOAuthResult> {
+    const signal = this.abortController!.signal;
+    const deadline = Date.now() + (config.timeout || 120000);
+    // Never bound: the backend only needs a plausible callback port to build the redirect
+    const fakePort = 49152 + Math.floor(Math.random() * 16000);
+    const ssoUrl = `${ensureApiBase(config.codeMieUrl)}/v1/auth/login/${fakePort}`;
+
+    // Printed even when quiet: without it the user cannot sign in
+    console.log(chalk.white('Open this URL in a browser on any machine and sign in:'));
+    console.log(`  ${ssoUrl}`);
+    console.log(chalk.dim(
+      '  After sign-in the browser is redirected to a localhost address and may show a connection error.\n' +
+      '  That is expected: copy the full address from the browser address bar and paste it below.'
+    ));
+
+    let lastError = 'Authentication failed';
+    for (let attempt = 1; attempt <= HEADLESS_MAX_ATTEMPTS; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return { success: false, error: 'Authentication timeout - no response received' };
+      }
+      const pasted = await promptForPastedToken({ deadlineMs: remaining, signal });
+      try {
+        const parsed = await parseSSOToken(pasted, { codeMieUrl: this.codeMieUrl, signal });
+        return {
+          success: true,
+          apiUrl: parsed.apiUrl,
+          ...(parsed.cookies ? { cookies: parsed.cookies } : {}),
+          ...(parsed.jwt ? { jwt: parsed.jwt } : {}),
+        };
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : 'Authentication failed';
+        if (attempt < HEADLESS_MAX_ATTEMPTS) {
+          console.log(chalk.yellow(`${lastError} (attempt ${attempt}/${HEADLESS_MAX_ATTEMPTS})`));
+        }
+      }
+    }
+    return { success: false, error: lastError };
   }
 
   /**
@@ -260,66 +313,13 @@ export class CodeMieSSO {
    */
   private async handleCallback(url: URL): Promise<SSOAuthResult> {
     try {
-      const query = url.searchParams;
-      let raw = query.get('token') || query.get('auth') || query.get('data');
-
-      if (!raw) {
-        // Try to extract from URL-encoded query
-        const decoded = decodeURIComponent(url.search);
-        const match = /(?:^|[?&])token=([^&]+)/.exec(decoded);
-        if (match && match[1]) raw = match[1];
-      }
-
-      if (!raw) {
-        throw new Error('Missing token parameter in OAuth callback');
-      }
-
-      // Decode base64 token (following plugin pattern)
-      const token = JSON.parse(Buffer.from(raw, 'base64').toString('ascii'));
-
-      const hasCookies = hasUsableCookies(token.cookies);
-      // The backend's `authorization` field carries a JWT, optionally already prefixed with
-      // `Bearer ` (case-insensitive) — strip it so the stored token is the raw JWT; the resolved
-      // JWT credential's `headers` add their own `Bearer ` prefix when injecting the header.
-      const jwt = typeof token.authorization === 'string' && token.authorization.trim()
-        ? token.authorization.trim().replace(/^Bearer\s+/i, '')
-        : undefined;
-
-      if (!hasCookies && !jwt) {
-        throw new Error('Token missing cookies and authorization fields');
-      }
-
-      // Try to fetch config.js to resolve actual API URL. Authenticates with cookies when
-      // present; a cookie-stripping reverse proxy leaves none, so fall back to the JWT as a
-      // Bearer Authorization header instead. One of the two is guaranteed by the check above.
-      let apiUrl = ensureApiBase(this.codeMieUrl);
-      try {
-        const configResponse = await fetch(`${apiUrl}/config.js`, {
-          headers: hasCookies
-            ? { 'cookie': buildCookieHeader(token.cookies) }
-            : {
-                'authorization': `Bearer ${jwt}`
-              }
-        });
-
-        if (configResponse.ok) {
-          const configText = await configResponse.text();
-          const viteApiMatch = /VITE_API_URL:\s*"([^"]+)"/.exec(configText);
-          if (viteApiMatch && viteApiMatch[1]) {
-            apiUrl = viteApiMatch[1].replace(/\/$/, '');
-          }
-        }
-      } catch {
-        // Silently fallback to default API URL - config.js fetch is optional
-      }
-
+      const parsed = await parseSSOToken(url.href, { codeMieUrl: this.codeMieUrl });
       return {
         success: true,
-        apiUrl,
-        ...(hasCookies ? { cookies: token.cookies } : {}),
-        ...(jwt ? { jwt } : {}),
+        apiUrl: parsed.apiUrl,
+        ...(parsed.cookies ? { cookies: parsed.cookies } : {}),
+        ...(parsed.jwt ? { jwt: parsed.jwt } : {}),
       };
-
     } catch (error) {
       return {
         success: false,
