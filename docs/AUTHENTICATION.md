@@ -346,6 +346,24 @@ Two deliberate limits of this store:
 
 Several proxies for the same server can share one login file. When the server refuses a refresh token, the proxy reads the file again before giving up: if a sibling process has already rotated the refresh token and saved the new one, the proxy adopts that login (with its own client registration) instead of discarding it. It renews at most once with the adopted login, and only if the adopted access token needs it.
 
+### Authorizing over SSH or from a Container
+
+The proxy runs over stdio, so it cannot ask you to paste anything. When the browser cannot reach
+its callback server (the CLI runs over SSH or inside a Docker container), finish the login from a
+second terminal on the same machine:
+
+1. Start the client with a longer MCP startup timeout, since Claude Code gives up on a server after
+   30 seconds by default: `MCP_TIMEOUT=180000 claude`.
+2. Use the MCP server so that it asks for a login.
+3. In another terminal, run `codemie mcp-auth`. It prints the authorization URL of each login that
+   is waiting.
+4. Open that URL in your local browser and sign in. When the browser shows a connection error,
+   copy the full URL from its address bar, paste it and press Enter.
+
+You can also pass the URL as an argument (`codemie mcp-auth '<callback-url>'`), for example from a
+non-interactive shell. The command only sends the URL to a callback server that a running proxy is
+waiting on, and the login must finish before the callback server's 2-minute timeout.
+
 ### SSO Integration
 
 When running through the CodeMie SSO proxy, the MCP Auth Plugin provides additional capabilities:
