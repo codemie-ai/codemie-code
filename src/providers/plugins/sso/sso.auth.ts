@@ -322,6 +322,11 @@ export class CodeMieSSO {
    * Handle OAuth callback from browser
    */
   private async handleCallback(url: URL): Promise<SSOAuthResult> {
+    // The browser path keeps its original failure texts. The paste-back wording
+    // ("copy the full address from the browser") does not fit a redirect that already landed here.
+    if (!url.searchParams.get('token') && !url.searchParams.get('auth') && !url.searchParams.get('data')) {
+      return { success: false, error: 'Missing token parameter in OAuth callback' };
+    }
     try {
       const parsed = await parseSSOToken(url.href, { codeMieUrl: this.codeMieUrl });
       return {

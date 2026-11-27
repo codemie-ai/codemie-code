@@ -25,8 +25,10 @@ export interface ParseSSOTokenOptions {
   fetchTimeoutMs?: number;
 }
 
-const INVALID_TOKEN = 'Invalid login token. Copy the full address from the browser and try again.';
-const MISSING_CREDENTIALS = 'Token missing cookies and authorization fields';
+/** Shown on the paste flow, where the user copies an address from the browser. */
+export const INVALID_TOKEN = 'Invalid login token. Copy the full address from the browser and try again.';
+/** Same text the browser callback always returned, so both flows report it identically. */
+export const MISSING_CREDENTIALS = 'Token missing cookies and authorization fields';
 const ABORT_MESSAGE = 'Authentication cancelled by user';
 
 /**
