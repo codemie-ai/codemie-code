@@ -4,9 +4,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
 import { ConfigLoader } from '../config.js';
+// Namespace import so vi.spyOn can replace the module's exports.
 import * as paths from '../paths.js';
 import { logger } from '../logger.js';
 import { StorageScope, type CodemieSkill } from '../../env/types.js';
@@ -40,7 +41,7 @@ let projectDir: string;
 let localConfigPath: string;
 
 async function writeJson(file: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.mkdir(dirname(file), { recursive: true });
   await fs.writeFile(file, JSON.stringify(value, null, 2));
 }
 
@@ -58,15 +59,15 @@ const SKILL: CodemieSkill = {
 
 describe('ConfigLoader with a partial local config', () => {
   beforeEach(async () => {
-    testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codemie-partial-local-'));
-    globalDir = path.join(testDir, '.codemie');
-    projectDir = path.join(testDir, 'project');
-    localConfigPath = path.join(projectDir, '.codemie', 'codemie-cli.config.json');
+    testDir = await fs.mkdtemp(join(tmpdir(), 'codemie-partial-local-'));
+    globalDir = join(testDir, '.codemie');
+    projectDir = join(testDir, 'project');
+    localConfigPath = join(projectDir, '.codemie', 'codemie-cli.config.json');
     await fs.mkdir(projectDir, { recursive: true });
     vi.spyOn(paths, 'getCodemieHome').mockReturnValue(globalDir);
-    vi.spyOn(paths, 'getCodemiePath').mockImplementation((subpath: string) => path.join(globalDir, subpath));
+    vi.spyOn(paths, 'getCodemiePath').mockImplementation((subpath: string) => join(globalDir, subpath));
     for (const key of ENV_KEYS) vi.stubEnv(key, undefined);
-    await writeJson(path.join(globalDir, 'codemie-cli.config.json'), {
+    await writeJson(join(globalDir, 'codemie-cli.config.json'), {
       version: 2,
       activeProfile: 'work',
       profiles: {

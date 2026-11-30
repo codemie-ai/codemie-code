@@ -4,13 +4,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
 import { loadStatusConfig } from '../index.js';
 import { AIConfigCheck } from '../../doctor/checks/AIConfigCheck.js';
-import { ConfigLoader } from '../../../../utils/config.js';
-import * as paths from '../../../../utils/paths.js';
-import { logger } from '../../../../utils/logger.js';
+import { ConfigLoader } from '@/utils/config.js';
+// Namespace import so vi.spyOn can replace the module's exports.
+import * as paths from '@/utils/paths.js';
+import { logger } from '@/utils/logger.js';
 
 const ENV_KEYS = [
   'CODEMIE_PROVIDER', 'CODEMIE_MODEL', 'CODEMIE_BASE_URL', 'CODEMIE_API_KEY', 'CODEMIE_TIMEOUT',
@@ -22,7 +23,7 @@ let globalDir: string;
 let projectDir: string;
 
 async function writeJson(file: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.mkdir(dirname(file), { recursive: true });
   await fs.writeFile(file, JSON.stringify(value, null, 2));
 }
 
@@ -31,13 +32,13 @@ describe.each([
   ['version only', { version: 2 }]
 ])('commands beside a %s local config', (_label, localConfig) => {
   beforeEach(async () => {
-    testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codemie-partial-cmd-'));
-    globalDir = path.join(testDir, '.codemie');
-    projectDir = path.join(testDir, 'project');
+    testDir = await fs.mkdtemp(join(tmpdir(), 'codemie-partial-cmd-'));
+    globalDir = join(testDir, '.codemie');
+    projectDir = join(testDir, 'project');
     vi.spyOn(paths, 'getCodemieHome').mockReturnValue(globalDir);
-    vi.spyOn(paths, 'getCodemiePath').mockImplementation((subpath?: string) => path.join(globalDir, subpath ?? ''));
+    vi.spyOn(paths, 'getCodemiePath').mockImplementation((subpath?: string) => join(globalDir, subpath ?? ''));
     for (const key of ENV_KEYS) vi.stubEnv(key, undefined);
-    await writeJson(path.join(globalDir, 'codemie-cli.config.json'), {
+    await writeJson(join(globalDir, 'codemie-cli.config.json'), {
       version: 2,
       activeProfile: 'work',
       profiles: {
@@ -45,7 +46,7 @@ describe.each([
         other: { name: 'other', provider: 'litellm', baseUrl: 'http://localhost:4000', apiKey: 'other-key', model: 'other-model' }
       }
     });
-    await writeJson(path.join(projectDir, '.codemie', 'codemie-cli.config.json'), localConfig);
+    await writeJson(join(projectDir, '.codemie', 'codemie-cli.config.json'), localConfig);
   });
 
   afterEach(async () => {
