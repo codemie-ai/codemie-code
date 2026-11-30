@@ -63,7 +63,7 @@ export function reduceSession(session: ReportSessionRecord): ReportSessionRecord
   const reduced = reduceRecord({ ...rest, project: projectBasename(session.project) }, REPORT_SESSION_KEEP_LIST);
   return {
     ...(reduced as Omit<ReportSessionRecord, 'title' | 'branch' | 'agentSessionFile'>),
-    title: title ? reducePrompt(title) : '',
+    title: title ? reducePrompt(title, { sessionId: session.sessionId }) : '',
     branch: branch ? (reduceBranch(branch) ?? '') : '',
   };
 }

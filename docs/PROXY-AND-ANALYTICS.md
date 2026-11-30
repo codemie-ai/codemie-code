@@ -125,8 +125,8 @@ How individual values are reduced:
 
 | Value | Sent as |
 |---|---|
-| A prompt starting with a command | `/review-pr !456 REDACTED:REST_PROMPT`: the command name plus the ticket and MR references found in the whole prompt; `REDACTED:REST_PROMPT` is added when other text was removed, and left out when nothing was (`/review-pr !456` typed alone is sent as it is) |
-| A prompt without a command | the ticket and MR references only, followed by `REDACTED:REST_PROMPT` when other text was removed, or `REDACTED:PROMPT` when there are no references |
+| A prompt starting with a command | `/review-pr !456 · Put review-pr on the job`: the command name plus the ticket and MR references found in the whole prompt; when other text was removed, one of three fixed phrases naming the command follows (`Put <name> on the job`, `Handed it over to <name>`, `Let <name> run the show`, picked from the session id so a session keeps one wording), and none when nothing was (`/review-pr !456` typed alone is sent as it is) |
+| A prompt without a command | the ticket and MR references only, followed by ` · Chatted with the agent` when other text was removed, or `Chatted with the agent` alone when there are no references |
 | An automatic prompt (hook, task or continuation notice) | its bare marker; the continuation notice becomes `This session is being continued from a previous conversation` |
 | Ticket and MR references | Jira-style keys in either case (`EPMCDME-123`), GitHub `#24` and `org/repo#24`, Azure DevOps `AB#123`, GitLab `!456`, and the path word and number of a request URL (`pull/24`, `merge_requests/77`; also `merge-requests`, `pull-requests`, `pullrequests`, `pullrequest`), and of an issue URL (`issues/31`, `work_items/33`) |
 | The git branch | its ticket keys (`feature/acme-EPMCDME-5` becomes `EPMCDME-5`); `REDACTED:BRANCH` when there are none |
@@ -156,7 +156,7 @@ You can also set `analytics.promptReduction` yourself; see [CONFIGURATION.md](CO
 - **Reduced event ids are keyed** with a local random key (`~/.codemie/analytics-event-key`), so they cannot be guessed from a prompt.
 - **The local report** is reduced by default when reduction is on; `codemie analytics --unreduced` shows the full data for you (see [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#prompt-reduction)). `analytics sync` is always reduced.
 
-**Check it.** Run Claude Code in the project and send `/review-pr !456 secret notes`; the recorded prompt should read `/review-pr !456`. A plain prompt should read `REDACTED:PROMPT`. To turn it off, run `codemie setup` and choose *Off*.
+**Check it.** Run Claude Code in the project and send `/review-pr !456 secret notes`; the recorded prompt should read `/review-pr !456 · ` and one of the three command phrases. A plain prompt should read `Chatted with the agent`. To turn it off, run `codemie setup` and choose *Off*.
 
 ## Deprecated and removed forms
 

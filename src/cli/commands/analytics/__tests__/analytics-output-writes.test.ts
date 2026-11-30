@@ -129,7 +129,7 @@ describe('runAnalytics explicit -o writes (unify-analytics-cost-command CR-010)'
     it('writes reduced titles and branches in --output when reduction is on', async () => {
       reductionOnMock.mockResolvedValue(true);
       const out = await runJson({});
-      expect(out.sessions[0].title).toBe('REDACTED:PROMPT');
+      expect(out.sessions[0].title).toBe('Chatted with the agent');
       expect(out.sessions[0].branch).toBe('EPMCDME-123');
     });
 
@@ -143,7 +143,7 @@ describe('runAnalytics explicit -o writes (unify-analytics-cost-command CR-010)'
     it('--redact with reduction on gives the reduce result', async () => {
       reductionOnMock.mockResolvedValue(true);
       const out = await runJson({ redact: true });
-      expect(out.sessions[0].title).toBe('REDACTED:PROMPT');
+      expect(out.sessions[0].title).toBe('Chatted with the agent');
       expect(out.sessions[0].branch).toBe('EPMCDME-123');
     });
 

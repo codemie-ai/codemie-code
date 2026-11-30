@@ -56,19 +56,54 @@ function reduceBranchUnsafe(branch: string | undefined): string | undefined {
 /** Longest reduced prompt, in characters. */
 const MAX_REDUCED_PROMPT = 200;
 
-/** Appended to a reduced prompt when text was removed, so analytics show the prompt was cut. Not used for `REDACTED:PROMPT`. */
-export const PROMPT_CUT_MARKER = 'REDACTED:REST_PROMPT';
+/** Joins the kept parts of a reduced prompt and the phrase that says the rest was removed. */
+export const PROMPT_PHRASE_SEPARATOR = ' · ';
+
+/** Phrase for a reduced prompt that started with no command (or whose tool reports none). */
+export const CHATTED_PHRASE = 'Chatted with the agent';
+
+/** Phrases for a reduced prompt that started with a command or skill; one is picked per session. */
+export const COMMAND_PHRASES: ReadonlyArray<(name: string) => string> = [
+  (name) => `Put ${name} on the job`,
+  (name) => `Handed it over to ${name}`,
+  (name) => `Let ${name} run the show`,
+];
 
 export interface ReducePromptOptions {
   /** Command name (no slash) the adapter already derived; when omitted it is parsed from the prompt. */
   commandName?: string;
   /** Auto-prompt marker the adapter already derived; when omitted it is detected in the prompt. */
   autoMarker?: string;
+  /** Session id: picks the command phrase, so a session keeps one wording. The first phrase when absent. */
+  sessionId?: string;
+}
+
+/** FNV-1a over the session id: stable across processes, and never reads the prompt text. */
+function phraseIndex(sessionId: string | undefined, count: number): number {
+  if (!sessionId) {
+    return 0;
+  }
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < sessionId.length; i++) {
+    hash ^= sessionId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % count;
+}
+
+/** The phrase that stands for the removed text: names the command without its plugin prefix, else `Chatted with the agent`. */
+function promptPhrase(command: string, sessionId: string | undefined): string {
+  if (!command) {
+    return CHATTED_PHRASE;
+  }
+  const name = command.slice(command.lastIndexOf(':') + 1) || command;
+  return COMMAND_PHRASES[phraseIndex(sessionId, COMMAND_PHRASES.length)](name);
 }
 
 /**
  * The only parts of a raw prompt analytics keeps: the auto marker alone, or the command name plus
- * the ticket and MR refs found in the whole prompt, or the refs alone, or `REDACTED:PROMPT`.
+ * the ticket and MR refs found in the whole prompt, then a fixed phrase when other text was removed.
+ * The phrase depends only on the command name and the session id, never on the removed text.
  * Runs on the raw text so a ref past any later length cut survives; output is at most 200 characters.
  */
 function reducePromptUnsafe(raw: string, opts: ReducePromptOptions = {}): string {
@@ -94,18 +129,16 @@ function reducePromptUnsafe(raw: string, opts: ReducePromptOptions = {}): string
     return rawTokens.every((token) => keptTokens.has(token.toUpperCase()));
   };
   // Nothing was removed when every word of the prompt is one of the parts (a ref or the command, repeats aside)
-  // and they all fit: no marker then, whatever order the parts are in.
+  // and they all fit: no phrase then, whatever order the parts are in.
   const whole = pack(parts, MAX_REDUCED_PROMPT);
   if (whole.length > 0 && whole.length === parts.length && coversRaw(whole)) {
     return whole.join(' ');
   }
-  // Whatever the prompt held beyond the kept parts is gone: say so, so a reader of analytics knows it was cut.
-  // The parts are packed into what is left beside the marker, so no part is ever cut in the middle.
-  const kept = pack(parts, MAX_REDUCED_PROMPT - PROMPT_CUT_MARKER.length - 1);
-  if (kept.length === 0) {
-    return placeholder('prompt');
-  }
-  return `${kept.join(' ')} ${PROMPT_CUT_MARKER}`;
+  // Whatever the prompt held beyond the kept parts is gone: the phrase says so. The parts are packed into
+  // what is left beside it, so no part is ever cut in the middle.
+  const phrase = promptPhrase(command, opts.sessionId);
+  const kept = pack(parts, MAX_REDUCED_PROMPT - phrase.length - PROMPT_PHRASE_SEPARATOR.length);
+  return kept.length > 0 ? `${kept.join(' ')}${PROMPT_PHRASE_SEPARATOR}${phrase}` : phrase.slice(0, MAX_REDUCED_PROMPT);
 }
 
 /** The leading parts that fit in `limit` characters when joined by spaces; a part is kept whole or not at all. */

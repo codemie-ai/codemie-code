@@ -373,7 +373,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       return '';
     }
     const command = hookEvent['command_name'];
-    return reducePrompt(stripInjectedContext(prompt), { commandName: typeof command === 'string' ? command : undefined });
+    return reducePrompt(stripInjectedContext(prompt), {
+      commandName: typeof command === 'string' ? command : undefined,
+      sessionId: String(hookEvent['session_id'] ?? ''),
+    });
   }
 
   protected resolveEventType(event: Record<string, unknown>): string {

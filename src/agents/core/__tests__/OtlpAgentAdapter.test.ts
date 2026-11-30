@@ -1470,7 +1470,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       await run({ cwd, prompt: '/review-pr !456 secret', payload: payload() });
       const [event] = forwarded();
       expect(event).toMatchObject({
-        prompt_body: '/review-pr !456 REDACTED:REST_PROMPT',
+        prompt_body: expect.stringMatching(/^\/review-pr !456 · (Put review-pr on the job|Handed it over to review-pr|Let review-pr run the show)$/),
         analytics_reduction: true,
         git_branch: 'EPMCDME-17748',
         story_id: 'EPMCDME-17748',

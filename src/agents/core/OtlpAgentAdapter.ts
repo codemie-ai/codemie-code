@@ -433,7 +433,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
 
   /**
    * The reduced `prompt_body` of an event, from the raw prompt: the auto marker, or command name plus ticket and MR
-   * refs, or `REDACTED:PROMPT`. `''` when the event carries no prompt. An adapter overrides to pick its own raw text or command.
+   * refs and a fixed phrase. `''` when the event carries no prompt. An adapter overrides to pick its own raw text or command.
    */
   protected reducePromptBody(hookEvent: Record<string, unknown>): string {
     const prompt = hookEvent['prompt'];
@@ -442,7 +442,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     }
     const command = hookEvent['command_name'];
     // An adapter that found no command says so (''), so the reducer never reads a path's first word as one.
-    return reducePrompt(prompt, { commandName: typeof command === 'string' ? command : '' });
+    return reducePrompt(prompt, { commandName: typeof command === 'string' ? command : '', sessionId: String(hookEvent['session_id'] ?? '') });
   }
 
   /** Assembles the final event: masked and truncated hook fields plus the common and agent fields, all at the top level. */

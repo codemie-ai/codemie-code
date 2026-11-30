@@ -2078,7 +2078,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
 
       const [forwarded] = forwardedEvents();
       expect(forwarded).toMatchObject({
-        prompt_body: '/review-pr !456 REDACTED:REST_PROMPT',
+        prompt_body: expect.stringMatching(/^\/review-pr !456 · (Put review-pr on the job|Handed it over to review-pr|Let review-pr run the show)$/),
         analytics_reduction: true,
         command_name: 'review-pr',
         prompt: 'REDACTED:PROMPT',
