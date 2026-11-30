@@ -137,23 +137,65 @@ describe('npm utility', () => {
   });
 
   describe('uninstallGlobal', () => {
-    it('should uninstall package successfully', async () => {
+    it('resolves { removed: true } when present, without a success log', async () => {
       execSpy.mockResolvedValue({ code: 0, stdout: '', stderr: '' });
 
       const { uninstallGlobal } = await import('../processes.js');
-      await uninstallGlobal('test-package');
+      await expect(uninstallGlobal('test-package')).resolves.toEqual({ removed: true });
 
       expect(execSpy).toHaveBeenCalledWith(
         'npm',
         ['uninstall', '-g', 'test-package'],
         expect.objectContaining({ timeout: 30000 })
       );
-      expect(logger.info).toHaveBeenCalledWith(
-        'Uninstalling test-package globally...'
+      expect(logger.info).toHaveBeenCalledWith('Uninstalling test-package globally...');
+      expect(logger.success).not.toHaveBeenCalledWith('test-package uninstalled successfully');
+    });
+
+    it('resolves { removed: false } when npm ls exits 1 with empty stdout, uninstall still runs', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 1, stdout: '', stderr: '' }
+          : { code: 0, stdout: '', stderr: '' }
       );
-      expect(logger.success).toHaveBeenCalledWith(
-        'test-package uninstalled successfully'
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).resolves.toEqual({ removed: false });
+
+      expect(execSpy).toHaveBeenCalledWith('npm', ['uninstall', '-g', 'test-package'], expect.anything());
+    });
+
+    it('resolves { removed: true } when npm ls exits 1 but names the package in stdout', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 1, stdout: '/x\n`-- test-package@1.0.0 UNMET\n', stderr: '' }
+          : { code: 0, stdout: '', stderr: '' }
       );
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).resolves.toEqual({ removed: true });
+    });
+
+    it('throws NpmError when npm ls exits above 1', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 2, stdout: '', stderr: 'boom' }
+          : { code: 0, stdout: '', stderr: '' }
+      );
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).rejects.toThrow(NpmError);
+    });
+
+    it('throws when npm uninstall exits non-zero', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 0, stdout: '', stderr: '' }
+          : { code: 1, stdout: '', stderr: 'EACCES' }
+      );
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).rejects.toThrow(NpmError);
     });
 
     it('should throw NpmError on failure', async () => {
