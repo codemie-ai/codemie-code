@@ -61,6 +61,7 @@ vi.mock('../../../utils/processes.js', () => ({
   uninstallGlobal:    vi.fn(() => Promise.resolve({ removed: true })),
   getCommandPath:     vi.fn(() => Promise.resolve(null)),
   getCommandMatches:  vi.fn(() => Promise.resolve({ status: 'unanswered' })),
+  getAllCommandMatches: vi.fn(() => Promise.resolve({ status: 'answered', matches: [], degraded: false })),
   processStartedAt:   vi.fn(() => 0),
   WRAPPER_PID_ENV: 'CODEMIE_WRAPPER_PID',
   WRAPPER_STARTED_AT_ENV: 'CODEMIE_WRAPPER_STARTED_AT',
