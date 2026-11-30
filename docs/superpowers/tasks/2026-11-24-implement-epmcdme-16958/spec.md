@@ -19,7 +19,8 @@ The mode is never inferred. It is chosen by the user, either with a flag (`profi
 - `codemie setup` gets a new `--no-browser` option (alias `--headless`); `src/cli/commands/setup.ts:37-38` defines only `--force` and `-v/--verbose` today. It reaches every browser login that setup triggers:
   - `authenticateWithCodeMie` (`src/providers/core/codemie-auth-helpers.ts:90`) gets an optional headless parameter that it passes to `CodeMieSSO.authenticate`.
   - `SSOSetupSteps.getCredentials` (`sso.setup-steps.ts` ~:135, the first-time SSO login in setup) passes it.
-  - The analytics-sync login in `anthropic-subscription.setup-steps.ts:72` and `moonshot-subscription.setup-steps.ts:59` passes it.
+  - The analytics-sync login in `anthropic-subscription.setup-steps.ts:72` passes it.
+  - Deviation: Moonshot Subscription is not offered under `codemie setup --no-browser` (`setup.ts` filters it out). It signs in through Kimi Code's own browser flow, so it has no headless path and `moonshot-subscription.setup-steps.ts` takes no headless option.
   - Deviation: `codemie setup` never calls `promptForReauth` (setup does not run `handleAuthValidationFailure`). Its SSO logins, including on an existing profile, go through `getCredentials`, which uses headless mode under `--no-browser`. So the setup flow never shows the browser / paste / no choice prompt, and no headless parameter was added to `promptForReauth`.
 - Carrying the flag: `ProviderSetupSteps.getCredentials(isUpdate?: boolean)` (`src/providers/core/types.ts:300`, called at `setup.ts:252`) gains a second optional parameter `options?: { headless?: boolean }`. Setup steps that do not log in through the browser (bedrock, jwt, litellm, ollama) keep their current signatures and ignore it; TypeScript accepts implementations with fewer parameters, so they need no edit.
 - Agent-launch re-auth prompt: `promptForReauth` is reached from `handleAuthValidationFailure` (`src/providers/core/auth-validation.ts`) via `AgentCLI.ts:343/385`, `profile/index.ts:145` and `src/utils/auth.ts` `promptReauthentication`. It stops asking yes/no "Re-authenticate now?" and offers three choices: sign in with the browser (the default, matching today's yes), paste a token (runs headless mode), or no. The prompt appears only when a TTY is attached; the `isNonInteractiveEnvironment` guard is unchanged, so without a TTY it still prints the error and returns false. There is no flag on agent commands.
@@ -65,7 +66,7 @@ Where the CLI tells a user to sign in, it also mentions `codemie profile login -
 3. Pasting the raw token or the full `localhost:<port>/?token=...` URL both succeed and store credentials exactly as the browser flow does.
 4. An invalid or empty paste gives a clear error, stores nothing, and allows only a limited number of retries within one deadline.
 5. `codemie profile refresh` honors the flag; without it behavior is unchanged. A failed headless `refresh` does not leave the user logged out.
-6. `codemie setup --no-browser` (and `--headless`) is accepted. Every SSO login setup triggers (first-time SSO credentials, setup re-auth, and the anthropic- and moonshot-subscription analytics-sync login) uses headless mode and opens no browser or server, and setup never shows the choice prompt (setup does not call `promptForReauth`; see the deviation note under Approach). Without the flag, setup behaves as today. Other provider setup steps are unaffected.
+6. `codemie setup --no-browser` (and `--headless`) is accepted. Every SSO login setup triggers (first-time SSO credentials, setup re-auth, and the anthropic-subscription analytics-sync login) uses headless mode. Moonshot Subscription is hidden under `--no-browser` instead (see Approach) and opens no browser or server, and setup never shows the choice prompt (setup does not call `promptForReauth`; see the deviation note under Approach). Without the flag, setup behaves as today. Other provider setup steps are unaffected.
 7. The agent-launch re-auth prompt, when a TTY is attached, offers browser / paste token / no; the browser option is the default and behaves as today's "yes".
 8. Choosing paste token at that prompt runs headless mode and stores credentials on success; choosing no declines as today.
 9. With no TTY the re-auth prompt still prints the error and returns false, with no choice shown.
@@ -92,6 +93,7 @@ Where the CLI tells a user to sign in, it also mentions `codemie profile login -
 - No headless offer for anthropic-subscription outside `codemie setup --no-browser` (no interactive provider-choice or re-auth prompt for it).
 - No backend changes and no true device-code (server-polling) flow.
 - No change to credential storage, cookie format or expiry logic.
+- Deviation from `main`: the token's `cookies` object must be non-empty and every value a string. `{}` and non-string values are rejected on both browser and paste paths. Rationale: a non-string value corrupts the Cookie header. Previously valid tokens are unaffected.
 - No new third-party dependencies, if the existing prompt tooling suffices.
 - No change to the `quiet` contract for non-headless callers.
 
