@@ -16,7 +16,7 @@ export class OtelSource implements AnalyticsSource {
       throw new AnalyticsSourceError(`OTEL file not found: ${this.file}`);
     }
     const { loadOtelSessions } = await import('../otel-loader.js');
-    const res = loadOtelSessions({
+    const res = await loadOtelSessions({
       file: this.file,
       filter: { user: this.user, since: opts.filter.fromDate, until: opts.filter.toDate },
     });

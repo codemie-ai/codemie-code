@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { isAbsolute, relative } from 'path';
+import { isAbsolute, parse, relative } from 'path';
 import { findRepoRoot } from './project-root.js';
 import { detectGitBranch } from './processes.js';
 import { logger } from './logger.js';
@@ -83,9 +83,12 @@ export class SessionGitResolver {
 
   private async resolve(dir: string, recorded?: string): Promise<ResolvedDir> {
     try {
-      const bound = recorded && isUnder(dir, recorded) ? recorded : this.home;
+      // Bound: the recorded dir when the effective dir is under it, else home. A dir outside home has
+      // no home bound to stop at, so the walk may reach the filesystem root.
+      const homeBound = isUnder(dir, this.home) ? this.home : parse(dir).root;
+      const bound = recorded && isUnder(dir, recorded) ? recorded : homeBound;
       let root = findRepoRoot(dir, bound);
-      if (root && bound === this.home && root === this.home) root = undefined;
+      if (root && root === this.home) root = undefined; // a repo rooted at home is ignored
       if (!root) return { project: dir };
       const branch = await detectGitBranch(dir);
       return { project: root, branch: sanitizeBranch(branch) };
