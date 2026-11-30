@@ -49,16 +49,15 @@ vi.mock('../client-targets.js', () => ({
 }));
 
 const collectDeliveryHealth = vi.fn();
-vi.mock('../delivery-health.js', () => ({
-  collectDeliveryHealth: (...args: unknown[]) => collectDeliveryHealth(...args),
-  DELIVERY_REASONS: {
-    credentials_expired: { label: 'CodeMie sign-in has expired', command: 'codemie profile login' },
-    send_failed: { label: 'last send to CodeMie failed, retrying' },
-    identity_mismatch: { label: "analytics destination doesn't match your signed-in account", command: 'codemie proxy restart' },
-    session_unmatched: { label: "some sessions couldn't be matched to your CodeMie sign-in and are waiting" },
-  },
-  unknownHint: () => 'restart the proxy to enable all checks',
-}));
+// The real reason table, so the rendered labels and commands are the shipped ones, not a copy that can drift.
+vi.mock('../delivery-health.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../delivery-health.js')>();
+  return {
+    collectDeliveryHealth: (...args: unknown[]) => collectDeliveryHealth(...args),
+    DELIVERY_REASONS: actual.DELIVERY_REASONS,
+    unknownHint: () => 'restart the proxy to enable all checks',
+  };
+});
 
 const findOlderCliOnPath = vi.fn();
 vi.mock('../connect-orchestrator.js', () => ({
@@ -148,6 +147,8 @@ function installFetch(): void {
     return { ok: true, status: 200, json: async () => ({}), headers: { get: () => 'application/json' } };
   }) as unknown as typeof globalThis.fetch;
 }
+
+const { DELIVERY_REASONS } = await import('../delivery-health.js');
 
 async function compose(opts = { authProbe: true, verbose: false }) {
   const { composeProxyDoctor } = await import('../doctor/compose.js');
@@ -250,8 +251,19 @@ describe('composeProxyDoctor', () => {
     const report = await compose();
     const verdict = report.sections.find((s) => s.id === 'delivery');
     expect(verdict?.status).toBe('error');
+    expect(verdict?.message).toContain(DELIVERY_REASONS.identity_mismatch.label);
+    expect(verdict?.hint).toContain(DELIVERY_REASONS.identity_mismatch.label);
     expect(verdict?.hint).toContain('codemie proxy restart --profile work');
     expect(verdict?.hint).not.toMatch(/codemie proxy restart(?! --profile)/);
+  });
+
+  it('renders the generic restart for identity_mismatch when no profile fix was found', async () => {
+    collectDeliveryHealth.mockResolvedValue({ status: 'unhealthy', reason: 'identity_mismatch' });
+    const verdict = (await compose()).sections.find((s) => s.id === 'delivery');
+    expect(verdict?.status).toBe('error');
+    expect(verdict?.message).toContain(DELIVERY_REASONS.identity_mismatch.label);
+    expect(verdict?.hint).toContain('codemie proxy restart');
+    expect(verdict?.hint).not.toContain('--profile');
   });
 
   it('renders the profile-specific fix for a session_unmatched hold as a warning, not the "check again later" hint', async () => {
@@ -260,7 +272,8 @@ describe('composeProxyDoctor', () => {
     });
     const verdict = (await compose()).sections.find((s) => s.id === 'delivery');
     expect(verdict?.status).toBe('warn');
-    expect(verdict?.message).toContain('unhealthy');
+    expect(verdict?.message).toContain(DELIVERY_REASONS.session_unmatched.label);
+    expect(verdict?.hint).toContain(DELIVERY_REASONS.session_unmatched.label);
     expect(verdict?.hint).toContain('codemie proxy restart --profile work');
     expect(verdict?.hint).not.toContain('check again later');
   });
@@ -269,6 +282,7 @@ describe('composeProxyDoctor', () => {
     collectDeliveryHealth.mockResolvedValue({ status: 'unhealthy', reason: 'session_unmatched' });
     const verdict = (await compose()).sections.find((s) => s.id === 'delivery');
     expect(verdict?.status).toBe('warn');
+    expect(verdict?.message).toContain(DELIVERY_REASONS.session_unmatched.label);
     expect(verdict?.hint).toContain('held on this computer, not by CodeMie');
     expect(verdict?.hint).toContain('waiting does not release them');
     expect(verdict?.hint).not.toContain('check again later');
