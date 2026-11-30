@@ -35,28 +35,45 @@ function assertCanPrompt(signal?: AbortSignal): void {
   }
 }
 
-/** Escape sequences (arrow keys, function keys) are CSI `ESC [ ... final` or SS3 `ESC O x`. */
+/** Escape sequences (arrow keys, function keys, bracketed-paste markers) are CSI `ESC [ ... final` or SS3 `ESC O x`. */
 // eslint-disable-next-line no-control-regex -- matching the ESC byte is the purpose of this pattern
 const ESCAPE_SEQUENCE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|O[@-~])/g;
+/** An escape sequence cut off at the end of a chunk. Held back and joined with the next chunk. */
+// eslint-disable-next-line no-control-regex -- matching the ESC byte is the purpose of this pattern
+const INCOMPLETE_ESCAPE_TAIL = /\u001b(?:\[[0-?]*[ -/]*|O)?$/;
+
+/** The state carried between chunks: the paste so far and any unfinished escape sequence. */
+interface PasteState {
+  buffer: string;
+  pendingEscape: string;
+}
 
 /**
- * Fold one chunk of terminal input into the paste buffer. Escape sequences are removed first so
- * an arrow key pressed during a paste does not end up in the token. `outcome` is set when the line ends.
+ * Fold one chunk of terminal input into the paste state. Escape sequences are removed first so
+ * an arrow key or bracketed-paste marker does not end up in the token, even when the terminal
+ * splits it across two chunks. `outcome` is set when the line ends.
  */
-function applyChunk(buffer: string, chunk: string): { buffer: string; outcome?: 'abort' | 'submit' | 'too-long' } {
-  let next = buffer;
-  for (const ch of chunk.replace(ESCAPE_SEQUENCE, '')) {
-    if (ch === '\u0003' || ch === '\u0004') return { buffer: next, outcome: 'abort' };
-    if (ch === '\r' || ch === '\n') return { buffer: next, outcome: 'submit' };
+function applyChunk(
+  state: PasteState,
+  chunk: string
+): PasteState & { outcome?: 'abort' | 'submit' | 'too-long' } {
+  const joined = state.pendingEscape + chunk;
+  const tail = INCOMPLETE_ESCAPE_TAIL.exec(joined);
+  const pendingEscape = tail ? tail[0] : '';
+  const body = pendingEscape ? joined.slice(0, -pendingEscape.length) : joined;
+  let next = state.buffer;
+  for (const ch of body.replace(ESCAPE_SEQUENCE, '')) {
+    if (ch === '\u0003' || ch === '\u0004') return { buffer: next, pendingEscape, outcome: 'abort' };
+    if (ch === '\r' || ch === '\n') return { buffer: next, pendingEscape, outcome: 'submit' };
     if (ch === '\u007f' || ch === '\b') {
       next = next.slice(0, -1);
       continue;
     }
     if (ch < ' ') continue;
     next += ch;
-    if (next.length > MAX_PASTE_LENGTH) return { buffer: '', outcome: 'too-long' };
+    if (next.length > MAX_PASTE_LENGTH) return { buffer: '', pendingEscape: '', outcome: 'too-long' };
   }
-  return { buffer: next };
+  return { buffer: next, pendingEscape };
 }
 
 /**
@@ -93,7 +110,7 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
   const restore = enterRawMode();
 
   return new Promise<string>((resolve, reject) => {
-    let buffer = '';
+    let state: PasteState = { buffer: '', pendingEscape: '' };
     let timer: NodeJS.Timeout | undefined;
 
     const finish = (done: () => void): void => {
@@ -111,11 +128,11 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
 
     const onData = (chunk: Buffer | string): void => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      const step = applyChunk(buffer, text);
-      buffer = step.buffer;
+      const step = applyChunk(state, text);
+      state = { buffer: step.buffer, pendingEscape: step.pendingEscape };
       if (step.outcome === 'abort') return finish(() => reject(new ConfigurationError(ABORT_MESSAGE)));
       if (step.outcome === 'too-long') return finish(() => reject(new ConfigurationError(PASTE_TOO_LONG_MESSAGE)));
-      if (step.outcome === 'submit') return finish(() => resolve(buffer));
+      if (step.outcome === 'submit') return finish(() => resolve(state.buffer));
     };
 
     timer = setTimeout(

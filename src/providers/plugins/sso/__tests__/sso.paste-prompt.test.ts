@@ -98,6 +98,49 @@ describe('promptForPastedToken hardening', () => {
     expect(clear).not.toHaveBeenCalled();
   });
 
+  it('keeps a bracketed-paste marker split across two chunks out of the token', async () => {
+    stubStdin();
+    const p = promptForPastedToken({ deadlineMs: 1000 });
+    process.stdin.emit('data', 'abc\u001b[20');
+    process.stdin.emit('data', '1~123\r');
+    await expect(p).resolves.toBe('abc123');
+  });
+
+  it('keeps a split SS3 escape sequence out of the token', async () => {
+    stubStdin();
+    const p = promptForPastedToken({ deadlineMs: 1000 });
+    process.stdin.emit('data', 'ab\u001b');
+    process.stdin.emit('data', 'OPc\r');
+    await expect(p).resolves.toBe('abc');
+  });
+
+  it('rejects with the abort message on Ctrl+C and restores the terminal mode', async () => {
+    const { setRaw, write } = stubStdin();
+    const p = promptForPastedToken({ deadlineMs: 1000 });
+    process.stdin.emit('data', 'tok\u0003');
+    await expect(p).rejects.toThrow('Authentication cancelled by user');
+    expect(setRaw).toHaveBeenNthCalledWith(1, true);
+    expect(setRaw).toHaveBeenLastCalledWith(false);
+    expect(write.mock.calls.some(c => String(c[0]).includes('tok'))).toBe(false);
+  });
+
+  it('rejects on Ctrl+D (end of input) the same way as Ctrl+C', async () => {
+    const { setRaw } = stubStdin();
+    const p = promptForPastedToken({ deadlineMs: 1000 });
+    process.stdin.emit('data', '\u0004');
+    await expect(p).rejects.toThrow('Authentication cancelled by user');
+    expect(setRaw).toHaveBeenLastCalledWith(false);
+  });
+
+  it('rejects with the abort message and restores raw mode when the signal aborts mid-prompt', async () => {
+    const { setRaw } = stubStdin();
+    const controller = new AbortController();
+    const p = promptForPastedToken({ deadlineMs: 1000, signal: controller.signal });
+    controller.abort();
+    await expect(p).rejects.toThrow('Authentication cancelled by user');
+    expect(setRaw).toHaveBeenLastCalledWith(false);
+  });
+
   it('does not change the stream encoding or pause a stream the caller already reads', async () => {
     const { setRaw } = stubStdin();
     Object.defineProperty(process.stdin, 'readableFlowing', { value: true, configurable: true });
