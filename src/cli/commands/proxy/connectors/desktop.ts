@@ -13,6 +13,14 @@ import {
   isDesktopPointedAtLocalProxy,
   readDesktopGatewayConfig,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
+import {
+  parseListValue,
+  withGatewayKey,
+  writeProfile,
+  readAppliedProfile,
+  type ConfigMeta,
+  type ParsedList,
+} from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
 import { writeFileAtomic } from '@/utils/atomic-write.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
@@ -214,29 +222,11 @@ function getManagedMcpServerUrl(server: unknown): string | undefined {
  * `parsed: false` means the value was PRESENT but unreadable — which callers that
  * reason about what the config already holds must not confuse with an empty list.
  */
-type ParsedServerList =
-  | { parsed: true; servers: unknown[] }
-  | { parsed: false };
+type ParsedServerList = ParsedList;
 
-function parseManagedServerList(value: unknown): ParsedServerList {
-  if (value === undefined || value === null) {
-    return { parsed: true, servers: [] };
-  }
-
-  if (Array.isArray(value)) {
-    return { parsed: true, servers: value };
-  }
-
-  if (typeof value !== 'string') {
-    return { parsed: false };
-  }
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return Array.isArray(parsed) ? { parsed: true, servers: parsed } : { parsed: false };
-  } catch {
-    return { parsed: false };
-  }
+/** A stored list value (a JSON string or a real array) as the profile module reads it; shared with the host list. */
+export function parseManagedServerList(value: unknown): ParsedServerList {
+  return parseListValue(value);
 }
 
 function parseJsonArray(value: unknown): unknown[] {
@@ -654,24 +644,8 @@ export interface DesktopGatewayConfig {
   inferenceCredentialKind: 'static';
 }
 
-interface ConfigMetaEntry {
-  id: string;
-  name: string;
-}
-
-interface ConfigMeta {
-  appliedId?: string;
-  entries?: ConfigMetaEntry[];
-}
-
 export function buildGatewayConfig(proxyUrl: string, gatewayKey: string): DesktopGatewayConfig {
-  return {
-    inferenceProvider: 'gateway',
-    inferenceGatewayBaseUrl: proxyUrl,
-    inferenceGatewayApiKey: gatewayKey,
-    inferenceGatewayAuthScheme: 'bearer',
-    inferenceCredentialKind: 'static',
-  };
+  return writeProfile({ provider: 'gateway', gatewayUrl: proxyUrl, gatewayKey }, 'flat') as unknown as DesktopGatewayConfig;
 }
 
 /**
@@ -920,19 +894,15 @@ export async function moveDesktopToNamedKey(
   port: number,
   baseDir?: string
 ): Promise<'moved' | 'unchanged'> {
-  let configPath: string;
-  let entry: Record<string, unknown>;
+  let applied: Awaited<ReturnType<typeof readAppliedProfile>>;
   try {
-    const libDir = join(baseDir ?? getDesktopBaseDir(), 'configLibrary');
-    const configId = appliedConfigId(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')));
-    if (!configId) return 'unchanged';
-    configPath = join(libDir, `${configId}.json`);
-    entry = JSON.parse(await readFile(configPath, 'utf-8')) as Record<string, unknown>;
+    applied = await readAppliedProfile(baseDir ?? getDesktopBaseDir());
   } catch (error) {
     logger.debug('[proxy] Claude Desktop config not readable for the named key', ...sanitizeLogArgs(error));
     return 'unchanged';
   }
-  const gateway = desktopGatewayOfEntry(entry);
+  if (applied.kind !== 'entry') return 'unchanged';
+  const gateway = desktopGatewayOfEntry(applied.raw);
   if (gateway?.port !== port) return 'unchanged';
   if (!gateway.sealed) {
     const named = gateway.apiKey === undefined ? null : clientOfGatewayKey(`Bearer ${gateway.apiKey}`, gatewayKey);
@@ -940,11 +910,10 @@ export async function moveDesktopToNamedKey(
   }
 
   const desktopKey = `${gatewayKey}.${CLAUDE_DESKTOP}`;
-  entry.inferenceGatewayApiKey = desktopKey;
-  await writeFileAtomic(configPath, JSON.stringify(entry, null, 2));
+  await writeFileAtomic(applied.path, JSON.stringify(withGatewayKey(applied.raw, desktopKey), null, 2));
   logger.info(
     '[proxy] Moved Claude Desktop to its named key',
-    ...sanitizeLogArgs({ configPath, inferenceGatewayApiKey: desktopKey })
+    ...sanitizeLogArgs({ configPath: applied.path, inferenceGatewayApiKey: desktopKey })
   );
   return 'moved';
 }

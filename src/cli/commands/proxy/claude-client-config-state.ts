@@ -9,10 +9,10 @@ import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  appliedConfigId,
   isDesktopPointedAtLocalProxy,
   readDesktopGatewayState,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
+import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
 import {
   getClaudeDesktopBaseDir,
   getClaudeDesktopFirstPartyDir,
@@ -160,21 +160,18 @@ export async function decideVsCodeRoute(insiders: boolean, seams: ClaudeClientCo
  * count. No `_meta.json` or no `appliedId` is no applied config.
  */
 async function hasAppliedProviderConfig(desktop3pDir: string): Promise<boolean> {
-  const libDir = join(desktop3pDir, 'configLibrary');
-  let meta: unknown;
-  try {
-    meta = JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8'));
-  } catch {
-    return false;
-  }
-  if (!isRecord(meta) || meta.appliedId === undefined) return false;
-  const appliedId = appliedConfigId(meta);
-  if (!appliedId) return true;
-  try {
-    const entry: unknown = JSON.parse(await readFile(join(libDir, `${appliedId}.json`), 'utf-8'));
-    return !isRecord(entry) || entry.inferenceProvider !== undefined;
-  } catch {
-    return true;
+  const applied = await readAppliedProfile(desktop3pDir);
+  switch (applied.kind) {
+    case 'no-meta':
+    case 'meta-unreadable':
+    case 'no-applied':
+      return false;
+    case 'unsafe-id':
+    case 'entry-missing':
+    case 'entry-unreadable':
+      return true;
+    case 'entry':
+      return applied.shape.provider !== undefined;
   }
 }
 
