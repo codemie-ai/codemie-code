@@ -1239,8 +1239,8 @@ export class ConfigLoader {
 
   /**
    * Set fields on an existing profile in place, in the config that defines it: the local
-   * config when it has a profile by that name (the one {@link getProfile} reads first), else
-   * the global one. A field set to `undefined` is removed. Unlike {@link saveProfile}, this
+   * config when it is complete (has `activeProfile` and `profiles`) and has a profile by that
+   * name (the one {@link getProfile} reads first), else the global one. A field set to `undefined` is removed. Unlike {@link saveProfile}, this
    * touches only the given fields, so identity and workspace keys stay as they are.
    */
   static async updateProfile(
@@ -1256,8 +1256,9 @@ export class ConfigLoader {
       }
     };
 
-    if (await this.hasLocalConfig(workingDir)) {
-      const localConfig = await this.loadLocalMultiProviderConfig(workingDir);
+    const rawLocal: unknown = await this.loadJsonConfig(path.join(workingDir, this.LOCAL_CONFIG));
+    if (this.classifyLocalConfig(rawLocal) === 'complete') {
+      const localConfig = rawLocal as MultiProviderConfig;
       const localProfile = localConfig.profiles[profileName];
       if (localProfile) {
         apply(localProfile);
