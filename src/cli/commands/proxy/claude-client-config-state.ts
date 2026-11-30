@@ -12,7 +12,7 @@ import {
   isDesktopPointedAtLocalProxy,
   readDesktopAppliedState,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
-import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import {
   getClaudeDesktopBaseDir,
   getClaudeDesktopFirstPartyDir,

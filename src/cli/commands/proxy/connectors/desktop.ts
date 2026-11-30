@@ -20,10 +20,10 @@ import {
   V2_KEYS,
   withGatewayKey,
   writeProfile,
-  readAppliedProfile,
   type ConfigMeta,
   type ParsedList,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { writeFileAtomic, writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
@@ -712,13 +712,11 @@ export function describeManagedSettingsOverride(
 
 /**
  * Returns the path to the CodeMie inference config JSON file under configLibrary/: the profile the state record
- * names (for this Desktop directory) when its file exists, else the applied one. If `_meta.json` doesn't exist or
- * has no safe `appliedId`, returns the path that a freshly-generated UUID would use; the caller is responsible for
- * creating `_meta.json` to register it.
+ * names (for this Desktop directory) when its file exists, else the path a freshly-generated UUID would use. It never
+ * falls back to the applied profile: that is the user's, not CodeMie's.
  */
 export async function getDesktopConfigPath(baseDir: string = getDesktopBaseDir()): Promise<string> {
   const libDir = join(baseDir, 'configLibrary');
-  const metaPath = join(libDir, '_meta.json');
   const record = await readDesktopState();
   if (record?.baseDir === baseDir && record.codemieProfileId !== null) {
     try {
@@ -726,14 +724,6 @@ export async function getDesktopConfigPath(baseDir: string = getDesktopBaseDir()
       if (existsSync(recorded)) return recorded;
     } catch (error) {
       logger.debug('[claude-desktop] Recorded CodeMie profile id is not usable', ...sanitizeLogArgs(error));
-    }
-  }
-  if (existsSync(metaPath)) {
-    try {
-      const appliedId = appliedConfigId(JSON.parse(await readFile(metaPath, 'utf-8')));
-      if (appliedId) return join(libDir, `${appliedId}.json`);
-    } catch {
-      // Corrupt meta — fall through to fresh UUID
     }
   }
   return join(libDir, `${randomUUID()}.json`);

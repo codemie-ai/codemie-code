@@ -17,12 +17,11 @@ import {
   classify,
   normalizeProfile,
   profilePath,
-  readAppliedProfile,
-  readLibrary,
   withGatewayKey,
   writeProfile,
   type NormalizedProfile,
 } from '../claude-desktop.profile.js';
+import { readAppliedProfile, readLibrary } from '../claude-desktop.library.js';
 
 function fixture(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf-8')) as Record<string, unknown>;

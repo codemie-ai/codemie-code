@@ -127,19 +127,100 @@ function mergeByKey<T>(existing: T[], incoming: T[], keyOf: (item: T) => string)
   return merged;
 }
 
-function composeHosts(source: NormalizedProfile | null, accepted: Set<Category>, existing: NormalizedProfile | undefined): { hosts: string[]; added: string[] } {
-  if (source === null) return { hosts: existing?.hosts ?? [NO_HOST_LIMIT], added: [] };
-  const list = source.hosts;
-  if (list === null || list.includes(NO_HOST_LIMIT)) return { hosts: [NO_HOST_LIMIT], added: [] };
-  const base = accepted.size > 0 ? list : [];
+interface HostsOutcome {
+  hosts: string[];
+  added: string[];
+  skipped: ComposeResult['skipped'];
+}
+
+/** `base` plus the hosts the gateway needs and `base` lacks; a list that already allows everything is left as it is. */
+function withRequiredHosts(base: string[], skipped: ComposeResult['skipped'] = []): HostsOutcome {
+  if (base.includes(NO_HOST_LIMIT)) return { hosts: [NO_HOST_LIMIT], added: [], skipped };
   const held = new Set(base.map((host) => host.toLowerCase()));
   const added = requiredEgressHosts().filter((host) => !held.has(host.toLowerCase()));
-  return { hosts: [...base, ...added], added: added.map(displayName) };
+  return { hosts: [...base, ...added], added: added.map(displayName), skipped };
+}
+
+/**
+ * The CodeMie profile's host list. A source list is kept (plus the required hosts) when something is imported; an absent
+ * source list means no limit. A source list that is present but unreadable is never read as no limit: the existing
+ * CodeMie list (or, on a first connect, only the required hosts) stands and the list is named as skipped. A reconnect
+ * that imports nothing keeps the existing list, so earlier imports keep the hosts they need.
+ */
+function composeHosts(source: NormalizedProfile | null, accepted: Set<Category>, existing: NormalizedProfile | undefined): HostsOutcome {
+  if (source === null) return { hosts: existing?.hosts ?? [NO_HOST_LIMIT], added: [], skipped: [] };
+  const unreadable = source.hostsUnreadable === true;
+  const skipped = unreadable
+    ? [{ item: 'allowed hosts', reason: 'the source host list could not be read; the existing or required hosts are used' }]
+    : [];
+  if (existing !== undefined && (accepted.size === 0 || unreadable)) return withRequiredHosts(existing.hosts ?? [NO_HOST_LIMIT], skipped);
+  if (unreadable) return withRequiredHosts([], skipped);
+  if (source.hosts === null || source.hosts.includes(NO_HOST_LIMIT)) return { hosts: [NO_HOST_LIMIT], added: [], skipped };
+  return withRequiredHosts(accepted.size > 0 ? source.hosts : []);
 }
 
 function composeLayout(source: NormalizedProfile | null, accepted: Set<Category>, existing: NormalizedProfile | undefined): ProfileLayout {
   if (existing) return existing.layout;
   return source?.layout === 'v2' && accepted.size > 0 ? 'v2' : 'flat';
+}
+
+/** What the composed profile holds so far, starting from the existing CodeMie profile. */
+interface Working {
+  mcpServers: Record<string, unknown>[];
+  marketplaces: unknown[];
+  switches: NormalizedProfile['switches'];
+  other: { path: string; value: unknown }[];
+}
+
+type ManagedSet = { org: Record<string, unknown>[]; bundled: Record<string, unknown>[] };
+
+function applyMcp(source: NormalizedProfile, managed: ManagedSet, work: Working, result: ComposeResult): void {
+  const outcome = importMcp(source, managed);
+  work.mcpServers = mergeByKey(work.mcpServers, outcome.servers, (server) => String(server.name));
+  result.imported.mcp = outcome.imported;
+  result.collisions.push(...outcome.collisions);
+  result.skipped.push(...outcome.skipped);
+}
+
+function applyPlugins(source: NormalizedProfile, work: Working, result: ComposeResult): void {
+  work.marketplaces = mergeByKey(work.marketplaces, source.marketplaces, (entry) => JSON.stringify(entry));
+  work.switches = { ...work.switches, ...source.switches };
+  result.imported.marketplaces = source.marketplaces.map(marketplaceName);
+  for (const path of source.unrecognisedPlugin) {
+    result.skipped.push({ item: displayName(path), reason: 'plugin setting this tool does not recognise; not copied' });
+  }
+}
+
+/** Plugins declined: what Desktop may remove at restart because the CodeMie profile will not hold it. */
+function noteLostMarketplaces(source: NormalizedProfile, work: Working, result: ComposeResult): void {
+  const held = new Set(work.marketplaces.map((entry) => JSON.stringify(entry)));
+  const lost = source.marketplaces.filter((entry) => !held.has(JSON.stringify(entry))).map(marketplaceName);
+  result.markerLossWarning = [...lost, ...source.unrecognisedPlugin.map(displayName)];
+}
+
+/**
+ * Other settings keep the path of the layout they were read in, so they can only be written into a profile of that
+ * layout; into the other one they are named as skipped, never written as a literal key.
+ */
+function applySettings(source: NormalizedProfile, layout: ProfileLayout, work: Working, result: ComposeResult): void {
+  const carried: { path: string; value: unknown }[] = [];
+  for (const setting of source.other) {
+    if (containsSealedValue(setting.value)) {
+      result.skipped.push({ item: displayName(setting.path), reason: 'sealed value Desktop encrypted for the source profile; it cannot be copied' });
+    } else if (source.layout !== layout) {
+      result.skipped.push({
+        item: displayName(setting.path),
+        reason: `setting of a ${source.layout} layout profile; the CodeMie profile uses the ${layout} layout and cannot hold it`,
+      });
+    } else {
+      carried.push(setting);
+    }
+  }
+  work.other = mergeByKey(work.other, carried, (setting) => setting.path);
+  result.imported.settings = carried.map(({ path }) => displayName(path));
+  for (const path of source.skippedOwned) {
+    result.skipped.push({ item: displayName(path), reason: "gateway setting, CodeMie's" });
+  }
 }
 
 /**
@@ -151,7 +232,7 @@ function composeLayout(source: NormalizedProfile | null, accepted: Set<Category>
 export function compose(
   source: NormalizedProfile | null,
   accepted: Set<Category>,
-  managed: { org: Record<string, unknown>[]; bundled: Record<string, unknown>[] },
+  managed: ManagedSet,
   existingCodemie?: NormalizedProfile
 ): ComposeResult {
   const result: ComposeResult = {
@@ -162,65 +243,29 @@ export function compose(
     addedHosts: [],
     markerLossWarning: [],
   };
-
-  let mcpServers = [...(existingCodemie?.mcpServers ?? [])];
-  let marketplaces = [...(existingCodemie?.marketplaces ?? [])];
-  let switches = { ...(existingCodemie?.switches ?? {}) };
-  let other = [...(existingCodemie?.other ?? [])];
+  const work: Working = {
+    mcpServers: [...(existingCodemie?.mcpServers ?? [])],
+    marketplaces: [...(existingCodemie?.marketplaces ?? [])],
+    switches: { ...(existingCodemie?.switches ?? {}) },
+    other: [...(existingCodemie?.other ?? [])],
+  };
+  const layout = composeLayout(source, accepted, existingCodemie);
 
   if (source !== null) {
-    if (accepted.has('mcp')) {
-      const outcome = importMcp(source, managed);
-      mcpServers = mergeByKey(mcpServers, outcome.servers, (server) => String(server.name));
-      result.imported.mcp = outcome.imported;
-      result.collisions.push(...outcome.collisions);
-      result.skipped.push(...outcome.skipped);
-    }
-
-    if (accepted.has('plugins')) {
-      marketplaces = mergeByKey(marketplaces, source.marketplaces, (entry) => JSON.stringify(entry));
-      switches = { ...switches, ...source.switches };
-      result.imported.marketplaces = source.marketplaces.map(marketplaceName);
-      for (const path of source.unrecognisedPlugin) {
-        result.skipped.push({ item: displayName(path), reason: 'plugin setting this tool does not recognise; not copied' });
-      }
-    } else {
-      const held = new Set(marketplaces.map((entry) => JSON.stringify(entry)));
-      const lost = source.marketplaces.filter((entry) => !held.has(JSON.stringify(entry))).map(marketplaceName);
-      result.markerLossWarning = [...lost, ...source.unrecognisedPlugin.map(displayName)];
-    }
-
-    if (accepted.has('settings')) {
-      const carried: { path: string; value: unknown }[] = [];
-      for (const setting of source.other) {
-        if (containsSealedValue(setting.value)) {
-          result.skipped.push({ item: displayName(setting.path), reason: 'sealed value Desktop encrypted for the source profile; it cannot be copied' });
-        } else {
-          carried.push(setting);
-        }
-      }
-      other = mergeByKey(other, carried, (setting) => setting.path);
-      result.imported.settings = carried.map(({ path }) => displayName(path));
-      for (const path of source.skippedOwned) {
-        result.skipped.push({ item: displayName(path), reason: "gateway setting, CodeMie's" });
-      }
-    }
+    if (accepted.has('mcp')) applyMcp(source, managed, work, result);
+    if (accepted.has('plugins')) applyPlugins(source, work, result);
+    else noteLostMarketplaces(source, work, result);
+    if (accepted.has('settings')) applySettings(source, layout, work, result);
   } else {
-    switches = {
-      userMarketplaces: switches.userMarketplaces ?? true,
-      userPlugins: switches.userPlugins ?? true,
+    work.switches = {
+      userMarketplaces: work.switches.userMarketplaces ?? true,
+      userPlugins: work.switches.userPlugins ?? true,
     };
   }
 
-  const { hosts, added } = composeHosts(source, accepted, existingCodemie);
+  const { hosts, added, skipped } = composeHosts(source, accepted, existingCodemie);
   result.addedHosts = added;
-  result.shape = {
-    layout: composeLayout(source, accepted, existingCodemie),
-    mcpServers,
-    hosts,
-    marketplaces,
-    switches,
-    other,
-  };
+  result.skipped.push(...skipped);
+  result.shape = { layout, hosts, ...work };
   return result;
 }

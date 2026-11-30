@@ -8,13 +8,11 @@
 import {
   appliedConfigId,
   classify,
-  readLibrary,
   writeProfile,
-  type Library,
-  type LibraryProfile,
   type NormalizedProfile,
   type ProfileKind,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readLibrary, type Library, type LibraryProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -33,9 +31,15 @@ import {
   writeManagedMcpState,
   type ManagedMcpServerEntry,
 } from './desktop.js';
-import { compose, displayName, listSource, type Category, type ComposeResult } from './desktop-import.js';
+import { compose, displayName, type Category, type ComposeResult } from './desktop-import.js';
 import {
-  CODEMIE_PROFILE_NAME,
+  PROJECTS_STATEMENT,
+  categoryItems,
+  describeFound,
+  labelOf,
+  reportLines,
+} from './desktop-report.js';
+import {
   applyCodemieProfile,
   readDesktopState,
   withDesktopLock,
@@ -80,16 +84,6 @@ export interface DesktopConnectResult {
 }
 
 const CATEGORY_ORDER: Category[] = ['mcp', 'plugins', 'settings'];
-const PLUGIN_SWITCHES_ITEM = 'plugin switches';
-const DEFAULT_PROFILE_LABEL = '(unnamed profile)';
-
-const PROJECTS_STATEMENT =
-  'Projects from an earlier gateway profile stay available in gateway mode. ' +
-  'Projects from the Claude login do not appear in gateway mode.';
-const ACCOUNT_PLUGINS_NOTE =
-  'Note: claude.ai account plugins do not carry over into gateway mode. ' +
-  "To use them here, add their marketplaces in Desktop's plugin settings.";
-const RESTART_NOTICE = 'Restart Claude Desktop to apply changes.';
 
 interface Candidate {
   id: string;
@@ -97,34 +91,8 @@ interface Candidate {
   profile: LibraryProfile;
 }
 
-function labelOf(name: string, id: string): string {
-  return displayName(name === '' ? id : name) || DEFAULT_PROFILE_LABEL;
-}
-
 function names(candidates: Candidate[]): string {
   return candidates.map((candidate) => `"${labelOf(candidate.name, candidate.id)}"`).join(', ');
-}
-
-/** The categories of the source that hold something to import, with the names to show for each. */
-function categoryItems(shape: NormalizedProfile): Map<Category, string[]> {
-  const listing = listSource(shape);
-  const switches = shape.switches.userMarketplaces !== undefined || shape.switches.userPlugins !== undefined;
-  const plugins = [...listing.plugins, ...(switches ? [PLUGIN_SWITCHES_ITEM] : []), ...listing.unrecognisedPlugin];
-  const items = new Map<Category, string[]>();
-  if (listing.mcp.length > 0) items.set('mcp', listing.mcp);
-  if (plugins.length > 0) items.set('plugins', plugins);
-  if (listing.settings.length > 0) items.set('settings', listing.settings);
-  return items;
-}
-
-function describeFound(label: string, shape: NormalizedProfile, items: Map<Category, string[]>): string {
-  const listing = listSource(shape);
-  const parts: string[] = [];
-  if (listing.mcp.length > 0) parts.push(`MCP servers (${listing.mcp.length}): ${listing.mcp.join(', ')}`);
-  const plugins = items.get('plugins') ?? [];
-  if (plugins.length > 0) parts.push(`plugins (${plugins.length}): ${plugins.join(', ')}`);
-  if (listing.settings.length > 0) parts.push(`other settings (${listing.settings.length}): ${listing.settings.join(', ')}`);
-  return parts.length > 0 ? `Found in "${label}": ${parts.join('; ')}.` : `Found in "${label}": nothing to import.`;
 }
 
 function chooseCandidate(from: string, library: Library, kinds: Map<string, ProfileKind>, candidates: Candidate[]): Candidate {
@@ -159,7 +127,8 @@ async function pickSource(
   options: DesktopConnectOptions,
   seams: DesktopConnectSeams,
   library: Library,
-  kinds: Map<string, ProfileKind>
+  kinds: Map<string, ProfileKind>,
+  record: DesktopState | null
 ): Promise<{ source: Candidate | null; cancelled: boolean }> {
   const candidates: Candidate[] = [...library.profiles]
     .filter(([id]) => kinds.get(id) === 'user')
@@ -171,6 +140,14 @@ async function pickSource(
   const appliedId = appliedConfigId(library.meta);
   const applied = candidates.find((candidate) => candidate.id === appliedId);
   if (applied) return { source: applied, cancelled: false };
+
+  // CodeMie's own profile applied (a reconnect or refresh), or nothing to import: no question to ask. The source of an
+  // earlier import, or the user's profile CodeMie replaced, still identifies it; with neither there is none.
+  if ((appliedId !== undefined && kinds.get(appliedId) === 'codemie') || options.import === 'none') {
+    const remembered = [record?.sourceProfile?.id, record?.previousAppliedId];
+    const known = remembered.map((id) => candidates.find((candidate) => candidate.id === id)).find((candidate) => candidate !== undefined);
+    return { source: known ?? null, cancelled: false };
+  }
 
   if (!options.interactive) {
     throw new ConfigurationError(
@@ -242,36 +219,199 @@ function unique(values: string[]): string[] {
   return [...new Set(values)];
 }
 
-function importedLines(label: string, composed: ComposeResult): string[] {
-  const { mcp, marketplaces, settings } = composed.imported;
-  const parts: string[] = [];
-  if (mcp.length > 0) parts.push(`MCP servers (${mcp.length}): ${mcp.join(', ')}`);
-  if (marketplaces.length > 0) parts.push(`plugin marketplaces (${marketplaces.length}): ${marketplaces.join(', ')}`);
-  if (settings.length > 0) parts.push(`other settings (${settings.length}): ${settings.join(', ')}`);
-  return [parts.length > 0 ? `Imported from "${label}": ${parts.join('; ')}.` : `Imported nothing from "${label}".`];
-}
-
-function reportLines(
-  profileId: string,
-  source: { label: string } | null,
-  composed: ComposeResult,
-  collisions: ComposeResult['collisions']
-): string[] {
-  const lines = [`Applied Claude Desktop profile "${CODEMIE_PROFILE_NAME}" (${displayName(profileId)}).`];
-  if (source !== null) lines.push(...importedLines(source.label, composed));
-  for (const { item, reason } of composed.skipped) lines.push(`Not imported: ${item} — ${reason}.`);
-  for (const { name, with: owner } of collisions) {
-    lines.push(
-      `Name collision: "${name}" is also ${owner === 'org' ? 'published by your organisation' : 'a CodeMie default'}; ` +
-      'that entry is kept and yours was not added.'
+/** Step 2: what each profile in the library is; names the profiles CodeMie will not touch. */
+function classifyLibrary(library: Library, record: DesktopState | null, localKey: string, warn: (line: string) => void): Map<string, ProfileKind> {
+  const kinds = new Map<string, ProfileKind>();
+  for (const [id, profile] of library.profiles) {
+    kinds.set(id, classify(profile.shape, id, profile.name, record, localKey));
+  }
+  for (const [id, profile] of library.profiles) {
+    if (kinds.get(id) === 'legacy') {
+      warn(
+        `Claude Desktop profile "${labelOf(profile.name, id)}" holds CodeMie's gateway from an earlier connect. It was left unchanged ` +
+        'and is not offered as an import source; re-enter your earlier gateway values in Desktop if you want them back.'
+      );
+    }
+  }
+  const recordedId = record?.codemieProfileId ?? null;
+  if (recordedId !== null && library.profiles.has(recordedId) && kinds.get(recordedId) !== 'codemie') {
+    const profile = library.profiles.get(recordedId) as LibraryProfile;
+    warn(
+      `Claude Desktop profile "${labelOf(profile.name, recordedId)}" is no longer CodeMie's gateway (it was edited); it was left unchanged ` +
+      'and a new CodeMie profile is used.'
     );
   }
-  if (composed.addedHosts.length > 0) {
-    lines.push(`Added to the allowed hosts: ${composed.addedHosts.join(', ')} (the gateway needs ${composed.addedHosts.length === 1 ? 'it' : 'them'}).`);
+  logger.debug('[claude-desktop] Classified Desktop profiles', ...sanitizeLogArgs({ profileCount: library.profiles.size }));
+  return kinds;
+}
+
+interface Composition {
+  managed: ManagedMcpServerEntry[];
+  composed: ComposeResult;
+  orgFetchSucceeded: boolean;
+}
+
+/** Steps 5-6 groundwork: the managed set (bundled defaults narrowed on a failed fetch, merged with the org catalog) and the composed profile. */
+function composeProfile(
+  source: Candidate | null,
+  accepted: Set<Category>,
+  org: ManagedMcpServerEntry[] | null,
+  existingShape: NormalizedProfile | undefined
+): Composition {
+  const orgFetchSucceeded = org !== null;
+  const seedDefaults = orgFetchSucceeded
+    ? DEFAULT_MANAGED_MCP_SERVERS
+    : selectDefaultsForFailedFetch(existingShape?.mcpServers ?? []);
+  const { managed, oauthDowngrades, displacedDefaults } = mergeManagedMcpServers(seedDefaults, org ?? []);
+  if (oauthDowngrades.length > 0) {
+    logger.warn(
+      '[proxy] Managed MCP entry published without the auth its bundled default declares (auth downgrade) — forwarding it as published',
+      ...sanitizeLogArgs({ oauthDowngradeCount: oauthDowngrades.length })
+    );
   }
-  if (source === null) lines.push(ACCOUNT_PLUGINS_NOTE);
-  lines.push(RESTART_NOTICE);
-  return lines;
+  const displaced = new Set(displacedDefaults);
+  const bundled = seedDefaults.filter((entry) => !displaced.has(entry.name));
+  const composed = compose(
+    source?.profile.shape ?? null,
+    accepted,
+    { org: (org ?? []).map(asRecord), bundled: bundled.map(asRecord) },
+    existingShape
+  );
+  return { managed, composed, orgFetchSucceeded };
+}
+
+/**
+ * The second reconcile (against the names CodeMie managed before) can still supersede an imported server. Such a server
+ * is not in the written profile, so it is named as skipped with the reconcile's reason and removed from `imported`.
+ */
+function withoutDroppedImports(composed: ComposeResult, dropped: { name: string; reason: string }[]): ComposeResult {
+  const reasons = new Map(dropped.filter(({ name }) => name !== '').map(({ name, reason }) => [displayName(name).toLowerCase(), reason]));
+  const lost = composed.imported.mcp.filter((name) => reasons.has(name.toLowerCase()));
+  if (lost.length === 0) return composed;
+  return {
+    ...composed,
+    imported: { ...composed.imported, mcp: composed.imported.mcp.filter((name) => !reasons.has(name.toLowerCase())) },
+    skipped: [...composed.skipped, ...lost.map((name) => ({ item: name, reason: reasons.get(name.toLowerCase()) as string }))],
+  };
+}
+
+function emptyImported(): DesktopState['imported'] {
+  return { mcp: [], marketplaces: [], settings: [] };
+}
+
+/** The record to keep: this run's imports added to those of earlier runs on the same CodeMie profile. */
+function nextRecord(
+  baseDir: string,
+  source: Candidate | null,
+  composed: ComposeResult,
+  record: DesktopState | null,
+  reused: boolean
+): Omit<DesktopState, 'applied' | 'previousAppliedId'> {
+  const { mcp, marketplaces, settings } = composed.imported;
+  const importedNow = mcp.length + marketplaces.length + settings.length > 0;
+  const earlier = reused ? record?.imported ?? emptyImported() : emptyImported();
+  const keptSource = reused ? record?.sourceProfile ?? null : null;
+  return {
+    version: 1,
+    baseDir,
+    codemieProfileId: null,
+    sourceProfile: importedNow && source !== null ? { kind: 'profile', id: source.id, name: source.name } : keptSource,
+    imported: importedNow
+      ? {
+          mcp: unique([...(reused ? earlier.mcp : []), ...mcp]),
+          marketplaces: unique([...(reused ? earlier.marketplaces : []), ...marketplaces]),
+          settings: unique([...(reused ? earlier.settings : []), ...settings]),
+        }
+      : earlier,
+    legacyProfiles: record?.legacyProfiles ?? [],
+  };
+}
+
+/** Step 6: the managed-MCP write-ahead, then the profile, then the exact managed set, all under the lock. */
+async function applyUnderLock(
+  options: DesktopConnectOptions,
+  baseDir: string,
+  source: Candidate | null,
+  profile: Record<string, unknown>,
+  nextState: Omit<DesktopState, 'applied' | 'previousAppliedId'>,
+  managedNames: string[],
+  orgFetchSucceeded: boolean
+): Promise<{ profileId: string }> {
+  return withDesktopLock(async () => {
+    // The union of earlier and new managed names is recorded before the profile, so a crash between the two never
+    // orphans an entry; it is narrowed to the exact set once the profile is durable.
+    const previouslyManaged = orgFetchSucceeded ? await readManagedMcpState(getManagedMcpStatePath()) : [];
+    if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), unique([...previouslyManaged, ...managedNames]));
+    try {
+      const done = await applyCodemieProfile({
+        baseDir,
+        profileId: null,
+        profile,
+        sourceHash: source === null ? null : { id: source.id, hash: source.profile.hash },
+        state: nextState,
+        localKey: options.state.gatewayKey,
+      });
+      if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), managedNames);
+      return done;
+    } catch (error) {
+      // Nothing was applied: the managed names go back to what they were.
+      if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), previouslyManaged).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+function markerLossLine(lost: string[]): string {
+  return `Not importing plugin marketplaces: ${lost.join(', ')}. Desktop will remove the plugins installed from them when it restarts.`;
+}
+
+function logApplied(profileId: string, composed: ComposeResult): void {
+  logger.info(
+    '[proxy] Claude Desktop CodeMie profile applied',
+    ...sanitizeLogArgs({ profileId, imported: composed.imported, collisionCount: composed.collisions.length })
+  );
+}
+
+interface Chosen {
+  accepted: Set<Category>;
+  cancelled: boolean;
+}
+
+/** Steps 4-5: list what the source holds, then ask (or read the option) which categories to import. */
+async function listAndChoose(
+  options: DesktopConnectOptions,
+  seams: DesktopConnectSeams,
+  source: Candidate | null,
+  say: (line: string) => void
+): Promise<Chosen> {
+  const items = source === null ? new Map<Category, string[]>() : categoryItems(source.profile.shape);
+  const sourceLabel = source === null ? '' : labelOf(source.name, source.id);
+  if (source !== null) say(describeFound(sourceLabel, source.profile.shape, items));
+  say(PROJECTS_STATEMENT);
+  if (source === null) return { accepted: new Set<Category>(), cancelled: false };
+
+  const choice = await chooseCategories(options, seams, items);
+  if (!choice.cancelled && !choice.asked && options.import === undefined && items.size > 0) {
+    const categories = CATEGORY_ORDER.filter((category) => items.has(category)).join(',');
+    say(`Nothing was imported from "${sourceLabel}". To import it, run: codemie proxy connect --claude-desktop --import ${categories}`);
+  }
+  return { accepted: choice.accepted, cancelled: choice.cancelled };
+}
+
+/** The file content of the CodeMie profile: the composed shape with the connection written as CodeMie's. */
+function buildProfile(state: DaemonState, composed: ComposeResult, servers: unknown[], existingRaw: unknown): Record<string, unknown> {
+  return writeProfile(
+    {
+      ...composed.shape,
+      provider: 'gateway',
+      gatewayUrl: state.url,
+      gatewayKey: `${state.gatewayKey}.${CLAUDE_DESKTOP}`,
+      modelDiscovery: true,
+      mcpServers: servers.filter((server): server is Record<string, unknown> => typeof server === 'object' && server !== null),
+    },
+    composed.shape.layout ?? 'flat',
+    existingRaw
+  );
 }
 
 /**
@@ -294,152 +434,38 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
     seams.print?.(line, 'warn');
   };
 
-  // 1. Read, strictly: anything unreadable aborts here, before any write.
+  // 1-2. Read strictly (anything unreadable aborts before any write), classify
   const library = await readLibrary(baseDir, state.gatewayKey);
   const stored = await readDesktopState();
   const record: DesktopState | null = stored !== null && stored.baseDir === baseDir ? stored : null;
-
-  // 2. Classify
-  const kinds = new Map<string, ProfileKind>();
-  for (const [id, profile] of library.profiles) {
-    kinds.set(id, classify(profile.shape, id, profile.name, record, state.gatewayKey));
-  }
-  for (const [id, profile] of library.profiles) {
-    if (kinds.get(id) === 'legacy') {
-      warn(
-        `Claude Desktop profile "${labelOf(profile.name, id)}" holds CodeMie's gateway from an earlier connect. It was left unchanged ` +
-        'and is not offered as an import source; re-enter your earlier gateway values in Desktop if you want them back.'
-      );
-    }
-  }
-  const recordedId = record?.codemieProfileId ?? null;
-  if (recordedId !== null && library.profiles.has(recordedId) && kinds.get(recordedId) !== 'codemie') {
-    const profile = library.profiles.get(recordedId) as LibraryProfile;
-    warn(
-      `Claude Desktop profile "${labelOf(profile.name, recordedId)}" is no longer CodeMie's gateway (it was edited); it was left unchanged ` +
-      'and a new CodeMie profile is used.'
-    );
-  }
-  logger.debug('[claude-desktop] Classified Desktop profiles', ...sanitizeLogArgs({ profileCount: library.profiles.size }));
+  const kinds = classifyLibrary(library, record, state.gatewayKey, warn);
 
   // 3. Pick the source
-  const picked = await pickSource(options, seams, library, kinds);
+  const picked = await pickSource(options, seams, library, kinds, record);
   if (picked.cancelled) return { ...result, status: 'cancelled' };
   const source = picked.source;
 
-  // 4. Fetch (a failure changes nothing), then list
+  // 4-5. Fetch (a failure changes nothing), list, choose
   await checkModels(state, seams);
   const org = await fetchOrg(state, seams);
-
   const codemieId = firstOfKind(kinds, 'codemie');
   const existing = codemieId === undefined ? undefined : library.profiles.get(codemieId);
-  const existingShape = existing?.shape;
-
-  const items = source === null ? new Map<Category, string[]>() : categoryItems(source.profile.shape);
-  const sourceLabel = source === null ? '' : labelOf(source.name, source.id);
-  if (source !== null) say(describeFound(sourceLabel, source.profile.shape, items));
-  say(PROJECTS_STATEMENT);
-
-  // 5. Choose
-  const choice = source === null
-    ? { accepted: new Set<Category>(), cancelled: false, asked: false }
-    : await chooseCategories(options, seams, items);
+  const choice = await listAndChoose(options, seams, source, say);
   if (choice.cancelled) return { ...result, status: 'cancelled' };
-  if (source !== null && !choice.asked && options.import === undefined && items.size > 0) {
-    const categories = CATEGORY_ORDER.filter((category) => items.has(category)).join(',');
-    say(`Nothing was imported from "${sourceLabel}". To import it, run: codemie proxy connect --claude-desktop --import ${categories}`);
-  }
-
-  // The managed set: bundled defaults narrowed on a failed fetch, merged with the org catalog.
-  const orgFetchSucceeded = org !== null;
-  const seedDefaults = orgFetchSucceeded
-    ? DEFAULT_MANAGED_MCP_SERVERS
-    : selectDefaultsForFailedFetch(existingShape?.mcpServers ?? []);
-  const { managed, oauthDowngrades, displacedDefaults } = mergeManagedMcpServers(seedDefaults, org ?? []);
-  if (oauthDowngrades.length > 0) {
-    logger.warn(
-      '[proxy] Managed MCP entry published without the auth its bundled default declares (auth downgrade) — forwarding it as published',
-      ...sanitizeLogArgs({ oauthDowngradeCount: oauthDowngrades.length })
-    );
-  }
-  const displaced = new Set(displacedDefaults);
-  const bundled = seedDefaults.filter((entry) => !displaced.has(entry.name));
-  const composed = compose(
-    source?.profile.shape ?? null,
-    choice.accepted,
-    { org: (org ?? []).map(asRecord), bundled: bundled.map(asRecord) },
-    existingShape
-  );
 
   // 6. Warn, then apply
-  if (composed.markerLossWarning.length > 0) {
-    warn(
-      `Not importing plugin marketplaces: ${composed.markerLossWarning.join(', ')}. ` +
-      'Desktop will remove the plugins installed from them when it restarts.'
-    );
-  }
-
+  const { managed, composed: first, orgFetchSucceeded } = composeProfile(source, choice.accepted, org, existing?.shape);
+  if (first.markerLossWarning.length > 0) warn(markerLossLine(first.markerLossWarning));
   const previouslyManaged = orgFetchSucceeded ? await readManagedMcpState(getManagedMcpStatePath()) : [];
-  const reconciled = reconcileManagedMcpServers(composed.shape.mcpServers ?? [], managed, previouslyManaged);
-  const collisions = composed.collisions;
-
-  const gatewayKey = `${state.gatewayKey}.${CLAUDE_DESKTOP}`;
-  const layout = composed.shape.layout ?? 'flat';
-  const profile = writeProfile(
-    {
-      ...composed.shape,
-      provider: 'gateway',
-      gatewayUrl: state.url,
-      gatewayKey,
-      modelDiscovery: true,
-      mcpServers: reconciled.servers.filter((server): server is Record<string, unknown> => typeof server === 'object' && server !== null),
-    },
-    layout,
-    existing?.raw
-  );
-
-  const importedNow = composed.imported.mcp.length + composed.imported.marketplaces.length + composed.imported.settings.length > 0;
-  const nextState: Omit<DesktopState, 'applied' | 'previousAppliedId'> = {
-    version: 1,
-    baseDir,
-    codemieProfileId: null,
-    sourceProfile: importedNow && source !== null
-      ? { kind: 'profile', id: source.id, name: source.name }
-      : (existing ? record?.sourceProfile ?? null : null),
-    imported: importedNow
-      ? {
-          mcp: unique([...(record?.imported.mcp ?? []), ...composed.imported.mcp]),
-          marketplaces: unique([...(record?.imported.marketplaces ?? []), ...composed.imported.marketplaces]),
-          settings: unique([...(record?.imported.settings ?? []), ...composed.imported.settings]),
-        }
-      : (existing ? record?.imported ?? { mcp: [], marketplaces: [], settings: [] } : { mcp: [], marketplaces: [], settings: [] }),
-    legacyProfiles: record?.legacyProfiles ?? [],
-  };
-
-  const applied = await withDesktopLock(async () => {
-    // Write-ahead: the union of earlier and new managed names is recorded before the profile, so a crash between the
-    // two never orphans an entry; it is narrowed to the exact set once the profile is durable.
-    if (orgFetchSucceeded) {
-      await writeManagedMcpState(getManagedMcpStatePath(), unique([...previouslyManaged, ...reconciled.managedNames]));
-    }
-    const done = await applyCodemieProfile({
-      baseDir,
-      profileId: null,
-      profile,
-      sourceHash: source === null ? null : { id: source.id, hash: source.profile.hash },
-      state: nextState,
-      localKey: state.gatewayKey,
-    });
-    if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), reconciled.managedNames);
-    return done;
-  });
+  const reconciled = reconcileManagedMcpServers(first.shape.mcpServers ?? [], managed, previouslyManaged);
+  const composed = withoutDroppedImports(first, reconciled.dropped);
+  const profile = buildProfile(state, composed, reconciled.servers, existing?.raw);
+  const nextState = nextRecord(baseDir, source, composed, record, existing !== undefined);
+  const applied = await applyUnderLock(options, baseDir, source, profile, nextState, reconciled.managedNames, orgFetchSucceeded);
 
   // 7. Report
   result.profileId = applied.profileId;
-  result.report = reportLines(applied.profileId, source === null ? null : { label: sourceLabel }, composed, collisions);
-  logger.info(
-    '[proxy] Claude Desktop CodeMie profile applied',
-    ...sanitizeLogArgs({ profileId: applied.profileId, imported: composed.imported, collisionCount: collisions.length })
-  );
+  result.report = reportLines(applied.profileId, source === null ? null : { label: labelOf(source.name, source.id) }, composed, composed.collisions);
+  logApplied(applied.profileId, composed);
   return result;
 }

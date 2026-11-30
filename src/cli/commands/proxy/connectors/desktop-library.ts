@@ -12,12 +12,11 @@ import {
   appliedConfigId,
   classify,
   profilePath,
-  readLibrary,
   type ConfigMeta,
   type ConfigMetaEntry,
-  type Library,
   type ProfileKind,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readLibrary, type Library } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
@@ -276,6 +275,62 @@ function resolveCodemieId(args: ApplyArgs, library: Library, kinds: Map<string, 
   return randomUUID();
 }
 
+function classifyAll(library: Library, record: DesktopState | null, localKey: string): Map<string, ProfileKind> {
+  const kinds = new Map<string, ProfileKind>();
+  for (const [id, profile] of library.profiles) {
+    kinds.set(id, classify(profile.shape, id, profile.name, record, localKey));
+  }
+  return kinds;
+}
+
+function assertSourceUnchanged(library: Library, sourceHash: ApplyArgs['sourceHash']): void {
+  if (sourceHash === null) return;
+  const current = library.profiles.get(sourceHash.id);
+  if (current === undefined || current.hash !== sourceHash.hash) {
+    throw new ConfigurationError(
+      `Claude Desktop profile ${JSON.stringify(sourceHash.id)} in ${library.libDir} changed while CodeMie was preparing to import from it. ` +
+      'No file was changed; run the command again.'
+    );
+  }
+}
+
+/** The user's profile to restore on disconnect: the one applied now, or the one kept from an earlier connect when CodeMie's is applied. */
+function previousAppliedOf(
+  library: Library,
+  kinds: Map<string, ProfileKind>,
+  profileId: string,
+  record: DesktopState | null
+): string | null {
+  const appliedId = appliedConfigId(library.meta);
+  if (appliedId === undefined) return null;
+  if (appliedId !== profileId) return kinds.get(appliedId) === 'user' ? appliedId : null;
+  const kept = record?.previousAppliedId ?? null;
+  return kept !== null && kinds.get(kept) === 'user' ? kept : null;
+}
+
+/** Writes each step in order; a failure names the files already written. */
+async function writeInOrder(steps: [string, unknown][], metaPath: string): Promise<void> {
+  const written: string[] = [];
+  for (const [path, data] of steps) {
+    try {
+      await writeJsonFileAtomic(path, data);
+      written.push(path);
+    } catch (error) {
+      const done = written.length > 0 ? ` Already written: ${written.join(', ')}.` : ' Nothing was written before it.';
+      throw new ConfigurationError(`Could not write ${path}: ${describeError(error)}.${done} Claude Desktop's applied profile is unchanged unless ${metaPath} was written.`);
+    }
+  }
+}
+
+function withCodemieEntry(meta: ConfigMeta, profileId: string): ConfigMeta {
+  const entries = entriesOf(meta);
+  return {
+    ...meta,
+    appliedId: profileId,
+    entries: entries.some((entry) => entry.id === profileId) ? entries : [...entries, { id: profileId, name: CODEMIE_PROFILE_NAME }],
+  };
+}
+
 /**
  * Applies the CodeMie profile to Desktop's library, from one fresh strict read taken under the caller's lock: the
  * library is re-read, `appliedId` and `previousAppliedId` are recomputed from that copy, and a source profile whose
@@ -290,36 +345,14 @@ export async function applyCodemieProfile(args: ApplyArgs): Promise<{ profileId:
   const record = stored !== null && stored.baseDir === args.baseDir ? stored : null;
 
   const library = await readLibrary(args.baseDir, localKey);
-  if (args.sourceHash !== null) {
-    const current = library.profiles.get(args.sourceHash.id);
-    if (current === undefined || current.hash !== args.sourceHash.hash) {
-      throw new ConfigurationError(
-        `Claude Desktop profile ${JSON.stringify(args.sourceHash.id)} in ${library.libDir} changed while CodeMie was preparing to import from it. ` +
-        'No file was changed; run the command again.'
-      );
-    }
-  }
-
-  const kinds = new Map<string, ProfileKind>();
-  for (const [id, profile] of library.profiles) {
-    kinds.set(id, classify(profile.shape, id, profile.name, record, localKey));
-  }
+  assertSourceUnchanged(library, args.sourceHash);
+  const kinds = classifyAll(library, record, localKey);
 
   const profileId = resolveCodemieId(args, library, kinds, record);
   const profileFile = profilePath(library.libDir, profileId);
-
-  const appliedId = appliedConfigId(library.meta);
-  let previousAppliedId: string | null = null;
-  if (appliedId !== undefined && appliedId !== profileId) {
-    if (kinds.get(appliedId) === 'user') previousAppliedId = appliedId;
-  } else if (appliedId === profileId) {
-    const kept = record?.previousAppliedId ?? null;
-    previousAppliedId = kept !== null && kinds.get(kept) === 'user' ? kept : null;
-  }
+  const previousAppliedId = previousAppliedOf(library, kinds, profileId, record);
 
   const known = new Set([...args.state.legacyProfiles, ...(record?.legacyProfiles ?? [])].map((entry) => entry.id));
-  const legacyProfiles = mergeLegacy(args.state.legacyProfiles, record?.legacyProfiles ?? [], discoverLegacy(library, kinds, known));
-
   const nextState: DesktopState = {
     version: 1,
     baseDir: args.baseDir,
@@ -328,29 +361,14 @@ export async function applyCodemieProfile(args: ApplyArgs): Promise<{ profileId:
     previousAppliedId,
     sourceProfile: args.state.sourceProfile,
     imported: args.state.imported,
-    legacyProfiles,
+    legacyProfiles: mergeLegacy(args.state.legacyProfiles, record?.legacyProfiles ?? [], discoverLegacy(library, kinds, known)),
   };
 
-  const entries = entriesOf(library.meta);
-  const nextMeta: ConfigMeta = {
-    ...library.meta,
-    appliedId: profileId,
-    entries: entries.some((entry) => entry.id === profileId) ? entries : [...entries, { id: profileId, name: CODEMIE_PROFILE_NAME }],
-  };
-
-  const statePath = getDesktopStatePath();
   const metaPath = join(library.libDir, '_meta.json');
-  const written: string[] = [];
-  const steps: [string, unknown][] = [[profileFile, args.profile], [statePath, nextState], [metaPath, nextMeta]];
-  for (const [path, data] of steps) {
-    try {
-      await writeJsonFileAtomic(path, data);
-      written.push(path);
-    } catch (error) {
-      const done = written.length > 0 ? ` Already written: ${written.join(', ')}.` : ' Nothing was written before it.';
-      throw new ConfigurationError(`Could not write ${path}: ${describeError(error)}.${done} Claude Desktop's applied profile is unchanged unless ${metaPath} was written.`);
-    }
-  }
+  await writeInOrder(
+    [[profileFile, args.profile], [getDesktopStatePath(), nextState], [metaPath, withCodemieEntry(library.meta, profileId)]],
+    metaPath
+  );
   return { profileId, previousAppliedId };
 }
 
@@ -376,9 +394,75 @@ export interface RestoreResult {
 }
 
 const NOTHING_IMPORTED: DesktopState['imported'] = { mcp: [], marketplaces: [], settings: [] };
+const NO_RECORD: RestoreResult = { applied: null, restored: false, outcome: 'no-record', imported: NOTHING_IMPORTED, source: null };
 
 function nameOf(library: Library, id: string | undefined): string | null {
   return id === undefined ? null : (library.profiles.get(id)?.name ?? null);
+}
+
+async function writeOne(path: string, data: unknown): Promise<void> {
+  try {
+    await writeJsonFileAtomic(path, data);
+  } catch (error) {
+    throw new ConfigurationError(`Could not write ${path}: ${describeError(error)}. Nothing else was written.`);
+  }
+}
+
+/** The library for a restore; a library that cannot be read is left to the in-place remover unless a record names a profile. */
+async function readLibraryForRestore(baseDir: string, key: string, record: DesktopState | null): Promise<Library | null> {
+  try {
+    return await readLibrary(baseDir, key);
+  } catch (error) {
+    if (record === null || record.codemieProfileId === null) {
+      logger.debug('[claude-desktop] Desktop library not readable for disconnect; left to the in-place remover', ...sanitizeLogArgs(error));
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** No record: only the applied profile adopted by the exact name "CodeMie Proxy" is handled (cleared; nothing is known to restore). */
+async function restoreByName(library: Library, kinds: Map<string, ProfileKind>): Promise<RestoreResult> {
+  const appliedId = appliedConfigId(library.meta);
+  if (appliedId === undefined || kinds.get(appliedId) !== 'codemie') return NO_RECORD;
+  const { appliedId: _cleared, ...rest } = library.meta;
+  await writeOne(join(library.libDir, '_meta.json'), rest);
+  return { applied: null, restored: false, outcome: 'cleared', imported: NOTHING_IMPORTED, source: null };
+}
+
+async function restoreByRecord(
+  library: Library,
+  kinds: Map<string, ProfileKind>,
+  record: DesktopState & { codemieProfileId: string }
+): Promise<RestoreResult> {
+  const appliedId = appliedConfigId(library.meta);
+  const codemieId = record.codemieProfileId;
+  const statePath = getDesktopStatePath();
+  if (kinds.get(codemieId) !== 'codemie') {
+    logger.debug('[claude-desktop] The recorded CodeMie profile is gone or no longer CodeMie\'s; dropped from the record');
+    await writeOne(statePath, { ...record, codemieProfileId: null, applied: false });
+    return { applied: nameOf(library, appliedId), restored: false, outcome: 'record-dropped', imported: record.imported, source: record.sourceProfile };
+  }
+
+  const base = { imported: record.imported, source: record.sourceProfile };
+  if (appliedId !== codemieId) {
+    if (record.applied) await writeOne(statePath, { ...record, applied: false });
+    return { applied: nameOf(library, appliedId), restored: false, outcome: 'left-as-is', ...base };
+  }
+
+  const previous = record.previousAppliedId;
+  const restorable = previous !== null && previous !== codemieId && kinds.get(previous) === 'user';
+  const metaPath = join(library.libDir, '_meta.json');
+  if (restorable) {
+    await writeOne(metaPath, { ...library.meta, appliedId: previous });
+  } else {
+    const { appliedId: _cleared, ...rest } = library.meta;
+    await writeOne(metaPath, rest);
+  }
+  await writeOne(statePath, { ...record, applied: false });
+  return restorable
+    ? { applied: nameOf(library, previous), restored: true, outcome: 'restored', ...base }
+    : { applied: null, restored: false, outcome: 'cleared', ...base };
 }
 
 /**
@@ -388,7 +472,7 @@ function nameOf(library: Library, id: string | undefined): string | null {
  *
  * - The record's profile still passes `classify` and is the applied one: `appliedId` re-points to `previousAppliedId`
  *   when that profile is still the user's, else it is cleared; `_meta.json` is written first, the record second.
- * - Another profile (or none) is applied: Desktop is left as is; only `applied: false` is written.
+ * - Another profile (or none) is applied: Desktop is left as it is; only `applied: false` is written.
  * - The record's profile no longer passes `classify`: dropped from the record; no Desktop file changes.
  * - No record: only a profile that is applied and adopted by the exact name "CodeMie Proxy" is handled here (cleared;
  *   nothing is known to restore and no record is made); anything else is `no-record` for the caller's in-place remover.
@@ -400,65 +484,11 @@ export async function restoreUserProfile(baseDir: string, localKey?: string): Pr
   return withDesktopLock(async () => {
     const stored = await readDesktopState();
     const record = stored !== null && stored.baseDir === baseDir ? stored : null;
-    const noRecord: RestoreResult = { applied: null, restored: false, outcome: 'no-record', imported: NOTHING_IMPORTED, source: null };
+    const library = await readLibraryForRestore(baseDir, key, record);
+    if (library === null) return NO_RECORD;
 
-    let library: Library;
-    try {
-      library = await readLibrary(baseDir, key);
-    } catch (error) {
-      if (record === null || record.codemieProfileId === null) {
-        logger.debug('[claude-desktop] Desktop library not readable for disconnect; left to the in-place remover', ...sanitizeLogArgs(error));
-        return noRecord;
-      }
-      throw error;
-    }
-
-    const kinds = new Map<string, ProfileKind>();
-    for (const [id, profile] of library.profiles) kinds.set(id, classify(profile.shape, id, profile.name, record, key));
-    const appliedId = appliedConfigId(library.meta);
-    const metaPath = join(library.libDir, '_meta.json');
-    const statePath = getDesktopStatePath();
-
-    const writeOne = async (path: string, data: unknown): Promise<void> => {
-      try {
-        await writeJsonFileAtomic(path, data);
-      } catch (error) {
-        throw new ConfigurationError(`Could not write ${path}: ${describeError(error)}. Nothing else was written.`);
-      }
-    };
-
-    if (record === null || record.codemieProfileId === null) {
-      // The name fallback: the applied profile named exactly "CodeMie Proxy", with no record to say what it imported.
-      if (appliedId === undefined || kinds.get(appliedId) !== 'codemie') return noRecord;
-      const { appliedId: _cleared, ...rest } = library.meta;
-      await writeOne(metaPath, rest);
-      return { applied: null, restored: false, outcome: 'cleared', imported: NOTHING_IMPORTED, source: null };
-    }
-
-    const codemieId = record.codemieProfileId;
-    if (kinds.get(codemieId) !== 'codemie') {
-      logger.debug('[claude-desktop] The recorded CodeMie profile is gone or no longer CodeMie\'s; dropped from the record');
-      await writeOne(statePath, { ...record, codemieProfileId: null, applied: false });
-      return { applied: nameOf(library, appliedId), restored: false, outcome: 'record-dropped', imported: record.imported, source: record.sourceProfile };
-    }
-
-    const base = { imported: record.imported, source: record.sourceProfile };
-    if (appliedId !== codemieId) {
-      if (record.applied) await writeOne(statePath, { ...record, applied: false });
-      return { applied: nameOf(library, appliedId), restored: false, outcome: 'left-as-is', ...base };
-    }
-
-    const previous = record.previousAppliedId;
-    const restorable = previous !== null && previous !== codemieId && kinds.get(previous) === 'user';
-    if (restorable) {
-      await writeOne(metaPath, { ...library.meta, appliedId: previous });
-    } else {
-      const { appliedId: _cleared, ...rest } = library.meta;
-      await writeOne(metaPath, rest);
-    }
-    await writeOne(statePath, { ...record, applied: false });
-    return restorable
-      ? { applied: nameOf(library, previous), restored: true, outcome: 'restored', ...base }
-      : { applied: null, restored: false, outcome: 'cleared', ...base };
+    const kinds = classifyAll(library, record, key);
+    if (record === null || record.codemieProfileId === null) return restoreByName(library, kinds);
+    return restoreByRecord(library, kinds, { ...record, codemieProfileId: record.codemieProfileId });
   });
 }

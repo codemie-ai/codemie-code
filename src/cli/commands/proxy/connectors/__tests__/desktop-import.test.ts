@@ -165,6 +165,25 @@ describe('compose other settings', () => {
     expect(result.skipped).toEqual([{ item: 'workspace.proxyToken', reason: expect.stringContaining('sealed') }]);
   });
 
+  it('names settings of the other layout as skipped instead of writing them as literal keys', () => {
+    const v2Source = shape({
+      layout: 'v2',
+      other: [{ path: 'workspace.egressProxyUrl', value: 'https://p.example' }],
+    });
+    const flatSource = shape({ other: [{ path: 'theme', value: 'dark' }] });
+
+    const intoFlat = compose(v2Source, new Set<Category>(['settings']), none, shape({ layout: 'flat' }));
+    expect(intoFlat.shape.layout).toBe('flat');
+    expect(intoFlat.shape.other).toEqual([]);
+    expect(intoFlat.imported.settings).toEqual([]);
+    expect(intoFlat.skipped).toContainEqual({ item: 'workspace.egressProxyUrl', reason: expect.stringContaining('layout') });
+
+    const intoV2 = compose(flatSource, new Set<Category>(['settings']), none, shape({ layout: 'v2' }));
+    expect(intoV2.shape.other).toEqual([]);
+    expect(intoV2.imported.settings).toEqual([]);
+    expect(intoV2.skipped.map((entry) => entry.item)).toEqual(['theme']);
+  });
+
   it('names owned gateway settings as skipped and never copies them', () => {
     const source = shape({ skippedOwned: ['inferenceGatewayAuthScheme', 'inferenceBedrockRegion'] });
 
@@ -228,6 +247,33 @@ describe('compose egress hosts', () => {
 
     expect(result.shape.hosts).toEqual(['*']);
     expect(result.addedHosts).toEqual([]);
+  });
+
+  it('never writes * for a source host list that is present but unreadable, and names it as skipped', () => {
+    const source = shape({ hosts: null, hostsUnreadable: true });
+
+    const first = compose(source, new Set(ALL), none);
+    expect(first.shape.hosts).toEqual(['127.0.0.1']);
+    expect(first.skipped).toContainEqual({ item: 'allowed hosts', reason: expect.stringContaining('could not be read') });
+
+    const again = compose(source, new Set(ALL), none, shape({ hosts: ['github.com'] }));
+    expect(again.shape.hosts).toEqual(['github.com', '127.0.0.1']);
+  });
+
+  it('keeps the existing host list when a reconnect imports nothing', () => {
+    const existing = shape({ hosts: ['github.com', '127.0.0.1'] });
+
+    const result = compose(limited, new Set<Category>(), none, existing);
+
+    expect(result.shape.hosts).toEqual(['github.com', '127.0.0.1']);
+    expect(result.addedHosts).toEqual([]);
+  });
+
+  it('adds only a missing required host to the existing list when a reconnect imports nothing', () => {
+    const result = compose(limited, new Set<Category>(), none, shape({ hosts: ['github.com'] }));
+
+    expect(result.shape.hosts).toEqual(['github.com', '127.0.0.1']);
+    expect(result.addedHosts).toEqual(['127.0.0.1']);
   });
 
   it('adds no host of an imported MCP server', () => {

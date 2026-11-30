@@ -225,6 +225,28 @@ describe('connectDesktop', () => {
       expect(pickSource).not.toHaveBeenCalled();
     });
 
+    it('a reconnect with several user profiles and CodeMie\'s applied needs no question and no --from', async () => {
+      await seed({ ...TWO_USERS.meta, appliedId: 'user-b' }, TWO_USERS.profiles);
+      await connectDesktop(options({ import: 'all' }), seams());
+      const { id } = await codemieProfile();
+      expect((await readJson(metaPath)).appliedId).toBe(id);
+
+      // refresh with nothing to choose: no throw, no prompt
+      await expect(connectDesktop(options(), seams())).resolves.toMatchObject({ status: 'applied' });
+      await expect(connectDesktop(options({ import: 'none' }), seams())).resolves.toMatchObject({ status: 'applied' });
+      const interactive = await connectDesktop(options({ interactive: true }), seams());
+      expect(interactive.status).toBe('applied');
+      expect(pickSource).not.toHaveBeenCalled();
+      expect(servers((await codemieProfile()).profile).map((s) => s.name)).toContain('from-beta');
+    });
+
+    it('--import none with several user profiles and none applied imports nothing and does not throw', async () => {
+      await seed(TWO_USERS.meta, TWO_USERS.profiles);
+      const result = await connectDesktop(options({ import: 'none' }), seams());
+      expect(result.status).toBe('applied');
+      expect(pickSource).not.toHaveBeenCalled();
+    });
+
     it('with no terminal and no --from writes nothing and lists the names and the option', async () => {
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
       const before = await snapshotLibrary();
@@ -418,6 +440,33 @@ describe('connectDesktop', () => {
       fetchCatalog.mockResolvedValue([]);
       await connectDesktop(options(), seams());
       expect(servers((await codemieProfile()).profile).map((s) => s.name)).not.toContain('heroes');
+    });
+
+    it('names an imported server the second reconcile drops (a name CodeMie managed before) and keeps it out of imported', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile({ managedMcpServers: JSON.stringify([{ name: 'Heroes', url: 'https://mine.example/h' }]) }) });
+      // the org published "heroes" on an earlier connect, so CodeMie recorded it as a name it managed
+      fetchCatalog.mockResolvedValue([{ name: 'heroes', transport: 'http', url: 'https://h.example/mcp', oauth: true }]);
+      await connectDesktop(options(), seams());
+      // the org no longer publishes it: the user's "Heroes" passes the first compose but not the managed-before rule
+      fetchCatalog.mockResolvedValue([]);
+      const result = await connectDesktop(options({ import: ['mcp'] }), seams());
+
+      expect(servers((await codemieProfile()).profile).map((s) => s.name.toLowerCase())).not.toContain('heroes');
+      const report = result.report.join('\n');
+      expect(report).toContain('Not imported: Heroes');
+      expect(report).not.toMatch(/MCP servers \(\d+\):[^;.]*Heroes/);
+      expect((await readDesktopState())?.imported.mcp).not.toContain('Heroes');
+    });
+
+    it('keeps the union of imports across reconnects when a later one imports nothing', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      await connectDesktop(options({ import: ['mcp'] }), seams());
+      await connectDesktop(options({ import: ['settings'] }), seams());
+      await connectDesktop(options({ import: 'none' }), seams());
+      const state = await readDesktopState();
+      expect(state?.imported.mcp).toEqual(['My Server', 'a.b']);
+      expect(state?.imported.settings).toEqual(['someSetting']);
+      expect(state?.sourceProfile?.id).toBe('user-1');
     });
 
     it('reuses the CodeMie profile on every connect', async () => {

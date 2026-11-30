@@ -1753,10 +1753,12 @@ describe('getDesktopConfigPath', () => {
     expect(path).toMatch(/[0-9a-f-]{36}\.json$/);
   });
 
-  it('returns the appliedId path when _meta.json exists', async () => {
+  it('returns a fresh UUID path, never the applied profile\'s, when _meta.json names an applied profile and there is no record', async () => {
     await mkdir(libDir, { recursive: true });
     await writeFile(join(libDir, '_meta.json'), JSON.stringify({ appliedId: 'abc-123', entries: [] }), 'utf-8');
-    expect(await getDesktopConfigPath(baseDir)).toBe(join(libDir, 'abc-123.json'));
+    const path = await getDesktopConfigPath(baseDir);
+    expect(path).not.toBe(join(libDir, 'abc-123.json'));
+    expect(path).toMatch(/[0-9a-f-]{36}\.json$/);
   });
 
   it('returns a fresh UUID path inside the library when appliedId leads outside it', async () => {

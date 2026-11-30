@@ -12,8 +12,8 @@ import {
   appliedConfigId,
   isLoopbackGatewayUrl,
   normalizeProfile,
-  readAppliedProfile,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 
 // The profile module owns these two; they stay importable from here for the readers that always took them from here.
 export { appliedConfigId, isLoopbackGatewayUrl };

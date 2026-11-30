@@ -23,7 +23,7 @@ vi.mock('@/utils/atomic-write.js', async (importOriginal) => {
   };
 });
 
-import { readLibrary } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readLibrary } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import {
   applyCodemieProfile,
@@ -623,10 +623,12 @@ describe('desktop library', () => {
       expect(await getDesktopConfigPath(baseDir)).toBe(join(libDir, 'codemie-1.json'));
     });
 
-    it('falls back to the applied profile when the record\'s file is gone', async () => {
+    it('returns a fresh path, not the applied profile\'s, when the record\'s file is gone', async () => {
       await seedLibrary({ appliedId: 'user-1', entries: [{ id: 'user-1', name: 'Mine' }] }, { 'user-1': USER_PROFILE });
       await writeRecord({ codemieProfileId: 'codemie-1' });
-      expect(await getDesktopConfigPath(baseDir)).toBe(join(libDir, 'user-1.json'));
+      const path = await getDesktopConfigPath(baseDir);
+      expect(path).not.toBe(join(libDir, 'user-1.json'));
+      expect(path).toMatch(/[0-9a-f-]{36}\.json$/);
     });
 
     it('ignores a record made for another Desktop directory', async () => {
@@ -635,7 +637,7 @@ describe('desktop library', () => {
         { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE }
       );
       await writeRecord({ codemieProfileId: 'codemie-1', baseDir: join(root, 'elsewhere') });
-      expect(await getDesktopConfigPath(baseDir)).toBe(join(libDir, 'user-1.json'));
+      expect(await getDesktopConfigPath(baseDir)).toMatch(/[0-9a-f-]{36}\.json$/);
     });
   });
 });

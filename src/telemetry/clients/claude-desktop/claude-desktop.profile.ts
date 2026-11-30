@@ -1,19 +1,15 @@
 /**
  * Claude Desktop's gateway profiles, read through one key table: the two layouts a profile file comes in
- * (flat `inference*` keys, nested v2 objects), the library of profiles Desktop lists in `configLibrary/_meta.json`,
- * whose profile is CodeMie's, and the one emitter that builds a profile. Nothing else in the repository names a
+ * (flat `inference*` keys, nested v2 objects), the shape of the index `configLibrary/_meta.json`
+ * (the library reader is `claude-desktop.library.ts`), whose profile is CodeMie's, and the one emitter that builds a profile. Nothing else in the repository names a
  * profile key, except the plugin-layer Bedrock resolver (a documented duplicate pinned by a test). Reads only; the
  * only write-shaped function, {@link writeProfile}, builds an object and touches no file.
  */
 
-import { createHash } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
 import { CLAUDE_DESKTOP, clientOfGatewayKey } from '@/providers/plugins/sso/proxy/proxy-clients.js';
 import { ConfigurationError } from '@/utils/errors.js';
-import { logger } from '@/utils/logger.js';
-import { sanitizeLogArgs } from '@/utils/security.js';
 
 export type ProfileLayout = 'flat' | 'v2';
 export type ProfileKind = 'codemie' | 'legacy' | 'user' | 'other';
@@ -28,8 +24,10 @@ export interface NormalizedProfile {
   modelDiscovery?: boolean;
   keyKind: ProfileKeyKind;
   mcpServers: Record<string, unknown>[];
-  /** The egress host list; null when the profile holds none (or one that cannot be read). */
+  /** The egress host list; null when the profile holds none, or one that cannot be read (see `hostsUnreadable`). */
   hosts: string[] | null;
+  /** True only when a host list is present but cannot be read: not the same as holding none, which means no limit. */
+  hostsUnreadable?: boolean;
   marketplaces: unknown[];
   switches: { userMarketplaces?: unknown; userPlugins?: unknown };
   /** Every unmapped, not CodeMie-owned setting, with its layout path. */
@@ -53,24 +51,9 @@ export interface ConfigMeta {
   [key: string]: unknown;
 }
 
-export interface LibraryProfile {
-  name: string;
-  raw: unknown;
-  shape: NormalizedProfile;
-  /** SHA-256 of the file's text, to tell a later read that the file changed. */
-  hash: string;
-}
-
-export interface Library {
-  baseDir: string;
-  libDir: string;
-  meta: ConfigMeta;
-  profiles: Map<string, LibraryProfile>;
-}
-
 const SEALED_KEY_PREFIX = '__sealed__:';
 const CODEMIE_PROFILE_NAME = 'CodeMie Proxy';
-const META_FILE = '_meta.json';
+export const META_FILE = '_meta.json';
 
 /** Desktop's Bedrock parameters; kept in step with `BEDROCK.desktopKeyPrefix` of the Claude plugin (pinned by a test). */
 export const DESKTOP_BEDROCK_KEY_PREFIX = 'inferenceBedrock';
@@ -126,7 +109,7 @@ export const UNCONFIRMED_KEYS = {
   },
 } as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -246,13 +229,15 @@ function readLists(
   mcpRaw: unknown,
   hostsRaw: unknown,
   absentForm: 'string' | 'array'
-): Pick<NormalizedProfile, 'mcpServers' | 'hosts' | 'listForm'> {
+): Pick<NormalizedProfile, 'mcpServers' | 'hosts' | 'hostsUnreadable' | 'listForm'> {
   const formOf = (value: unknown): 'string' | 'array' =>
     typeof value === 'string' ? 'string' : Array.isArray(value) ? 'array' : absentForm;
   const mcp = parseListValue(mcpRaw);
+  const hosts = hostsRaw === undefined || hostsRaw === null ? null : toStringList(parseListValue(hostsRaw));
   return {
     mcpServers: mcp.parsed ? mcp.servers.filter(isRecord) : [],
-    hosts: hostsRaw === undefined || hostsRaw === null ? null : toStringList(parseListValue(hostsRaw)),
+    hosts,
+    ...(hosts === null && hostsRaw !== undefined && hostsRaw !== null ? { hostsUnreadable: true } : {}),
     listForm: { mcp: formOf(mcpRaw), hosts: formOf(hostsRaw) },
   };
 }
@@ -404,110 +389,6 @@ export function classify(
   if (loopbackGateway) return 'legacy';
   if (shape.provider === 'gateway' && shape.gatewayUrl !== undefined) return 'user';
   return 'other';
-}
-
-function hashOf(text: string): string {
-  return createHash('sha256').update(text).digest('hex');
-}
-
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-async function readJsonObject(path: string, what: string): Promise<{ raw: Record<string, unknown>; text: string }> {
-  let text: string;
-  try {
-    text = await readFile(path, 'utf-8');
-  } catch (error) {
-    throw new ConfigurationError(`${what} at ${path} cannot be read: ${describeError(error)}. No file was changed.`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    throw new ConfigurationError(`${what} at ${path} is not valid JSON: ${describeError(error)}. No file was changed.`);
-  }
-  if (!isRecord(parsed)) {
-    throw new ConfigurationError(`${what} at ${path} is not a JSON object. No file was changed.`);
-  }
-  return { raw: parsed, text };
-}
-
-/**
- * Desktop's profile library, read once and strictly: the index and every profile it lists. An index or a listed file
- * that is missing, unreadable, not JSON or not an object, and an id that is not a safe file name, is a
- * `ConfigurationError` naming the file; nothing is written. No index at all is an empty library.
- */
-export async function readLibrary(baseDir: string, localKey?: string): Promise<Library> {
-  const libDir = join(baseDir, 'configLibrary');
-  const metaPath = join(libDir, META_FILE);
-  if (!(await fileExists(metaPath))) return { baseDir, libDir, meta: {}, profiles: new Map() };
-  const metaRead = await readJsonObject(metaPath, 'Claude Desktop config index');
-  const meta = metaRead.raw as ConfigMeta;
-  const entries: unknown = meta.entries;
-  if (entries !== undefined && !Array.isArray(entries)) {
-    throw new ConfigurationError(`Claude Desktop config index at ${metaPath} has entries that are not a list. No file was changed.`);
-  }
-
-  const profiles = new Map<string, LibraryProfile>();
-  for (const entry of (entries ?? []) as unknown[]) {
-    if (!isRecord(entry) || typeof entry.id !== 'string') {
-      throw new ConfigurationError(`Claude Desktop config index at ${metaPath} lists an entry without an id. No file was changed.`);
-    }
-    const path = profilePath(libDir, entry.id);
-    const { raw, text } = await readJsonObject(path, 'Claude Desktop profile');
-    profiles.set(entry.id, {
-      name: typeof entry.name === 'string' ? entry.name : '',
-      raw,
-      shape: normalizeProfile(raw, localKey),
-      hash: hashOf(text),
-    });
-  }
-  return { baseDir, libDir, meta, profiles };
-}
-
-/** False only when `path` does not exist; any other failure to reach it is left for the read that follows to report. */
-async function fileExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-  }
-}
-
-/** What one read of Desktop's applied entry found; never throws. */
-export type AppliedProfile =
-  | { kind: 'no-meta' | 'meta-unreadable' | 'no-applied' | 'unsafe-id' | 'entry-missing' | 'entry-unreadable' }
-  | { kind: 'entry'; id: string; path: string; raw: Record<string, unknown>; shape: NormalizedProfile };
-
-/**
- * Desktop's applied entry (`_meta.json` → `appliedId` → `<appliedId>.json`) from one read, with every way it can fail
- * told apart: no index, an index that does not parse, an index without an `appliedId`, an `appliedId` that is not a
- * safe file name, an entry that is missing, an entry that is unreadable or not an object. Never throws.
- */
-export async function readAppliedProfile(baseDir: string, localKey?: string): Promise<AppliedProfile> {
-  const libDir = join(baseDir, 'configLibrary');
-  let meta: unknown;
-  try {
-    meta = JSON.parse(await readFile(join(libDir, META_FILE), 'utf-8'));
-  } catch (error) {
-    logger.debug('[claude-desktop] Claude Desktop config index not readable', ...sanitizeLogArgs(error));
-    return { kind: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'no-meta' : 'meta-unreadable' };
-  }
-  if (!isRecord(meta) || meta.appliedId === undefined) return { kind: 'no-applied' };
-  const id = appliedConfigId(meta);
-  if (!id) return { kind: 'unsafe-id' };
-  const path = join(libDir, `${id}.json`);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(await readFile(path, 'utf-8'));
-  } catch (error) {
-    logger.debug('[claude-desktop] Claude Desktop applied entry not readable', ...sanitizeLogArgs(error));
-    return { kind: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'entry-missing' : 'entry-unreadable' };
-  }
-  if (!isRecord(raw)) return { kind: 'entry-unreadable' };
-  return { kind: 'entry', id, path, raw, shape: normalizeProfile(raw, localKey) };
 }
 
 /** A copy of a profile with its gateway key replaced, in whichever layout it is; every other field is untouched. */
