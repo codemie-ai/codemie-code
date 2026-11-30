@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
@@ -206,6 +206,34 @@ describe('codemie analytics view', () => {
     const narrowed = await run(['--input', ancient, '--from', '2026-11-01', '--to', '2026-11-19']);
     expect(narrowed.exitCode).toBe(0);
     expect(JSON.parse(narrowed.stdout).totals.sessions).toBe(1);
+  });
+
+  it('refuses an export with markup where a number belongs, nested ones too, before writing any report', async () => {
+    // The HTML report puts numbers into its markup as they are: such a file must not reach it.
+    const markup = '<img src=x onerror=alert(document.domain)>';
+    const edits: Array<[string, (p: Record<string, any>) => void]> = [
+      ['sessions[1].turns is not a number', (p) => { p.sessions[1].turns = markup; }],
+      ['sessions[0].tokens.input is not a number', (p) => { p.sessions[0].tokens.input = markup; }],
+      ['sessions[0].perModelCost[0].costUSD is not a number', (p) => { p.sessions[0].perModelCost[0].costUSD = [markup]; }],
+      ['sessions[0].dispatches[0].tokens.total is not a number', (p) => { p.sessions[0].dispatches = [{ ...dispatch({ kind: 'agent', name: 'a', start: 1 }), tokens: { total: markup } }]; }],
+      ['sessions[0].tools is not a list', (p) => { p.sessions[0].tools = markup; }],
+      ['sessions[0].models is not a list of strings', (p) => { p.sessions[0].models = [{ name: markup }]; }],
+      ['sessions[0].title is not a string', (p) => { p.sessions[0].title = { text: markup }; }],
+      ['meta.totals.turns is not a number', (p) => { p.meta.totals.turns = markup; }],
+      ['sessions[0].sessionId is missing', (p) => { delete p.sessions[0].sessionId; }],
+    ];
+    for (const [problem, edit] of edits) {
+      const edited = JSON.parse(JSON.stringify(payload(sessions)));
+      edit(edited);
+      const file = join(dir, 'edited.json');
+      writeFileSync(file, JSON.stringify(edited));
+      const html = join(dir, 'edited.html');
+
+      const result = await run(['--input', file, '--export', 'html', '-o', html]);
+
+      expect(result).toEqual({ stdout: '', stderr: `✗ ${file} is not an analytics export: ${problem}\n`, exitCode: 1 });
+      expect(existsSync(html)).toBe(false);
+    }
   });
 
   it('names the problem for a reversed range and a directory given to -o', async () => {
