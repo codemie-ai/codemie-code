@@ -20,6 +20,8 @@ export interface ParseSSOTokenOptions {
   signal?: AbortSignal;
   /** Timeout for the optional config.js fetch (default 5000 ms) */
   fetchTimeoutMs?: number;
+  /** Browser callback only: keep the config.js fetch unbounded, as before this change */
+  unboundedFetch?: boolean;
 }
 
 /** Shown on the paste flow, where the user copies an address from the browser. */
@@ -120,8 +122,8 @@ export async function parseSSOToken(input: string, opts: ParseSSOTokenOptions): 
 
   // Resolve the real API URL from config.js (optional; bounded by a timeout)
   let apiUrl = ensureApiBase(opts.codeMieUrl);
-  const timeout = AbortSignal.timeout(opts.fetchTimeoutMs ?? 5000);
-  const signal = opts.signal ? anySignal([timeout, opts.signal]) : timeout;
+  const timeout = opts.unboundedFetch ? undefined : AbortSignal.timeout(opts.fetchTimeoutMs ?? 5000);
+  const signal = timeout && opts.signal ? anySignal([timeout, opts.signal]) : (timeout ?? opts.signal);
   try {
     const response = await fetch(`${apiUrl}/config.js`, {
       headers: {
