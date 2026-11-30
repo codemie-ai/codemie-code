@@ -14,7 +14,9 @@ import { removeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
 import { removeCopilotChatOtlpConfig } from './connectors/copilot-chat-otlp.js';
 import { removeCopilotCliOtlpConfig } from './connectors/copilot-cli-otlp.js';
 import { removeOmpExtension } from './connectors/omp.js';
-import { removeDesktopConfig } from './connectors/desktop.js';
+import { getDesktopBaseDir, removeDesktopConfig } from './connectors/desktop.js';
+import { displayName } from './connectors/desktop-import.js';
+import { restoreUserProfile, withDesktopLock, type RestoreResult } from './connectors/desktop-library.js';
 import { removeVsCodeClaudeCodeConfig } from './connectors/vscode-claude-code.js';
 import { removeVsCodeLanguageModelsConfig } from './connectors/vscode.js';
 import {
@@ -68,9 +70,47 @@ export const DISCONNECT_TARGET_LIST = [
   `  codemie proxy disconnect ${ANALYTICS_AGGREGATES[0].flag}`,
 ].join('\n');
 
+/** What CodeMie had imported and from which profile, read from the record; one line per non-empty category. */
+function describeImported(result: RestoreResult): string[] {
+  const { mcp, marketplaces, settings } = result.imported;
+  const parts: string[] = [];
+  if (mcp.length > 0) parts.push(`MCP servers ${mcp.map(displayName).join(', ')}`);
+  if (marketplaces.length > 0) parts.push(`plugin marketplaces ${marketplaces.map(displayName).join(', ')}`);
+  if (settings.length > 0) parts.push(`settings ${settings.map(displayName).join(', ')}`);
+  if (parts.length === 0) return ['  CodeMie had imported nothing from your profiles.'];
+  const from = result.source ? ` from "${displayName(result.source.name)}"` : '';
+  return [`  CodeMie had imported${from}: ${parts.join('; ')}.`];
+}
+
+/** The report of a disconnect that went through the profile record; the applied profile first. */
+function reportRestore(result: RestoreResult): void {
+  const applied = result.applied === null ? null : displayName(result.applied);
+  if (result.outcome === 'record-dropped') {
+    console.log(chalk.yellow(
+      'Claude Desktop: the recorded CodeMie profile is no longer CodeMie\'s (its gateway or key was changed); ' +
+      'it was dropped from CodeMie\'s record and no Claude Desktop file was changed.'
+    ));
+  } else {
+    console.log(chalk.green('✓ Claude Desktop disconnected'));
+  }
+  if (result.outcome === 'left-as-is') console.log(`  Applied profile: ${applied ?? 'none'} (left as it is)`);
+  else if (result.restored) console.log(`  Applied profile: ${applied ?? 'none'}`);
+  else if (result.outcome === 'cleared') console.log(chalk.dim('  Applied profile: none (nothing to restore)'));
+  else console.log(`  Applied profile: ${applied ?? 'none'}`);
+  for (const line of describeImported(result)) console.log(chalk.dim(line));
+  console.log(chalk.yellow('⚠ Quit and reopen Claude Desktop to apply the change.'));
+}
+
 export async function disconnectClaudeDesktop(): Promise<void> {
   try {
-    const result = await removeDesktopConfig();
+    const restored = await restoreUserProfile(getDesktopBaseDir());
+    if (restored.outcome !== 'no-record') {
+      reportRestore(restored);
+      return;
+    }
+
+    // No record of a CodeMie profile: strip the legacy in-place config the way earlier versions wrote it.
+    const result = await withDesktopLock(() => removeDesktopConfig());
 
     if (!result.removed) {
       const reason = result.reason ? ` (${result.reason})` : '';

@@ -14,15 +14,17 @@ import {
   readDesktopGatewayConfig,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
 import {
+  normalizeProfile,
   parseListValue,
   profilePath,
+  V2_KEYS,
   withGatewayKey,
   writeProfile,
   readAppliedProfile,
   type ConfigMeta,
   type ParsedList,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
-import { writeFileAtomic } from '@/utils/atomic-write.js';
+import { writeFileAtomic, writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { getCodemiePath } from '@/utils/paths.js';
@@ -959,6 +961,31 @@ export async function moveDesktopToNamedKey(
   return 'moved';
 }
 
+function getNested(root: Record<string, unknown>, path: string): unknown {
+  let current: unknown = root;
+  for (const segment of path.split('.')) {
+    if (!isRecord(current)) return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+/** Removes CodeMie's v2 settings in place: the `inference` and `models` subtrees, the egress hosts, and the managed servers except the user's own. */
+function stripV2CodemieSettings(profile: Record<string, unknown>, userServers: unknown[]): void {
+  for (const root of V2_KEYS.ownedRoots) delete profile[root];
+  const mcp = profile.mcp;
+  if (isRecord(mcp)) {
+    if (userServers.length > 0) mcp.managedServers = userServers;
+    else delete mcp.managedServers;
+    if (Object.keys(mcp).length === 0) delete profile.mcp;
+  }
+  const workspace = profile.workspace;
+  if (isRecord(workspace)) {
+    delete workspace.allowedEgressHosts;
+    if (Object.keys(workspace).length === 0) delete profile.workspace;
+  }
+}
+
 export interface RemoveDesktopConfigResult {
   removed: boolean;
   /** Config file the gateway settings were removed from; absent when none was found. */
@@ -1017,7 +1044,7 @@ export async function removeDesktopConfig(
   }
 
   const configId = appliedConfigId(meta);
-  const configPath = configId ? join(libDir, `${configId}.json`) : undefined;
+  const configPath = configId ? profilePath(libDir, configId) : undefined;
   if (!configId || !configPath || !existsSync(configPath)) {
     return { removed: false, deletedConfigFile: false, reason: 'no applied Claude Desktop config' };
   }
@@ -1042,30 +1069,40 @@ export async function removeDesktopConfig(
     return { removed: false, configPath, deletedConfigFile: false, reason: 'its local gateway is not CodeMie\'s' };
   }
 
-  for (const key of [...INFERENCE_KEYS, ...GATEWAY_SIGN_IN_KEYS]) {
-    delete existing[key];
-  }
-  delete existing.inferenceModels;
-  delete existing.modelDiscoveryEnabled;
-  delete existing.coworkEgressAllowedHosts;
-
   // Drop every server CodeMie manages (names recorded on earlier runs plus the bundled
   // defaults) but keep the ones the user added. Passing the defaults as the "managed" set
   // makes the reconcile also match them by URL; the first `defaults.length` results are
   // those clones, so they are sliced off.
   const previouslyManagedNames = await readManagedMcpState(managedStatePath);
-  const userServers = reconcileManagedMcpServers(
-    existing.managedMcpServers,
+  const keepUserServers = (value: unknown): unknown[] => reconcileManagedMcpServers(
+    value,
     [...DEFAULT_MANAGED_MCP_SERVERS],
     previouslyManagedNames
   ).servers.slice(DEFAULT_MANAGED_MCP_SERVERS.length);
-  if (userServers.length > 0) {
-    existing.managedMcpServers = JSON.stringify(userServers);
+
+  let userServers: unknown[];
+  let nothingLeft: boolean;
+  if (normalizeProfile(existing).layout === 'v2') {
+    userServers = keepUserServers(getNested(existing, V2_KEYS.mcp));
+    stripV2CodemieSettings(existing, userServers);
+    nothingLeft = Object.keys(existing).every((key) => key === V2_KEYS.schemaVersion);
   } else {
-    delete existing.managedMcpServers;
+    for (const key of [...INFERENCE_KEYS, ...GATEWAY_SIGN_IN_KEYS]) {
+      delete existing[key];
+    }
+    delete existing.inferenceModels;
+    delete existing.modelDiscoveryEnabled;
+    delete existing.coworkEgressAllowedHosts;
+    userServers = keepUserServers(existing.managedMcpServers);
+    if (userServers.length > 0) {
+      existing.managedMcpServers = JSON.stringify(userServers);
+    } else {
+      delete existing.managedMcpServers;
+    }
+    nothingLeft = Object.keys(existing).length === 0;
   }
 
-  const deletedConfigFile = Object.keys(existing).length === 0;
+  const deletedConfigFile = nothingLeft;
   if (deletedConfigFile) {
     // The next connect writes a new file under a new id, so a kept link would be read by nothing:
     // the target is emptied (a synced dotfile loses CodeMie's gateway too) and the link removed.
@@ -1085,9 +1122,9 @@ export async function removeDesktopConfig(
       entries: (meta.entries ?? []).filter((entry) => entry.id !== configId),
     };
     delete updatedMeta.appliedId;
-    await writeFile(metaPath, JSON.stringify(updatedMeta, null, 2), 'utf-8');
+    await writeJsonFileAtomic(metaPath, updatedMeta);
   } else {
-    await writeFile(configPath, JSON.stringify(existing, null, 2), 'utf-8');
+    await writeJsonFileAtomic(configPath, existing);
   }
 
   await rm(managedStatePath, { force: true });

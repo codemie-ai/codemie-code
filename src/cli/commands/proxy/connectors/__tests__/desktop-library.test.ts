@@ -29,6 +29,7 @@ import {
   applyCodemieProfile,
   getDesktopStatePath,
   readDesktopState,
+  restoreUserProfile,
   withDesktopLock,
   type DesktopState,
 } from '../desktop-library.js';
@@ -414,6 +415,195 @@ describe('desktop library', () => {
       setTimeout(release, 100);
       await Promise.all([first, second]);
       expect(order).toEqual(['first', 'second']);
+    });
+  });
+
+  describe('restoreUserProfile', () => {
+    const CODEMIE_ENTRY = { id: 'codemie-1', name: 'CodeMie Proxy' };
+    const IMPORTED = { mcp: ['notes'], marketplaces: ['team-market'], settings: ['someSetting'] };
+    const SOURCE = { kind: 'profile' as const, id: 'user-1', name: 'Mine' };
+
+    async function writeRecord(overrides: Partial<DesktopState> = {}): Promise<DesktopState> {
+      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
+      const record: DesktopState = {
+        ...emptyState({ baseDir, codemieProfileId: 'codemie-1', sourceProfile: SOURCE, imported: IMPORTED }),
+        applied: true,
+        previousAppliedId: 'user-1',
+        ...overrides,
+      };
+      await writeFile(getDesktopStatePath(), JSON.stringify(record, null, 2), 'utf-8');
+      return record;
+    }
+
+    /** CodeMie's profile applied over the user's, both listed, with a field of Desktop's own the code does not know. */
+    async function seedConnected(meta: Record<string, unknown> = {}): Promise<void> {
+      await seedLibrary(
+        { appliedId: 'codemie-1', futureField: { keep: 'me' }, entries: [{ id: 'user-1', name: 'Mine', extra: 1 }, CODEMIE_ENTRY], ...meta },
+        { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE }
+      );
+    }
+
+    it('re-points appliedId to the previous profile, leaves the CodeMie profile and every other index field, writes applied: false', async () => {
+      await seedConnected();
+      await writeRecord();
+      const managedState = join(root, '.codemie', 'proxy', 'desktop-managed-mcp-state.json');
+      await writeFile(managedState, JSON.stringify({ names: ['Notion'] }), 'utf-8');
+      const codemieBefore = await readFile(join(libDir, 'codemie-1.json'), 'utf-8');
+      const userBefore = await readFile(join(libDir, 'user-1.json'), 'utf-8');
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ applied: 'Mine', restored: true, outcome: 'restored', imported: IMPORTED, source: SOURCE });
+      expect(await readJson(metaPath)).toEqual({
+        appliedId: 'user-1',
+        futureField: { keep: 'me' },
+        entries: [{ id: 'user-1', name: 'Mine', extra: 1 }, CODEMIE_ENTRY],
+      });
+      expect(await readFile(join(libDir, 'codemie-1.json'), 'utf-8')).toBe(codemieBefore);
+      expect(await readFile(join(libDir, 'user-1.json'), 'utf-8')).toBe(userBefore);
+      expect(await readDesktopState()).toMatchObject({ codemieProfileId: 'codemie-1', applied: false, sourceProfile: SOURCE, imported: IMPORTED });
+      expect(existsSync(managedState)).toBe(true);
+      expect(writes.order).toEqual([metaPath, getDesktopStatePath()]);
+    });
+
+    it('clears appliedId and says nothing is restorable when the previous profile is not in the index', async () => {
+      await seedConnected();
+      await writeRecord({ previousAppliedId: 'vanished' });
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ applied: null, restored: false, outcome: 'cleared' });
+      const meta = await readJson(metaPath);
+      expect('appliedId' in meta).toBe(false);
+      expect(meta.futureField).toEqual({ keep: 'me' });
+      expect(meta.entries).toEqual([{ id: 'user-1', name: 'Mine', extra: 1 }, CODEMIE_ENTRY]);
+      expect(await readDesktopState()).toMatchObject({ applied: false });
+    });
+
+    it('clears appliedId when no previous profile was recorded', async () => {
+      await seedConnected();
+      await writeRecord({ previousAppliedId: null });
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+      expect(result).toMatchObject({ applied: null, restored: false, outcome: 'cleared' });
+    });
+
+    it('does not restore a previous profile that now holds CodeMie\'s gateway', async () => {
+      await seedLibrary(
+        { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, CODEMIE_ENTRY] },
+        { 'user-1': LEGACY_PROFILE, 'codemie-1': CODEMIE_PROFILE }
+      );
+      await writeRecord();
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+      expect(result).toMatchObject({ restored: false, outcome: 'cleared' });
+    });
+
+    it('leaves a different applied profile applied and writes only applied: false, though the record said applied', async () => {
+      await seedLibrary(
+        { appliedId: 'other', entries: [{ id: 'user-1', name: 'Mine' }, CODEMIE_ENTRY, { id: 'other', name: 'Other' }] },
+        { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE, other: { ...USER_PROFILE, someSetting: 'other' } }
+      );
+      await writeRecord({ applied: true });
+      const metaBefore = await readFile(metaPath, 'utf-8');
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ applied: 'Other', restored: false, outcome: 'left-as-is', imported: IMPORTED, source: SOURCE });
+      expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
+      expect(writes.order).toEqual([getDesktopStatePath()]);
+      expect(await readDesktopState()).toMatchObject({ applied: false, codemieProfileId: 'codemie-1' });
+    });
+
+    it('drops a recorded id that no longer passes the loopback and key check, leaving the file and index unchanged', async () => {
+      const edited = { ...USER_PROFILE, someSetting: 'edited into a user gateway' };
+      await seedLibrary(
+        { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, CODEMIE_ENTRY] },
+        { 'user-1': USER_PROFILE, 'codemie-1': edited }
+      );
+      await writeRecord();
+      const metaBefore = await readFile(metaPath, 'utf-8');
+      const fileBefore = await readFile(join(libDir, 'codemie-1.json'), 'utf-8');
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ restored: false, outcome: 'record-dropped' });
+      expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
+      expect(await readFile(join(libDir, 'codemie-1.json'), 'utf-8')).toBe(fileBefore);
+      expect(await readDesktopState()).toMatchObject({ codemieProfileId: null, applied: false });
+    });
+
+    it('writes no record when the _meta.json write fails', async () => {
+      await seedConnected();
+      await writeRecord();
+      const recordBefore = await readFile(getDesktopStatePath(), 'utf-8');
+      const metaBefore = await readFile(metaPath, 'utf-8');
+      writes.failOn = '_meta.json';
+
+      const attempt = restoreUserProfile(baseDir, LOCAL_KEY);
+
+      await expect(attempt).rejects.toThrow(ConfigurationError);
+      await expect(attempt).rejects.toThrow(metaPath);
+      expect(await readFile(getDesktopStatePath(), 'utf-8')).toBe(recordBefore);
+      expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
+    });
+
+    it('with no record and a legacy profile applied reports no-record and writes nothing', async () => {
+      await seedLibrary(
+        { appliedId: 'legacy-1', entries: [{ id: 'legacy-1', name: 'Foundry Proxy' }] },
+        { 'legacy-1': LEGACY_PROFILE }
+      );
+      const metaBefore = await readFile(metaPath, 'utf-8');
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ outcome: 'no-record', restored: false });
+      expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
+      expect(writes.order).toEqual([]);
+    });
+
+    it('with no record, a library that cannot be read is left to the in-place remover', async () => {
+      await seedLibrary({ appliedId: 'ghost', entries: [{ id: 'ghost', name: 'Ghost' }] }, {});
+      await expect(restoreUserProfile(baseDir, LOCAL_KEY)).resolves.toMatchObject({ outcome: 'no-record' });
+    });
+
+    it('takes the record path for an applied profile adopted by the exact name "CodeMie Proxy", and creates no record', async () => {
+      await seedLibrary(
+        { appliedId: 'by-name', entries: [{ id: 'by-name', name: 'CodeMie Proxy' }] },
+        { 'by-name': CODEMIE_PROFILE }
+      );
+      const fileBefore = await readFile(join(libDir, 'by-name.json'), 'utf-8');
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ applied: null, restored: false, outcome: 'cleared', imported: { mcp: [], marketplaces: [], settings: [] }, source: null });
+      expect('appliedId' in (await readJson(metaPath))).toBe(false);
+      expect(await readFile(join(libDir, 'by-name.json'), 'utf-8')).toBe(fileBefore);
+      expect(existsSync(getDesktopStatePath())).toBe(false);
+    });
+
+    it('does not adopt by name once a record exists', async () => {
+      await seedLibrary(
+        { appliedId: 'by-name', entries: [{ id: 'by-name', name: 'CodeMie Proxy' }] },
+        { 'by-name': CODEMIE_PROFILE }
+      );
+      await writeRecord({ codemieProfileId: 'elsewhere' });
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+      expect(result).toMatchObject({ outcome: 'record-dropped' });
+      expect(await readJson(metaPath)).toMatchObject({ appliedId: 'by-name' });
+    });
+
+    it('ignores a record made for another Desktop directory', async () => {
+      await seedConnected();
+      await writeRecord({ baseDir: join(root, 'elsewhere') });
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+      expect(result).toMatchObject({ outcome: 'cleared' });
+      expect(writes.order).toEqual([metaPath]);
+    });
+
+    it('refuses an unsafe previous id by never turning it into a path', async () => {
+      await seedConnected();
+      await writeRecord({ previousAppliedId: '../escape' });
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+      expect(result).toMatchObject({ restored: false, outcome: 'cleared' });
     });
   });
 

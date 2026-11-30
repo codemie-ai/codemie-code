@@ -1603,6 +1603,43 @@ describe('removeDesktopConfig', () => {
     });
   });
 
+  it('removes CodeMie\'s settings from an applied v2 (nested) profile with no record and keeps the user\'s own', async () => {
+    await writeFile(metaPath, JSON.stringify({ appliedId: 'a', entries: [{ id: 'a', name: 'Foundry Proxy' }] }), 'utf-8');
+    await writeFile(join(libDir, 'a.json'), JSON.stringify({
+      $schemaVersion: 2,
+      inference: { provider: 'gateway', baseUrl: 'http://127.0.0.1:4001', credential: { kind: 'static', apiKey: 'codemie-proxy.claude-desktop' } },
+      models: { discoveryEnabled: true },
+      mcp: { managedServers: [{ name: 'Notion', url: 'https://mcp.notion.com/mcp' }, { name: 'mine', url: 'https://mine.example.com' }] },
+      workspace: { allowedEgressHosts: ['*'], userSetting: 'kept' },
+    }), 'utf-8');
+
+    const result = await removeDesktopConfig(baseDir, statePath);
+
+    expect(result).toMatchObject({ removed: true, deletedConfigFile: false });
+    expect(JSON.parse(await readFile(join(libDir, 'a.json'), 'utf-8'))).toEqual({
+      $schemaVersion: 2,
+      mcp: { managedServers: [{ name: 'mine', url: 'https://mine.example.com' }] },
+      workspace: { userSetting: 'kept' },
+    });
+  });
+
+  it('deletes an applied v2 profile that holds nothing but CodeMie\'s settings, and drops its entry', async () => {
+    await writeFile(metaPath, JSON.stringify({ appliedId: 'a', entries: [{ id: 'a', name: 'Foundry Proxy' }], future: 1 }), 'utf-8');
+    await writeFile(join(libDir, 'a.json'), JSON.stringify({
+      $schemaVersion: 2,
+      inference: { provider: 'gateway', baseUrl: 'http://127.0.0.1:4001', credential: { kind: 'static', apiKey: 'codemie-proxy' } },
+      models: { discoveryEnabled: true },
+      mcp: { managedServers: [] },
+      workspace: { allowedEgressHosts: ['*'] },
+    }), 'utf-8');
+
+    const result = await removeDesktopConfig(baseDir, statePath);
+
+    expect(result).toEqual({ removed: true, configPath: join(libDir, 'a.json'), deletedConfigFile: true });
+    expect(existsSync(join(libDir, 'a.json'))).toBe(false);
+    expect(JSON.parse(await readFile(metaPath, 'utf-8'))).toEqual({ entries: [], future: 1 });
+  });
+
   it('touches no file when appliedId leads outside the library', async () => {
     const metaText = JSON.stringify({ appliedId: '../outside', entries: [] });
     await writeFile(metaPath, metaText, 'utf-8');
