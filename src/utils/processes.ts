@@ -387,7 +387,7 @@ export async function installGlobal(
 export async function uninstallGlobal(
   packageName: string,
   options: NpmOptions = {}
-): Promise<void> {
+): Promise<{ removed: boolean }> {
   const timeout = options.timeout ?? 30000; // 30 seconds default
 
   logger.info(`Uninstalling ${packageName} globally...`);
@@ -401,7 +401,10 @@ export async function uninstallGlobal(
       shell: isWindows // npm is a .cmd file on Windows
     };
 
-    const args = ['uninstall', '-g', ...(await getNpmPrefixArgs()), packageName];
+    const prefixArgs = await getNpmPrefixArgs();
+    const wasPresent = await isPackagePresentGlobal(packageName, prefixArgs, execOptions);
+
+    const args = ['uninstall', '-g', ...prefixArgs, packageName];
     const result = await exec('npm', args, execOptions);
 
     if (result.code !== 0) {
@@ -410,11 +413,32 @@ export async function uninstallGlobal(
       );
     }
 
-    logger.success(`${packageName} uninstalled successfully`);
+    return { removed: wasPresent };
   } catch (error: unknown) {
     const { parseNpmError } = await import('./errors.js');
     throw parseNpmError(error, `Failed to uninstall ${packageName}`);
   }
+}
+
+/**
+ * Presence check used by `uninstallGlobal`: exit 0 present; exit 1 present only when the
+ * package name is listed (dependency-tree problems); any other exit is an error.
+ */
+async function isPackagePresentGlobal(
+  packageName: string,
+  prefixArgs: string[],
+  execOptions: ExecOptions
+): Promise<boolean> {
+  const result = await exec('npm', ['list', '-g', ...prefixArgs, packageName], execOptions);
+  if (result.code === 0) {
+    return true;
+  }
+  if (result.code === 1) {
+    return result.stdout.includes(packageName);
+  }
+  throw new Error(
+    `npm list exited with code ${result.code}: ${result.stderr || result.stdout}`
+  );
 }
 
 /**
