@@ -12,14 +12,18 @@
  * placeholder is low-risk there; requests that already define `tools` are never touched.
  *
  * Why `modify_params` has not made this unnecessary: EPMCDME-13136 added `modify_params: true` to the
- * `codemie` repo's litellm_config.yaml for this same error, and EPMCDME-13808 reported the symptom again,
- * so the flag evidently does not prevent the rejection for these requests. The cause is NOT yet confirmed
- * (flag not applied to the Claude aliases, Converse check running before it, or a LiteLLM version issue);
- * it must be diagnosed in the `codemie` repo and a follow-up ticket linked here.
+ * `codemie` repo's litellm_config.yaml for this same error, and EPMCDME-13808 reported the symptom again.
+ * The reviewer's claim (unconfirmed): in LiteLLM 1.99.2 the "Bedrock doesn't support tool calling without
+ * `tools=` param specified" text is raised only in `converse_transformation.py` `_transform_request_helper`
+ * when `litellm.modify_params` is false (when true it adds a dummy tool). If so, the failing request hit a
+ * LiteLLM process with the flag off: a deployed config or version issue, not Claude aliases or check order.
  *
- * Owner: proxy plugin owner. Remove once `modify_params` is verified effective for the Claude aliases.
- * Remove this plugin and `claude-tools-guard.ts` once that server flag is confirmed effective
- * for the Claude aliases.
+ * Checked (2026-11-30, sibling `codemie` checkout): `litellm_config.yaml` sets `litellm_settings.modify_params: true`;
+ * `docker-compose.yml` pins `ghcr.io/berriai/litellm:1.99.4` (the reviewer cites 1.99.2).
+ * Still to check: the live deployment's effective `modify_params` and image tag, and the LiteLLM source claim.
+ *
+ * Owner: `codemie` repo (deployment config). Remove this plugin and `claude-tools-guard.ts` once the live
+ * LiteLLM deployment is confirmed to run `modify_params` true.
  */
 
 import { ProxyPlugin, PluginContext, ProxyInterceptor } from './types.js';
