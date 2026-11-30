@@ -24,7 +24,6 @@ const WORKSPACE = { codeMieProject: 'team-proj' };
 const PARTIAL_FIXTURES: [string, Record<string, unknown>][] = [
   ['version only', { version: 2 }],
   ['workspace only', { version: 2, workspace: WORKSPACE }],
-  ['activeProfile naming a global profile', { version: 2, activeProfile: 'other' }],
   ['empty profiles', { version: 2, profiles: {} }],
   ['left behind by profile delete', { version: 2, activeProfile: '', profiles: {}, workspace: WORKSPACE }],
   ['profiles without activeProfile', { version: 2, profiles: { x: { name: 'x', provider: 'litellm' } } }]
@@ -107,6 +106,39 @@ describe('ConfigLoader with a partial local config', () => {
     const identity = await ConfigLoader.resolveProfileIdentity(projectDir);
     expect(identity.isLocalProfile).toBe(false);
     expect(identity.profileName).toBe('work');
+  });
+
+  describe.each([
+    ['without a profiles key', { version: 2, activeProfile: 'other', workspace: WORKSPACE }],
+    ['with empty profiles', { version: 2, activeProfile: 'other', profiles: {}, workspace: WORKSPACE }]
+  ])('an activeProfile naming a global profile %s', (_label, fixture) => {
+    beforeEach(async () => {
+      await writeJson(localConfigPath, fixture);
+    });
+
+    it('loads the named global profile', async () => {
+      const config = await ConfigLoader.load(projectDir);
+      expect(config.model).toBe('other-model');
+    });
+
+    it('reports the named profile as active', async () => {
+      expect(await ConfigLoader.getActiveProfileName(projectDir)).toBe('other');
+      const profiles = await ConfigLoader.listProfiles(projectDir);
+      expect(profiles.find((profile) => profile.active)?.name).toBe('other');
+    });
+
+    it('reads it as an active profile with no local profiles', async () => {
+      const config = await ConfigLoader.loadLocalMultiProviderConfig(projectDir);
+      expect(config.activeProfile).toBe('other');
+      expect(config.profiles).toEqual({});
+    });
+
+    it('saves it back unchanged', async () => {
+      const loaded = await ConfigLoader.loadLocalMultiProviderConfig(projectDir);
+      await ConfigLoader.saveLocalMultiProviderConfig(projectDir, loaded);
+
+      expect(await readJson(localConfigPath)).toEqual(fixture);
+    });
   });
 
   it('reads a version-only file as having no profiles and no active profile', async () => {
