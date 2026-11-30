@@ -118,7 +118,7 @@ Where the CLI tells a user to sign in, it also mentions `codemie profile login -
 
 ## Open risks
 
-- Backend contract unverified: that `/v1/auth/login/{port}` works with a never-bound port and shows the token in the redirect address. Issue #229 was not read. If the backend rejects this, a backend change is needed.
+- Backend contract (verified): `/v1/auth/login/{port}` works with a never-bound port and the redirect address carries a parsable token. Confirmed by a manual run against `codemie.lab.epam.com` (AC20). Issue #229 was not read.
 - A pasted token is not bound to this login attempt, so a user tricked into pasting an attacker's token would sign in as the attacker. No backend state value or token TTL is known. Showing the resolved account and API URL for confirmation before storing is not in this spec.
 - A pasted URL points at an unreachable localhost page on the other device and lands in its browser history. The CLI output tells the user to copy the address even if the browser shows a connection error.
 - A headless user's session cannot be renewed by the hook gate, which stays browser-only; the hint only tells them the command to run.
