@@ -898,3 +898,53 @@ describe('runInstall — over a settings file that is not JSON', () => {
     expect(await store.loadSyncSettings()).toMatchObject({ webhookUrl: FAKE_WEBHOOK });
   });
 });
+
+describe('runInstall — the include-external policy of a local machine', () => {
+  // The policy line is the only line that names the value.
+  const POLICY_LINE = /^ {2}Include external: /;
+
+  /** The summary of an install of the local mode with `includeExternal`, the mode's own line as the real plan words it. */
+  async function printedFor(includeExternal: 'never' | 'always'): Promise<string[]> {
+    const { localModeText } = await import('../../../shared/analytics-collection/local-install.js');
+    const harness = makeDeps({
+      plan: {
+        steps: () => [],
+        settingsExtras: (job) => ({ local: true, localJob: { node: job.node, entry: job.entry } }),
+        conclude: () => ({ summary: [`  Mode:             ${localModeText()}`, '  Clients set up:   Claude Code'] }),
+      },
+    });
+
+    const code = await runInstall({ ...VALID_OPTS, includeExternal }, harness.deps);
+
+    expect(code).toBe(0);
+    return harness.printed;
+  }
+
+  // @case local-analytics-mode_TC_003
+  it('prints the same summary for never as for always, but for the echoed policy value, and warns of nothing', async () => {
+    const never = await printedFor('never');
+    const always = await printedFor('always');
+
+    expect(never.filter((line) => POLICY_LINE.test(line))).toEqual(['  Include external: never']);
+    expect(always.filter((line) => POLICY_LINE.test(line))).toEqual(['  Include external: always']);
+    expect(never.filter((line) => !POLICY_LINE.test(line))).toEqual(always.filter((line) => !POLICY_LINE.test(line)));
+    expect(never.length).toBe(always.length);
+    for (const line of never) {
+      expect(line, 'a line warns of the policy').not.toMatch(/warn|gather|nothing is|--include-external|change the/i);
+    }
+  });
+
+  // @case local-analytics-mode_TC_003
+  it('stores never when no --include-external is given, and prints no warning for the default', async () => {
+    const harness = makeDeps();
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.writeSettings).toHaveBeenCalledWith(expect.objectContaining({ includeExternal: 'never' }));
+    expect(harness.printed).toContain('  Include external: never');
+    for (const line of harness.printed) {
+      expect(line, 'a line warns of the default policy').not.toMatch(/warn|gather|nothing is|--include-external|change the/i);
+    }
+  });
+});

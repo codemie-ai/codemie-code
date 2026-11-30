@@ -1,5 +1,5 @@
 /**
- * CLI wiring tests for `codemie analytics sync` (EPMCDME-16488 Task 7).
+ * CLI wiring tests for `codemie analytics sync`.
  *
  * `sync` is now a pure group (no action, no `--from/--to/--last` of its own) with four
  * subcommands — `install`, `status`, `run`, `uninstall` — each a thin dynamic-import action
@@ -24,6 +24,8 @@ import type { Command } from 'commander';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { buildInstallCommand } from '../sync/install-command.js';
 
 const runBootstrapMock = vi.fn();
 const createRealBootstrapDepsMock = vi.fn();
@@ -177,6 +179,62 @@ describe('analytics sync CLI wiring — command surface', () => {
       await expect(parse(['sync', flag, value])).rejects.toThrow();
     }
   );
+});
+
+describe('analytics sync CLI wiring — flag surface of the install', () => {
+  /** The long flags a command registers, sorted: the exact set a user can type. */
+  function flagsOf(sub: Command): string[] {
+    return sub.options.map((option) => option.long as string).sort();
+  }
+
+  // @case local-analytics-mode_TC_010
+  it('"sync install" registers exactly the flags it had before the local mode, no new one', async () => {
+    const sync = findSync(await buildCommand());
+    const install = sync.commands.find((c) => c.name() === 'install')!;
+
+    expect(flagsOf(install)).toEqual(
+      [
+        '--webhook', '--webhook-b64', '--git-repo', '--git-branch', '--git-path', '--format', '--at',
+        '--lookback-days', '--include-external', '--task-name', '--force',
+      ].sort()
+    );
+  });
+
+  // @case local-analytics-mode_TC_010
+  it('"sync bootstrap" registers exactly the target and policy flags it had before, no new one', async () => {
+    const sync = findSync(await buildCommand());
+    const bootstrap = sync.commands.find((c) => c.name() === 'bootstrap')!;
+
+    expect(flagsOf(bootstrap)).toEqual(
+      ['--webhook', '--webhook-b64', '--git-repo', '--git-branch', '--git-path', '--lookback-days', '--include-external'].sort()
+    );
+  });
+
+  // @case local-analytics-mode_TC_010
+  it('the install line bootstrap prints carries only flags "sync install" registers, and every optional one it has', async () => {
+    const sync = findSync(await buildCommand());
+    const install = sync.commands.find((c) => c.name() === 'install')!;
+    const installFlags = flagsOf(install);
+    const flagsIn = (line: string): string[] => [...new Set(line.match(/(?<= )--[a-z][a-z0-9-]*/g) ?? [])].sort();
+
+    const webhookLine = buildInstallCommand({ webhook: 'https://h.example.invalid/x?sig=1', at: '04:30', lookbackDays: 14, includeExternal: 'always', taskName: 'My Task' });
+    const gitLine = buildInstallCommand({ gitRepo: 'git@h.example.invalid:o/r.git', gitBranch: 'main', gitPath: 'reports' });
+    const bothLine = buildInstallCommand({
+      webhook: 'https://h.example.invalid/x?sig=1', gitRepo: 'git@h.example.invalid:o/r.git', gitBranch: 'main', gitPath: 'reports',
+      at: '04:30', lookbackDays: 14, includeExternal: 'never', taskName: 'My Task',
+    });
+
+    expect(webhookLine.startsWith('codemie analytics sync install ')).toBe(true);
+    expect(flagsIn(webhookLine)).toEqual(['--at', '--include-external', '--lookback-days', '--task-name', '--webhook-b64'].sort());
+    expect(flagsIn(gitLine)).toEqual(['--git-branch', '--git-path', '--git-repo']);
+    // The line with every optional flag names exactly the install flags bootstrap can know of: nothing added, nothing renamed.
+    expect(flagsIn(bothLine)).toEqual(
+      ['--webhook-b64', '--git-repo', '--git-branch', '--git-path', '--at', '--lookback-days', '--include-external', '--task-name'].sort()
+    );
+    for (const line of [webhookLine, gitLine, bothLine]) {
+      for (const flag of flagsIn(line)) expect(installFlags, `${flag} is not a flag of "sync install"`).toContain(flag);
+    }
+  });
 });
 
 describe('analytics sync CLI wiring — subcommand dispatch', () => {
