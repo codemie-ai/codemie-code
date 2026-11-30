@@ -3,12 +3,16 @@
  *
  * Verifies the mid-session model switch for Gemini CLI, GitHub Copilot CLI, Kimi Code and
  * OpenWiki: the plugin re-reads the active profile and rewrites a request that still names
- * the launch model to the profile's current active model.
+ * the launch model to the profile's current active model — but only once the profile has
+ * actually moved off the active model it first observed, never on the strength of a
+ * `--model`/`CODEMIE_MODEL` override alone (CR: a running session's active model used to be
+ * compared against the launch model, so an override that deliberately differed from the
+ * profile's saved model was overwritten on the very first request).
  *
  * @group unit
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ProfileModelFollowerPlugin } from '../profile-model-follower.plugin.js';
 import { PluginContext, ProxyInterceptor } from '../types.js';
 import { ProxyContext } from '../../proxy-types.js';
@@ -55,8 +59,37 @@ function mockActiveModel(agent: string, models: string[], activeModel: string): 
   getProfileForModelSwitch.mockResolvedValue({ agentModels: { [agent]: { models, activeModel } } });
 }
 
+/**
+ * Builds an interceptor and takes it through the real two-phase flow: a first request that
+ * establishes the baseline (the profile read at launch — same as `launchModel` unless the
+ * session started with an override), then, once a later profile read reports a different
+ * active model (a real `models switch`), advances past the re-read TTL so the next request
+ * picks it up.
+ */
+async function switchedInterceptor(
+  clientType: string,
+  agent: string,
+  models: string[],
+  launchModel: string,
+  baselineActiveModel: string,
+  switchedActiveModel: string
+): Promise<ProxyInterceptor> {
+  mockActiveModel(agent, models, baselineActiveModel);
+  const interceptor = await createInterceptor(clientType, launchModel);
+  await interceptor.onRequest!(createProxyContext('/baseline', { model: launchModel }));
+
+  mockActiveModel(agent, models, switchedActiveModel);
+  await vi.advanceTimersByTimeAsync(1001); // past ACTIVE_MODEL_TTL_MS
+  return interceptor;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('ProfileModelFollowerPlugin.createInterceptor', () => {
@@ -84,9 +117,23 @@ describe('ProfileModelFollowerPlugin body rewrite (Kimi, OpenWiki)', () => {
     expect(JSON.parse(context.requestBody!.toString()).model).toBe('kimi-k2');
   });
 
-  it('rewrites the model to the profile active model once switched', async () => {
+  it('does not treat a --model override as a switch on the first request (CR)', async () => {
+    // Launched with --model kimi-k2, overriding the profile's saved kimi-k2.5: the baseline
+    // read on this very first request must not be mistaken for a switch away from the launch
+    // model, or the override is silently discarded before the user ever sent a message.
     mockActiveModel('kimi', ['kimi-k2', 'kimi-k2.5'], 'kimi-k2.5');
     const interceptor = await createInterceptor('codemie-kimi', 'kimi-k2');
+
+    const context = createProxyContext('/v1/chat/completions', { model: 'kimi-k2' });
+    await interceptor.onRequest!(context);
+
+    expect(JSON.parse(context.requestBody!.toString()).model).toBe('kimi-k2');
+  });
+
+  it('rewrites the model to the profile active model once actually switched', async () => {
+    const interceptor = await switchedInterceptor(
+      'codemie-kimi', 'kimi', ['kimi-k2', 'kimi-k2.5'], 'kimi-k2', 'kimi-k2', 'kimi-k2.5'
+    );
 
     const context = createProxyContext('/v1/chat/completions', { model: 'kimi-k2' });
     await interceptor.onRequest!(context);
@@ -95,8 +142,9 @@ describe('ProfileModelFollowerPlugin body rewrite (Kimi, OpenWiki)', () => {
   });
 
   it('leaves a request naming a different model alone (the agent picked it itself)', async () => {
-    mockActiveModel('openwiki', ['gpt-5-mini', 'gpt-4.1-mini'], 'gpt-4.1-mini');
-    const interceptor = await createInterceptor('codemie-openwiki', 'gpt-5-mini');
+    const interceptor = await switchedInterceptor(
+      'codemie-openwiki', 'openwiki', ['gpt-5-mini', 'gpt-4.1-mini'], 'gpt-5-mini', 'gpt-5-mini', 'gpt-4.1-mini'
+    );
 
     const context = createProxyContext('/v1/chat/completions', { model: 'some-other-model' });
     await interceptor.onRequest!(context);
@@ -105,9 +153,7 @@ describe('ProfileModelFollowerPlugin body rewrite (Kimi, OpenWiki)', () => {
   });
 
   it('keeps rewriting to the active model on every later request once switched', async () => {
-    mockActiveModel('openwiki', ['a', 'b'], 'b');
-    const interceptor = await createInterceptor('codemie-openwiki', 'a');
-
+    const interceptor = await switchedInterceptor('codemie-openwiki', 'openwiki', ['a', 'b'], 'a', 'a', 'b');
     await interceptor.onRequest!(createProxyContext('/x', { model: 'a' }));
 
     // A later turn that still names the launch model (e.g. a retried request) keeps
@@ -118,34 +164,29 @@ describe('ProfileModelFollowerPlugin body rewrite (Kimi, OpenWiki)', () => {
     expect(JSON.parse(context.requestBody!.toString()).model).toBe('b');
   });
 
-  it('keeps rewriting even after switching back to the launch model, once latched', async () => {
-    vi.useFakeTimers();
-    try {
-      mockActiveModel('openwiki', ['a', 'b'], 'b');
-      const interceptor = await createInterceptor('codemie-openwiki', 'a');
-      await interceptor.onRequest!(createProxyContext('/x', { model: 'a' })); // latches "switched"
+  it('keeps rewriting even after switching back to the baseline, once latched', async () => {
+    const interceptor = await switchedInterceptor('codemie-openwiki', 'openwiki', ['a', 'b'], 'a', 'a', 'b');
+    await interceptor.onRequest!(createProxyContext('/x', { model: 'a' })); // latches "switched"
 
-      mockActiveModel('openwiki', ['a', 'b'], 'a'); // switched back to the launch model
-      await vi.advanceTimersByTimeAsync(1001); // past the profile re-read TTL
+    mockActiveModel('openwiki', ['a', 'b'], 'a'); // switched back to the baseline
+    await vi.advanceTimersByTimeAsync(1001);
 
-      const context = createProxyContext('/x', { model: 'a' });
-      await interceptor.onRequest!(context);
+    const context = createProxyContext('/x', { model: 'a' });
+    await interceptor.onRequest!(context);
 
-      // Even though the active model is now the launch model again, the rewrite still
-      // runs (a no-op here since both sides equal 'a') rather than being skipped as
-      // "never switched" — proven by requiring a profile re-read to happen at all.
-      expect(getProfileForModelSwitch).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(context.requestBody!.toString()).model).toBe('a');
-    } finally {
-      vi.useRealTimers();
-    }
+    // Even though the active model is now the baseline again, the rewrite still runs (a
+    // no-op here since both sides equal 'a') rather than being skipped as "never switched" —
+    // proven by requiring a profile re-read to happen at all.
+    expect(getProfileForModelSwitch).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(context.requestBody!.toString()).model).toBe('a');
   });
 });
 
 describe('ProfileModelFollowerPlugin URL rewrite (Gemini)', () => {
   it('rewrites the streamGenerateContent path to the active model', async () => {
-    mockActiveModel('gemini', ['gemini-a', 'gemini-b'], 'gemini-b');
-    const interceptor = await createInterceptor('codemie-gemini', 'gemini-a');
+    const interceptor = await switchedInterceptor(
+      'codemie-gemini', 'gemini', ['gemini-a', 'gemini-b'], 'gemini-a', 'gemini-a', 'gemini-b'
+    );
 
     // Gemini CLI remaps the launch model name before sending, so the path carries a
     // different concrete id than launchModel; the rewrite matches by method, not name.
@@ -156,8 +197,9 @@ describe('ProfileModelFollowerPlugin URL rewrite (Gemini)', () => {
   });
 
   it('leaves a non-streamGenerateContent (utility) call alone', async () => {
-    mockActiveModel('gemini', ['gemini-a', 'gemini-b'], 'gemini-b');
-    const interceptor = await createInterceptor('codemie-gemini', 'gemini-a');
+    const interceptor = await switchedInterceptor(
+      'codemie-gemini', 'gemini', ['gemini-a', 'gemini-b'], 'gemini-a', 'gemini-a', 'gemini-b'
+    );
 
     const context = createProxyContext('/v1beta/models/gemini-a:generateContent', null);
     await interceptor.onRequest!(context);
@@ -168,8 +210,9 @@ describe('ProfileModelFollowerPlugin URL rewrite (Gemini)', () => {
 
 describe('ProfileModelFollowerPlugin Copilot CLI cross-family guard', () => {
   it('does not switch across the Claude/GPT family boundary', async () => {
-    mockActiveModel('copilot-cli', ['gpt-5', 'claude-sonnet-5'], 'claude-sonnet-5');
-    const interceptor = await createInterceptor('codemie-copilot', 'gpt-5');
+    const interceptor = await switchedInterceptor(
+      'codemie-copilot', 'copilot-cli', ['gpt-5', 'claude-sonnet-5'], 'gpt-5', 'gpt-5', 'claude-sonnet-5'
+    );
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never);
 
     const context = createProxyContext('/responses', { model: 'gpt-5' });
@@ -180,8 +223,10 @@ describe('ProfileModelFollowerPlugin Copilot CLI cross-family guard', () => {
   });
 
   it('switches within the same family (Claude to Claude)', async () => {
-    mockActiveModel('copilot-cli', ['claude-4-5-sonnet', 'claude-sonnet-5-5'], 'claude-sonnet-5-5');
-    const interceptor = await createInterceptor('codemie-copilot', 'claude-4-5-sonnet');
+    const interceptor = await switchedInterceptor(
+      'codemie-copilot', 'copilot-cli', ['claude-4-5-sonnet', 'claude-sonnet-5-5'],
+      'claude-4-5-sonnet', 'claude-4-5-sonnet', 'claude-sonnet-5-5'
+    );
 
     const context = createProxyContext('/responses', { model: 'claude-4-5-sonnet' });
     await interceptor.onRequest!(context);
@@ -205,6 +250,18 @@ describe('ProfileModelFollowerPlugin profile re-read', () => {
     getProfileForModelSwitch.mockRejectedValue(new Error('config read failed'));
     const interceptor = await createInterceptor('codemie-kimi', 'kimi-k2');
 
+    const context = createProxyContext('/x', { model: 'kimi-k2' });
+    await interceptor.onRequest!(context);
+
+    expect(JSON.parse(context.requestBody!.toString()).model).toBe('kimi-k2');
+  });
+
+  it('never looks switched when the profile can never be read (no baseline to compare against)', async () => {
+    getProfileForModelSwitch.mockRejectedValue(new Error('config read failed'));
+    const interceptor = await createInterceptor('codemie-kimi', 'kimi-k2');
+
+    await interceptor.onRequest!(createProxyContext('/x', { model: 'kimi-k2' }));
+    await vi.advanceTimersByTimeAsync(1001);
     const context = createProxyContext('/x', { model: 'kimi-k2' });
     await interceptor.onRequest!(context);
 

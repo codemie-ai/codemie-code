@@ -15,6 +15,7 @@
 import { ProxyPlugin, PluginContext, ProxyInterceptor } from './types.js';
 import { ProxyContext } from '../proxy-types.js';
 import { logger } from '../../../../../utils/logger.js';
+import { isClaudeFamilyName } from '../../../../../utils/model-family.js';
 
 /** Proxy client type -> the profile's agent key. */
 const FOLLOWED_AGENTS: Record<string, string> = {
@@ -28,8 +29,6 @@ const FOLLOWED_AGENTS: Record<string, string> = {
 
 /** How long a profile read is reused; keeps a busy session from re-reading the config per request. */
 const ACTIVE_MODEL_TTL_MS = 1000;
-
-const CLAUDE_FAMILY = /claude|anthropic|sonnet|opus|haiku/i;
 
 export class ProfileModelFollowerPlugin implements ProxyPlugin {
   id = '@codemie/proxy-profile-model-follower';
@@ -52,6 +51,13 @@ class ProfileModelFollowerInterceptor implements ProxyInterceptor {
   name = 'profile-model-follower';
 
   private activeModel: string;
+  /**
+   * The profile's active model as first observed, not `launchModel`: `launchModel` is
+   * `--model`/`CODEMIE_MODEL`, which may deliberately differ from the profile's saved
+   * active model for a one-off run. Comparing against that override would treat every
+   * such run as an immediate switch and silently overwrite it on the very first request.
+   */
+  private baseline: string | undefined;
   private readAt = 0;
   private reading: Promise<void> | null = null;
   private announcedModel: string | undefined;
@@ -68,13 +74,15 @@ class ProfileModelFollowerInterceptor implements ProxyInterceptor {
 
   async onRequest(context: ProxyContext): Promise<void> {
     await this.refresh();
-    // Once the profile has moved off the launch model, keep following it (also back to the launch model).
-    if (this.activeModel !== this.launchModel) this.switched = true;
+    // Once the profile has moved off its first-observed active model, keep following it
+    // (also back to that baseline) — but a baseline we could never establish (profile
+    // unreadable, agent not in agentModels) can never look switched.
+    if (this.baseline !== undefined && this.activeModel !== this.baseline) this.switched = true;
     if (!this.switched) return;
 
     // The wire protocol follows the model family at launch (see the Copilot CLI plugin); a switch
     // across families would send one family's requests in the other's format.
-    if (this.clientType === 'codemie-copilot' && CLAUDE_FAMILY.test(this.launchModel) !== CLAUDE_FAMILY.test(this.activeModel)) {
+    if (this.clientType === 'codemie-copilot' && isClaudeFamilyName(this.launchModel) !== isClaudeFamilyName(this.activeModel)) {
       logger.warn(
         `[${this.name}] Not switching ${this.launchModel} to ${this.activeModel}: ` +
         'GitHub Copilot CLI cannot change between Claude and GPT models within a session. Restart it to use the new model.'
@@ -139,6 +147,7 @@ class ProfileModelFollowerInterceptor implements ProxyInterceptor {
       const set = profile ? resolveAgentModelSet(profile, this.agent) : undefined;
       if (set?.activeModel && set.models.includes(set.activeModel)) {
         this.activeModel = set.activeModel;
+        this.baseline ??= set.activeModel;
       }
     } catch (error) {
       logger.debug(`[${this.name}] Could not re-read profile '${this.profile}'; keeping ${this.activeModel}`, {

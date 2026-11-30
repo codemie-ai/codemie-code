@@ -134,6 +134,34 @@ describe('runModelsSwitch', () => {
     expect(configMock.switchActiveProfileModel).toHaveBeenCalledWith('b', '/work', undefined, 'codex');
   });
 
+  it('warns on the console when switching Copilot CLI across the Claude/GPT family boundary', async () => {
+    configMock.getActiveProfileName.mockResolvedValue('default');
+    configMock.getProfileForModelSwitch.mockResolvedValue({
+      provider: 'ai-run-sso',
+      model: 'gpt-5',
+      agentModels: { 'copilot-cli': { models: ['gpt-5', 'claude-sonnet-5'], activeModel: 'gpt-5' } },
+    });
+
+    await runModelsSwitch('claude-sonnet-5', '/work', 'copilot-cli');
+
+    expect(configMock.switchActiveProfileModel).toHaveBeenCalledWith('claude-sonnet-5', '/work', undefined, 'copilot-cli');
+    expect(allLogs(logSpy)).toContain('cannot switch between Claude and GPT models');
+  });
+
+  it('does not warn when switching Copilot CLI within the same model family', async () => {
+    configMock.getActiveProfileName.mockResolvedValue('default');
+    configMock.getProfileForModelSwitch.mockResolvedValue({
+      provider: 'ai-run-sso',
+      model: 'claude-4-5-sonnet',
+      agentModels: { 'copilot-cli': { models: ['claude-4-5-sonnet', 'claude-sonnet-5-5'], activeModel: 'claude-4-5-sonnet' } },
+    });
+
+    await runModelsSwitch('claude-sonnet-5-5', '/work', 'copilot-cli');
+
+    expect(configMock.switchActiveProfileModel).toHaveBeenCalledWith('claude-sonnet-5-5', '/work', undefined, 'copilot-cli');
+    expect(allLogs(logSpy)).not.toContain('cannot switch between Claude and GPT models');
+  });
+
   it('offers only the agents that have the model when the arg is shared', async () => {
     configMock.getActiveProfileName.mockResolvedValue('default');
     configMock.getProfileForModelSwitch.mockResolvedValue(twoAgents);

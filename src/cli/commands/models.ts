@@ -9,6 +9,7 @@ import { AgentRegistry } from '../../agents/registry.js';
 import { autoSelectModelTiers } from './setup.js';
 import { promptModelSwitchSelection, promptAgentSwitchSelection, ModelSwitchCancelledError } from './models-switch-prompt.js';
 import { agentsUsingModel, getAgentDisplayName } from '../../agents/core/model-compat.js';
+import { isClaudeFamilyName } from '../../utils/model-family.js';
 
 /** Providers whose setup auto-picks the single model they support (no multi-model UX). */
 const SUBSCRIPTION_SINGLE_MODEL_PROVIDERS = new Set(['anthropic-subscription', 'moonshot-subscription']);
@@ -318,6 +319,16 @@ async function switchAgentModel(
 
   await ConfigLoader.switchActiveProfileModel(targetModel, workingDir, tierOverrides, agent);
   console.log(chalk.green(`✓ Switched ${displayName} on ${profileName} to ${targetModel}`));
+
+  // Copilot CLI's wire protocol follows the model family at launch (see
+  // profile-model-follower.plugin.ts): a running session cannot be moved across the
+  // Claude/GPT boundary, so this switch only takes effect there on the next restart.
+  if (agent === 'copilot-cli' && isClaudeFamilyName(set.activeModel) !== isClaudeFamilyName(targetModel)) {
+    console.log(
+      chalk.yellow(`A running ${displayName} session cannot switch between Claude and GPT models; `) +
+        chalk.yellow(`restart it to use ${targetModel}.`)
+    );
+  }
 }
 
 /**
