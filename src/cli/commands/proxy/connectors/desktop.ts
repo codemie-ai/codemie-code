@@ -15,6 +15,7 @@ import {
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
 import {
   parseListValue,
+  profilePath,
   withGatewayKey,
   writeProfile,
   readAppliedProfile,
@@ -34,6 +35,7 @@ import {
 import { CLAUDE_DESKTOP, clientOfGatewayKey } from '@/providers/plugins/sso/proxy/proxy-clients.js';
 import { DEFAULT_GATEWAY_KEY, readState } from '../daemon-manager.js';
 import { buildProxyLlmModelsUrl } from './tenant-catalog.js';
+import { readDesktopState } from './desktop-library.js';
 import { isSymbolicLink } from './vscode.js';
 import managedMcpServers from './desktop-managed-mcp-servers.json' with { type: 'json' };
 import { isValidOAuthConfig, type CanonicalMcpEntry, type McpOAuthConfig } from './managed-mcp-remote.js';
@@ -705,14 +707,23 @@ export function describeManagedSettingsOverride(
 }
 
 /**
- * Returns the path to the active inference config JSON file under configLibrary/.
- * If `_meta.json` doesn't exist or has no safe `appliedId`, returns the path that
- * a freshly-generated UUID would use; the caller is responsible for creating
- * `_meta.json` to register it.
+ * Returns the path to the CodeMie inference config JSON file under configLibrary/: the profile the state record
+ * names (for this Desktop directory) when its file exists, else the applied one. If `_meta.json` doesn't exist or
+ * has no safe `appliedId`, returns the path that a freshly-generated UUID would use; the caller is responsible for
+ * creating `_meta.json` to register it.
  */
 export async function getDesktopConfigPath(baseDir: string = getDesktopBaseDir()): Promise<string> {
   const libDir = join(baseDir, 'configLibrary');
   const metaPath = join(libDir, '_meta.json');
+  const record = await readDesktopState();
+  if (record?.baseDir === baseDir && record.codemieProfileId !== null) {
+    try {
+      const recorded = profilePath(libDir, record.codemieProfileId);
+      if (existsSync(recorded)) return recorded;
+    } catch (error) {
+      logger.debug('[claude-desktop] Recorded CodeMie profile id is not usable', ...sanitizeLogArgs(error));
+    }
+  }
   if (existsSync(metaPath)) {
     try {
       const appliedId = appliedConfigId(JSON.parse(await readFile(metaPath, 'utf-8')));
