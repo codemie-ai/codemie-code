@@ -7,7 +7,7 @@ import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.j
 import { resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
 import { stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
-import { frozenProfileOf, type EvidenceRecord } from './evidence/record-store.js';
+import { frozenProfileOf, isProxyOrigin, type EvidenceRecord } from './evidence/record-store.js';
 import { enqueuePendingOwner, type PendingFields } from './evidence/owner-pending.js';
 import type { SSOCredentials } from '@/providers/core/types.js';
 
@@ -26,7 +26,7 @@ export interface OtlpHookContext {
   cwd: string;
   /** Only for prompt-submit style events; enables the marker/mention story tiers. */
   prompt?: string;
-  /** Pins the resolved project per session (see `resolveProjectName`); omitted adapters get the unpinned, per-hook-cwd behavior. */
+  /** Pins the analytics project per session (see `resolveAnalyticsProject`); omitted adapters get the unpinned, per-hook behavior. */
   sessionId?: string;
   /** Optional tool evidence, resolved with the context before the shared persistence step. */
   evidenceInputs?: EvidenceInputs;
@@ -264,6 +264,16 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   }
 
   /**
+   * `project_at_cwd` of an owner-pending entry: a proxy-origin session's own project (its folder is never compared,
+   * so replay passes on every daemon version), else the project the hook's folder resolves to.
+   */
+  private async projectAtCwdFor(fields: PendingFields, cwd: string, profile: string | undefined): Promise<string> {
+    return isProxyOrigin(fields)
+      ? (fields.project ?? '')
+      : resolveProjectAtCwd(cwd, profile, this.projectPolicy);
+  }
+
+  /**
    * Builds the events exactly as a stamped hook would (hook-time facts) and parks them for the login that could not name its owner.
    * Identity fields are rewritten at replay from the verified login; nothing here is sent.
    */
@@ -285,7 +295,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         session_id: pending.fields.session_id,
         fields: pending.fields,
         cwd: context.cwd,
-        project_at_cwd: await resolveProjectAtCwd(context.cwd, await this.scopeProfile(pending.fields), this.projectPolicy),
+        project_at_cwd: await this.projectAtCwdFor(pending.fields, context.cwd, await this.scopeProfile(pending.fields)),
         events: payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),
       }, now);
     } catch (error) {
@@ -314,7 +324,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         session_id: held.session_id,
         fields: held,
         cwd: context.cwd,
-        project_at_cwd: await resolveProjectAtCwd(context.cwd, held.profile, this.projectPolicy),
+        project_at_cwd: await this.projectAtCwdFor(held, context.cwd, held.profile),
         undelivered: true,
         events,
       });

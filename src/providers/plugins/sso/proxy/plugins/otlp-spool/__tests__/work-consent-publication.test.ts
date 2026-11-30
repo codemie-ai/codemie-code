@@ -34,7 +34,7 @@ vi.mock('@/utils/config.js', () => ({
 }));
 vi.mock('@/agents/core/session-project-pin.js', () => ({
   readPinnedProjectName: async () => undefined,
-  pinProjectName: async (_s: string, p: string) => p,
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('@/utils/processes.js', async (orig) => ({
   ...(await orig<typeof import('@/utils/processes.js')>()),

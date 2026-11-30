@@ -50,7 +50,8 @@ describe('backendCollection', () => {
     expect(doctor.remedies.start).toBe('codemie proxy start');
     expect(doctor.remedies.restart).toBe('codemie proxy restart');
     expect(doctor.groups).toBe(PROXY_DOCTOR_GROUPS);
-    await expect(doctor.extraSections()).resolves.toEqual([]);
+    // The only extra sections are the analytics-project report's.
+    expect((await doctor.extraSections()).every((section) => section.id === 'analytics-project')).toBe(true);
     expect(doctor.daemonLabel(STATE)).toBe('profile work');
     expect(doctor.nextSteps('stop')).toEqual(['codemie proxy start']);
     expect(doctor.nextSteps('status')).toEqual(['codemie proxy start']);

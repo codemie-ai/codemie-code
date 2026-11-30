@@ -4,7 +4,7 @@ import { getRawGitOrigin, repoKeyFromRemote } from '@/utils/processes.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { resolveEmailFromCredentials } from '../identity-resolver.js';
-import { loadHookConfig, resolveSessionProject, type ProjectPolicy } from '../event-fields/identity-fields.js';
+import { loadHookConfig, resolveAnalyticsProject, type ProjectPolicy } from '../event-fields/identity-fields.js';
 import { apiIdentity, ownerHash } from './api-identity.js';
 import { launchMode, type FundingRoute, type RoutingResult } from './routing.js';
 import { resolveConsent } from './consent-store.js';
@@ -47,8 +47,11 @@ async function hookTimeFields(
 ): Promise<PendingFields> {
   const hookConfig = await loadHookConfig(context.cwd, { walk: policy.walkFromCwd });
   const configDir = hookConfig?.configDir ?? context.cwd;
-  const project = (await resolveSessionProject(context.cwd, sessionId, policy)) || undefined;
-  const project_source = await projectSource(project, hookConfig, configDir);
+  const resolved = await resolveAnalyticsProject(context.cwd, sessionId, policy);
+  const project = resolved.project || undefined;
+  // The origin travels from the resolver (pin → record), never re-derived: a proxy profile's project is 'profile'.
+  const fromProxy = resolved.origin === 'proxy' && project !== undefined;
+  const project_source = fromProxy ? 'profile' : await projectSource(project, hookConfig, configDir);
   const rawOrigin = await getRawGitOrigin(context.cwd);
   return {
     session_id: sessionId,
@@ -62,6 +65,7 @@ async function hookTimeFields(
     api_identity: api,
     profile: hookConfig?.config.name,
     projectBinding: projectBindingFor(project),
+    ...(fromProxy ? { po: 'p' as const } : {}),
     ...(inputs.funding_route !== undefined ? { funding_route: inputs.funding_route, negotiate_publication: true as const } : {}),
     ...(inputs.agent ? { agent: inputs.agent } : {}),
     // The generation is scope evidence in its own right (a new-contract stamp always has one); never invented for a stamp without it.

@@ -36,7 +36,7 @@ vi.mock('@/utils/config.js', () => ({
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: async () => '1.0.0' }));
 vi.mock('../../session-project-pin.js', () => ({
   readPinnedProjectName: async () => undefined,
-  pinProjectName: async (_s: string, p: string) => p,
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('../../identity-resolver.js', async (orig) => ({
   ...(await orig<typeof import('../../identity-resolver.js')>()),

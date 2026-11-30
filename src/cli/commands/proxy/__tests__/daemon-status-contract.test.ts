@@ -214,6 +214,13 @@ describe('connect-orchestrator: daemonMatchesRequest matrix', () => {
   });
 });
 
+/** Lines of the analytics-project report only (ANSI colour stripped): the project line or warning, and the connect hint. */
+function analyticsProjectReport(lines: string[]): boolean {
+  // eslint-disable-next-line no-control-regex
+  const plain = lines.map((line) => line.replace(/\u001b\[[0-9;]*m/g, '').trim());
+  return plain.length > 0 && plain.every((line) => /^(Analytics project: |No proxy connection recorded)/.test(line));
+}
+
 describe('proxy status --json: stopped shape (no live daemon)', () => {
   // The status action reads the DEFAULT state file under CODEMIE_HOME (an
   // isolated per-pid temp dir in the unit env). We guarantee absence up front so
@@ -250,11 +257,12 @@ describe('proxy status --json: stopped shape (no live daemon)', () => {
     expect(parsed).not.toHaveProperty('analytics');
   });
 
-  it('prints only "Status: stopped" in text mode, with no Analytics line', async () => {
+  it('prints "Status: stopped" in text mode, then only the analytics-project report (no delivery line)', async () => {
     const proxy = createProxyCommand();
     await proxy.parseAsync(['status'], { from: 'user' });
 
-    expect(logSpy).toEqual(['Status: stopped']);
+    expect(logSpy[0]).toBe('Status: stopped');
+    expect(analyticsProjectReport(logSpy.slice(1))).toBe(true);
   });
 
   it('reads the state of a dead daemon as stopped and leaves its file byte-identical', async () => {
@@ -266,7 +274,8 @@ describe('proxy status --json: stopped shape (no live daemon)', () => {
     const proxy = createProxyCommand();
     await proxy.parseAsync(['status'], { from: 'user' });
 
-    expect(logSpy).toEqual(['Status: stopped']);
+    expect(logSpy[0]).toBe('Status: stopped');
+    expect(analyticsProjectReport(logSpy.slice(1))).toBe(true);
     expect(await readFile(defaultStateFile, 'utf-8')).toBe(content);
   });
 });

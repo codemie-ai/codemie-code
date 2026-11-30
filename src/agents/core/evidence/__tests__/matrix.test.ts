@@ -48,7 +48,7 @@ vi.mock('@/utils/config.js', () => ({
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: async () => '1.0.0' }));
 vi.mock('../../session-project-pin.js', () => ({
   readPinnedProjectName: async () => undefined,
-  pinProjectName: async (_s: string, p: string) => p,
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 

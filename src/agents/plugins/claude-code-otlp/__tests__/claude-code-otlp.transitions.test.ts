@@ -12,12 +12,14 @@ const prefsMock = vi.fn();
 const authGateMock = vi.fn();
 const authProfileMock = vi.fn();
 const credsMock = vi.fn();
+const targetMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => undefined));
 
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('../claude-code-otlp.gate.js', () => ({ evaluateClaudeAnalyticsGate: gateMock }));
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuthOrWait: authGateMock }));
 vi.mock('@/agents/core/hook-auth-profile.js', () => ({ resolveHookAuthProfile: authProfileMock }));
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: credsMock }));
+vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: targetMock }));
 vi.mock('@/agents/core/event-fields/identity-fields.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveProjectAtCwd: projectMock,
@@ -72,6 +74,7 @@ beforeEach(() => {
   authGateMock.mockResolvedValue({ ok: true });
   credsMock.mockReset();
   credsMock.mockResolvedValue(null); // signed out unless a test signs in
+  targetMock.mockReset().mockResolvedValue(undefined); // no proxy profile unless a test names one
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 afterEach(async () => {
@@ -357,6 +360,35 @@ describe('hook-side transitions', () => {
       const next = await runHook();
       expect(forwardedSessions(next)).toContain('s1');
       expect(await recordOf(id)).toBeDefined(); // made by the forwarded prompt
+    });
+
+    it('a proxy-profile session pinned before sign-in is stamped from the proxy, and its folder is not compared', async () => {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
+        version: 2, activeProfile: 'px', profiles: { px: { provider: 'ai-run-sso', baseUrl: api, model: 'm', codeMieProject: 'P' } },
+      }));
+      targetMock.mockResolvedValue({ kind: 'record', profile: 'px' });
+      identityMock.mockResolvedValue(null);
+      await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
+
+      // signed in, but no owner yet: the first stamp pins the proxy project and holds the events
+      credsMock.mockResolvedValue({ cookies: { _oauth2_proxy: 'cookie' }, apiUrl: api, timestamp: 0 });
+      await runHook();
+      const pending = await import('@/agents/core/evidence/owner-pending.js');
+      expect(await pending.hasPendingOwnerSession('s1')).toBe(true);
+
+      const id = await signInAs('dev@example.com'); // the folder now resolves to no project at all
+      targetMock.mockResolvedValue({ kind: 'record', profile: 'other' }); // a later proxy switch cannot move the pinned project
+      const next = await runHook();
+      expect(forwardedSessions(next)).toContain('s1');
+      const made = await recordOf(id);
+      expect(made && 'record' in made && made.record).toMatchObject({ project: 'P', project_source: 'profile', po: 'p' });
+      // the next hook is judged on the record: the folder's project ('') differs, and that is not a folder change
+      const after = await runHook();
+      expect(forwardedSessions(after)).toContain('s1');
+      const rs = await import('@/agents/core/evidence/record-store.js');
+      const sm = await import('@/agents/core/evidence/stop-marker.js');
+      expect(await sm.isStopped(rs.recordKey(id.api_identity, id.owner_hash, 's1'))).toBe(false);
     });
 
     it("the new session's prompt is forwarded while a resumed session's is not and leaves no record", async () => {

@@ -1,4 +1,5 @@
-import { readConnectionRecord, readState } from '@/cli/commands/proxy/daemon-manager.js';
+import { readState } from '@/cli/commands/proxy/daemon-manager.js';
+import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
 import type { SSOCredentials } from '@/providers/core/types.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
@@ -43,11 +44,13 @@ export async function resolveHookCredentials(opts: { recordedProfile?: boolean }
  * for the target): the recorded profile, or with no connection record the working directory's profile, as the cold start does.
  */
 async function urlsOfRecordedProfile(): Promise<{ syncCodeMieUrl?: string; targetUrl?: string } | null> {
-  const record = await readConnectionRecord();
+  const target = await coldStartTarget();
+  if (!target) return null;
+  if (target.kind === 'state') return { syncCodeMieUrl: target.state.syncCodeMieUrl, targetUrl: target.state.targetUrl };
   // Lazy: the cold start pulls in the whole connect machinery, which ordinary hooks never need.
   const coldStart = await import('@/cli/commands/proxy/otlp-cold-start.js');
-  const config = record
-    ? (await coldStart.resolveColdStartProfile(record.profile)).config
+  const config = target.kind === 'record'
+    ? (await coldStart.resolveColdStartProfile(target.profile)).config
     : await coldStart.loadWorkingDirectoryProfile();
   // A blank baseUrl starts no daemon, so there is no login to name.
   return config?.baseUrl?.trim() ? { syncCodeMieUrl: config.codeMieUrl, targetUrl: config.baseUrl } : null;

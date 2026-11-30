@@ -1,0 +1,91 @@
+/**
+ * What `proxy start|connect|restart|status` and `doctor` report about the analytics project: the CodeMie project OTLP
+ * analytics sessions are attributed to (the proxy profile's, from its global record), a warning when it has none,
+ * a hint when no proxy was ever connected, and the connected folders whose consent is for another project.
+ */
+import chalk from 'chalk';
+import { ConfigLoader } from '@/utils/config.js';
+import { logger } from '@/utils/logger.js';
+import { renderHint } from '@/utils/hint.js';
+import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
+import { listConsents } from '@/agents/core/evidence/consent-store.js';
+import { coldStartTarget } from './cold-start-target.js';
+
+const canon = (project: string): string => project.trim().toLowerCase();
+
+/** One finding of the report: `warn` for anything the user may want to act on, with the command that does it. */
+export interface AnalyticsProjectFinding {
+  level: 'ok' | 'warn';
+  message: string;
+  /** What the command does and the command itself. */
+  fix?: { reason: string; command: string };
+}
+
+/**
+ * The findings for the analytics project of `opts.profile`, else of the proxy's target profile (`coldStartTarget`).
+ * Empty for a local-mode daemon (no profile) or on failure. Never throws.
+ */
+export async function analyticsProjectFindings(opts: { profile?: string } = {}): Promise<AnalyticsProjectFinding[]> {
+  try {
+    const target = opts.profile ? undefined : await coldStartTarget();
+    if (!opts.profile && !target) return [];
+    const profile = opts.profile ?? target?.profile;
+    const project = await ConfigLoader.analyticsProjectOf(profile);
+    const findings: AnalyticsProjectFinding[] = [
+      project
+        ? { level: 'ok', message: `Analytics project: ${project} (profile ${profile})` }
+        : { level: 'warn', message: noProjectWarning(profile) },
+    ];
+    if (target?.kind === 'cwd') {
+      findings.push({
+        level: 'warn',
+        message: "No proxy connection recorded: analytics use this folder's active profile",
+        fix: { reason: 'pin the proxy profile', command: 'codemie proxy connect --profile <yours>' },
+      });
+    }
+    if (project) findings.push(...(await consentMismatches(project)));
+    return findings;
+  } catch (error) {
+    logger.debug(`[analytics-project] report unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
+}
+
+const lineOf = ({ message, fix }: AnalyticsProjectFinding): string =>
+  fix ? renderHint({ reason: message, command: fix.command }) : message;
+
+/** {@link analyticsProjectFindings} as printable lines (`message — run: command`). Never throws. */
+export async function analyticsProjectLines(opts: { profile?: string } = {}): Promise<string[]> {
+  return (await analyticsProjectFindings(opts)).map(lineOf);
+}
+
+/** Prints {@link analyticsProjectLines}, warnings in yellow, each line prefixed with `indent`. Never throws. */
+export async function printAnalyticsProject(opts: { profile?: string; indent?: string } = {}): Promise<void> {
+  for (const finding of await analyticsProjectFindings(opts)) {
+    const line = `${opts.indent ?? ''}${lineOf(finding)}`;
+    console.log(finding.level === 'warn' ? chalk.yellow(line) : line);
+  }
+}
+
+function noProjectWarning(profile: string | undefined): string {
+  const who = profile ? `profile ${profile}` : 'the proxy profile';
+  return `Analytics project: none (${who} has no CodeMie project in the global config); sessions fall back to the folder's project`;
+}
+
+/** One finding per folder the signed-in account connected for a project other than `project`; none when signed out. */
+async function consentMismatches(project: string): Promise<AnalyticsProjectFinding[]> {
+  const identity = await currentEvidenceIdentity();
+  if (!identity) return [];
+  const listed = await listConsents(identity);
+  if (listed.kind !== 'ok') return [];
+  return listed.entries
+    .filter((entry) => !entry.all_folders && canon(entry.project) !== canon(project))
+    .map((entry) => ({
+      level: 'warn' as const,
+      message: `Consent for ${entry.folder} is for project ${entry.project}, not the analytics project ${project}`,
+      fix: {
+        reason: 'grant consent for the analytics project',
+        command: `codemie proxy analytics consent grant "${entry.folder}" --project ${project}`,
+      },
+    }));
+}

@@ -106,6 +106,7 @@ import {
   type AnalyticsTargetKey,
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
+import { printAnalyticsProject } from './analytics-project-report.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -1406,6 +1407,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   if (results.some((r) => r.ok)) {
     await writeConnectionRecord(state, profile, { port: state.port });
     await moveClientsToNamedKeys(state, targetOk);
+    await printAnalyticsProject({ profile: state.profile });
   }
 
   // Spec §3.4: after all requested targets run, list the ones that failed; successes

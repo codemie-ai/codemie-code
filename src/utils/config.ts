@@ -497,6 +497,24 @@ export class ConfigLoader {
     };
   }
 
+  /**
+   * Analytics project of a proxy profile: the global branch of the identity rule,
+   * applied to the profile's global record only. `own` gives its project, `unowned`
+   * and `not-applicable` the shared (global workspace) project, `none` nothing.
+   * A name missing from the global profiles gives nothing; the repo-local config is
+   * never read, so a repo-only profile never sets an analytics project.
+   */
+  static async analyticsProjectOf(profileName: string | undefined): Promise<string | undefined> {
+    const name = profileName?.trim();
+    if (!name) return undefined;
+    const globalMulti = await this.loadMultiProviderConfig();
+    const record = globalMulti.profiles?.[name];
+    if (!record) return undefined;
+    const state = this.classifyGlobalProfile(record);
+    const project = this.globalProfileIdentity(record, state, pickIdentity(globalMulti.workspace)).codeMieProject;
+    return project || undefined;
+  }
+
   /** Whether the provider stores a CodeMie project per global profile (template property). */
   static carriesCodeMieProject(provider: string | undefined): boolean {
     if (!provider) return false;
