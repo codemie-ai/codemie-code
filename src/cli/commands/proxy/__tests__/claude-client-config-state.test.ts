@@ -158,16 +158,24 @@ describe('claude-client-config-state', () => {
     );
 
     it.each([['another key', 'ollama'], ['no key', undefined]])(
-      'skips a local gateway that is not CodeMie\'s (%s)',
+      'routes a local gateway that is not CodeMie\'s, an earlier connect\'s profile (%s)',
       async (_label, apiKey) => {
         await applyConfig({ inferenceProvider: 'gateway', inferenceGatewayBaseUrl: 'http://localhost:11434', inferenceGatewayApiKey: apiKey });
-        expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir, gatewayKey: 'codemie-proxy' })).toBe('skip-other-gateway');
+        expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir, gatewayKey: 'codemie-proxy' })).toBe('route');
       },
     );
 
-    it('skips a foreign gateway', async () => {
+    it('routes a user gateway profile, in either layout, instead of skipping it', async () => {
       await applyConfig({ inferenceProvider: 'gateway', inferenceGatewayBaseUrl: 'https://gw.example.com' });
-      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('route');
+      await applyConfig({ $schemaVersion: 2, inference: { provider: 'gateway', baseUrl: 'https://gw.example.com', credential: { kind: 'static', apiKey: 'k' } } });
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('route');
+    });
+
+    it('routes a user gateway profile even with a first-party directory', async () => {
+      await mkdir(desktop1pDir, { recursive: true });
+      await applyConfig({ inferenceProvider: 'gateway', inferenceGatewayBaseUrl: 'https://gw.example.com' });
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('route');
     });
 
     it('skips an applied config that is not a gateway, or cannot be read', async () => {

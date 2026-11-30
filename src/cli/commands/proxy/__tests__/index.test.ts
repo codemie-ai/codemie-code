@@ -78,9 +78,11 @@ vi.mock('../delivery-health.js', async (importOriginal) => ({
   collectDeliveryHealth: vi.fn().mockResolvedValue({ status: 'unknown', pendingBytes: 0 }),
 }));
 
+vi.mock('../connectors/desktop-connect.js', () => ({
+  connectDesktop: vi.fn(),
+}));
 vi.mock('../connectors/desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/desktop.js')>()),
-  writeDesktopConfig: vi.fn(),
   describeManagedSettingsOverride: vi.fn().mockReturnValue(null),
   getDesktopBaseDir: vi.fn().mockReturnValue('/mock/desktop/base'),
   getDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/applied.json'),
@@ -509,7 +511,7 @@ describe('proxy connect --claude-desktop', () => {
     const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
     const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
     const { syncPluginSkills } = await import('../../../../cli/commands/skills/setup/sync-plugin.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -534,7 +536,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
 
     const command = createProxyCommand();
     await command.parseAsync(['connect', '--claude-desktop', '--profile', 'test-profile'], { from: 'user' });
@@ -548,7 +550,8 @@ describe('proxy connect --claude-desktop', () => {
     const { ProviderRegistry } = await import('../../../../providers/index.js');
     const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
     const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig, describeManagedSettingsOverride } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    const { describeManagedSettingsOverride } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -573,7 +576,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     vi.mocked(describeManagedSettingsOverride).mockReturnValue(
       '/etc/claude-desktop/managed-settings.json exists. Claude Desktop applies managed settings instead of local configuration, so this write may have no effect.'
     );
@@ -592,7 +595,8 @@ describe('proxy connect --claude-desktop', () => {
     const { ProviderRegistry } = await import('../../../../providers/index.js');
     const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
     const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig, describeManagedSettingsOverride } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    const { describeManagedSettingsOverride } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -617,7 +621,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     vi.mocked(describeManagedSettingsOverride).mockReturnValue(null);
 
     await createProxyCommand().parseAsync(['connect', '--claude-desktop', '--profile', 'test-profile'], {
@@ -632,7 +636,7 @@ describe('proxy connect --claude-desktop', () => {
     const { ProviderRegistry } = await import('../../../../providers/index.js');
     const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
     const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(ConfigLoader.load).mockResolvedValue({
@@ -658,7 +662,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
 
     await createProxyCommand().parseAsync(['connect', '--claude-desktop'], { from: 'user' });
 

@@ -639,7 +639,8 @@ export function getManagedMcpStatePath(): string {
   return getCodemiePath('proxy', 'desktop-managed-mcp-state.json');
 }
 
-async function readManagedMcpState(statePath: string): Promise<string[]> {
+/** The managed names the last successful connect wrote (empty when absent or unreadable). */
+export async function readManagedMcpState(statePath: string): Promise<string[]> {
   if (!existsSync(statePath)) return [];
   try {
     const parsed = JSON.parse(await readFile(statePath, 'utf-8')) as ManagedMcpState;
@@ -651,7 +652,8 @@ async function readManagedMcpState(statePath: string): Promise<string[]> {
   }
 }
 
-async function writeManagedMcpState(statePath: string, managedNames: string[]): Promise<void> {
+/** Atomically records the managed names. */
+export async function writeManagedMcpState(statePath: string, managedNames: string[]): Promise<void> {
   const dir = join(statePath, '..');
   if (!existsSync(dir)) {
     await mkdir(dir, { recursive: true });

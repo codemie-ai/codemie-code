@@ -10,7 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   isDesktopPointedAtLocalProxy,
-  readDesktopGatewayState,
+  readDesktopAppliedState,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
 import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
 import {
@@ -177,20 +177,22 @@ async function hasAppliedProviderConfig(desktop3pDir: string): Promise<boolean> 
 
 /**
  * What `--claude-otlp` does to Claude Desktop's model route: a config that points at the local proxy with the daemon's
- * key is refreshed, another applied config of a model provider (a loopback gateway with another key included) is left
- * alone, and with none applied (an applied entry with no provider included) Desktop is routed only when it has no
- * first-party data directory. With no applied provider config Desktop cannot run on a gateway, so a first-party
- * directory means its own Claude account. `deploymentMode` in
+ * key is refreshed; a gateway profile of the user's own, or one an earlier connect left (a loopback gateway with another
+ * key), is routed through the same detect-and-import flow as `--claude-desktop`; another applied config of a model
+ * provider (and an applied entry that cannot be read) is left alone. With none applied (an applied entry with no
+ * provider included) Desktop is routed only when it has no first-party data directory. With no applied provider config
+ * Desktop cannot run on a gateway, so a first-party directory means its own Claude account. `deploymentMode` in
  * `Claude-3p/claude_desktop_config.json` is not read: Desktop writes it while it runs on a gateway and keeps it after
  * the user goes back to their own account.
  */
 export async function decideDesktopRoute(seams: ClaudeClientConfigSeams = {}): Promise<DesktopRouteDecision> {
   const desktop3pDir = seams.desktop3pDir ?? getClaudeDesktopBaseDir();
-  const state = await readDesktopGatewayState(desktop3pDir);
+  const state = await readDesktopAppliedState(desktop3pDir);
   if (state.gateway) {
     const key = seams.gatewayKey ?? (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
-    return isDesktopPointedAtLocalProxy(state.gateway, key) ? 'refresh' : 'skip-other-gateway';
+    return isDesktopPointedAtLocalProxy(state.gateway, key) ? 'refresh' : 'route';
   }
+  if (state.applied === 'loopback-gateway' || state.applied === 'foreign-gateway') return 'route';
   if (state.namesGateway || (await hasAppliedProviderConfig(desktop3pDir))) return 'skip-other-gateway';
 
   const desktop1pDir = seams.desktop1pDir ?? getClaudeDesktopFirstPartyDir();

@@ -7,6 +7,7 @@
  * `connectors/vscode-claude-code.ts`) are composed unchanged.
  */
 import chalk from 'chalk';
+import inquirer from 'inquirer';
 import { ConfigLoader } from '../../../utils/config.js';
 import { resolveLoginUrl, resolveProfileCodeMieUrl } from '../../../providers/core/login-url.js';
 import { ProviderRegistry } from '../../../providers/index.js';
@@ -37,14 +38,14 @@ import { DAEMON_LOCK_COMMAND_BUDGET_MS, DaemonLockError, withDaemonLock } from '
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { describeProjectBinding, sanitizeDisplayText, type ProjectBindingState } from '../../../utils/project-binding.js';
 import {
-  writeDesktopConfig,
+  fetchClaudeModels,
   getDesktopBaseDir,
   getDesktopConfigPath,
   readDesktopGateway,
-  mapCanonicalToDesktop,
   describeManagedSettingsOverride,
-  summarizeManagedOauthShapes,
 } from './connectors/desktop.js';
+import { connectDesktop, type DesktopConnectSeams } from './connectors/desktop-connect.js';
+import type { Category } from './connectors/desktop-import.js';
 import { fetchManagedMcpServers } from './connectors/managed-mcp-remote.js';
 import { getVsCodeClaudeCodeSettingsPath, writeVsCodeClaudeCodeConfig } from './connectors/vscode-claude-code.js';
 import { writeVsCodeLanguageModelsConfig, type ConnectorGateway } from './connectors/vscode.js';
@@ -158,6 +159,10 @@ export interface ConnectOptions {
    * aggregate: they are routed through the proxy whatever they are configured with. Absent is none typed.
    */
   explicitRoutes?: ExplicitRoutes;
+  /** `--from`: the Claude Desktop gateway profile (name or id) to import from. */
+  from?: string;
+  /** `--import`: the Claude Desktop categories to import without asking. */
+  import?: Category[] | 'all' | 'none';
 }
 
 /** The Claude clients whose route through the proxy was asked for by their own flag. */
@@ -186,8 +191,6 @@ const EXTENSION_SKIP_LINE =
 const EXTENSION_OTHER_GATEWAY_SKIP_LINE =
   '✓ VS Code Claude Code extension: analytics on (uses another gateway or key; model routing unchanged)';
 const EXTENSION_SWITCH_HINT = '  To route it through the proxy: codemie proxy connect --vscode-claude-code';
-const DESKTOP_SWITCH_HINT =
-  'Desktop analytics needs the gateway; to switch it: codemie proxy connect --claude-desktop';
 
 function disconnectToLoginHint(flag: string): string {
   return `To use your Claude login instead: codemie proxy disconnect ${flag}`;
@@ -231,7 +234,7 @@ async function resolveClaudeRoutes(
     if (decision === 'skip-1p' || decision === 'skip-other-gateway') {
       activeTargets.claudeDesktop = false;
       const why = decision === 'skip-1p' ? 'uses your own Claude account' : 'it uses another gateway';
-      plan.skipped.push({ member: 'claudeDesktop', line: `– Claude Desktop: skipped — ${why}. ${DESKTOP_SWITCH_HINT}` });
+      plan.skipped.push({ member: 'claudeDesktop', line: `– Claude Desktop: skipped — ${why}.` });
     } else {
       plan.routed.push('claudeDesktop');
       if (decision === 'refresh') plan.refreshHints.push(disconnectToLoginHint('--claude-desktop'));
@@ -771,38 +774,62 @@ function printFailures(results: TargetResult[]): void {
   }
 }
 
-async function runClaudeDesktop(state: DaemonState, verbose: boolean): Promise<TargetResult> {
+const CLOSED_PROMPT_ERRORS = new Set(['ExitPromptError', 'AbortPromptError']);
+
+async function askDesktopList<T>(message: string, choices: { name: string; value: T }[]): Promise<T | null> {
   try {
-    const canonical = state.syncCodeMieUrl
-      ? await fetchManagedMcpServers('claude-desktop', state.syncCodeMieUrl)
-      : null;
-    const orgMcpServers = canonical ? mapCanonicalToDesktop(canonical) : null;
-    const oauthShapes = summarizeManagedOauthShapes(orgMcpServers);
-    logger.info(
-      '[proxy] Resolved managed MCP servers for Claude Desktop',
-      ...sanitizeLogArgs({
-        codeMieUrl: state.syncCodeMieUrl,
-        fetchSucceeded: canonical !== null,
-        canonicalCount: canonical?.length ?? 0,
-        mappedCount: orgMcpServers?.length ?? 0,
-        mappedNames: orgMcpServers?.map((s) => s.name) ?? [],
-        oauthConfiguredCount: oauthShapes.oauthConfigured,
-        oauthFlaggedCount: oauthShapes.oauthFlagged,
-        noAuthCount: oauthShapes.noAuth,
-      })
+    const { answer } = await inquirer.prompt<{ answer: T }>([{ type: 'list', name: 'answer', message, choices }]);
+    return answer;
+  } catch (error) {
+    if (error instanceof Error && CLOSED_PROMPT_ERRORS.has(error.name)) return null;
+    throw error;
+  }
+}
+
+/**
+ * The Claude Desktop import questions, minimal and inline. Task 6 replaces this with `prompts/desktop-import.ts`
+ * (message builders, tests) behind the same `DesktopConnectSeams['prompts']` shape. Names reaching it have already
+ * been through `displayName`; null means the prompt was closed.
+ */
+const MINIMAL_DESKTOP_IMPORT_PROMPTS: DesktopConnectSeams['prompts'] = {
+  pickSource: (names) => askDesktopList('Import from which Claude Desktop gateway profile?', names.map((name) => ({ name, value: name }))),
+  confirmCategory: (category, names) => {
+    const label = category === 'mcp' ? 'MCP servers' : category === 'plugins' ? 'plugin marketplaces and switches' : 'other settings';
+    return askDesktopList<boolean>(`Import ${label} (${names.join(', ')}) into the CodeMie Proxy profile?`, [
+      { name: 'Import', value: true },
+      { name: 'Skip', value: false },
+    ]);
+  },
+};
+
+function printDesktopLine(line: string, level?: 'info' | 'warn'): void {
+  console.log(level === 'warn' ? chalk.yellow(`⚠ ${line}`) : line);
+}
+
+interface DesktopImportChoice {
+  from?: string;
+  import?: Category[] | 'all' | 'none';
+}
+
+async function runClaudeDesktop(state: DaemonState, verbose: boolean, importChoice: DesktopImportChoice = {}): Promise<TargetResult> {
+  try {
+    const result = await connectDesktop(
+      { from: importChoice.from, import: importChoice.import, interactive: canPromptForProject(), state, verbose },
+      {
+        prompts: MINIMAL_DESKTOP_IMPORT_PROMPTS,
+        fetchCatalog: fetchManagedMcpServers,
+        fetchModels: fetchClaudeModels,
+        print: printDesktopLine,
+      }
     );
-    const configPath = await writeDesktopConfig(
-      state.url,
-      state.gatewayKey,
-      getDesktopBaseDir(),
-      orgMcpServers,
-      undefined, // default managed-MCP state path
-      state.project
-    );
+    if (result.status === 'cancelled') {
+      console.log(chalk.yellow('Claude Desktop: cancelled, nothing changed'));
+      return { label: 'Claude Desktop', ok: false, skipped: true };
+    }
     logger.info(
       '[proxy] Claude Desktop proxy configuration written',
       ...sanitizeLogArgs({
-        configPath,
+        profileId: result.profileId,
         gatewayUrl: state.url,
         profile: state.profile,
         inferenceGatewayApiKey: `${state.gatewayKey}.${CLAUDE_DESKTOP}`,
@@ -818,12 +845,12 @@ async function runClaudeDesktop(state: DaemonState, verbose: boolean): Promise<T
         ...sanitizeLogArgs({ managedSettingsWarning })
       );
     }
+    for (const line of result.report) console.log(line.startsWith('Restart ') ? chalk.yellow(`  ${line}`) : `  ${line}`);
     if (verbose) {
-      console.log(`  Config:  ${configPath}`);
+      console.log(`  Config:  ${await getDesktopConfigPath(getDesktopBaseDir())}`);
       console.log(`  Gateway: ${state.url}`);
       console.log(chalk.dim('  Telemetry: metrics and conversations will sync as claude-desktop.'));
     }
-    console.log(chalk.yellow('  Restart Claude Desktop to apply changes.'));
     return { label: 'Claude Desktop', ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1332,7 +1359,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   };
   const editionFlag = (flag: string): string => (insiders ? `${flag} --insiders` : flag);
   if (activeTargets.claudeDesktop) {
-    await runClient('--claude-desktop', runClaudeDesktop(state, verbose), 'claudeDesktop');
+    await runClient('--claude-desktop', runClaudeDesktop(state, verbose, { from: opts.from, import: opts.import }), 'claudeDesktop');
   }
   if (activeTargets.vscode) {
     await runClient(editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));
