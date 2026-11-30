@@ -58,7 +58,7 @@ vi.mock('../../../utils/processes.js', () => ({
   detectGitRemoteRepo: vi.fn(() => Promise.resolve(null)),
   exec:               vi.fn(),
   installGlobal:      vi.fn(),
-  uninstallGlobal:    vi.fn(),
+  uninstallGlobal:    vi.fn(() => Promise.resolve({ removed: true })),
   getCommandPath:     vi.fn(() => Promise.resolve(null)),
   getCommandMatches:  vi.fn(() => Promise.resolve({ status: 'unanswered' })),
   processStartedAt:   vi.fn(() => 0),
