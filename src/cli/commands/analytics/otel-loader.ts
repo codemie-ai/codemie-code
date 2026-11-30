@@ -21,7 +21,7 @@
  * native-only sessions fall back to "Unknown".
  */
 
-import { SessionGitResolver, sanitizeBranch } from '../../../utils/session-git-resolver.js';
+import { SessionGitResolver, isHeadLiteral, sanitizeBranch } from '../../../utils/session-git-resolver.js';
 import { readFileSync, readdirSync, openSync, readSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -537,7 +537,7 @@ function buildCwdMap(events: OtelEvent[]): Map<string, CwdInfo> {
 function resolveCwdInfo(cwd: CwdInfo | undefined, resolver?: SessionGitResolver): { dir?: string; branch?: string } {
   const recorded = sanitizeBranch(cwd?.branch) || undefined;
   const resolved = resolver?.get(cwd?.cwd);
-  if (resolved) return { dir: resolved.project, branch: recorded ?? resolved.branch };
+  if (resolved) return { dir: resolved.project, branch: recorded ?? (isHeadLiteral(cwd?.branch) ? resolved.branch : undefined) };
   return { dir: cwd?.cwd, branch: recorded };
 }
 
