@@ -76,5 +76,5 @@ export const backendDoctorPlan: DoctorPlan = {
   deliveryHealth: async ({ json }) =>
     json
       ? { json: await collectStatusDelivery(), lines: [] }
-      : { lines: [renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' })] },
+      : { lines: ['', renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' })] },
 };

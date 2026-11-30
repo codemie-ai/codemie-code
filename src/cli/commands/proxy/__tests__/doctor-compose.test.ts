@@ -599,6 +599,19 @@ describe('composeProxyDoctor', () => {
       ]);
     });
 
+    it('prints the next drop time on an unexplained On hold line, and due now once it has passed', async () => {
+      const future = Date.now() + 3_600_000;
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { stamp_pending: 100 }, nextDropByReason: { stamp_pending: future } });
+      expect((await unsent())[0]).toMatch(/On hold: stamp pending \(100 B, next drop \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\)/);
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { stamp_pending: 100 }, nextDropByReason: { stamp_pending: Date.now() - 1000 } });
+      expect((await unsent())[0]).toContain('On hold: stamp pending (100 B, next drop due now)');
+    });
+
+    it('adds the next drop to a remedied On hold line', async () => {
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { work_consent_required: 100 }, nextDropByReason: { work_consent_required: Date.now() - 1 } });
+      expect((await unsent())[0]).toContain('On hold: personal Claude subscription sessions need work consent (next drop due now)\n');
+    });
+
     it('adds an On hold / Fix block for one reason', async () => {
       collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650, heldBytes: 16650, heldByReason: { work_consent_required: 16650 } });
       expect(await unsent()).toEqual([

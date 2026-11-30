@@ -244,6 +244,30 @@ export async function frozenProfileOf(sessionId: string, apiIdentity: string): P
   return r ? { profile: typeof r.profile === 'string' ? r.profile : undefined } : 'not-recorded';
 }
 
+/**
+ * The identity and profile of every readable record of the given sessions, in one directory listing and one read per
+ * file (a bulk `recordForSession`). Unreadable files are skipped. Never throws; an empty set lists nothing.
+ */
+export async function readRecordsForSessions(
+  sessionIds: ReadonlySet<string>
+): Promise<Map<string, Array<{ apiIdentity: string; profile?: string }>>> {
+  const bySession = new Map<string, Array<{ apiIdentity: string; profile?: string }>>();
+  if (sessionIds.size === 0) return bySession;
+  try {
+    for (const name of await listRecordFiles()) {
+      try {
+        const r = JSON.parse(await readFile(join(evidenceDir(), name), 'utf-8')) as { session_id?: unknown; api_identity?: unknown; profile?: unknown };
+        if (typeof r.session_id !== 'string' || !sessionIds.has(r.session_id) || typeof r.api_identity !== 'string') continue;
+        const entry = { apiIdentity: r.api_identity, ...(typeof r.profile === 'string' && r.profile ? { profile: r.profile } : {}) };
+        bySession.set(r.session_id, [...(bySession.get(r.session_id) ?? []), entry]);
+      } catch { /* unreadable: not proof */ }
+    }
+  } catch (err) {
+    logger.debug('[evidence] could not read records for sessions:', err);
+  }
+  return bySession;
+}
+
 async function recordForSession(sessionId: string, apiIdentity?: string): Promise<{ profile?: unknown } | undefined> {
   for (const name of await listRecordFiles()) {
     try {

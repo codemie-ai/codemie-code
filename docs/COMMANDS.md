@@ -2003,7 +2003,7 @@ The same consent is managed with `codemie proxy analytics consent grant [path] [
 
 `codemie proxy analytics resend` releases sessions held locally once what held them is resolved. Today that means sessions held for lack of consent that a consent granted since covers. The proxy sends their queued data on its next pass. A folder consent covers a held session that started in that folder or below it. Only the start folder is checked, so data from other folders of the same project the session worked in before `resend` is sent too. `--all` covers every held session, including those recorded by an earlier version. Sessions recorded before the publication contract, stopped sessions, and data past the 24-hour hold retention are not sent.
 
-`codemie proxy doctor` adds an `On hold:` / `Fix:` pair under `Unsent data` for sessions held back for lack of consent; the fix is `consent grant`, then `resend`.
+`codemie proxy doctor` adds an `On hold:` / `Fix:` pair under `Unsent data` for sessions held back for lack of consent; the fix is `consent grant`, then `resend`. Every `On hold:` line ends with `next drop <time>`. Sessions held on an endpoint mismatch or waiting 15 minutes or more for a stamp are listed too; the latter makes the delivery verdict `unhealthy` (a warning), and the fix is `codemie proxy restart --profile <profile>` when the session's record names one.
 
 None of this applies on a machine in the local mode: nothing is held for consent there, `consent` and `resend` need a sign-in and end at `Sign in to CodeMie first`, and the doctor has no `Unsent data`.
 
@@ -2071,6 +2071,7 @@ Claude:
   These settings do not affect the daily analytics collector and the session sync that `codemie claude` runs itself.
 
 Consented folders: none
+
 Delivery health — run: codemie proxy doctor
 ```
 

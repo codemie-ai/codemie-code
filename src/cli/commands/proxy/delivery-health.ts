@@ -2,7 +2,9 @@ import { getAnalyticsPlatformSource, getPlatformUrl, getStoredAnalyticsCredentia
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { ORG_ENCODING_V1 } from '@/agents/core/evidence/org-encoding.js';
 import { applicableAuthMarker } from '@/providers/plugins/sso/sso.auth-gate.js';
-import { summarizeSpoolDelivery, type LatestDrop, type SendFailure } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
+import { summarizeSpoolDelivery, type HeldSession, type LatestDrop, type SendFailure } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
+import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
+import { readRecordsForSessions } from '@/agents/core/evidence/record-store.js';
 import { forwarderIdentity } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js';
 import { advertisesContract, getPolicyState, type PolicyState } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/policy-cache.js';
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
@@ -14,6 +16,7 @@ export type DeliveryReason =
   | 'auth_rejected'
   | 'identity_mismatch'
   | 'send_failed'
+  | 'session_unmatched'
   | 'classification_unreachable'
   | 'classification_unsupported';
 
@@ -26,6 +29,10 @@ export interface DeliveryHealth {
   heldBytes?: number;
   /** `heldBytes` split by hold reason; absent when nothing is held. */
   heldByReason?: Record<string, number>;
+  /** Per held reason, when its oldest held session reaches the retention limit and its data is dropped (epoch ms). */
+  nextDropByReason?: Record<string, number>;
+  /** A per-run fix command that overrides the static one of `reason`; names the profile whose restart releases a held session. */
+  fixCommand?: string;
   /** The spool could not be read completely and no failure was found in what was read, so delivery cannot be judged. */
   incomplete?: true;
   /** When the next send is due and why the last one failed; set only when `reason` is `send_failed`. */
@@ -41,7 +48,8 @@ export interface DeliveryHealth {
  * which is shared by the whole machine; the `Unsent data` row states that scope for the rest.
  * `send_failed`, `classification_unreachable` and `classification_unsupported` have no `run`: there is
  * nothing the CLI can do locally — the first two clear on their own once CodeMie responds, the last
- * needs a CodeMie administrator to enable the feature on the backend.
+ * needs a CodeMie administrator to enable the feature on the backend. `session_unmatched` has no static `run`
+ * either, so `verdict()` gives it `warn`; a per-run `fixCommand` may still name the profile to restart.
  *
  * Known limitation: `classification_unreachable`/`classification_unsupported` read the active
  * profile's capability against every session in the shared spool (see `SpoolDeliverySummary`'s
@@ -56,6 +64,7 @@ export const DELIVERY_REASONS: Record<DeliveryReason, { label: string; command?:
     command: 'codemie proxy restart',
   },
   send_failed: { label: 'last send to CodeMie failed, retrying' },
+  session_unmatched: { label: "some sessions couldn't be matched to your CodeMie sign-in and are waiting" },
   classification_unreachable: { label: 'waiting for CodeMie to respond' },
   classification_unsupported: { label: "CodeMie isn't set up to accept this data yet — contact your CodeMie administrator" },
 };
@@ -75,19 +84,44 @@ const UNKNOWN: DeliveryHealth = { status: 'unknown' };
  * `PolicyState` ever drives a reason. Never throws, for the same reason: a credential-read failure
  * here must not blank out the other signals `collectDeliveryHealth` already computed.
  */
-async function resolvePolicyState(state: DaemonState): Promise<PolicyState | null> {
+interface ResolvedPolicy {
+  policyState: PolicyState | null;
+  identity?: { api_identity: string; owner_hash: string };
+}
+
+async function resolvePolicyState(state: DaemonState): Promise<ResolvedPolicy> {
   try {
     const stored = await getStoredAnalyticsCredentials(state.syncCodeMieUrl, {}, {
       provider: state.provider,
       baseUrl: state.targetUrl,
     });
-    if (!stored) return null;
+    if (!stored) return { policyState: null };
     const identity = forwarderIdentity(await withVerifiedOwner(stored.credentials));
-    if (!identity) return null;
-    return await getPolicyState({ ...identity, profile: state.profile });
+    if (!identity) return { policyState: null };
+    return { policyState: await getPolicyState({ ...identity, profile: state.profile }), identity };
   } catch (error) {
     logger.debug('[delivery-health] Could not resolve analytics capability:', error);
-    return null;
+    return { policyState: null };
+  }
+}
+
+/**
+ * The profile whose restart releases the held sessions: the profile of the records stamped under another api identity
+ * than the daemon's, the one holding the most bytes (ties by name). Known limitation: a record that differs from the
+ * daemon's only by `owner_hash` is not detected, so the generic fix applies.
+ */
+async function profileToRestart(heldSessions: HeldSession[], daemonIdentity: string): Promise<string | undefined> {
+  try {
+    const records = await readRecordsForSessions(new Set(heldSessions.map((h) => h.sessionId)));
+    const bytesByProfile = new Map<string, number>();
+    for (const held of heldSessions) {
+      const profile = (records.get(held.sessionId) ?? []).find((r) => r.apiIdentity !== daemonIdentity && r.profile)?.profile;
+      if (profile) bytesByProfile.set(profile, (bytesByProfile.get(profile) ?? 0) + held.bytes);
+    }
+    return [...bytesByProfile.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+  } catch (error) {
+    logger.debug('[delivery-health] Could not resolve the profile to restart:', error);
+    return undefined;
   }
 }
 
@@ -110,7 +144,7 @@ export async function collectDeliveryHealth(
     );
     // The spool scan touches different data than capability resolution (credential read, possibly
     // an owner-verification probe), so all three run concurrently instead of the scan waiting on it.
-    const [marker, policyState, spool] = await Promise.all([
+    const [marker, { policyState, identity }, spool] = await Promise.all([
       applicableAuthMarker(source, [state.targetUrl, state.syncApiUrl, getPlatformUrl(source)]),
       resolvePolicyState(state),
       summarizeSpoolDelivery(),
@@ -121,6 +155,7 @@ export async function collectDeliveryHealth(
         : marker ? 'auth_rejected'
           : spool.mismatchHeld ? 'identity_mismatch'
             : spool.sendFailure ? 'send_failed'
+              : spool.stampPendingStale ? 'session_unmatched'
               // Capability is a single resolved value, so at most one of the capability branches ever applies.
               // `evidence` means the backend answered with a usable policy but one that still does not advertise
               // the negotiated publication contract — a stalled session under it is just as stuck as under
@@ -136,13 +171,21 @@ export async function collectDeliveryHealth(
                       : undefined;
 
     const drop = spool.latestDrop ? { latestDrop: spool.latestDrop } : {};
+    const nextDropByReason = spool.heldSinceByReason
+      ? Object.fromEntries(Object.entries(spool.heldSinceByReason).map(([r, since]) => [r, since + heldRetentionMs()]))
+      : undefined;
     const pending = spool.incomplete ? {} : {
       pendingBytes: spool.pendingBytes, ...(spool.heldBytes ? { heldBytes: spool.heldBytes } : {}),
       ...(spool.heldBytes && spool.heldByReason ? { heldByReason: spool.heldByReason } : {}),
+      ...(spool.heldBytes && spool.heldByReason && nextDropByReason ? { nextDropByReason } : {}),
     };
     if (reason) {
       const failure = reason === 'send_failed' && spool.sendFailure ? { sendFailure: spool.sendFailure } : {};
-      return { status: 'unhealthy', reason, ...pending, ...failure, ...drop };
+      const profile = (reason === 'identity_mismatch' || reason === 'session_unmatched') && identity && spool.heldSessions
+        ? await profileToRestart(spool.heldSessions, identity.api_identity)
+        : undefined;
+      const fix = profile ? { fixCommand: `codemie proxy restart --profile ${profile}` } : {};
+      return { status: 'unhealthy', reason, ...pending, ...failure, ...fix, ...drop };
     }
     if (spool.incomplete) {
       return { status: 'unknown', incomplete: true, ...drop };

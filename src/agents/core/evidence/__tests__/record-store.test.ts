@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   recordKey, createOrRead, readRecord, touch, sweepRecords, evidenceDir, publicationModeFileName,
-  recordFits, attachConsentRef, isProxyOrigin,
+  recordFits, attachConsentRef, isProxyOrigin, readRecordsForSessions,
   type EvidenceFields,
 } from '../record-store.js';
 
@@ -38,6 +38,23 @@ afterEach(() => {
 });
 
 describe('record-store', () => {
+  it('readRecordsForSessions returns the requested sessions only and skips an unreadable file', async () => {
+    const a = fields('s-a', { profile: 'pa' });
+    const b = fields('s-b', { api_identity: 'https://other.example.com', profile: undefined });
+    const c = fields('s-c');
+    for (const f of [a, b, c]) await createOrRead(keyOf(f), f);
+    writeFileSync(join(evidenceDir(), `${'f'.repeat(64)}.json`), '{not json');
+    const got = await readRecordsForSessions(new Set(['s-a', 's-b']));
+    expect([...got.keys()].sort()).toEqual(['s-a', 's-b']);
+    expect(got.get('s-a')).toEqual([{ apiIdentity: 'https://api.example.com', profile: 'pa' }]);
+    expect(got.get('s-b')).toEqual([{ apiIdentity: 'https://other.example.com' }]);
+  });
+
+  it('readRecordsForSessions never throws: an empty set or a missing directory yields an empty map', async () => {
+    expect((await readRecordsForSessions(new Set())).size).toBe(0);
+    expect((await readRecordsForSessions(new Set(['x']))).size).toBe(0);
+  });
+
   it('recordKey is unambiguous', () => {
     expect(recordKey('ab', 'c', 's')).not.toBe(recordKey('a', 'bc', 's'));
     expect(recordKey('a', 'b', 'c')).toMatch(/^[0-9a-f]{64}$/);

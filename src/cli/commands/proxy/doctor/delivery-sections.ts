@@ -49,21 +49,38 @@ export const HOLD_REASONS: Record<string, HoldReasonEntry> = {
 /** The indent of a hint under its line in `HealthCheckFormatter.printDetail`; the hint mechanism carries one line only. */
 const HOLD_LINE_INDENT = '      ';
 
+/** A future time in the user's time zone; `due now` once it has come, because the daemon acts on its next tick and a past date would mislead. */
+function formatDue(at: number): string {
+  return at <= Date.now() ? 'due now' : formatTime(at);
+}
+
 /**
  * An amount that could not be read is `unknown`, never `none`. The part held in sessions not sent for now is named after
  * it, followed by an `On hold` / `Fix` pair for each held reason that has a remedy, indented like a hint.
  */
-function unsentDataMessage(pendingBytes: number | undefined, heldBytes?: number, heldByReason?: Record<string, number>): string {
+function unsentDataMessage(
+  pendingBytes: number | undefined,
+  heldBytes?: number,
+  heldByReason?: Record<string, number>,
+  nextDropByReason?: Record<string, number>
+): string {
   if (pendingBytes === undefined) return 'Unsent data: unknown';
   if (pendingBytes <= 0) return 'Unsent data: none';
   const held = heldBytes ? `, ${formatBytes(heldBytes)} of it on hold` : '';
   const heldReasons = Object.entries(heldByReason ?? {}).filter(([, bytes]) => bytes > 0);
   const remedied = Object.entries(HOLD_REASONS)
     .filter(([reason]) => heldReasons.some(([held]) => held === reason))
-    .flatMap(([, entry]) => [`${HOLD_LINE_INDENT}On hold: ${entry.text}`, `${HOLD_LINE_INDENT}Fix: ${entry.fix}`]);
+    .flatMap(([reason, entry]) => {
+      const at = nextDropByReason?.[reason];
+      return [`${HOLD_LINE_INDENT}On hold: ${entry.text}${at === undefined ? '' : ` (next drop ${formatDue(at)})`}`, `${HOLD_LINE_INDENT}Fix: ${entry.fix}`];
+    });
   const unexplained = heldReasons
     .filter(([reason]) => !(reason in HOLD_REASONS))
-    .map(([reason, bytes]) => `${HOLD_LINE_INDENT}On hold: ${reason.replace(/_/g, ' ')} (${formatBytes(bytes)})`);
+    .map(([reason, bytes]) => {
+      const at = nextDropByReason?.[reason];
+      const detail = [formatBytes(bytes), ...(at === undefined ? [] : [`next drop ${formatDue(at)}`])].join(', ');
+      return `${HOLD_LINE_INDENT}On hold: ${reason.replace(/_/g, ' ')} (${detail})`;
+    });
   const blocks = [...remedied, ...unexplained];
   return [`Unsent data: ${formatBytes(pendingBytes)} (all sessions on this machine)${held}`, ...blocks].join('\n');
 }
@@ -98,13 +115,11 @@ function dropSection(drop: LatestDrop): Sections[number] {
 function deliveryDetails(health: DeliveryHealth): Sections {
   const details: Sections = [];
   if (!health.incomplete) {
-    details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason) });
+    details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason, health.nextDropByReason) });
   }
   if (health.sendFailure) {
-    // The daemon retries on its next tick, so a time that has come reads as due, never as a past date.
     const { nextAt, detail } = health.sendFailure;
-    const when = nextAt <= Date.now() ? 'due now' : formatTime(nextAt);
-    details.push({ id: 'delivery', status: 'info', message: `Next retry: ${when}${detail ? ` (${describeError(detail)})` : ''}` });
+    details.push({ id: 'delivery', status: 'info', message: `Next retry: ${formatDue(nextAt)}${detail ? ` (${describeError(detail)})` : ''}` });
   }
   if (health.latestDrop) details.push(dropSection(health.latestDrop));
   return details;
@@ -116,13 +131,14 @@ function verdict(health: DeliveryHealth): Sections[number] {
   }
   if (health.status === 'unhealthy') {
     const entry = health.reason ? DELIVERY_REASONS[health.reason] : undefined;
+    const command = health.fixCommand ?? entry?.command;
     return {
       id: 'delivery',
       status: entry?.command ? 'error' : 'warn',
       message: `Analytics delivery: unhealthy${entry ? ` (${entry.label})` : ''}`,
       // Without a local fix the state clears on CodeMie's side: the hint is to check again.
-      hint: entry?.command
-        ? renderHint({ reason: entry.label, command: entry.command })
+      hint: command
+        ? renderHint({ reason: entry?.label ?? '', command })
         : renderHint({ reason: 'it clears once CodeMie accepts the data; check again later', command: DOCTOR_COMMAND }),
     };
   }

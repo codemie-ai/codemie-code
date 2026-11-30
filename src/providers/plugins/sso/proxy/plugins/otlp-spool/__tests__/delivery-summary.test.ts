@@ -46,19 +46,19 @@ describe('summarizeSpoolDelivery', () => {
 
   it('reports nothing for an empty or missing spool', async () => {
     await rm(spoolRoot(), { recursive: true, force: true });
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 0, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 0, mismatchHeld: false, stampPendingStale: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('marks the summary incomplete when the spool root exists but cannot be listed', async () => {
     await rm(spoolRoot(), { recursive: true, force: true });
     await writeFile(spoolRoot(), 'not a directory');
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 0, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false, incomplete: true });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 0, mismatchHeld: false, stampPendingStale: false, classificationStalled: false, organizationEncodingStalled: false, incomplete: true });
   });
 
   it('sums unsent bytes across streams and sessions', async () => {
     await session('a', { hooks: 100, logs: 50 }, (s) => { s.cursors.hooks = 40; });
     await session('b', { metricsJson: 30 });
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 60 + 50 + 30, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 60 + 50 + 30, mismatchHeld: false, stampPendingStale: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('flags a mismatch hold only while the session has pending data', async () => {
@@ -71,8 +71,8 @@ describe('summarizeSpoolDelivery', () => {
   });
 
   it('ignores every other hold reason', async () => {
-    await session('other', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'stamp_pending', since: 1 } }; });
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 10, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+    await session('other', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'stamp_pending', since: Date.now() } }; });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 10, mismatchHeld: false, stampPendingStale: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('reports a live delivery-failure record with its retry time and detail', async () => {
@@ -100,7 +100,7 @@ describe('summarizeSpoolDelivery', () => {
       s.holds = { session: { reason: 'publication_stopped', since: 1 } };
       s.delivery = { hooks: failure(0, 100, 1000, 'request_error') };
     });
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 120, heldBytes: 120, heldByReason: { publication_stopped: 120 }, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 120, heldBytes: 120, heldByReason: { publication_stopped: 120 }, heldSinceByReason: { publication_stopped: 1 }, mismatchHeld: false, stampPendingStale: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('counts the bytes of sessions held as a whole, across sessions, as held', async () => {
@@ -122,14 +122,41 @@ describe('summarizeSpoolDelivery', () => {
     expect(summary.heldBytes).toBe(155);
   });
 
-  it('does not count a hold the status names on its own, or the short wait of a new session, as held', async () => {
-    for (const reason of ['analytics_endpoint_mismatch', 'publication_contract_unavailable', 'organization_encoding_unsupported', 'stamp_pending'] as const) {
-      await session(reason, { hooks: 10 }, (s) => { s.holds = { session: { reason, since: 1 } }; });
+  it('does not count a classification stall, or the short wait of a new session, as held', async () => {
+    for (const reason of ['publication_contract_unavailable', 'organization_encoding_unsupported', 'stamp_pending'] as const) {
+      await session(reason, { hooks: 10 }, (s) => { s.holds = { session: { reason, since: Date.now() - 60_000 } }; });
     }
     const summary = await summarizeSpoolDelivery();
-    expect(summary.pendingBytes).toBe(40);
+    expect(summary.pendingBytes).toBe(30);
+    expect(summary.stampPendingStale).toBe(false);
     expect(summary).not.toHaveProperty('heldBytes');
     expect(summary).not.toHaveProperty('heldByReason');
+  });
+
+  it('flags a stamp_pending hold of 15 minutes or more and counts it as held, with its since and session', async () => {
+    const since = Date.now() - 16 * 60_000;
+    await session('stale', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'stamp_pending', since } }; });
+    const summary = await summarizeSpoolDelivery();
+    expect(summary.stampPendingStale).toBe(true);
+    expect(summary.heldByReason).toEqual({ stamp_pending: 10 });
+    expect(summary.heldSinceByReason).toEqual({ stamp_pending: since });
+    expect(summary.heldSessions).toEqual([{ sessionId: 'stale', reason: 'stamp_pending', bytes: 10 }]);
+  });
+
+  it('does not flag a stamp_pending hold under 15 minutes, nor one without pending bytes or a finite since', async () => {
+    await session('fresh', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'stamp_pending', since: Date.now() - 60_000 } }; });
+    await session('drained', { hooks: 10 }, (s) => { s.cursors.hooks = 10; s.holds = { session: { reason: 'stamp_pending', since: 1 } }; });
+    await session('nosince', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'stamp_pending' } } as unknown as SessionStatus['holds']; });
+    expect((await summarizeSpoolDelivery()).stampPendingStale).toBe(false);
+  });
+
+  it('counts endpoint-mismatch sessions as held with the earliest since', async () => {
+    await session('m1', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'analytics_endpoint_mismatch', since: 500 } }; });
+    await session('m2', { hooks: 20 }, (s) => { s.holds = { session: { reason: 'analytics_endpoint_mismatch', since: 300 } }; });
+    const summary = await summarizeSpoolDelivery();
+    expect(summary.heldByReason).toEqual({ analytics_endpoint_mismatch: 30 });
+    expect(summary.heldSinceByReason).toEqual({ analytics_endpoint_mismatch: 300 });
+    expect(summary.heldSessions).toHaveLength(2);
   });
 
   it('does not count a session held on a single stream, nor a held session with nothing pending', async () => {
@@ -170,6 +197,7 @@ describe('summarizeSpoolDelivery', () => {
     expect(await summarizeSpoolDelivery()).toEqual({
       pendingBytes: 30,
       mismatchHeld: false,
+      stampPendingStale: false,
       classificationStalled: false,
       organizationEncodingStalled: false,
     });
