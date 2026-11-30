@@ -53,6 +53,13 @@ export class CodeMieSSO {
    * On success the credential is stored through the SSO auth resolver and returned as `auth`.
    */
   async authenticate(config: SSOAuthConfig): Promise<SSOLoginResult> {
+    // quiet exists for callers whose stdout must stay clean (a hook's JSON). Headless login's
+    // whole job is to print the URL the user must open, so the two cannot be combined.
+    // Checked first, so no signal handler or AbortController is created on this path.
+    if (config.headless && config.quiet) {
+      return { success: false, error: 'Headless login cannot run with quiet output: it prints the sign-in URL.' };
+    }
+
     this.codeMieUrl = config.codeMieUrl;
     this.isAuthenticating = true;
     this.abortController = new AbortController();
@@ -78,12 +85,6 @@ export class CodeMieSSO {
 
     process.once('SIGINT', sigintHandler);
     process.once('SIGTERM', sigtermHandler);
-
-    if (config.headless && config.quiet) {
-      // quiet exists for callers whose stdout must stay clean (a hook's JSON). Headless login's
-      // whole job is to print the URL the user must open, so the two cannot be combined.
-      return { success: false, error: 'Headless login cannot run with quiet output: it prints the sign-in URL.' };
-    }
 
     try {
       let result: SSOAuthResult;
@@ -324,11 +325,19 @@ export class CodeMieSSO {
   private async handleCallback(url: URL): Promise<SSOAuthResult> {
     // The browser path keeps its original failure texts. The paste-back wording
     // ("copy the full address from the browser") does not fit a redirect that already landed here.
-    if (!url.searchParams.get('token') && !url.searchParams.get('auth') && !url.searchParams.get('data')) {
-      return { success: false, error: 'Missing token parameter in OAuth callback' };
-    }
+    // The pre-check mirrors the original lookup, including the URL-encoded token= fallback.
     try {
-      const parsed = await parseSSOToken(url.href, { codeMieUrl: this.codeMieUrl });
+      const query = url.searchParams;
+      let raw = query.get('token') || query.get('auth') || query.get('data');
+      if (!raw) {
+        const decoded = decodeURIComponent(url.search);
+        const match = /(?:^|[?&])token=([^&]+)/.exec(decoded);
+        if (match && match[1]) raw = match[1];
+      }
+      if (!raw) {
+        return { success: false, error: 'Missing token parameter in OAuth callback' };
+      }
+      const parsed = await parseSSOToken(url.href, { codeMieUrl: this.codeMieUrl, unboundedFetch: true });
       return {
         success: true,
         apiUrl: parsed.apiUrl,

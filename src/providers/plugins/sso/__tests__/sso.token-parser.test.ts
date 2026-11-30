@@ -50,6 +50,21 @@ describe('parseSSOToken', () => {
     expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('leaves the config.js fetch unbounded when unboundedFetch is set (browser callback)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false });
+    vi.stubGlobal('fetch', fetchMock);
+    await parseSSOToken(raw, { codeMieUrl: BASE, unboundedFetch: true });
+    expect(fetchMock.mock.calls[0][1].signal).toBeUndefined();
+  });
+
+  it('keeps the caller abort signal on the config.js fetch when unboundedFetch is set', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false });
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    await parseSSOToken(raw, { codeMieUrl: BASE, unboundedFetch: true, signal: controller.signal });
+    expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+  });
+
   it.each([
     ['empty', ''],
     ['whitespace', '   \n'],
