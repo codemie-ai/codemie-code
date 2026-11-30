@@ -92,6 +92,17 @@ interface LayerMerge extends LayeredResolution {
 
 const modelResolutions = new WeakMap<CodeMieConfigOptions, ModelResolution>();
 
+/** A version-2 local file without profiles or an active profile (e.g. workspace only) is `partial`. */
+type LocalConfigKind = 'empty' | 'complete' | 'partial' | 'unrecognised';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasActiveProfile(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 type EnvValues = readonly (string | undefined)[];
 
 interface EnvLayerField {
@@ -808,21 +819,32 @@ export class ConfigLoader {
 
   static async loadLocalMultiProviderConfig(workingDir: string): Promise<MultiProviderConfig> {
     const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const rawConfig = await this.loadJsonConfig(localConfigPath);
+    const rawConfig: unknown = await this.loadJsonConfig(localConfigPath);
 
-    if (isMultiProviderConfig(rawConfig)) {
-      return rawConfig;
+    switch (this.classifyLocalConfig(rawConfig)) {
+      case 'complete':
+        return rawConfig as MultiProviderConfig;
+      case 'empty':
+        return { version: 2, activeProfile: 'default', profiles: {} };
+      case 'partial': {
+        const raw = rawConfig as Record<string, unknown>;
+        return {
+          ...raw,
+          version: 2,
+          profiles: isPlainObject(raw.profiles) ? (raw.profiles as Record<string, ProviderProfile>) : {},
+          activeProfile: hasActiveProfile(raw.activeProfile) ? raw.activeProfile : ''
+        };
+      }
+      default:
+        throw new ConfigurationError(`Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`);
     }
+  }
 
-    if (Object.keys(rawConfig).length === 0) {
-      return {
-        version: 2,
-        activeProfile: 'default',
-        profiles: {}
-      };
-    }
-
-    throw new ConfigurationError(`Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`);
+  private static classifyLocalConfig(raw: unknown): LocalConfigKind {
+    if (!isPlainObject(raw)) return 'unrecognised';
+    if (Object.keys(raw).length === 0) return 'empty';
+    if (isMultiProviderConfig(raw)) return 'complete';
+    return raw.version === 2 ? 'partial' : 'unrecognised';
   }
 
   /**
