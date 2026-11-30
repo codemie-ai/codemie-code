@@ -112,8 +112,11 @@ export function createAnalyticsCommand(): Command {
   command.addCommand(otel);
 
   // `codemie analytics view --input <export.json>` — numbers, a session trace or the HTML report
-  // from an existing export, without reading agent logs.
-  command.addCommand(createViewCommand());
+  // from an existing export, without reading agent logs. Options typed after `view` reach it
+  // alone, so it carries the removed `--report*` stubs too: they fail there as they do here.
+  const view = createViewCommand();
+  for (const { flags, entry } of REMOVED_REPORT_FLAGS) view.addOption(removedOption(entry, flags));
+  command.addCommand(view);
 
   // `codemie analytics sync` — a daily per-user OS job that sends this machine's analytics
   // reports one way to the team's webhook and/or a team git repository. A pure group (no

@@ -7,7 +7,7 @@
  * on stderr and exit code 1.
  */
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { logger } from '@/utils/logger.js';
@@ -24,12 +24,12 @@ interface ViewOptions extends ViewFilterOptions {
   input: string;
   compare?: boolean;
   session?: string;
-  /** `true` when `--export` was bound to `analytics`'s own `--export [format]` without a value. */
+  /** `true` when `--export` typed before `view` was bound to `analytics`'s `--export [format]` without a value. */
   export: string | true;
   output?: string;
-  /** `analytics`'s `--redact`: honoured as `codemie analytics --redact` honours it. */
+  /** `--redact`: honoured as `codemie analytics --redact` honours it. */
   redact?: boolean;
-  /** `analytics` options that mean nothing for an export file; rejected. */
+  /** `analytics` options that mean nothing for an export file; rejected, typed before or after `view`. */
   open?: boolean;
   verbose?: boolean;
   includeExternal?: string | true;
@@ -55,10 +55,15 @@ export function createViewCommand(): Command {
     .option('--session <id>', 'Print one session with its step trace instead of a summary')
     .option('--export <format>', 'summary (JSON) or html', 'summary')
     .option('-o, --output <path>', 'Write to this file instead of stdout (required for html)')
-    // `analytics` defines --from, --to, --last, --agent, --project, --branch, --session, --export,
-    // -o and --redact too, and the root program parses without positional options, so commander
-    // binds those to `analytics` even when they follow `view`. optsWithGlobals() merges both, as
-    // `otel` does. Its other options (--open, -v, --include-external) are rejected in runView.
+    .option('--redact', 'Omit prompt text (session titles) and absolute paths, as `codemie analytics --redact` does')
+    // The root program and `analytics` both parse positional options, so every option typed after
+    // `view` reaches `view` alone: it declares the `analytics` options it honours (above) and,
+    // hidden, those it rejects in runView (--open, -v, --include-external). Options typed before
+    // `view` (`codemie analytics --last 7d view …`) bind to `analytics`; optsWithGlobals() merges
+    // both, as `otel` does.
+    .addOption(new Option('--open').hideHelp())
+    .addOption(new Option('-v, --verbose').hideHelp())
+    .addOption(new Option('--include-external [policy]').hideHelp())
     .action((_options: ViewOptions, command: Command) => runView(command.optsWithGlobals() as ViewOptions));
 }
 

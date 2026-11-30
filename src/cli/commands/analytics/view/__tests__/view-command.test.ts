@@ -160,8 +160,8 @@ describe('codemie analytics view', () => {
   });
 
   it('reads the options typed after `codemie analytics view`, also those `analytics` itself defines', async () => {
-    // The root program parses without positional options, so commander hands --session, --from,
-    // --agent, --export, -o … to `analytics` (which defines them too) instead of to `view`.
+    // `analytics` defines --session, --from, --agent, --export, -o … too: through the real
+    // (positional) command tree the ones typed after `view` must still reach `view`.
     const { createProgram } = await import('../../../../program.js');
     const cli = (args: string[]) => run(['analytics', 'view', '--input', input, ...args], createProgram);
 
