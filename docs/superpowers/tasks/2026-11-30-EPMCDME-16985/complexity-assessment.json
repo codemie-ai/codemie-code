@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Resolve analytics session project/branch from the session's actual git repo (walk up to nearest .git) instead of launch process.cwd(), and avoid the literal \"HEAD\" branch.",
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Multiple process.cwd() anchors (BaseAgentAdapter detection block, ensure-session workingDirectory and fallback detection), shared git helpers in processes.ts / project-root.ts, plus possible read-side sanitising in analytics loaders and Claude processors. Fixing one site leaves the others." },
+    { "dimension": "requirements_clarity", "reason": "Origin of the literal \"HEAD\" is unverified (CodeMie's detectGitBranch cannot emit it; it likely comes from agent transcript data). Launch cwd vs agent's later cwd is unresolved, and the ticket's line references are stale. The fix location (write-side vs read-side) is an open design decision." }
+  ],
+  "red_flags_applied": [
+    "Component Scope held at L: multiple workflows/anchors affected (launch adapter, session record, analytics read path)"
+  ],
+  "split_recommendation": null
+}
