@@ -35,6 +35,7 @@ import { backoffWithin, boundedRequest, newRequestGroup, noteAuthFailure, throwI
 import { CodeMieError } from '../../../../../../utils/errors.js';
 import { markAuthInvalidUnlessSuperseded } from '../../analytics-auth-marker.js';
 import type { CredentialsSupersededCheck } from '../../cookie-auth.js';
+import { sanitizeBranch } from '@/utils/session-git-resolver.js';
 
 interface MetricsRequestError extends Error {
   statusCode?: number;
@@ -553,7 +554,7 @@ export class MetricsSender {
     activeDurationMs?: number,
     endTime?: number
   ): Promise<MetricsSyncResponse> {
-    const branch = session.gitBranch || await detectGitBranch(workingDirectory);
+    const branch = sanitizeBranch(session.gitBranch) || await detectGitBranch(workingDirectory);
 
     // Use canonical owner/repo from session if available; fall back to filesystem derivation
     const repository = session.repository ?? extractRepository(workingDirectory);

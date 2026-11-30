@@ -83,6 +83,7 @@ import {
   refreshHead,
   resolveSubagentSnapshot,
 } from './subagent-usage.js';
+import { sanitizeBranch } from '@/utils/session-git-resolver.js';
 
 /**
  * The subagent resolution of ONE hook pass. The session summary (`commands`) and the settling of
@@ -497,7 +498,9 @@ async function buildFullAccumulator(
   acc.clientVersions = collectClientVersions(parsedLines);
   acc.title = latestTitle(parsedLines);
   acc.lastGitBranch =
-    [...parsedLines].reverse().find((line) => typeof line.gitBranch === 'string' && line.gitBranch)
+    [...parsedLines]
+      .reverse()
+      .find((line) => typeof line.gitBranch === 'string' && sanitizeBranch(line.gitBranch))
       ?.gitBranch ?? '';
 
   // Real transcripts interleave non-message lines (file-history-snapshot, cost-state, ...)
@@ -663,7 +666,7 @@ async function deriveMainEvents(
     let head: TranscriptLine | null = null;
     try {
       head = JSON.parse(line) as TranscriptLine;
-      rawGitBranch = head?.gitBranch ?? '';
+      rawGitBranch = sanitizeBranch(head?.gitBranch) ?? '';
       isUserLine = head?.type === 'user';
     } catch {
       // Malformed line: still attempt usage parsing below (which has its own try/catch), but

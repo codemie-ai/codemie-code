@@ -2,6 +2,7 @@ import type { MetricDelta } from '../../../../core/metrics/types.js';
 import { extractNamedInvocations, type NamedInvocationCounts, type ToolOutcome } from '../claude-named-invocations.js';
 import type { ClaudeMessage } from '../../claude-message-types.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
+import { sanitizeBranch } from '@/utils/session-git-resolver.js';
 
 /** Suffix of the record id that marks the lines a final-pass prompts-only delta covered. */
 export const PROMPTS_RECORD_SUFFIX = ':prompts';
@@ -107,7 +108,7 @@ function markFinalPass(
         sessionId,
         agentSessionId: lastCovered.sessionId || '',
         timestamp: lastStamped?.timestamp || new Date().toISOString(),
-        gitBranch: lastCovered.gitBranch
+        gitBranch: sanitizeBranch(lastCovered.gitBranch)
       };
     }
   }
