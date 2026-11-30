@@ -26,7 +26,7 @@ export function createLoginCommand(): Command {
   command
     .description('Authenticate with AI/Run CodeMie SSO')
     .option('--url <url>', 'AI/Run CodeMie URL to authenticate with')
-    .option('--no-browser', 'Do not open a browser: print the login URL and paste the result back')
+    .option('--no-browser', 'Do not open a browser: print the login URL and paste the result back. The pasted address carries your token: clear it from browser history afterwards')
     .option('--headless', 'Alias for --no-browser')
     .action(async (options: { url?: string } & HeadlessFlags) => {
       try {
@@ -62,7 +62,7 @@ export function createRefreshCommand(): Command {
 
   command
     .description('Refresh SSO credentials')
-    .option('--no-browser', 'Do not open a browser: print the login URL and paste the result back')
+    .option('--no-browser', 'Do not open a browser: print the login URL and paste the result back. The pasted address carries your token: clear it from browser history afterwards')
     .option('--headless', 'Alias for --no-browser')
     .action(async (options: HeadlessFlags) => {
       try {

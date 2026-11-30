@@ -217,7 +217,9 @@ export class CodeMieSSO {
     console.log(`  ${ssoUrl}`);
     console.log(chalk.dim(
       '  After sign-in the browser is redirected to a localhost address and may show a connection error.\n' +
-      '  That is expected: copy the full address from the browser address bar and paste it below.'
+      '  That is expected: copy the full address from the browser address bar and paste it below.\n' +
+      '  That address carries your login token. Once you have pasted it, close the tab and clear\n' +
+      '  the address from the browser history. Anything listening on that local port could read it.'
     ));
 
     let lastError = 'Authentication failed';

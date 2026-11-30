@@ -35,7 +35,7 @@ export function createSetupCommand(): Command {
   command
     .description('Interactive setup wizard for CodeMie Code')
     .option('--force', 'Force re-setup even if config exists')
-    .option('--no-browser', 'Do not open a browser for SSO login: print the URL and paste the result back')
+    .option('--no-browser', 'Do not open a browser for SSO login: print the URL and paste the result back. The pasted address carries your token: clear it from browser history afterwards')
     .option('--headless', 'Alias for --no-browser')
     .option('-v, --verbose', 'Enable verbose debug output with detailed API logs')
     .addCommand(createAssistantsSetupCommand().name('assistants'))
