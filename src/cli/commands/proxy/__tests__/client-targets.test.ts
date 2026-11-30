@@ -324,7 +324,7 @@ describe('client-target table', () => {
     const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
 
     expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint)
-      .toBe('analytics on (uses your Claude login; model routing unchanged)');
+      .toBe('configured (uses your Claude login; model routing unchanged)');
   });
 
   it('names the proxy route and the disconnect command for a routed extension', async () => {

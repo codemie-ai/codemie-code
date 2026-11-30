@@ -480,7 +480,7 @@ describe('analyticsClientHint', () => {
   it('names the vendor flag for a found client and for one not found, nothing for a connected one but the extension', () => {
     expect(rows.map((r) => analyticsClientHint(r, true, BACKEND_REMEDIES))).toEqual([
       undefined,
-      'analytics on (uses your Claude login; model routing unchanged)',
+      'configured (uses your Claude login; model routing unchanged)',
       'not connected — run: codemie proxy connect --claude-otlp',
       'not connected — run: codemie proxy connect --copilot-otlp',
       'not found — run: codemie proxy connect --copilot-otlp',
@@ -497,7 +497,7 @@ describe('analyticsClientHint', () => {
 
   it('says a connected extension that is not routed keeps the Claude login', () => {
     expect(analyticsClientHint(row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp'), true, BACKEND_REMEDIES))
-      .toBe('analytics on (uses your Claude login; model routing unchanged)');
+      .toBe('configured (uses your Claude login; model routing unchanged)');
   });
 
   it('says a routed extension goes through the proxy, with the disconnect command', () => {

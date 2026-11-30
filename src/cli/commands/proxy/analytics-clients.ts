@@ -397,7 +397,7 @@ export const ANALYTICS_CLIENT_TARGET_IDS: Record<AnalyticsClientRow['client'], s
 };
 
 /** The extension whose hooks are on and whose model route is not CodeMie's. */
-export const EXTENSION_ANALYTICS_ON = 'analytics on (uses your Claude login; model routing unchanged)';
+export const EXTENSION_ANALYTICS_ON = 'configured (uses your Claude login; model routing unchanged)';
 
 /** The note of an extension routed through CodeMie, with the command that gives it back its Claude login. */
 export function routedExtensionNote(flag: string, remedies: DoctorRemedies): string {

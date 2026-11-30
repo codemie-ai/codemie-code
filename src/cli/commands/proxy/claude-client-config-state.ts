@@ -24,6 +24,7 @@ import { getCommandPath } from '@/utils/processes.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { DEFAULT_GATEWAY_KEY, readState } from './daemon-manager.js';
 import { readVsCodeClaudeCodeRouteState } from './connectors/vscode-claude-code.js';
+import { getVsCodeProductDir } from './connectors/vscode.js';
 
 export type ClaudeLoginState = 'logged-out' | 'configured';
 export type VsCodeRouteDecision = 'route' | 'refresh' | 'skip' | 'skip-other-gateway';
@@ -143,9 +144,11 @@ export async function detectClaudeLogin(seams: ClaudeClientConfigSeams = {}): Pr
  * What `--claude-otlp` does to the VS Code extension's model route: our own route (a loopback gateway with the daemon's
  * key) is refreshed, another route or key in the extension's settings (a loopback gateway with another key included)
  * is left alone as `skip-other-gateway`, a Claude login or key of the user's own is left alone as `skip`, and a route
- * is written only for a user with neither.
+ * is written only for a user with neither. With no VS Code user-data directory there is nothing to read or leave
+ * alone, so the decision is `route`, whatever the login: the write then reports that VS Code is not installed.
  */
 export async function decideVsCodeRoute(insiders: boolean, seams: ClaudeClientConfigSeams = {}): Promise<VsCodeRouteDecision> {
+  if (!existsSync(getVsCodeProductDir(insiders))) return 'route';
   const key = seams.gatewayKey ?? (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
   const state = await readVsCodeClaudeCodeRouteState(key, insiders);
   if (state === 'ours') return 'refresh';

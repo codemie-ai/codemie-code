@@ -187,13 +187,17 @@ const EXTENSION_SKIP_LINE =
   '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
 const EXTENSION_OTHER_GATEWAY_SKIP_LINE =
   '✓ VS Code Claude Code extension configured (uses another gateway or key; model routing unchanged)';
-const EXTENSION_SWITCH_HINT = '  To route it through the proxy: codemie proxy connect --vscode-claude-code';
 const DESKTOP_PERSONAL_ROUTE_SKIP =
-  'Claude Desktop is still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
+  'Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
   'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
 const DESKTOP_OTHER_GATEWAY_ROUTE_SKIP =
-  'Claude Desktop is using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
+  'Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
   'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+
+/** The command that routes the extension through the proxy, in the VS Code edition of this run. */
+function extensionSwitchHint(insiders: boolean): string {
+  return `  To route it through the proxy: codemie proxy connect --vscode-claude-code${insiders ? ' --insiders' : ''}`;
+}
 
 function disconnectToLoginHint(flag: string): string {
   return `To use your Claude login instead: codemie proxy disconnect ${flag}`;
@@ -225,7 +229,7 @@ async function resolveClaudeRoutes(
       if (decision === 'refresh') {
         plan.refreshHints.push({
           member: 'vscodeClaudeCode',
-          line: disconnectToLoginHint('--vscode-claude-code'),
+          line: disconnectToLoginHint(insiders ? '--vscode-claude-code --insiders' : '--vscode-claude-code'),
         });
       }
     }
@@ -279,17 +283,15 @@ function dropDeclinedClaudeRoutes(
   console.log(chalk.yellow(`${dropped.map((member) => MEMBER_LABELS[member]).join(' and ')}: not routed through the proxy.`));
 }
 
-function printClaudeRoutePlan(plan: ClaudeRoutePlan): void {
+/** The skip lines. A refresh hint is printed by its client's writer, once the route is written. */
+function printClaudeRoutePlan(plan: ClaudeRoutePlan, insiders: boolean): void {
   for (const { member, line } of plan.skipped) {
     if (member !== 'vscodeClaudeCode') {
-      console.log(chalk.yellow(`  ${line}`));
+      console.log(chalk.yellow(line));
       continue;
     }
     console.log(chalk.green(line));
-    console.log(chalk.dim(EXTENSION_SWITCH_HINT));
-  }
-  for (const { member, line } of plan.refreshHints) {
-    if (member === 'vscodeClaudeCode') console.log(chalk.dim(line));
+    console.log(chalk.dim(extensionSwitchHint(insiders)));
   }
 }
 
@@ -778,7 +780,7 @@ export interface TargetResult {
 function vscodeClaudeCodeNotInstalledResult(host: string, rerun: string): TargetResult {
   console.log(
     chalk.yellow(
-      `  ${host} is not installed, so Claude Code extension sessions aren't included in CodeMie analytics. ` +
+      `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
       `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`
     )
   );
@@ -937,12 +939,18 @@ async function runVscodeByok(
  * `skipRerun`, given when a vendor flag set the extension, is the command to re-run: a missing VS Code then skips the
  * extension instead of failing it. Under `--vscode-claude-code` itself a missing VS Code stays a failure.
  */
-async function runVscodeClaudeCode(state: DaemonState, insiders: boolean, skipRerun?: string): Promise<TargetResult> {
+async function runVscodeClaudeCode(
+  state: DaemonState,
+  insiders: boolean,
+  skipRerun?: string,
+  refreshHint?: string
+): Promise<TargetResult> {
   try {
     const vsCodeResult = await writeVsCodeClaudeCodeConfig(state.url, state.gatewayKey, insiders);
     console.log(chalk.green(`✓ VS Code Claude Code extension configured (${vsCodeResult.path})`));
     console.log(chalk.yellow(routeBillingLine()));
     console.log(chalk.yellow('  Reload VS Code to apply changes.'));
+    if (refreshHint) console.log(chalk.dim(`  ${refreshHint}`));
     return { label: 'VS Code Claude Code extension', ok: true };
   } catch (error) {
     if (skipRerun && error instanceof ClientNotInstalledError) {
@@ -1318,7 +1326,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       if (confirmed) agreement = confirmed;
       // The prompt printed the profile line; the route lines come after it. A declined run turns no analytics on and
       // routes nothing the aggregate set, so its skip and hint lines would describe something that does not happen.
-      if (!declined) printClaudeRoutePlan(routePlan);
+      if (!declined) printClaudeRoutePlan(routePlan, insiders);
       routePlanPrinted = true;
       if (!confirmed) {
         activeTargets.claudeCodeOtlp = false;
@@ -1329,7 +1337,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
         if (!hasAnyTarget(activeTargets)) return failBeforeDispatch();
       }
     }
-    if (!routePlanPrinted) printClaudeRoutePlan(routePlan);
+    if (!routePlanPrinted) printClaudeRoutePlan(routePlan, insiders);
 
     await settingsSwitch?.apply();
 
@@ -1390,7 +1398,12 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     const skipRerun = members.has('vscodeClaudeCode')
       ? `codemie proxy connect ${editionFlag(aggregateFlagOf('vscodeClaudeCode'))}`
       : undefined;
-    await runClient(editionFlag('--vscode-claude-code'), runVscodeClaudeCode(state, insiders, skipRerun), 'vscodeClaudeCode');
+    const extensionRefreshHint = routePlan.refreshHints.find(({ member }) => member === 'vscodeClaudeCode')?.line;
+    await runClient(
+      editionFlag('--vscode-claude-code'),
+      runVscodeClaudeCode(state, insiders, skipRerun, extensionRefreshHint),
+      'vscodeClaudeCode'
+    );
   }
   if (activeTargets.codexDesktop) {
     await runClient('--codex-desktop', runCodexDesktop(state, {

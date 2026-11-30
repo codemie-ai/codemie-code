@@ -1925,11 +1925,11 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
 
       expect(printed()).toContain(
-        '  VS Code is not installed, so Claude Code extension sessions aren\'t included in CodeMie analytics. ' +
+        'VS Code Claude Code extension: VS Code is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, install VS Code and run `codemie proxy connect --claude-otlp`.');
       expect(printed().some((line) => line.startsWith('✗ VS Code Claude Code extension'))).toBe(false);
       expect(printed().some((line) => line.includes('Could not configure the VS Code Claude Code extension'))).toBe(false);
-      expect(printed().some((line) => line.startsWith('VS Code Claude Code extension: configured'))).toBe(false);
+      expect(printed().some((line) => line.startsWith('✓ VS Code Claude Code extension'))).toBe(false);
       expect(w.writeDesktopConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
       expect(writeConnectionRecord).toHaveBeenCalled();
@@ -1947,7 +1947,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
 
       expect(printed()).toContain(
-        '  VS Code Insiders is not installed, so Claude Code extension sessions aren\'t included in CodeMie analytics. ' +
+        'VS Code Claude Code extension: VS Code Insiders is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, install VS Code Insiders and run `codemie proxy connect --claude-otlp --insiders`.');
       expect(process.exitCode).toBe(0);
     });
@@ -1957,10 +1957,10 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
       const BILLING = '  Its model requests now go through the gateway, not your Claude login.';
       const DESKTOP_PERSONAL_ROUTE_SKIP =
-        '  Claude Desktop is still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
+        'Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
       const DESKTOP_OTHER_GATEWAY_ROUTE_SKIP =
-        '  Claude Desktop is using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
+        'Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
 
       async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p') {
@@ -2049,7 +2049,51 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
 
         expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
-        expect(printed()).toContain('To use your Claude login instead: codemie proxy disconnect --vscode-claude-code');
+        const lines = printed();
+        const configured = lines.findIndex((line) => line.startsWith('✓ VS Code Claude Code extension configured'));
+        expect(configured).toBeGreaterThanOrEqual(0);
+        expect(lines[configured + 1]).toBe(BILLING);
+        expect(lines[configured + 2]).toBe('  Reload VS Code to apply changes.');
+        expect(lines[configured + 3]).toBe('  To use your Claude login instead: codemie proxy disconnect --vscode-claude-code');
+      });
+
+      it('extension refresh under --insiders: the way back names --insiders', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        await decisions('refresh', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
+
+        expect(printed()).toContain(
+          '  To use your Claude login instead: codemie proxy disconnect --vscode-claude-code --insiders');
+      });
+
+      it('extension refresh whose write fails: no way-back hint is printed', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        vi.mocked(w.writeVsCodeClaudeCodeConfig).mockRejectedValue(new Error('disk full'));
+        await decisions('refresh', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(printed().some((line) => line.includes('To use your Claude login instead'))).toBe(false);
+        expect(process.exitCode).toBe(1);
+      });
+
+      it('extension skip under --insiders: the switch command names --insiders', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        await decisions('skip', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
+
+        expect(printed()).toContain('  To route it through the proxy: codemie proxy connect --vscode-claude-code --insiders');
       });
 
       it('Desktop route: written, with the billing line after its configured line', async () => {
