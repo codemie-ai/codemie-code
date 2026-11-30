@@ -70,7 +70,7 @@ describe('summarizeSpoolDelivery', () => {
     expect((await summarizeSpoolDelivery()).mismatchHeld).toBe(false);
   });
 
-  it('ignores every other hold reason', async () => {
+  it('keeps a fresh stamp_pending hold out of the held amounts and the stale flag', async () => {
     await session('other', { hooks: 10 }, (s) => { s.holds = { session: { reason: 'stamp_pending', since: Date.now() } }; });
     expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 10, mismatchHeld: false, stampPendingStale: false, classificationStalled: false, organizationEncodingStalled: false });
   });

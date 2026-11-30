@@ -260,6 +260,39 @@ describe('collectDeliveryHealth', () => {
       expect(await collectDeliveryHealth(state, ok)).toMatchObject({ reason: 'identity_mismatch' });
     });
 
+    it('takes the profile only from sessions held for the verdict\'s own reason', async () => {
+      const mixed = [
+        { sessionId: 's1', reason: 'stamp_pending', bytes: 500 },
+        { sessionId: 's2', reason: 'analytics_endpoint_mismatch', bytes: 10 },
+      ];
+      readRecordsForSessions.mockResolvedValue(new Map([
+        ['s1', [{ apiIdentity: 'other', profile: 'stale' }]],
+        ['s2', [{ apiIdentity: 'other', profile: 'mismatched' }]],
+      ]));
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 510, mismatchHeld: true, heldSessions: mixed });
+      const mismatch = await collectDeliveryHealth(state, ok);
+      expect(mismatch.reason).toBe('identity_mismatch');
+      expect(mismatch.fixCommand).toBe('codemie proxy restart --profile mismatched');
+      expect(readRecordsForSessions).toHaveBeenLastCalledWith(new Set(['s2']));
+
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 510, mismatchHeld: false, stampPendingStale: true, heldSessions: mixed });
+      const unmatched = await collectDeliveryHealth(state, ok);
+      expect(unmatched.reason).toBe('session_unmatched');
+      expect(unmatched.fixCommand).toBe('codemie proxy restart --profile stale');
+      expect(readRecordsForSessions).toHaveBeenLastCalledWith(new Set(['s1']));
+    });
+
+    it('offers no profile fix, and reads no records, when no held session matches the verdict\'s reason', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({
+        pendingBytes: 10, mismatchHeld: true, heldSessions: [{ sessionId: 's1', reason: 'stamp_pending', bytes: 10 }],
+      });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', profile: 'stale' }]]]));
+      const health = await collectDeliveryHealth(state, ok);
+      expect(health.reason).toBe('identity_mismatch');
+      expect(health).not.toHaveProperty('fixCommand');
+      expect(readRecordsForSessions).not.toHaveBeenCalled();
+    });
+
     it('does not read records for other reasons', async () => {
       summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 5, mismatchHeld: false, sendFailure: FAILURE, heldSessions: held });
       await collectDeliveryHealth(state, ok);
@@ -546,6 +579,18 @@ describe('collectDeliveryHealth', () => {
   it('still resolves normally when there is no stored analytics credential', async () => {
     getStoredAnalyticsCredentials.mockResolvedValue(null);
     expect(await collectDeliveryHealth(state, ok)).toEqual({ status: 'healthy', pendingBytes: 0 });
+  });
+
+  it('still offers the profile fix when the policy read throws after the identity was resolved', async () => {
+    getPolicyState.mockRejectedValue(new Error('policy boom'));
+    summarizeSpoolDelivery.mockResolvedValue({
+      pendingBytes: 10, mismatchHeld: true,
+      heldSessions: [{ sessionId: 's1', reason: 'analytics_endpoint_mismatch', bytes: 10 }],
+    });
+    readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', profile: 'work' }]]]));
+    expect(await collectDeliveryHealth(state, ok)).toMatchObject({
+      status: 'unhealthy', reason: 'identity_mismatch', fixCommand: 'codemie proxy restart --profile work',
+    });
   });
 
   it('falls back to an unresolved policy state, instead of going unknown, when the credential lookup throws', async () => {

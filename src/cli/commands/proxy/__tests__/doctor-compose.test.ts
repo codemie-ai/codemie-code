@@ -54,6 +54,8 @@ vi.mock('../delivery-health.js', () => ({
   DELIVERY_REASONS: {
     credentials_expired: { label: 'CodeMie sign-in has expired', command: 'codemie profile login' },
     send_failed: { label: 'last send to CodeMie failed, retrying' },
+    identity_mismatch: { label: "analytics destination doesn't match your signed-in account", command: 'codemie proxy restart' },
+    session_unmatched: { label: "some sessions couldn't be matched to your CodeMie sign-in and are waiting" },
   },
   unknownHint: () => 'restart the proxy to enable all checks',
 }));
@@ -239,6 +241,43 @@ describe('composeProxyDoctor', () => {
     expect(delivery).toHaveLength(1);
     expect(delivery[0].status).toBe('info');
     expect(delivery[0].message).not.toContain('sign-in has expired');
+  });
+
+  it('renders the profile-specific fix command from the delivery health in the verdict hint', async () => {
+    collectDeliveryHealth.mockResolvedValue({
+      status: 'unhealthy', reason: 'identity_mismatch', fixCommand: 'codemie proxy restart --profile work',
+    });
+    const report = await compose();
+    const verdict = report.sections.find((s) => s.id === 'delivery');
+    expect(verdict?.status).toBe('error');
+    expect(verdict?.hint).toContain('codemie proxy restart --profile work');
+    expect(verdict?.hint).not.toMatch(/codemie proxy restart(?! --profile)/);
+  });
+
+  it('renders the profile-specific fix for a session_unmatched hold as a warning, not the "check again later" hint', async () => {
+    collectDeliveryHealth.mockResolvedValue({
+      status: 'unhealthy', reason: 'session_unmatched', fixCommand: 'codemie proxy restart --profile work',
+    });
+    const verdict = (await compose()).sections.find((s) => s.id === 'delivery');
+    expect(verdict?.status).toBe('warn');
+    expect(verdict?.message).toContain('unhealthy');
+    expect(verdict?.hint).toContain('codemie proxy restart --profile work');
+    expect(verdict?.hint).not.toContain('check again later');
+  });
+
+  it('tells the user a session_unmatched hold without a fix command is local and deleted, not "check again later"', async () => {
+    collectDeliveryHealth.mockResolvedValue({ status: 'unhealthy', reason: 'session_unmatched' });
+    const verdict = (await compose()).sections.find((s) => s.id === 'delivery');
+    expect(verdict?.status).toBe('warn');
+    expect(verdict?.hint).toContain('held on this computer, not by CodeMie');
+    expect(verdict?.hint).toContain('waiting does not release them');
+    expect(verdict?.hint).not.toContain('check again later');
+  });
+
+  it('keeps the "check again later" hint for send_failed, which does clear on the CodeMie side', async () => {
+    collectDeliveryHealth.mockResolvedValue({ status: 'unhealthy', reason: 'send_failed' });
+    const verdict = (await compose()).sections.find((s) => s.id === 'delivery');
+    expect(verdict?.hint).toContain('check again later');
   });
 
   it('keeps the delivery credentials_expired error when auth is not an error', async () => {
@@ -601,10 +640,21 @@ describe('composeProxyDoctor', () => {
 
     it('prints the next drop time on an unexplained On hold line, and due now once it has passed', async () => {
       const future = Date.now() + 3_600_000;
-      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { stamp_pending: 100 }, nextDropByReason: { stamp_pending: future } });
-      expect((await unsent())[0]).toMatch(/On hold: stamp pending \(100 B, next drop \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\)/);
-      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { stamp_pending: 100 }, nextDropByReason: { stamp_pending: Date.now() - 1000 } });
-      expect((await unsent())[0]).toContain('On hold: stamp pending (100 B, next drop due now)');
+      const held = { status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { some_unlisted_reason: 100 } };
+      collectDeliveryHealth.mockResolvedValue({ ...held, nextDropByReason: { some_unlisted_reason: future } });
+      expect((await unsent())[0]).toMatch(/On hold: some unlisted reason \(100 B, next drop \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\)/);
+      collectDeliveryHealth.mockResolvedValue({ ...held, nextDropByReason: { some_unlisted_reason: Date.now() - 1000 } });
+      expect((await unsent())[0]).toContain('On hold: some unlisted reason (100 B, next drop due now)');
+    });
+
+    it('explains stamp_pending in plain words with its next drop and no Fix line', async () => {
+      collectDeliveryHealth.mockResolvedValue({
+        status: 'healthy', pendingBytes: 100, heldBytes: 100, heldByReason: { stamp_pending: 100 }, nextDropByReason: { stamp_pending: Date.now() - 1000 },
+      });
+      const text = (await unsent())[0];
+      expect(text).toContain('On hold: sessions not yet linked to a CodeMie project; they are deleted at the next drop time (next drop due now)');
+      expect(text).not.toContain('stamp pending');
+      expect(text).not.toContain('Fix:');
     });
 
     it('adds the next drop to a remedied On hold line', async () => {

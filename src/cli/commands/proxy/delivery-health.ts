@@ -71,6 +71,11 @@ export const DELIVERY_REASONS: Record<DeliveryReason, { label: string; command?:
 
 const UNKNOWN: DeliveryHealth = { status: 'unknown' };
 
+interface ResolvedPolicy {
+  policyState: PolicyState | null;
+  identity?: { api_identity: string; owner_hash: string };
+}
+
 /**
  * The cached classification-policy state for the active profile's namespace, read from the on-disk
  * stored credential — never the daemon's live one. Run through `withVerifiedOwner`, the same owner
@@ -82,36 +87,46 @@ const UNKNOWN: DeliveryHealth = { status: 'unknown' };
  * be resolved (or the read fails), so an unresolved identity can never produce a false
  * `classification_unreachable`/`classification_unsupported` (spec AC3) — only a genuinely resolved
  * `PolicyState` ever drives a reason. Never throws, for the same reason: a credential-read failure
- * here must not blank out the other signals `collectDeliveryHealth` already computed.
+ * here must not blank out the other signals `collectDeliveryHealth` already computed. A resolved identity is kept even
+ * when the policy read fails, so the `--profile` restart fix can still be offered.
  */
-interface ResolvedPolicy {
-  policyState: PolicyState | null;
-  identity?: { api_identity: string; owner_hash: string };
-}
-
 async function resolvePolicyState(state: DaemonState): Promise<ResolvedPolicy> {
+  let identity: ResolvedPolicy['identity'];
   try {
     const stored = await getStoredAnalyticsCredentials(state.syncCodeMieUrl, {}, {
       provider: state.provider,
       baseUrl: state.targetUrl,
     });
     if (!stored) return { policyState: null };
-    const identity = forwarderIdentity(await withVerifiedOwner(stored.credentials));
+    identity = forwarderIdentity(await withVerifiedOwner(stored.credentials)) ?? undefined;
     if (!identity) return { policyState: null };
     return { policyState: await getPolicyState({ ...identity, profile: state.profile }), identity };
   } catch (error) {
     logger.debug('[delivery-health] Could not resolve analytics capability:', error);
-    return { policyState: null };
+    return { policyState: null, ...(identity ? { identity } : {}) };
   }
 }
 
+/** The session hold reason each restart-fixable verdict is about, so a verdict never borrows a profile from another hold. */
+const HOLD_REASON_BY_VERDICT = {
+  identity_mismatch: 'analytics_endpoint_mismatch',
+  session_unmatched: 'stamp_pending',
+} as const;
+
 /**
- * The profile whose restart releases the held sessions: the profile of the records stamped under another api identity
- * than the daemon's, the one holding the most bytes (ties by name). Known limitation: a record that differs from the
- * daemon's only by `owner_hash` is not detected, so the generic fix applies.
+ * The profile whose restart releases the sessions held for the verdict's own reason: the profile of the records stamped
+ * under another api identity than the daemon's, the one holding the most bytes (ties by name). Sessions held for any
+ * other reason are ignored. Known limitation: a record that differs from the daemon's only by `owner_hash` is not
+ * detected, so the generic fix applies.
  */
-async function profileToRestart(heldSessions: HeldSession[], daemonIdentity: string): Promise<string | undefined> {
+async function profileToRestart(
+  allHeldSessions: HeldSession[],
+  verdict: keyof typeof HOLD_REASON_BY_VERDICT,
+  daemonIdentity: string
+): Promise<string | undefined> {
   try {
+    const heldSessions = allHeldSessions.filter((h) => h.reason === HOLD_REASON_BY_VERDICT[verdict]);
+    if (heldSessions.length === 0) return undefined;
     const records = await readRecordsForSessions(new Set(heldSessions.map((h) => h.sessionId)));
     const bytesByProfile = new Map<string, number>();
     for (const held of heldSessions) {
@@ -182,7 +197,7 @@ export async function collectDeliveryHealth(
     if (reason) {
       const failure = reason === 'send_failed' && spool.sendFailure ? { sendFailure: spool.sendFailure } : {};
       const profile = (reason === 'identity_mismatch' || reason === 'session_unmatched') && identity && spool.heldSessions
-        ? await profileToRestart(spool.heldSessions, identity.api_identity)
+        ? await profileToRestart(spool.heldSessions, reason, identity.api_identity)
         : undefined;
       const fix = profile ? { fixCommand: `codemie proxy restart --profile ${profile}` } : {};
       return { status: 'unhealthy', reason, ...pending, ...failure, ...fix, ...drop };

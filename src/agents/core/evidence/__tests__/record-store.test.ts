@@ -50,8 +50,23 @@ describe('record-store', () => {
     expect(got.get('s-b')).toEqual([{ apiIdentity: 'https://other.example.com' }]);
   });
 
+  it('readRecordsForSessions reads more files than one batch and keeps every matching record', async () => {
+    const wanted = new Set<string>();
+    for (let i = 0; i < 80; i++) {
+      const f = fields(`s-${i}`, { profile: `p${i}` });
+      await createOrRead(keyOf(f), f);
+      if (i % 2 === 0) wanted.add(f.session_id);
+    }
+    const got = await readRecordsForSessions(wanted);
+    expect(got.size).toBe(40);
+    expect(got.get('s-78')).toEqual([{ apiIdentity: 'https://api.example.com', profile: 'p78' }]);
+    expect(got.has('s-1')).toBe(false);
+  });
+
   it('readRecordsForSessions never throws: an empty set or a missing directory yields an empty map', async () => {
     expect((await readRecordsForSessions(new Set())).size).toBe(0);
+    rmSync(evidenceDir(), { recursive: true, force: true });
+    expect(existsSync(evidenceDir())).toBe(false);
     expect((await readRecordsForSessions(new Set(['x']))).size).toBe(0);
   });
 
