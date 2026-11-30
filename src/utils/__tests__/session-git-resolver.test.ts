@@ -82,4 +82,27 @@ describe('SessionGitResolver', () => {
     await r.prepare([{ dir: repo }]);
     expect(r.get(repo)).toEqual({ project: repo, branch: undefined });
   });
+
+  it('CR-004: keeps the found repo root when branch lookup throws', async () => {
+    const { SessionGitResolver } = await import('../session-git-resolver.js');
+    const repo = join(tmp, 'repo');
+    const sub = join(repo, 'src');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(sub);
+    detectGitBranch.mockRejectedValue(new Error('timeout'));
+    const r = new SessionGitResolver({ home: tmp });
+    await r.prepare([{ dir: sub }]);
+    expect(r.get(sub)).toEqual({ project: repo });
+  });
+
+  it('CR-002: a .git above the recorded bound is ignored', async () => {
+    const { SessionGitResolver } = await import('../session-git-resolver.js');
+    mkdirSync(join(tmp, '.git'));
+    const bound = join(tmp, 'a');
+    const deep = join(bound, 'b');
+    mkdirSync(deep, { recursive: true });
+    const r = new SessionGitResolver({ home: tmp });
+    await r.prepare([{ dir: deep, bound }]);
+    expect(r.get(deep, bound)).toEqual({ project: deep });
+  });
 });

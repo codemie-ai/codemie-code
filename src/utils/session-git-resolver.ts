@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { isAbsolute, parse, relative } from 'path';
+import { isAbsolute, join, parse, relative, sep } from 'path';
 import { findRepoRoot } from './project-root.js';
 import { detectGitBranch } from './processes.js';
 import { logger } from './logger.js';
@@ -35,7 +35,7 @@ export interface ResolvedDir {
 
 function isUnder(dir: string, root: string): boolean {
   const rel = relative(root, dir);
-  return !rel.startsWith('..') && !isAbsolute(rel);
+  return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
 
 /**
@@ -81,20 +81,28 @@ export class SessionGitResolver {
     return this.cache.get(this.key(valid, bound));
   }
 
+  /** Default bound for a dir outside home: at most two path segments from the filesystem root, so a stray
+   * .git in /tmp or /srv is never taken as the project. */
+  private outsideHomeBound(dir: string): string {
+    const root = parse(dir).root;
+    const segments = relative(root, dir).split(sep).filter(Boolean);
+    return join(root, ...segments.slice(0, 2));
+  }
+
   private async resolve(dir: string, recorded?: string): Promise<ResolvedDir> {
+    let root: string | undefined;
     try {
-      // Bound: the recorded dir when the effective dir is under it, else home. A dir outside home has
-      // no home bound to stop at, so the walk may reach the filesystem root.
-      const homeBound = isUnder(dir, this.home) ? this.home : parse(dir).root;
-      const bound = recorded && isUnder(dir, recorded) ? recorded : homeBound;
-      let root = findRepoRoot(dir, bound);
+      // Bound: the recorded dir when the effective dir is under it, else home (or a bounded default).
+      const defaultBound = isUnder(dir, this.home) ? this.home : this.outsideHomeBound(dir);
+      const bound = recorded && isUnder(dir, recorded) ? recorded : defaultBound;
+      root = findRepoRoot(dir, bound);
       if (root && root === this.home) root = undefined; // a repo rooted at home is ignored
       if (!root) return { project: dir };
       const branch = await detectGitBranch(dir);
       return { project: root, branch: sanitizeBranch(branch) };
     } catch (error) {
       logger.debug(`[SessionGitResolver] Failed to resolve ${dir}:`, error);
-      return { project: dir };
+      return { project: root ?? dir };
     }
   }
 }

@@ -483,7 +483,13 @@ export function buildDeltas(sessionEvents: OtelEvent[], cwd?: CwdInfo, resolver?
   const turnCount = prompts.length || (hasActivity ? 1 : 0);
   if (turnCount === 0) return [];
 
-  const branch = resolveCwdInfo(cwd, resolver).branch;
+  const sessionBranch = resolveCwdInfo(cwd, resolver).branch;
+  // Per delta: the prompt's own directory when it resolves, else the session's.
+  const branchFor = (p: OtelEvent | undefined): string | undefined => {
+    const dir = p ? attr(p, 'cwd') : undefined;
+    if (!dir || !resolver?.get(String(dir))) return sessionBranch;
+    return resolveCwdInfo({ cwd: String(dir), branch: cwd?.branch }, resolver).branch;
+  };
   const deltas: MetricDelta[] = [];
   for (let i = 0; i < turnCount; i++) {
     const p = prompts[i];
@@ -492,7 +498,7 @@ export function buildDeltas(sessionEvents: OtelEvent[], cwd?: CwdInfo, resolver?
       sessionId: sid,
       agentSessionId: sid,
       timestamp: p ? Date.parse(p.ts) : (sessionEvents[0] ? Date.parse(sessionEvents[0].ts) : 0),
-      gitBranch: branch,
+      gitBranch: branchFor(p),
       userPrompts: p ? [{ count: 1, text: String(attr(p, 'prompt') || '') }] : undefined,
       syncStatus: 'synced',
       syncAttempts: 0,
@@ -621,7 +627,10 @@ export async function loadOtelSessions(opts: {
   const cwdBySid = new Map<string, CwdInfo | undefined>();
   for (const sid of bySession.keys()) cwdBySid.set(sid, cwdLookup(sid) ?? pluginCwdMap.get(sid));
   const resolver = new SessionGitResolver();
-  await resolver.prepare([...cwdBySid.values()].map((c) => ({ dir: c?.cwd })));
+  const promptDirs = [...bySession.values()].flatMap((evs) =>
+    evs.filter((e) => e.name === 'user_prompt' && attr(e, 'cwd')).map((e) => ({ dir: String(attr(e, 'cwd')) }))
+  );
+  await resolver.prepare([...[...cwdBySid.values()].map((c) => ({ dir: c?.cwd })), ...promptDirs]);
 
   const rawSessions = [...bySession.entries()].map(([sid, evs]) =>
     buildRawSession(sid, evs, cwdBySid.get(sid), projectLabel, resolver)

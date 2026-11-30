@@ -32,7 +32,7 @@ describe('native-loader git resolution', () => {
 
   it('Claude: subfolder cwd with HEAD branch resolves to repo root and real branch', async () => {
     const resolver = new SessionGitResolver();
-    await resolver.prepare([{ dir: join(repo, 'src') }]);
+    await resolver.prepare([{ dir: join(repo, 'src'), bound: descriptor.projectPath }]);
     const raw = synthesizeRawSession('claude', descriptor, claude(join(repo, 'src'), 'HEAD'), resolver);
     expect(raw.startEvent!.data.workingDirectory).toBe(repo);
     expect(raw.deltas[0].gitBranch).toBe('feature/real');
@@ -40,7 +40,7 @@ describe('native-loader git resolution', () => {
 
   it('Claude: a real recorded branch is kept', async () => {
     const resolver = new SessionGitResolver();
-    await resolver.prepare([{ dir: join(repo, 'src') }]);
+    await resolver.prepare([{ dir: join(repo, 'src'), bound: descriptor.projectPath }]);
     const raw = synthesizeRawSession('claude', descriptor, claude(join(repo, 'src'), 'other'), resolver);
     expect(raw.deltas[0].gitBranch).toBe('other');
   });
@@ -48,7 +48,7 @@ describe('native-loader git resolution', () => {
   it('Claude: nonexistent cwd keeps the recorded cwd and drops HEAD', async () => {
     const gone = join(root, 'gone');
     const resolver = new SessionGitResolver();
-    await resolver.prepare([{ dir: gone }]);
+    await resolver.prepare([{ dir: gone, bound: descriptor.projectPath }]);
     const raw = synthesizeRawSession('claude', descriptor, claude(gone, 'HEAD'), resolver);
     expect(raw.startEvent!.data.workingDirectory).toBe(gone);
     expect(raw.deltas[0].gitBranch).toBeUndefined();
@@ -56,7 +56,7 @@ describe('native-loader git resolution', () => {
 
   it('Codex: metadata projectPath resolves to the repo root', async () => {
     const resolver = new SessionGitResolver();
-    await resolver.prepare([{ dir: join(repo, 'src') }]);
+    await resolver.prepare([{ dir: join(repo, 'src'), bound: descriptor.projectPath }]);
     const parsed = { sessionId: 's', agentName: 'codex', metadata: { projectPath: join(repo, 'src'), branch: 'HEAD' }, messages: [] } as never;
     const raw = synthesizeRawSession('codex', { ...descriptor, agentName: 'codex' }, parsed, resolver);
     expect(raw.startEvent!.data.workingDirectory).toBe(repo);

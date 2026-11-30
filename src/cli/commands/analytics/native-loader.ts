@@ -429,7 +429,7 @@ function buildNativeRawSession(
   const { startTime, endTime, turns, models, openingPrompt } = facts;
   // "HEAD" counts as no branch; the branch comes from the same record as the agent's directory.
   const recordedBranch = sanitizeBranch(facts.branch) || undefined;
-  const resolved = resolver?.get(facts.agentCwd);
+  const resolved = resolver?.get(facts.agentCwd, descriptor.projectPath);
   const cwd = resolved?.project ?? facts.cwd;
   // Only a recorded "HEAD" is replaced; a session with no recorded branch (Pi) never gets today's.
   const branch = recordedBranch ?? (isHeadLiteral(facts.branch) ? resolved?.branch : undefined);
@@ -918,7 +918,10 @@ export async function loadNativeSessions(
   // Resolve every agent-reported directory once, before the synchronous synthesis below.
   const resolver = new SessionGitResolver();
   await resolver.prepare(
-    parsedSessions.map(({ agentName, parsed }) => ({ dir: agentReportedCwd(agentName, parsed) }))
+    parsedSessions.map(({ agentName, descriptor, parsed }) => ({
+      dir: agentReportedCwd(agentName, parsed),
+      bound: descriptor.projectPath,
+    }))
   );
 
   const out: RawSessionData[] = [];
