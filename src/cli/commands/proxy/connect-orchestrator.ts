@@ -7,7 +7,6 @@
  * `connectors/vscode-claude-code.ts`) are composed unchanged.
  */
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import { ConfigLoader } from '../../../utils/config.js';
 import { resolveLoginUrl, resolveProfileCodeMieUrl } from '../../../providers/core/login-url.js';
 import { ProviderRegistry } from '../../../providers/index.js';
@@ -46,6 +45,7 @@ import {
 } from './connectors/desktop.js';
 import { connectDesktop, type DesktopConnectSeams } from './connectors/desktop-connect.js';
 import type { Category } from './connectors/desktop-import.js';
+import { confirmCategory, pickSource } from './prompts/desktop-import.js';
 import { fetchManagedMcpServers } from './connectors/managed-mcp-remote.js';
 import { getVsCodeClaudeCodeSettingsPath, writeVsCodeClaudeCodeConfig } from './connectors/vscode-claude-code.js';
 import { writeVsCodeLanguageModelsConfig, type ConnectorGateway } from './connectors/vscode.js';
@@ -559,6 +559,7 @@ export const CONNECT_TARGET_LIST = [
   '',
   'Examples:',
   '  codemie proxy connect --claude-desktop',
+  '  codemie proxy connect --claude-desktop --from "Work gateway" --import mcp,settings',
   '  codemie proxy connect --codex-desktop',
   '  codemie proxy connect --omp',
   '  codemie proxy connect --vscode --vscode-claude-code',
@@ -774,33 +775,8 @@ function printFailures(results: TargetResult[]): void {
   }
 }
 
-const CLOSED_PROMPT_ERRORS = new Set(['ExitPromptError', 'AbortPromptError']);
-
-async function askDesktopList<T>(message: string, choices: { name: string; value: T }[]): Promise<T | null> {
-  try {
-    const { answer } = await inquirer.prompt<{ answer: T }>([{ type: 'list', name: 'answer', message, choices }]);
-    return answer;
-  } catch (error) {
-    if (error instanceof Error && CLOSED_PROMPT_ERRORS.has(error.name)) return null;
-    throw error;
-  }
-}
-
-/**
- * The Claude Desktop import questions, minimal and inline. Task 6 replaces this with `prompts/desktop-import.ts`
- * (message builders, tests) behind the same `DesktopConnectSeams['prompts']` shape. Names reaching it have already
- * been through `displayName`; null means the prompt was closed.
- */
-const MINIMAL_DESKTOP_IMPORT_PROMPTS: DesktopConnectSeams['prompts'] = {
-  pickSource: (names) => askDesktopList('Import from which Claude Desktop gateway profile?', names.map((name) => ({ name, value: name }))),
-  confirmCategory: (category, names) => {
-    const label = category === 'mcp' ? 'MCP servers' : category === 'plugins' ? 'plugin marketplaces and switches' : 'other settings';
-    return askDesktopList<boolean>(`Import ${label} (${names.join(', ')}) into the CodeMie Proxy profile?`, [
-      { name: 'Import', value: true },
-      { name: 'Skip', value: false },
-    ]);
-  },
-};
+/** The Claude Desktop import questions (`prompts/desktop-import.ts`); null means the prompt was closed. */
+const DESKTOP_IMPORT_PROMPTS: DesktopConnectSeams['prompts'] = { pickSource, confirmCategory };
 
 function printDesktopLine(line: string, level?: 'info' | 'warn'): void {
   console.log(level === 'warn' ? chalk.yellow(`⚠ ${line}`) : line);
@@ -816,7 +792,7 @@ async function runClaudeDesktop(state: DaemonState, verbose: boolean, importChoi
     const result = await connectDesktop(
       { from: importChoice.from, import: importChoice.import, interactive: canPromptForProject(), state, verbose },
       {
-        prompts: MINIMAL_DESKTOP_IMPORT_PROMPTS,
+        prompts: DESKTOP_IMPORT_PROMPTS,
         fetchCatalog: fetchManagedMcpServers,
         fetchModels: fetchClaudeModels,
         print: printDesktopLine,

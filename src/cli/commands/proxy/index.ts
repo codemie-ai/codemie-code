@@ -33,6 +33,8 @@ import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp
 import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
 import type { AllowlistScope } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { renderHint } from '@/utils/hint.js';
+import type { Category } from './connectors/desktop-import.js';
+import { parseImportOption } from './prompts/desktop-import.js';
 import {
   DEPRECATION_REMOVE_ON,
   deprecate,
@@ -173,6 +175,8 @@ interface UnifiedConnectOptions extends AggregateOptions {
   claudeDesktop?: boolean;
   codexDesktop?: boolean;
   force?: boolean;
+  from?: string;
+  import?: Category[] | 'all' | 'none';
   includePersonalSubscriptions?: boolean;
   insiders?: boolean;
   model?: string;
@@ -333,13 +337,19 @@ export function createProxyCommand(): Command {
   connect.description('Configure clients to use the local CodeMie proxy');
 
   addAggregateOptions(connect, 'connectDescription')
-    .option('--claude-desktop', 'Route Claude Desktop\'s model requests through the proxy and write its MCP servers config')
+    .option('--claude-desktop', 'Route Claude Desktop\'s model requests through the proxy and write its MCP servers config; offers to import your own gateway profile (see --from / --import)')
     .option('--vscode', 'Configure VS Code Copilot Chat models — BYOK (writes chatLanguageModels.json)')
     .option('--vscode-claude-code', 'Route the VS Code Claude Code extension through the proxy (writes settings.json: ANTHROPIC_BASE_URL/token)')
     .option('--codex-desktop', 'Configure the Codex desktop app (writes ~/.codex/config.toml)')
     .option('--model <slug>', 'Pin a specific model for --codex-desktop (default: best available)')
     .option('--omp', 'Configure oh-my-pi with the live CodeMie model catalog (installs ~/.omp/agent/extensions/codemie-models.js)')
     .option('--profile <name>', 'Profile whose credentials to use')
+    .option('--from <profile>', 'With --claude-desktop (or --claude-otlp): the Claude Desktop gateway profile (name or id) to import from, when several exist and none is applied')
+    .option(
+      '--import <mcp,plugins,settings|all|none>',
+      'With --claude-desktop (or --claude-otlp): the categories to import from your Claude Desktop gateway profile without asking: a comma list of mcp, plugins, settings, or all, or none. --yes does not imply an import',
+      parseImportOption,
+    )
     .option('--overwrite', 'Replace client config CodeMie did not write (another Codex provider, a foreign oh-my-pi extension, conflicting Claude Code settings, an invalid project list)')
     .addOption(deprecatedOption(CONNECT_FORCE_DEPRECATION, '--force', 'Same as --overwrite plus a daemon restart (codemie proxy restart)'))
     .option('--verbose', 'Show detailed connection info (URLs, config paths) for debugging')
@@ -386,6 +396,8 @@ export function createProxyCommand(): Command {
         // Left undefined when omitted: the orchestrator coalesces it, and an aggregate's member then keeps its project list.
         scope: opts.scope,
         yes: Boolean(opts.yes || opts.silent),
+        from: opts.from,
+        import: opts.import,
         includePersonalSubscriptions: Boolean(opts.includePersonalSubscriptions),
         aggregates: aggregatesGiven(opts),
         // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.

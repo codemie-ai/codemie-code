@@ -90,9 +90,10 @@ codemie proxy stop               # Stop the local proxy daemon
 codemie proxy restart [--profile <name>]  # Restart the daemon, keeping its port and key
 codemie proxy status             # Show daemon status
 codemie proxy connect --vscode   # Configure VS Code BYOK to use the local proxy
-codemie proxy connect --claude-desktop    # Configure Claude Desktop (3P) to use the local proxy
+codemie proxy connect --claude-desktop    # Configure Claude Desktop (3P) to use the local proxy; offers to import your own gateway profile
+codemie proxy connect --claude-desktop --from "Work gateway" --import mcp,settings   # Choose the profile and categories without asking
 codemie proxy connect --codex-desktop     # Configure the Codex desktop app to use the local proxy
-codemie proxy disconnect --claude-desktop       # Remove the CodeMie gateway config from Claude Desktop
+codemie proxy disconnect --claude-desktop       # Re-apply your Claude Desktop profile and leave the CodeMie profile dormant
 codemie proxy disconnect --vscode          # Remove the CodeMie provider from VS Code BYOK (your own models stay)
 codemie proxy disconnect --vscode-claude-code   # Remove the CodeMie env vars from the VS Code Claude Code extension
 codemie proxy disconnect --all             # Disconnect everything `proxy clients` shows as connected (then `codemie proxy stop` stops the daemon)
@@ -109,6 +110,35 @@ codemie proxy reset-mcp-auth --claude-desktop   # Clear Claude Desktop's saved M
 ```
 
 `codemie proxy connect --claude-desktop` does more than write the gateway config. While Claude Desktop's applied config points at the running daemon — whichever command started it — the daemon discovers Claude Desktop 3P local session transcripts from the `Claude-3p` storage directory and syncs metrics plus conversations to CodeMie under the client label `claude-desktop`.
+
+**Importing your Claude Desktop gateway profile.** When Claude Desktop already has a gateway profile of your own, `codemie proxy connect --claude-desktop` does not write into it. It reads the profile, asks what to bring over, builds one reused profile named "CodeMie Proxy", applies that profile and records how to undo it. Your own profile stays exactly as it was. The same flow runs when `--claude-otlp` routes Claude Desktop through the proxy, including when the applied profile is your own gateway.
+
+The import has three categories:
+
+| Category | What it carries |
+|---|---|
+| `mcp` | The MCP servers of the source profile. A server whose name matches an organisation or bundled CodeMie server (compared without regard to case) is not copied; the report names it. |
+| `plugins` | The plugin marketplaces and the two plugin switches, carried together. |
+| `settings` | Every other setting of the source profile that is not part of the gateway connection. Values Desktop sealed for the source profile cannot be copied and are listed as skipped. |
+
+The gateway URL, key, provider and sign-in settings are always CodeMie's and are never taken from the source. Before asking, connect lists what the source holds by category, with counts and names, and says that projects from an earlier gateway profile stay available in gateway mode while projects from your Claude login do not appear there. Projects are not counted and not imported. Everything chosen but not carried over is listed with the reason. If you import none of the categories, the CodeMie profile holds only CodeMie's settings and your profile is untouched. When the source limits the allowed hosts, your list is kept and the host the gateway needs is added and named in the output.
+
+If the source lists plugin marketplaces and you do not import plugins, connect warns before it writes anything that Desktop will remove the plugins installed from them.
+
+Options of `proxy connect`:
+
+- `--from <profile>`: the gateway profile to import from, by name or id. It is needed only when several gateway profiles exist and none is applied; the applied profile, or the only one, is used otherwise. Naming a profile that holds CodeMie's gateway, or one that is not a gateway profile, is an error and nothing is written.
+- `--import <mcp,plugins,settings|all|none>`: the categories to import without asking, with or without a terminal. A value outside that list is rejected with the valid values. `--yes` does not imply an import.
+
+Non-interactive behaviour: with a terminal, connect asks one question per category (and which profile, when it must choose), and Ctrl+C stops with nothing changed. With no terminal and no `--import`, nothing is imported: connect prints what it found and the exact `--import` option to use, prints the plugin warning above when it applies, and applies the CodeMie profile. With several gateway profiles, none applied, no terminal and no `--from`, connect lists the names and writes nothing.
+
+When Claude Desktop has no gateway profile of yours, both plugin switches are turned on and connect notes that claude.ai account plugins do not carry over into gateway mode and how to add plugins back.
+
+Restart Claude Desktop after connect and after disconnect.
+
+`codemie proxy disconnect --claude-desktop` re-applies your own profile, unchanged, when the CodeMie profile is the applied one, and reports which profile is now applied and what CodeMie had imported from which profile. It does not delete the CodeMie profile: the "CodeMie Proxy" entry stays in Desktop's profile list, dormant, and the next connect reuses it (delete it in Desktop if you do not want it). If you switched to a different profile in Desktop since connecting, disconnect leaves Desktop as it is. If there is no profile of yours to go back to, it clears the applied profile and says so.
+
+Legacy profiles: an earlier version of connect wrote CodeMie's gateway straight into a profile. A profile that holds CodeMie's local gateway without a connect record is treated as legacy, whatever its name. It is never offered as an import source and never restored; connect leaves it unchanged and tells you to re-enter your earlier gateway values in Claude Desktop. With only legacy profiles, connect takes the no-profile path above, and disconnect removes CodeMie's settings from the applied profile in place, as before.
 
 `codemie proxy reset-mcp-auth --claude-desktop` removes the `custom3pMcpOAuth` entry, the saved MCP sign-ins of every server, from `config.json` in Claude Desktop's `Claude-3p` directory (`~/.config/Claude-3p/` on Linux, honouring `XDG_CONFIG_HOME`; `~/Library/Application Support/Claude-3p/` on macOS; `%LOCALAPPDATA%\Claude-3p\` on Windows) and leaves every other setting as it was. It prints the names of the servers it cleared, does not stop the proxy daemon or touch the gateway config, and is not part of `disconnect`. Without a client flag it lists the clients it can reset. A missing, unreadable or invalid `config.json` is reported with its path and left unchanged, and the command exits non-zero. After it runs:
 
