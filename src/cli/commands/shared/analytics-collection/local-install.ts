@@ -4,6 +4,7 @@
  * this machine. Each step is undone, last first, when the install fails after it; of the analytics folder and its
  * parents, only the directories this install made are removed, each while it is still empty.
  */
+import { resolve } from 'node:path';
 import { isCopilotConnectorEnabled } from '@/agents/core/copilot-connector-scope.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
 import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
@@ -14,6 +15,7 @@ import {
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { CodeMieError, ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
+import { codemieHomeOverride } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import {
   deleteSyncSettings,
@@ -22,6 +24,7 @@ import {
   writeSyncSettings,
 } from '../../analytics/sync/config-store.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
+import type { JobCommand } from '../../analytics/sync/scheduler/index.js';
 import { isMemberFound, type AnalyticsMember } from '../../proxy/analytics-clients.js';
 import { requestedDaemonPort } from '../../proxy/connect-orchestrator.js';
 import {
@@ -32,6 +35,7 @@ import {
   writeClaudeCodeOtlpConfig,
 } from '../../proxy/connectors/claude-code-otlp.js';
 import {
+  getCopilotChatHookFileLocationKey,
   hasCopilotChatOtlpHooks,
   removeCopilotChatOtlpConfig,
   writeCopilotChatOtlpConfig,
@@ -41,6 +45,7 @@ import {
   removeCopilotCliOtlpConfig,
   writeCopilotCliOtlpConfig,
 } from '../../proxy/connectors/copilot-cli-otlp.js';
+import type { HookRuntime } from '../../proxy/connectors/hook-runtime.js';
 import { readState, stopDaemon } from '../../proxy/daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
 import { isLiveLocal, spawnLocalDaemon } from '../../proxy/local-daemon.js';
@@ -63,6 +68,20 @@ function skipNote(error: ConfigurationError): string {
     .replace(/ or re-run with --overwrite[^.]*\.?$/, '');
 }
 
+/**
+ * The environment the local mode's job and hooks carry: `CODEMIE_HOME` as the absolute folder this install uses,
+ * whatever directory a job or a client starts in, when the variable is set; else none.
+ */
+export function localHomeEnv(): Record<string, string> {
+  const home = codemieHomeOverride();
+  return home === undefined ? {} : { CODEMIE_HOME: resolve(home) };
+}
+
+/** The Node and the environment the local mode's job and hooks record: the one place both are chosen. */
+export async function localRuntime(resolveNode: () => Promise<string>): Promise<HookRuntime> {
+  return { node: await resolveNode(), env: localHomeEnv() };
+}
+
 interface LocalClient {
   name: string;
   member: AnalyticsMember;
@@ -77,7 +96,8 @@ interface LocalClient {
    * `remove` would take away; `sync uninstall` runs `remove` only then.
    */
   hasEntries(): Promise<boolean>;
-  write(): Promise<void>;
+  /** Sets the client up, its hooks run with `runtime`. */
+  write(runtime: HookRuntime): Promise<void>;
   remove(): Promise<void>;
 }
 
@@ -87,16 +107,16 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     name: 'claude-code',
     member: 'claudeCodeOtlp',
     setUp: hasClaudeCodeOtlpHooks,
-    hasEntries: hasClaudeCodeOtlpEntries,
-    async write() {
+    hasEntries: () => hasClaudeCodeOtlpEntries(localHomeEnv()),
+    async write(runtime) {
       // A per-signal endpoint of the user's would keep that signal away from the local proxy.
       const signalEndpoints = await readClaudeCodeSignalEndpoints();
       if (signalEndpoints.length > 0) throw new ConfigurationError(`its settings already set ${signalEndpoints.join(', ')}`);
       if (!(await isLiveLocal(await readState(), false))) throw new CodeMieError('The local proxy stopped during the install.');
-      await writeClaudeCodeOtlpConfig({ keepProjectList: true, promptStatus: null });
+      await writeClaudeCodeOtlpConfig({ keepProjectList: true, promptStatus: null, runtime });
     },
     remove: async () => {
-      await removeClaudeCodeOtlpConfig({});
+      await removeClaudeCodeOtlpConfig({ ownedEnv: localHomeEnv() });
     },
   },
   {
@@ -104,8 +124,8 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     member: 'copilotCliOtlp',
     setUp: () => isCopilotConnectorEnabled(COPILOT_CLI_OTLP_AGENT_NAME),
     hasEntries: hasCopilotCliOtlpHooks,
-    write: async () => {
-      await writeCopilotCliOtlpConfig({ keepProjectList: true });
+    write: async (runtime) => {
+      await writeCopilotCliOtlpConfig({ keepProjectList: true, runtime });
     },
     remove: async () => {
       await removeCopilotCliOtlpConfig();
@@ -116,8 +136,12 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     member: 'copilotChatOtlp',
     setUp: () => isCopilotConnectorEnabled(COPILOT_CHAT_OTLP_AGENT_NAME),
     hasEntries: hasCopilotChatOtlpHooks,
-    write: async () => {
-      await writeCopilotChatOtlpConfig({ keepProjectList: true });
+    write: async (runtime) => {
+      // VS Code loads a hook file only by a workspace-relative or `~/` path.
+      if (!getCopilotChatHookFileLocationKey().startsWith('~/')) {
+        throw new ConfigurationError('its hook file is outside the home folder');
+      }
+      await writeCopilotChatOtlpConfig({ keepProjectList: true, runtime });
     },
     remove: async () => {
       await removeCopilotChatOtlpConfig();
@@ -140,9 +164,10 @@ function systemErrorCode(error: unknown): string | null {
  * changes neither the outcome nor the error); then the write's error decides: a `ConfigurationError` is `skipped`
  * with the writer's reason, a Node system error (a numeric `errno` and a string `syscall` beside its `code`) is
  * `skipped` with `its files could not be written (<code>)`, and any other error fails the install. The undo removes
- * the client's entries only when CodeMie had not set the client up before this step.
+ * the client's entries only when CodeMie had not set the client up before this step. The client's hooks record the Node
+ * of `resolveNode` and the local mode's environment.
  */
-function clientStep(spec: LocalClient): InstallStep {
+function clientStep(spec: LocalClient, resolveNode: () => Promise<string>): InstallStep {
   let added = false;
   return {
     name: spec.name,
@@ -157,7 +182,7 @@ function clientStep(spec: LocalClient): InstallStep {
         throw error;
       }
       try {
-        await spec.write();
+        await spec.write(await localRuntime(resolveNode));
       } catch (error) {
         if (!entriesBefore) {
           await (async () => {
@@ -256,9 +281,15 @@ function daemonStep(state: InstallState): InstallStep {
   };
 }
 
-function steps(settings: SyncSettings): InstallStep[] {
+function steps(settings: SyncSettings, resolveNode: () => Promise<string>): InstallStep[] {
   const state: InstallState = { snapshot: null, started: false, liveBefore: false };
-  return [settingsStep(settings, state), daemonStep(state), ...LOCAL_CLIENTS.map(clientStep)];
+  return [settingsStep(settings, state), daemonStep(state), ...LOCAL_CLIENTS.map((client) => clientStep(client, resolveNode))];
+}
+
+/** The local job: the install's command with the local mode's Node and environment. */
+async function jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>): Promise<JobCommand> {
+  const runtime = await localRuntime(resolveNode);
+  return { ...cmd, node: runtime.node, env: runtime.env };
 }
 
 /** The local mode named in the install summary and in `sync status`, each under its own label; the folder's real path. */
@@ -297,6 +328,7 @@ function concludeWith(
 /** The local plan of a machine that may be local already: an install where no client could be set up fails. */
 export const localInstallPlan: InstallPlan = {
   steps,
+  jobCommand,
   settingsExtras: (job) => ({ local: true, localJob: { node: job.node, entry: job.entry } }),
   conclude: concludeWith(() => ({ summary: [], failure: 'No supported client could be set up (Claude Code, Copilot CLI, Copilot Chat).' })),
 };

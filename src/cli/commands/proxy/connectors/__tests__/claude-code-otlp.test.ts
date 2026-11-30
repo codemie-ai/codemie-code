@@ -1887,6 +1887,77 @@ describe('claude-code-otlp connector', () => {
     });
   });
 
+  describe('the hook runtime and the owned env keys', () => {
+    const HOME_ENV = { CODEMIE_HOME: '/data/codemie' };
+    const settingsPath = (): string => join(homeDir, '.claude', 'settings.json');
+
+    async function writeSettings(value: unknown): Promise<string> {
+      await mkdir(join(homeDir, '.claude'), { recursive: true });
+      const text = JSON.stringify(value, null, 2);
+      await writeFile(settingsPath(), text);
+      return text;
+    }
+
+    it("writes the runtime's env beside CodeMie's telemetry keys", async () => {
+      await writeClaudeCodeOtlpConfig({ promptStatus: null, runtime: { node: '/opt/node', env: HOME_ENV } });
+
+      expect((await readJson(settingsPath())).env).toEqual({
+        ...buildExpectedEnv(mockState),
+        CODEMIE_HOME: '/data/codemie',
+        [CODEMIE_ANALYTICS_PROJECT_FILTER_ENV]: '[]',
+      });
+    });
+
+    it('takes a runtime env key already there with the same value as no conflict, written once', async () => {
+      await writeSettings({ env: { CODEMIE_HOME: '/data/codemie' } });
+
+      await writeClaudeCodeOtlpConfig({ promptStatus: null, runtime: { node: '/opt/node', env: HOME_ENV } });
+
+      const raw = await readRaw(settingsPath());
+      expect(raw.split('"CODEMIE_HOME"')).toHaveLength(2);
+      expect(JSON.parse(raw).env.CODEMIE_HOME).toBe('/data/codemie');
+    });
+
+    it('refuses a runtime env key there with another value through the conflict error, the file untouched', async () => {
+      const before = await writeSettings({ env: { CODEMIE_HOME: '/elsewhere' } });
+
+      await expect(writeClaudeCodeOtlpConfig({ promptStatus: null, runtime: { node: '/opt/node', env: HOME_ENV } }))
+        .rejects.toThrow('Claude Code settings already contain conflicting env values for: CODEMIE_HOME');
+      expect(await readRaw(settingsPath())).toBe(before);
+    });
+
+    it('the removal with ownedEnv deletes the key at the owned value', async () => {
+      await writeSettings({ theme: 'dark', env: { CODEMIE_HOME: '/data/codemie' } });
+
+      expect((await removeClaudeCodeOtlpConfig({ ownedEnv: HOME_ENV })).removed).toBe(true);
+      expect(await readJson(settingsPath())).toEqual({ theme: 'dark' });
+    });
+
+    it('the removal with ownedEnv keeps the key at another value', async () => {
+      const before = await writeSettings({ theme: 'dark', env: { CODEMIE_HOME: '/elsewhere' } });
+
+      expect((await removeClaudeCodeOtlpConfig({ ownedEnv: HOME_ENV })).removed).toBe(false);
+      expect(await readRaw(settingsPath())).toBe(before);
+    });
+
+    it('the removal without ownedEnv keeps the key', async () => {
+      await writeSettings({ env: { CODEMIE_HOME: '/data/codemie' }, hooks: { Stop: [codemieHookGroup()] } });
+
+      await removeClaudeCodeOtlpConfig();
+
+      expect((await readJson(settingsPath())).env).toEqual({ CODEMIE_HOME: '/data/codemie' });
+    });
+
+    it("hasClaudeCodeOtlpEntries is true for an owned key alone, never for the user's own telemetry values", async () => {
+      await writeSettings({ env: { CODEMIE_HOME: '/data/codemie' } });
+      expect(await hasClaudeCodeOtlpEntries(HOME_ENV)).toBe(true);
+      expect(await hasClaudeCodeOtlpEntries()).toBe(false);
+
+      await writeSettings({ env: { CODEMIE_HOME: '/elsewhere', CLAUDE_CODE_ENABLE_TELEMETRY: '1', OTEL_LOGS_EXPORTER: 'otlp' } });
+      expect(await hasClaudeCodeOtlpEntries(HOME_ENV)).toBe(false);
+    });
+  });
+
   describe('OTLP endpoint continuity', () => {
     const live = { url: 'http://127.0.0.1:60005', gatewayKey: 'gk-new' };
     const settingsPath = () => join(homeDir, '.claude', 'settings.json');

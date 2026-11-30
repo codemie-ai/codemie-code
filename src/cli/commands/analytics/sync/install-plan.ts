@@ -9,6 +9,8 @@ import type { SyncSettings } from './types.js';
 interface PlanDeps {
   plan: InstallPlan;
   print(line: string): void;
+  /** The Node the plan's steps record; handed to `plan.steps`. */
+  resolveRecordedNode(): Promise<string>;
 }
 
 /** Prints `Install failed: <message>` for `err`. */
@@ -30,7 +32,7 @@ export async function applyPlanSteps(
   let conclusion: ReturnType<InstallPlan['conclude']>;
   try {
     const outcomes: StepOutcome[] = [];
-    for (const step of deps.plan.steps(settings)) {
+    for (const step of deps.plan.steps(settings, deps.resolveRecordedNode)) {
       outcomes.push(await step.apply());
       applied.push(step);
     }

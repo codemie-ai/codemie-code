@@ -613,6 +613,7 @@ describe('composeProxyDoctor', () => {
     let home: string;
     let settings: Record<string, unknown>;
     let jobState: 'enabled' | 'disabled';
+    let jobCommand: { node: string; entry: string; args: string[]; env: Record<string, string> } | null;
     let marker: Date | null;
     let unreadableMarker: string | undefined;
     let runLog: string;
@@ -624,6 +625,7 @@ describe('composeProxyDoctor', () => {
       const { tmpdir } = await import('node:os');
       home = await mkdtemp(join(tmpdir(), 'doctor-local-'));
       vi.stubEnv('CODEMIE_HOME', home);
+      vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
       await writeFile(join(home, 'node'), '');
       await writeFile(join(home, 'codemie.js'), '');
       settings = {
@@ -636,6 +638,7 @@ describe('composeProxyDoctor', () => {
         localJob: { node: join(home, 'node'), entry: join(home, 'codemie.js') },
       };
       jobState = 'enabled';
+      jobCommand = { node: join(home, 'node'), entry: join(home, 'codemie.js'), args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
       marker = new Date('2026-11-21T03:00:05.000Z');
       unreadableMarker = undefined;
       runLog = '2026-11-21T03:00:05.000Z ok sent codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512 target=webhook';
@@ -673,6 +676,7 @@ describe('composeProxyDoctor', () => {
           unregister: async () => false,
           query: async () => (name === JOB ? jobState : 'disabled'),
           exists: async () => 'present' as const,
+          command: async () => (name === JOB ? jobCommand : null),
         }),
         readLog: async () => runLog,
         readMarker: async (target: string) => {
@@ -724,7 +728,7 @@ describe('composeProxyDoctor', () => {
       const { join } = await import('node:path');
       jobState = 'disabled';
       marker = null;
-      settings = { ...settings, localJob: { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js') } };
+      jobCommand = { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js'), args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
       const hint = 'Run `codemie analytics sync install` again.';
 
       expect(localRows(await composeLocal())).toEqual([

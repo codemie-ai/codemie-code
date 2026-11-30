@@ -375,8 +375,10 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     writeLocalSettings();
     await parse(['sync', 'status']);
 
-    const statusLines = createRealStatusDepsMock.mock.calls[0][0] as () => string[];
-    expect(statusLines()).toEqual([`Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`]);
+    const statusLines = createRealStatusDepsMock.mock.calls[0][0] as (context: { job: { command(): Promise<null> }; settings: object }) => Promise<string[]>;
+    expect(await statusLines({ job: { command: async () => null }, settings: {} })).toEqual([
+      `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`,
+    ]);
   });
 
   it('"sync install" with no settings and no profile hands createRealInstallDeps the local plan that stands down with no client', async () => {
@@ -411,8 +413,15 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     '  The OS job and the sync settings were removed.',
     '  The last-sent markers (webhook and git) and the run log were kept.',
   ];
+  const LOCAL_SETTINGS_ONLY = [
+    'Analytics sync uninstalled.',
+    '  No OS job of analytics sync was found.',
+    '  The sync settings were removed.',
+    '  The last-sent markers (webhook and git) and the run log were kept.',
+  ];
   const LOCAL_PART_ONLY = [
     'Analytics sync uninstalled.',
+    '  No OS job of analytics sync was found.',
     '  The last-sent markers (webhook and git) and the run log were kept.',
   ];
   let home: string;
@@ -425,10 +434,11 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     vi.resetModules();
     const actual = await vi.importActual<typeof import('../sync/uninstall.js')>('../sync/uninstall.js');
     runUninstallMock.mockImplementation(actual.runUninstall);
-    // The OS scheduler is the boundary: no job of this name is registered on the stand.
-    createRealUninstallDepsMock.mockImplementation((teardown: Parameters<typeof actual.createRealUninstallDeps>[0]) => ({
-      ...actual.createRealUninstallDeps(teardown),
+    // The OS scheduler is the boundary: no job of this name is registered on the stand, and no sync job is found.
+    createRealUninstallDepsMock.mockImplementation((...args: Parameters<typeof actual.createRealUninstallDeps>) => ({
+      ...actual.createRealUninstallDeps(...args),
       schedulerFor: () => ({ unregister: async () => false }),
+      findSyncJobs: async () => [],
     }));
     log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
@@ -478,7 +488,7 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
 
   const printed = (): string[] => log.mock.calls.map((call) => String(call[0]));
 
-  it('no profile and settings {} → removes the local part and the settings, the uninstalled lines', async () => {
+  it('no profile and settings {} → removes the local part and the settings, the local summary', async () => {
     await stageLocalMachine();
     writeFileSync(syncSettings(), '{}');
 
@@ -488,10 +498,39 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     expect(await claudeHooksLeft()).toBe(false);
     expect(existsSync(spool())).toBe(false);
     expect(existsSync(syncSettings())).toBe(false);
-    expect(printed()).toEqual(UNINSTALLED);
+    expect(printed()).toEqual(LOCAL_SETTINGS_ONLY);
   });
 
-  it('no profile and no settings file → the same removal, the uninstalled lines with no job-and-settings line', async () => {
+  it('no profile, no settings file and a sync job of this home found → it is removed and named', async () => {
+    await stageLocalMachine();
+    const actual = await vi.importActual<typeof import('../sync/uninstall.js')>('../sync/uninstall.js');
+    const removed: string[] = [];
+    createRealUninstallDepsMock.mockImplementation((...args: Parameters<typeof actual.createRealUninstallDeps>) => ({
+      ...actual.createRealUninstallDeps(...args),
+      schedulerFor: (name: string) => ({
+        unregister: async () => {
+          removed.push(name);
+          return name === 'orphan-sync';
+        },
+      }),
+      findSyncJobs: async () => [{
+        name: 'orphan-sync',
+        command: { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js', args: ['analytics', 'sync', 'run', '--scheduled'], env: { CODEMIE_HOME: home } },
+      }],
+    }));
+
+    await parse(['sync', 'uninstall']);
+
+    expect(process.exitCode).toBe(0);
+    expect(removed).toEqual(['orphan-sync']);
+    expect(printed()).toEqual([
+      'Analytics sync uninstalled.',
+      '  The OS job orphan-sync was removed.',
+      '  The last-sent markers (webhook and git) and the run log were kept.',
+    ]);
+  });
+
+  it('no profile and no settings file → the same removal, the local summary with no settings line', async () => {
     await stageLocalMachine();
 
     await parse(['sync', 'uninstall']);

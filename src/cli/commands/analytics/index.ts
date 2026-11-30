@@ -239,7 +239,7 @@ function createSyncStatusCommand(): Command {
       const { runStatus, createRealStatusDeps } = await import('./sync/status.js');
       const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
       const collection = await resolveCollection();
-      process.exitCode = await runStatus(createRealStatusDeps(() => collection.statusLines()));
+      process.exitCode = await runStatus(createRealStatusDeps((context) => collection.statusLines(context)));
     });
 }
 
@@ -274,7 +274,9 @@ function createSyncUninstallCommand(): Command {
       const { runUninstall, createRealUninstallDeps } = await import('./sync/uninstall.js');
       const { resolveUninstallCollection } = await import('../shared/analytics-collection/resolve.js');
       const collection = await resolveUninstallCollection();
-      process.exitCode = await runUninstall(createRealUninstallDeps((removeInstall) => collection.teardown(removeInstall)));
+      process.exitCode = await runUninstall(
+        createRealUninstallDeps((removeInstall) => collection.teardown(removeInstall), collection.uninstall)
+      );
     });
 }
 

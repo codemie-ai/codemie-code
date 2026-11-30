@@ -34,6 +34,7 @@ function schedulerStub(state: JobState): Scheduler {
     unregister: async () => false,
     query: async () => state,
     exists: async () => 'present',
+    command: async () => null,
   };
 }
 
@@ -223,6 +224,48 @@ describe('runStatus', () => {
       'Analytics sync: enabled',
       'Mode: local — delivers the OTLP files of ~/.codemie/analytics/sessions beside the JSON report',
     ]);
+  });
+
+  it('prints the lines of a mode that answers them as a promise in the same place, handing it the job of the saved name and the loaded settings', async () => {
+    const job = schedulerStub('enabled');
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => ({ ...BASE_SETTINGS, taskName: 'my-sync', localJob: { node: '/saved/node', entry: '/saved/codemie.js' } }),
+      schedulerFor: (name: string) => (name === 'my-sync' ? job : schedulerStub('disabled')),
+      modeLines: async (context) => [
+        context.job === job ? 'Mode: local' : 'Mode: another job',
+        `saved job: ${context.settings.localJob?.node} ${context.settings.localJob?.entry}`,
+      ],
+    });
+
+    await expect(runStatus(deps)).resolves.toBe(0);
+
+    expect(printed.slice(0, 4)).toEqual([
+      'Analytics sync: enabled',
+      'Mode: local',
+      'saved job: /saved/node /saved/codemie.js',
+      '  OS job name:           my-sync',
+    ]);
+  });
+
+  it('with the local status lines and a job whose command() rejects: the Mode line, no path line, the exit of a job that reads back', async () => {
+    const { localCollection } = await import('../../../shared/analytics-collection/local.js');
+    const settings: SyncSettings = { ...BASE_SETTINGS, local: true };
+    const statusOf = async (command: Scheduler['command']) => {
+      const harness = makeDeps({
+        loadSettings: async () => settings,
+        schedulerFor: () => ({ ...schedulerStub('enabled'), command }),
+        modeLines: (context) => localCollection(settings).statusLines(context),
+      });
+      return { code: await runStatus(harness.deps), printed: harness.printed };
+    };
+
+    const rejected = await statusOf(async () => { throw new Error('EACCES'); });
+    const readBack = await statusOf(async () => ({ node: process.execPath, entry: process.execPath, args: [], env: {} }));
+
+    expect(rejected.printed[1]).toMatch(/^Mode: local — /);
+    expect(rejected.printed.filter((line) => line.includes('points at a missing'))).toEqual([]);
+    expect(rejected.code).toBe(readBack.code);
+    expect(rejected.printed).toEqual(readBack.printed);
   });
 
   it('reports "not installed" with the install command and exits 0 when there are no settings', async () => {

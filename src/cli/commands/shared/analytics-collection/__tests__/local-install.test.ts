@@ -4,8 +4,9 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import type { InstallDeps } from '../../../analytics/sync/install.js';
 import type { RegisterResult, Scheduler } from '../../../analytics/sync/scheduler/index.js';
 import type { SyncSettings } from '../../../analytics/sync/types.js';
@@ -39,6 +40,9 @@ vi.mock('@/providers/plugins/sso/sso.auth.js', async (importOriginal) => ({
 }));
 
 const WEBHOOK = 'https://hooks.example.invalid/abc?sig=FAKE';
+/** The Node the install's resolver answers: what the job and the Copilot hooks record. */
+const RECORDED_NODE = '/opt/recorded/bin/node';
+const resolveNode = async (): Promise<string> => RECORDED_NODE;
 const SETTINGS: SyncSettings = { webhookUrl: WEBHOOK, format: 'json', includeExternal: 'never', at: '03:00' };
 
 let home: string;
@@ -94,6 +98,7 @@ function scheduler(overrides: Partial<Scheduler> = {}): Scheduler {
     unregister: vi.fn(async () => false),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
+    command: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -117,7 +122,8 @@ async function install(plan: InstallPlan, job: Scheduler = scheduler(), extra: P
     confirmOverwrite: async () => false,
     saveUserEmail: async () => {},
     collectorDirExists: () => false,
-    resolveJobCommand: async () => ({ node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js', args: ['analytics', 'sync', 'run', '--scheduled'] }),
+    resolveJobCommand: async () => ({ node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js', args: ['analytics', 'sync', 'run', '--scheduled'], env: {} }),
+    resolveRecordedNode: resolveNode,
     testGitPush: async () => {},
     removeWorkingCopy: async () => {},
     print: (line) => printed.push(line),
@@ -128,7 +134,7 @@ async function install(plan: InstallPlan, job: Scheduler = scheduler(), extra: P
 
 describe('localInstallPlan', () => {
   it('names its steps in order: settings, daemon, then the three clients', async () => {
-    expect((await localPlan()).steps(SETTINGS).map((step) => step.name))
+    expect((await localPlan()).steps(SETTINGS, resolveNode).map((step) => step.name))
       .toEqual(['settings', 'daemon', 'claude-code', 'copilot-cli', 'copilot-chat']);
   });
 
@@ -139,7 +145,7 @@ describe('localInstallPlan', () => {
     // The provider registry builds its SSO clients when it loads; no sign-in runs after that.
     vi.mocked(CodeMieSSO).mockClear();
     const outcomes: unknown[] = [];
-    for (const step of plan.steps(SETTINGS)) outcomes.push(await step.apply());
+    for (const step of plan.steps(SETTINGS, resolveNode)) outcomes.push(await step.apply());
 
     expect(outcomes).toEqual([
       { name: 'settings', state: 'done' },
@@ -158,7 +164,7 @@ describe('localInstallPlan', () => {
   });
 
   it('the settings step writes the settings of this install with local: true, as the loader reads them back', async () => {
-    const [settingsStep] = (await localPlan()).steps({ ...SETTINGS, includeExternal: 'always', lookbackDays: 30 });
+    const [settingsStep] = (await localPlan()).steps({ ...SETTINGS, includeExternal: 'always', lookbackDays: 30 }, resolveNode);
     await settingsStep.apply();
     const { loadSyncSettings } = await import('../../../analytics/sync/config-store.js');
 
@@ -167,7 +173,7 @@ describe('localInstallPlan', () => {
 
   it('the settings step creates the analytics folder when it is absent, and leaves one that holds sessions', async () => {
     const folder = join(home, 'analytics', 'sessions');
-    const [settingsStep] = (await localPlan()).steps(SETTINGS);
+    const [settingsStep] = (await localPlan()).steps(SETTINGS, resolveNode);
     await settingsStep.apply();
     expect(existsSync(folder)).toBe(true);
     // Windows keeps no owner-only mode bits.
@@ -180,7 +186,7 @@ describe('localInstallPlan', () => {
 
   it('an analytics folder that cannot be made fails the settings step, and no settings are written', async () => {
     touch(join(home, 'analytics'));
-    const [settingsStep] = (await localPlan()).steps(SETTINGS);
+    const [settingsStep] = (await localPlan()).steps(SETTINGS, resolveNode);
 
     await expect(settingsStep.apply()).rejects.toThrow();
     expect(existsSync(settingsPath())).toBe(false);
@@ -206,7 +212,7 @@ describe('localInstallPlan', () => {
     const local = await localPlan();
     const plan: InstallPlan = {
       ...local,
-      steps: (settings) => local.steps(settings).map((step) => (step.name !== 'daemon' ? step : {
+      steps: (settings, resolveNode) => local.steps(settings, resolveNode).map((step) => (step.name !== 'daemon' ? step : {
         ...step,
         apply: async () => {
           const outcome = await step.apply();
@@ -230,7 +236,7 @@ describe('localInstallPlan', () => {
     const local = await localPlan();
     return {
       ...local,
-      steps: (settings) => local.steps(settings).map((step) => (step.name !== 'daemon' ? step : {
+      steps: (settings, resolveNode) => local.steps(settings, resolveNode).map((step) => (step.name !== 'daemon' ? step : {
         ...step,
         apply: async () => {
           const outcome = await step.apply();
@@ -275,7 +281,7 @@ describe('localInstallPlan', () => {
   });
 
   it('the daemon undo restores the settings and stops the daemon it started, even when the restore throws', async () => {
-    const [settingsStep, daemonStep] = (await localPlan()).steps(SETTINGS);
+    const [settingsStep, daemonStep] = (await localPlan()).steps(SETTINGS, resolveNode);
     await settingsStep.apply();
     await daemonStep.apply();
     const { pid } = JSON.parse(readFileSync(stateFile(home), 'utf-8')) as { pid: number };
@@ -492,7 +498,7 @@ describe('localInstallPlan', () => {
     const local = await localPlan();
     const plan: InstallPlan = {
       ...local,
-      steps: (settings) => local.steps(settings).map((step) => (step.name !== 'daemon' ? step : {
+      steps: (settings, resolveNode) => local.steps(settings, resolveNode).map((step) => (step.name !== 'daemon' ? step : {
         ...step,
         apply: async () => {
           const outcome = await step.apply();
@@ -522,7 +528,7 @@ describe('localInstallPlan', () => {
     const local = await localPlan();
     const plan: InstallPlan = {
       ...local,
-      steps: (settings) => local.steps(settings).map((step) => (step.name !== 'daemon' ? step : {
+      steps: (settings, resolveNode) => local.steps(settings, resolveNode).map((step) => (step.name !== 'daemon' ? step : {
         ...step,
         apply: async () => {
           const outcome = await step.apply();
@@ -550,7 +556,7 @@ describe('localInstallPlan', () => {
       };
     });
     try {
-      const [settingsStep] = (await localPlan()).steps(SETTINGS);
+      const [settingsStep] = (await localPlan()).steps(SETTINGS, resolveNode);
 
       await expect(settingsStep.apply()).rejects.toThrow('EACCES');
       expect(existsSync(join(home, 'analytics', 'sessions'))).toBe(false);
@@ -575,7 +581,7 @@ describe('localInstallPlan', () => {
       };
     });
     try {
-      const [settingsStep] = (await localPlan()).steps(SETTINGS);
+      const [settingsStep] = (await localPlan()).steps(SETTINGS, resolveNode);
 
       await expect(settingsStep.apply()).rejects.toThrow('EACCES: permission denied');
       expect(existsSync(join(home, 'analytics', 'sessions'))).toBe(true);
@@ -753,16 +759,26 @@ describe('localInstallPlan', () => {
     expect(existsSync(chat.getCopilotChatHookFilePath())).toBe(false);
   });
 
-  it('install twice: one daemon, the same hooks', async () => {
+  it('install twice: one daemon, the same hooks, the same job and hook files', async () => {
     claudeCodeInstalled();
-    expect((await install(await localPlan())).code).toBe(0);
+    copilotCliInstalled();
+    await vsCodeInstalled();
+    const { getCopilotCliHookFilePath } = await import('../../../proxy/connectors/copilot-cli-otlp.js');
+    const { getCopilotChatHookFilePath } = await import('../../../proxy/connectors/copilot-chat-otlp.js');
+    const files = (): string[] => [claudeSettingsPath(), getCopilotCliHookFilePath(), getCopilotChatHookFilePath()].map((path) => readFileSync(path, 'utf-8'));
+    const first = scheduler();
+    expect((await install(await localPlan(), first)).code).toBe(0);
     const hooks = readClaudeSettings().hooks;
-    expect((await install(await localPlan())).code).toBe(0);
+    const filesBefore = files();
+    const second = scheduler();
+    expect((await install(await localPlan(), second)).code).toBe(0);
 
     expect(await spawnedArgs()).toHaveLength(1);
     expect(readClaudeSettings().hooks).toEqual(hooks);
+    expect(files()).toEqual(filesBefore);
+    expect(vi.mocked(second.register).mock.calls[0]).toEqual(vi.mocked(first.register).mock.calls[0]);
     const { loadSyncSettings } = await import('../../../analytics/sync/config-store.js');
-    expect(await loadSyncSettings()).toMatchObject({ local: true, localJob: { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js' } });
+    expect(await loadSyncSettings()).toMatchObject({ local: true, localJob: { node: RECORDED_NODE, entry: '/opt/codemie/bin/codemie.js' } });
   });
 
   it('on a first install, a hook between the settings step and the job replace gets the local collection', async () => {
@@ -791,7 +807,7 @@ describe('localInstallPlan', () => {
     let hookDaemon: number | undefined;
     const plan: InstallPlan = {
       ...local,
-      steps: (settings) => local.steps(settings).map((step) => (step.name !== 'settings' ? step : {
+      steps: (settings, resolveNode) => local.steps(settings, resolveNode).map((step) => (step.name !== 'settings' ? step : {
         ...step,
         apply: async () => {
           const outcome = await step.apply();
@@ -808,5 +824,105 @@ describe('localInstallPlan', () => {
     expect(code).toBe(1);
     expect(await spawnedArgs()).toHaveLength(1);
     expect(isPidAlive(hookDaemon as number)).toBe(false);
+  });
+});
+
+describe('localInstallPlan — the Node and the home the job and the hooks record', () => {
+  const JOB_ARGS = ['analytics', 'sync', 'run', '--scheduled'];
+
+  /** Every client found; answers the job's command and the hooks' Node and env of each client. */
+  async function installAll(extra: Partial<InstallDeps> = {}): Promise<{
+    job: unknown;
+    claudeEnv: Record<string, string>;
+    cliEntries: Record<string, unknown>[];
+    chatEntries: Record<string, unknown>[];
+    printed: string[];
+  }> {
+    claudeCodeInstalled();
+    copilotCliInstalled();
+    await vsCodeInstalled();
+    const job = scheduler();
+    const { code, printed } = await install(await localPlan(), job, extra);
+    expect(code).toBe(0);
+    const { getCopilotCliHookFilePath } = await import('../../../proxy/connectors/copilot-cli-otlp.js');
+    const { getCopilotChatHookFilePath } = await import('../../../proxy/connectors/copilot-chat-otlp.js');
+    const entries = (path: string): Record<string, unknown>[] => existsSync(path)
+      ? Object.values((JSON.parse(readFileSync(path, 'utf-8')) as { hooks: Record<string, Record<string, unknown>[]> }).hooks).flat()
+      : [];
+    return {
+      job: vi.mocked(job.register).mock.calls[0][0],
+      claudeEnv: readClaudeSettings().env,
+      cliEntries: entries(getCopilotCliHookFilePath()),
+      chatEntries: entries(getCopilotChatHookFilePath()),
+      printed,
+    };
+  }
+
+  it('with CODEMIE_HOME set: the job and every hook carry that home and the resolver\'s Node, and localJob names that Node', async () => {
+    let resolutions = 0;
+    // A second resolution answers another Node: every RECORDED_NODE below shows one resolution for the clients and the job.
+    const result = await installAll({ resolveRecordedNode: async () => (++resolutions === 1 ? RECORDED_NODE : '/second/resolution/node') });
+
+    expect(result.job).toEqual({ node: RECORDED_NODE, entry: '/opt/codemie/bin/codemie.js', args: JOB_ARGS, env: { CODEMIE_HOME: home } });
+    expect(result.claudeEnv.CODEMIE_HOME).toBe(home);
+    expect(result.cliEntries.length).toBeGreaterThan(0);
+    for (const entry of result.cliEntries) {
+      expect(entry.exec).toBe(RECORDED_NODE);
+      expect(entry.env).toEqual({ CODEMIE_HOME: home });
+    }
+    expect(result.chatEntries.length).toBeGreaterThan(0);
+    for (const entry of result.chatEntries) {
+      expect(String(entry.command).startsWith(`${JSON.stringify(RECORDED_NODE)} `)).toBe(true);
+      expect(entry.env).toEqual({ CODEMIE_HOME: home });
+    }
+    expect(JSON.parse(readFileSync(settingsPath(), 'utf-8')).localJob).toEqual({ node: RECORDED_NODE, entry: '/opt/codemie/bin/codemie.js' });
+  });
+
+  it('with CODEMIE_HOME unset: no environment in the job and no env key in any hook entry', async () => {
+    vi.stubEnv('CODEMIE_HOME', '');
+
+    const result = await installAll();
+
+    expect(result.job).toEqual({ node: RECORDED_NODE, entry: '/opt/codemie/bin/codemie.js', args: JOB_ARGS, env: {} });
+    expect(result.claudeEnv).not.toHaveProperty('CODEMIE_HOME');
+    for (const entry of [...result.cliEntries, ...result.chatEntries]) expect(entry).not.toHaveProperty('env');
+    expect(result.chatEntries.length).toBeGreaterThan(0);
+  });
+
+  it('with a relative CODEMIE_HOME: its absolute folder in the job and in every hook entry', async () => {
+    const alt = join(home, 'alt');
+    vi.stubEnv('CODEMIE_HOME', relative(process.cwd(), alt));
+
+    const result = await installAll();
+
+    expect(result.job).toMatchObject({ env: { CODEMIE_HOME: alt } });
+    expect(result.claudeEnv.CODEMIE_HOME).toBe(alt);
+    for (const entry of [...result.cliEntries, ...result.chatEntries]) expect(entry.env).toEqual({ CODEMIE_HOME: alt });
+  });
+
+  it('a CODEMIE_HOME outside the home folder skips Copilot Chat with its note; the other clients are set up', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'codemie-home-outside-'));
+    vi.stubEnv('CODEMIE_HOME', outside);
+    try {
+      const result = await installAll();
+
+      expect(result.printed).toContain('  Skipped:          Copilot Chat — its hook file is outside the home folder');
+      expect(result.printed).toContain('  Clients set up:   Claude Code, Copilot CLI');
+      expect(result.chatEntries).toEqual([]);
+    } finally {
+      await (await import('@/utils/logger.js')).logger.close();
+      rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('a CODEMIE_HOME of another value in Claude Code\'s settings skips the client with a note naming the key, the file untouched', async () => {
+    touch(claudeSettingsPath());
+    const before = JSON.stringify({ env: { CODEMIE_HOME: join(home, 'other') } }, null, 2);
+    writeFileSync(claudeSettingsPath(), before);
+
+    const result = await installAll();
+
+    expect(result.printed).toContain('  Skipped:          Claude Code — its settings already set CODEMIE_HOME');
+    expect(readFileSync(claudeSettingsPath(), 'utf-8')).toBe(before);
   });
 });

@@ -11,7 +11,7 @@
 
 import { dirname, join } from 'path';
 import { homedir as osHomedir, tmpdir, userInfo } from 'os';
-import { access, mkdir, rm, writeFile } from 'fs/promises';
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
 
 import { exec as realExec, type ExecResult } from '@/utils/exec.js';
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
@@ -21,7 +21,11 @@ import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
+  isSyncJobCommand,
   launchdPlist,
+  parseLaunchdPlist,
+  parseSystemdService,
+  parseTaskSchedulerXml,
   systemdUnits,
   taskSchedulerXml,
   type JobCommand
@@ -66,6 +70,10 @@ export interface SchedulerFs {
   rm(path: string, options?: { force?: boolean }): Promise<void>;
   /** Whether `path` exists (any file type). */
   exists(path: string): Promise<boolean>;
+  /** The text of the file at `path`, read as UTF-8. */
+  readFile(path: string): Promise<string>;
+  /** The names of the entries of the folder at `path`. */
+  readdir(path: string): Promise<string[]>;
 }
 
 export interface SchedulerDeps {
@@ -86,6 +94,9 @@ export interface RegisterResult {
   /** Set (never thrown) when Linux `loginctl enable-linger` fails — the job is still
    * registered; the caller surfaces this as a warning. */
   lingerWarning?: string;
+  /** Set (never thrown) when a variable of the command is left out of the Windows task — the
+   * job is still registered, without it; the caller surfaces this as a warning. */
+  envWarning?: string;
 }
 
 export type JobState = 'enabled' | 'disabled';
@@ -101,6 +112,9 @@ export interface Scheduler {
   query(): Promise<JobState>;
   /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. */
   exists(): Promise<TaskPresence>;
+  /** The command the registered job of this name runs; `null` when there is none, it cannot be read
+   * or does not parse. Never throws. */
+  command(): Promise<JobCommand | null>;
 }
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -248,9 +262,35 @@ async function registerLinux(deps: SchedulerDeps, name: string, cmd: JobCommand,
   return enableLinger(deps);
 }
 
+/**
+ * The command the Windows task runs: a variable whose value holds `%` or `"` is left out (`cmd.exe` would expand
+ * or end at it), and every variable is when the Node's or the entry's path holds `%`; the warning names the keys
+ * left out, never a value or a path.
+ */
+function windowsTaskCommand(cmd: JobCommand): { cmd: JobCommand; envWarning?: string } {
+  const keys = Object.keys(cmd.env).sort();
+  if (keys.length === 0) return { cmd };
+  if (cmd.node.includes('%') || cmd.entry.includes('%')) {
+    return {
+      cmd: { ...cmd, env: {} },
+      envWarning: `the Node or CLI path holds %: ${keys.join(', ')} is not passed to the Windows job; the job runs without it`,
+    };
+  }
+  const left = keys.filter((key) => /[%"]/.test(cmd.env[key]));
+  if (left.length === 0) return { cmd };
+  const env = Object.fromEntries(keys.filter((key) => !left.includes(key)).map((key) => [key, cmd.env[key]]));
+  return {
+    cmd: { ...cmd, env },
+    envWarning:
+      `${left.join(', ')} holds % or " and is not passed to the Windows job: the job runs without it; ` +
+      'choose a value without them and run `codemie analytics sync install` again',
+  };
+}
+
 async function registerWindows(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
   const xmlPath = windowsTaskXmlPath();
-  const xml = taskSchedulerXml(cmd, at);
+  const task = windowsTaskCommand(cmd);
+  const xml = taskSchedulerXml(task.cmd, at);
   const withBom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
   await deps.fs.writeFile(xmlPath, withBom);
 
@@ -263,7 +303,7 @@ async function registerWindows(deps: SchedulerDeps, name: string, cmd: JobComman
     throw new SyncSchedulerRegisterError(`schtasks /Create failed: ${output}`, output);
   }
 
-  return {};
+  return task.envWarning === undefined ? {} : { envWarning: task.envWarning };
 }
 
 async function register(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
@@ -420,13 +460,87 @@ async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
   }
 }
 
+/** A job text read back: `null` when it holds U+FFFD (a path the console could not carry is
+ * never reported as another, missing one) or does not parse. */
+function parsedCommand(text: string, parse: (text: string) => JobCommand | null): JobCommand | null {
+  return text.includes('\uFFFD') ? null : parse(text);
+}
+
+async function commandOf(deps: SchedulerDeps, name: string): Promise<JobCommand | null> {
+  try {
+    switch (deps.platform) {
+      case 'darwin':
+        return parsedCommand(await deps.fs.readFile(darwinPlistPath(deps, name)), parseLaunchdPlist);
+      case 'linux':
+        return parsedCommand(await deps.fs.readFile(linuxServicePath(deps, name)), parseSystemdService);
+      case 'win32': {
+        const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML']);
+        return result.code === 0 ? parsedCommand(result.stdout, parseTaskSchedulerXml) : null;
+      }
+      default:
+        return null;
+    }
+  } catch {
+    // A missing or unreadable job is no command.
+    return null;
+  }
+}
+
+/** The names of the user's jobs on the platform, each a candidate for {@link commandOf}. */
+async function jobNames(deps: SchedulerDeps): Promise<string[]> {
+  switch (deps.platform) {
+    case 'darwin':
+      return (await deps.fs.readdir(join(deps.homedir(), 'Library', 'LaunchAgents')))
+        .filter((file) => file.endsWith('.plist'))
+        .map((file) => file.slice(0, -'.plist'.length));
+    case 'linux':
+      return (await deps.fs.readdir(linuxUnitDir(deps)))
+        .filter((file) => file.endsWith('.service'))
+        .map((file) => file.slice(0, -'.service'.length));
+    case 'win32': {
+      const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
+      if (result.code !== 0) return [];
+      return result.stdout.split(/\r?\n/).flatMap((line) => {
+        const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');
+        if (field === undefined || !field.startsWith('\\')) return [];
+        const taskName = field.slice(1);
+        return taskName.includes('\\') ? [] : [taskName];
+      });
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * The user's jobs of analytics sync, found by their command ({@link isSyncJobCommand}): every
+ * LaunchAgents plist, every systemd user service, every top-level task. A folder that does not
+ * exist or a listing that fails answers `[]`; a job that cannot be read is skipped. Never throws.
+ */
+export async function findSyncJobs(deps: SchedulerDeps): Promise<{ name: string; command: JobCommand }[]> {
+  let names: string[];
+  try {
+    names = [...new Set(await jobNames(deps))];
+  } catch {
+    // No folder or no listing: no job is found.
+    return [];
+  }
+  const jobs: { name: string; command: JobCommand }[] = [];
+  for (const name of names) {
+    const command = await commandOf(deps, name);
+    if (command !== null && isSyncJobCommand(command)) jobs.push({ name, command });
+  }
+  return jobs;
+}
+
 export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
   return {
     preflight: () => preflight(deps),
     register: (cmd: JobCommand, at: string) => register(deps, name, cmd, at),
     unregister: () => unregister(deps, name),
     query: () => query(deps, name),
-    exists: () => exists(deps, name)
+    exists: () => exists(deps, name),
+    command: () => commandOf(deps, name)
   };
 }
 
@@ -449,7 +563,9 @@ export function createRealSchedulerDeps(): SchedulerDeps {
       mkdir,
       writeFile,
       rm,
-      exists: (path: string) => access(path).then(() => true, () => false)
+      exists: (path: string) => access(path).then(() => true, () => false),
+      readFile: (path: string) => readFile(path, 'utf-8'),
+      readdir: (path: string) => readdir(path)
     }
   };
 }

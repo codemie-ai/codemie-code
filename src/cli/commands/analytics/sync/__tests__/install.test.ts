@@ -24,6 +24,7 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
     unregister: vi.fn(async () => false),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
+    command: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -69,13 +70,15 @@ function makeDeps(overrides: Partial<InstallDeps> & { scheduler?: Scheduler } = 
       node: '/usr/bin/node',
       entry: '/home/dev/.codemie/bin/codemie.js',
       args: ['analytics', 'sync', 'run', '--scheduled'],
+      env: {},
     }),
+    resolveRecordedNode: async () => '/opt/recorded/node',
     testGitPush,
     removeWorkingCopy,
     print: (line: string): void => {
       printed.push(line);
     },
-    plan: { steps: () => [], settingsExtras: () => ({}), conclude: () => ({ summary: [] }) },
+    plan: { steps: () => [], jobCommand: async (cmd) => cmd, settingsExtras: () => ({}), conclude: () => ({ summary: [] }) },
     ...overrides,
   };
 
@@ -332,6 +335,17 @@ describe('runInstall', () => {
 
     expect(code).toBe(0);
     expect(printed.join('\n')).toMatch(/loginctl enable-linger failed/);
+  });
+
+  it('prints the environment warning when register reports one', async () => {
+    const envWarning = 'CODEMIE_HOME holds % or " and is not passed to the Windows job: the job runs without it; choose a value without them and run `codemie analytics sync install` again';
+    const scheduler = makeScheduler({ register: vi.fn(async (): Promise<RegisterResult> => ({ envWarning })) });
+    const { deps, printed } = makeDeps({ scheduler });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(0);
+    expect(printed).toContain(`Warning: ${envWarning}`);
   });
 });
 
@@ -716,10 +730,118 @@ describe('runInstall — install plan', () => {
   function plan(steps: InstallStep[], conclude: InstallPlan['conclude'] = () => ({ summary: ['  Mode:             test'] })): InstallPlan {
     return {
       steps: () => steps,
+      jobCommand: async (cmd) => cmd,
       settingsExtras: (job) => ({ local: true, localJob: { node: job.node, entry: job.entry } }),
       conclude,
     };
   }
+
+  /** The command `resolveJobCommand` answers in `makeDeps`. */
+  const OWN_CMD = {
+    node: '/usr/bin/node',
+    entry: '/home/dev/.codemie/bin/codemie.js',
+    args: ['analytics', 'sync', 'run', '--scheduled'],
+    env: {},
+  };
+
+  /** A plan whose job runs the Node of the install's resolver with a home of its own. */
+  function planWithJob(conclude?: InstallPlan['conclude']): InstallPlan {
+    return {
+      ...plan([], conclude),
+      jobCommand: async (cmd, resolveNode) => ({ ...cmd, node: await resolveNode(), env: { CODEMIE_HOME: '/home/dev/alt' } }),
+    };
+  }
+
+  it('registers the install\'s own command with a plan that keeps it', async () => {
+    const harness = makeDeps({ plan: plan([]) });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
+
+    expect(harness.scheduler.register).toHaveBeenCalledWith(OWN_CMD, '03:00');
+  });
+
+  it('registers the plan\'s command and records its Node and entry in the settings', async () => {
+    const harness = makeDeps({ plan: planWithJob() });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
+
+    expect(harness.scheduler.register).toHaveBeenCalledWith(
+      { ...OWN_CMD, node: '/opt/recorded/node', env: { CODEMIE_HOME: '/home/dev/alt' } },
+      '03:00'
+    );
+    expect(harness.writeSettings).toHaveBeenCalledWith(expect.objectContaining({
+      localJob: { node: '/opt/recorded/node', entry: '/home/dev/.codemie/bin/codemie.js' },
+    }));
+  });
+
+  it('registers the install\'s own command when the plan stands down', async () => {
+    const harness = makeDeps({
+      plan: planWithJob(() => ({ summary: [], standDown: { undoFailed: 'the stub plan could not be undone' } })),
+    });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
+
+    expect(harness.scheduler.register).toHaveBeenCalledWith(OWN_CMD, '03:00');
+  });
+
+  it('hands the install\'s Node resolver to the plan\'s steps', async () => {
+    const steps = vi.fn<InstallPlan['steps']>(() => []);
+    const harness = makeDeps({ plan: { ...plan([]), steps } });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
+
+    const resolveNode = steps.mock.calls[0][1];
+    await expect(resolveNode()).resolves.toBe('/opt/recorded/node');
+  });
+
+  it('resolves the Node once for the steps and the job of one install', async () => {
+    let resolutions = 0;
+    const answers: string[] = [];
+    const nodeStep = (name: string, resolveNode: () => Promise<string>): InstallStep => ({
+      name,
+      apply: async () => {
+        answers.push(await resolveNode());
+        return { name, state: 'done' };
+      },
+      undo: async () => undefined,
+    });
+    const harness = makeDeps({
+      // Each resolution answers a Node of its own, so a second one shows in the answers.
+      resolveRecordedNode: async () => `/node-${++resolutions}`,
+      plan: {
+        ...plan([]),
+        steps: (_settings, resolveNode) => [nodeStep('a', resolveNode), nodeStep('b', resolveNode)],
+        jobCommand: async (cmd, resolveNode) => {
+          answers.push(await resolveNode());
+          return { ...cmd, node: answers[answers.length - 1] };
+        },
+      },
+    });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
+
+    expect(answers).toEqual(['/node-1', '/node-1', '/node-1']);
+    expect(harness.scheduler.register).toHaveBeenCalledWith({ ...OWN_CMD, node: '/node-1' }, '03:00');
+  });
+
+  it('fails the install through the step when the Node resolver rejects', async () => {
+    const harness = makeDeps({
+      resolveRecordedNode: async () => { throw new Error('no node'); },
+      plan: {
+        ...plan([]),
+        steps: (_settings, resolveNode) => [{
+          name: 'client',
+          apply: async () => ({ name: 'client', state: 'done', note: await resolveNode() }),
+          undo: async () => undefined,
+        }],
+      },
+    });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(1);
+
+    expect(harness.printed).toContain('Install failed: no node');
+    expect(harness.scheduler.register).not.toHaveBeenCalled();
+  });
 
   it('runs the steps before the job is replaced, writes the plan\'s extras and prints its summary', async () => {
     const events: string[] = [];

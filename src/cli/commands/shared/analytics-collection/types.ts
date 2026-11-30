@@ -4,6 +4,7 @@
  */
 import type { CollectionPolicy } from '@/agents/core/types.js';
 import type { ExportSource, SyncSettings } from '../../analytics/sync/types.js';
+import type { JobCommand, Scheduler } from '../../analytics/sync/scheduler/index.js';
 import type { DoctorPlan } from '../../proxy/doctor/plan.js';
 import type { ProxyStartOptions } from '../../proxy/start.js';
 import type { ProxyRestartOptions } from '../../proxy/restart.js';
@@ -23,8 +24,10 @@ export interface InstallStep {
 }
 
 export interface InstallPlan {
-  /** The steps for the settings the install is about to write. */
-  steps(settings: SyncSettings): InstallStep[];
+  /** The steps for the settings the install is about to write; `resolveNode` gives the Node they record. */
+  steps(settings: SyncSettings, resolveNode: () => Promise<string>): InstallStep[];
+  /** The command the mode's job runs, given the install's own command; `resolveNode` gives the Node it records. */
+  jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>): Promise<JobCommand>;
   /** Settings fields the mode adds, given the job's command. */
   settingsExtras(job: { node: string; entry: string }): Partial<SyncSettings>;
   /**
@@ -35,6 +38,31 @@ export interface InstallPlan {
   conclude(outcomes: StepOutcome[]): { summary: string[]; failure?: string; standDown?: { undoFailed: string } };
 }
 
+/** A job of analytics sync the search found by its command. */
+export interface FoundSyncJob {
+  name: string;
+  command: JobCommand;
+}
+
+/** A job name the uninstall asks to remove; `seen` — the search found a job of that name. */
+export interface AskedJob {
+  name: string;
+  seen: boolean;
+}
+
+export interface UninstallPlan {
+  /** The names of the jobs to unregister, given the loaded settings and the search of the sync jobs. */
+  jobNames(settings: SyncSettings | null, find: () => Promise<FoundSyncJob[]>): Promise<AskedJob[]>;
+  /** The summary lines of what was removed: `jobs` — the names unregistered; `settings` — the settings file deleted. */
+  summary(removed: { asked: AskedJob[]; jobs: string[]; settings: boolean }): string[];
+}
+
+/** What `sync status` hands the mode's status lines: `job` — the scheduler of the saved name; `settings` — the loaded sync settings. */
+export interface StatusContext {
+  job: Scheduler;
+  settings: SyncSettings;
+}
+
 export interface AnalyticsCollection {
   /** The policy the hook adapters collect under. */
   hookPolicy(): CollectionPolicy;
@@ -43,13 +71,14 @@ export interface AnalyticsCollection {
   /** The files the daily sync delivers. */
   exportSource(): ExportSource;
   install: InstallPlan;
+  uninstall: UninstallPlan;
   /**
    * The mode's own removal around the uninstall's: it calls `removeInstall` once, and answers whether its own removal
    * took anything away.
    */
   teardown(removeInstall: () => Promise<void>): Promise<boolean>;
   /** The lines `sync status` prints after its first line. */
-  statusLines(): string[];
+  statusLines(context: StatusContext): string[] | Promise<string[]>;
   doctor: DoctorPlan;
   /** Refuses a `proxy` command the mode does not allow; returns when it may run. */
   guardProxyCommand(name: 'connect' | 'disconnect'): void;

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runUninstall } from '../uninstall.js';
 import type { UninstallDeps } from '../uninstall.js';
 import type { Scheduler } from '../scheduler/index.js';
+import { backendCollection } from '../../../shared/analytics-collection/backend.js';
 
 function schedulerReturning(present: boolean): Scheduler {
   return {
@@ -11,6 +12,7 @@ function schedulerReturning(present: boolean): Scheduler {
     unregister: async () => present,
     query: async () => 'disabled',
     exists: async () => 'absent',
+    command: async () => null,
   };
 }
 
@@ -35,6 +37,7 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       unregister: (...args: []) => unregister(...args),
       query: async () => 'disabled',
       exists: async () => 'absent',
+      command: async () => null,
     })
   );
 
@@ -50,6 +53,8 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       await removeInstall();
       return false;
     },
+    plan: backendCollection().uninstall,
+    findSyncJobs: async () => [],
     ...overrides,
   };
 
@@ -148,12 +153,44 @@ describe('runUninstall', () => {
 
     // UninstallDeps has no marker/log fields at all — this is a type-level guarantee as
     // much as a runtime one, asserted here by exhaustively listing the deps surface.
-    expect(Object.keys(deps).sort()).toEqual(['deleteSettings', 'loadSettings', 'print', 'removeWorkingCopy', 'schedulerFor', 'teardown']);
+    expect(Object.keys(deps).sort()).toEqual(['deleteSettings', 'findSyncJobs', 'loadSettings', 'plan', 'print', 'removeWorkingCopy', 'schedulerFor', 'teardown']);
 
     await runUninstall(deps);
 
     expect(printed.join('\n')).toMatch(/last-sent markers/i);
     expect(printed.join('\n')).toMatch(/run log/i);
+  });
+
+  it.each([
+    ['the job and the settings', true, true, ['Analytics sync uninstalled.', '  The OS job and the sync settings were removed.', '  The last-sent markers (webhook and git) and the run log were kept.']],
+    ['the settings alone', false, true, ['Analytics sync uninstalled.', '  The OS job and the sync settings were removed.', '  The last-sent markers (webhook and git) and the run log were kept.']],
+    ['nothing', false, false, ['Nothing to remove: analytics sync is not installed.']],
+  ])('with the backend plan prints the lines of base when it removed %s', async (_label, job, settings, lines) => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(job),
+      deleteSettings: vi.fn(async () => settings),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    await expect(runUninstall(deps)).resolves.toBe(0);
+    expect(printed).toEqual(lines);
+  });
+
+  it('with the backend plan unregisters the saved name, never searching', async () => {
+    const names: string[] = [];
+    const { deps } = makeDeps({
+      loadSettings: async () => ({ webhookUrl: 'https://x', format: 'json', includeExternal: 'never', at: '03:00', taskName: 'mine' }),
+      schedulerFor: (name: string) => {
+        names.push(name);
+        return schedulerReturning(true);
+      },
+      findSyncJobs: async () => {
+        throw new Error('the backend plan searches no job');
+      },
+    });
+
+    await expect(runUninstall(deps)).resolves.toBe(0);
+    expect(names).toEqual(['mine']);
   });
 
   it('prints a redacted failure message and exits 1 when deleteSettings throws', async () => {

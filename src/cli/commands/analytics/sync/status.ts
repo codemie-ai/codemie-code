@@ -32,6 +32,7 @@ import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from '
 import type { JobState, Scheduler } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
+import type { StatusContext } from '../../shared/analytics-collection/types.js';
 
 /** Every side effect `runStatus` needs, injected so tests run without a real scheduler, fs
  * or clock. `createRealStatusDeps()` below wires the real ones. */
@@ -47,8 +48,9 @@ export interface StatusDeps {
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
   now(): Date;
   print(line: string): void;
-  /** The mode's own lines, printed after the first line of an installed status. */
-  modeLines(): string[];
+  /** The mode's own lines, printed after the first line of an installed status; `context.job` is the
+   * scheduler of the saved name. */
+  modeLines(context: StatusContext): string[] | Promise<string[]>;
 }
 
 /** One parsed outcome line from the run log. */
@@ -207,7 +209,7 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   const log = await deps.readLog();
 
   deps.print(`Analytics sync: ${enabled}`);
-  for (const line of deps.modeLines()) {
+  for (const line of await deps.modeLines({ job: deps.schedulerFor(jobName), settings })) {
     deps.print(line);
   }
   deps.print(`  OS job name:           ${jobName}`);

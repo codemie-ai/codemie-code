@@ -5,9 +5,11 @@
  */
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
+import { codemieHomeOverride, getCodemieHome, isSamePath } from '@/utils/paths.js';
 import { excludedSessionsRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-exclusion-mark.js';
 import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
@@ -15,6 +17,7 @@ import { loadSyncSettings } from '../../analytics/sync/config-store.js';
 import { OtlpFolderSource } from '../../analytics/sync/otlp-file-builder.js';
 import { includeExternalFor } from '../../analytics/sync/policy.js';
 import { ReportSource } from '../../analytics/sync/report-builder.js';
+import { defaultSchedulerName, resolveSchedulerName, sameSchedulerName } from '../../analytics/sync/scheduler/index.js';
 import { createRealStatusDeps } from '../../analytics/sync/status.js';
 import { errorMessage } from '../../analytics/sync/redact.js';
 import type { ExportSource, SyncFiles, SyncReport, SyncSettings } from '../../analytics/sync/types.js';
@@ -23,13 +26,60 @@ import { isDaemonAlive, readState, stopDaemon, type DaemonState } from '../../pr
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
 import { ensureLocalOtlpProxy, restartLocalDaemon, startLocalDaemon } from '../../proxy/local-daemon.js';
 import { parsePortOption } from '../../proxy/start.js';
-import { localDoctorPlan } from './local-doctor.js';
+import { jobPaths, localDoctorPlan, missingJobPathRow, missingJobPaths } from './local-doctor.js';
 import { LOCAL_CLIENTS, localInstallPlan, localModeText } from './local-install.js';
 import { LocalPolicy } from './local-policy.js';
-import type { AnalyticsCollection } from './types.js';
+import type { AnalyticsCollection, FoundSyncJob, StatusContext, UninstallPlan } from './types.js';
 
-/** The status lines, built when printed: the folder's path follows `CODEMIE_HOME`. */
-const statusLines = (): string[] => [`Mode: ${localModeText()}`];
+/**
+ * The status lines, built when printed (the folder's path follows `CODEMIE_HOME`): the mode, then one line per missing
+ * Node or CLI of the job (`jobPaths`). Never throws: a failure to read the job leaves the mode line alone.
+ */
+async function statusLines({ job, settings }: StatusContext): Promise<string[]> {
+  const mode = `Mode: ${localModeText()}`;
+  try {
+    const missing = missingJobPaths(await jobPaths(job, settings)).map(missingJobPathRow);
+    return [mode, ...missing.map((row) => `  ${row.message} — ${row.hint}`)];
+  } catch (error) {
+    logger.debug(
+      '[local] the scheduled job not read for the status',
+      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+    );
+    return [mode];
+  }
+}
+
+/**
+ * Whether a found sync job is of this home: its `CODEMIE_HOME` is the folder this run uses; with none, when this run
+ * has no home override, or under the platform's default name (what an install with no environment under an
+ * override left there).
+ */
+function isOfThisHome(job: FoundSyncJob): boolean {
+  const jobHome = job.command.env.CODEMIE_HOME;
+  if (jobHome !== undefined) return isSamePath(resolve(jobHome), resolve(getCodemieHome()));
+  if (codemieHomeOverride() === undefined) return true;
+  return sameSchedulerName(job.name, defaultSchedulerName(process.platform), process.platform);
+}
+
+/**
+ * The local uninstall: loaded settings ask for the saved or default job name alone; lost settings ask for the sync
+ * jobs of this home the search finds. A line per name asked, then the settings line when the file was removed.
+ */
+const localUninstallPlan: UninstallPlan = {
+  async jobNames(settings, find) {
+    if (settings !== null) return [{ name: resolveSchedulerName(settings, process.platform), seen: false }];
+    return (await find()).filter(isOfThisHome).map(({ name }) => ({ name, seen: true }));
+  },
+  summary({ asked, jobs, settings }) {
+    const lines = asked.length === 0
+      ? ['  No OS job of analytics sync was found.']
+      : asked.map(({ name, seen }) => {
+        if (jobs.includes(name)) return `  The OS job ${name} was removed.`;
+        return seen ? `  The OS job ${name} could not be removed.` : `  No OS job named ${name} was found.`;
+      });
+    return settings ? [...lines, '  The sync settings were removed.'] : lines;
+  },
+};
 
 function refusal(): ConfigurationError {
   return new ConfigurationError(
@@ -156,6 +206,7 @@ export function localCollection(settings: SyncSettings | null): AnalyticsCollect
     launcher: (agentName, event) => ensureLocalOtlpProxy(installed, agentName, event),
     exportSource: () => new LocalExportSource(),
     install: localInstallPlan,
+    uninstall: localUninstallPlan,
     teardown,
     statusLines,
     doctor: localDoctorPlan(createRealStatusDeps(statusLines)),
