@@ -14,9 +14,13 @@ vi.mock('../connectors/vscode-claude-code.js', async (importOriginal) => ({
 }));
 
 const { readVsCodeClaudeCodeRouteState } = await import('../connectors/vscode-claude-code.js');
-const { detectClaudeAuth, detectClaudeLogin, decideVsCodeRoute, decideDesktopRoute } = await import('../claude-client-config-state.js');
+const { detectClaudeAuth, decideVsCodeRoute, decideDesktopRoute } = await import('../claude-client-config-state.js');
 
-type ExecFn = NonNullable<NonNullable<Parameters<typeof detectClaudeLogin>[0]>['exec']>;
+type ExecFn = NonNullable<NonNullable<Parameters<typeof detectClaudeAuth>[0]>['exec']>;
+
+/** The login state alone, for the cases that do not ask which. */
+const detectClaudeLogin = async (seams: Parameters<typeof detectClaudeAuth>[0]): Promise<string> =>
+  (await detectClaudeAuth(seams)).state;
 
 function execReturning(stdout: string, code = 0): ReturnType<typeof vi.fn> {
   return vi.fn(async (): Promise<ExecResult> => ({ code, stdout, stderr: '' }));
@@ -37,7 +41,7 @@ describe('claude-client-config-state', () => {
     await rm(scratch, { recursive: true, force: true });
   });
 
-  describe('detectClaudeLogin', () => {
+  describe('detectClaudeAuth', () => {
     it.each([
       ['none', 'logged-out'],
       ['claude.ai', 'configured'],
@@ -98,10 +102,16 @@ describe('claude-client-config-state', () => {
       expect(await detectClaudeAuth(seams)).toEqual({ state: 'logged-out', ownApiKey: false });
     });
 
-    it('detectClaudeAuth counts a claude that cannot be run as a login, not a key', async () => {
+    it('detectClaudeAuth counts a claude that cannot be run as a login, unless the shell holds a key of its own', async () => {
+      vi.stubEnv('ANTHROPIC_API_KEY', '');
+      vi.stubEnv('ANTHROPIC_BASE_URL', '');
       const rejecting = vi.fn(async () => { throw new Error('Command timed out after 5000ms'); });
-      expect(await detectClaudeAuth({ exec: rejecting as unknown as ExecFn, resolveClaudeBinary: binary }))
-        .toEqual({ state: 'configured', ownApiKey: false });
+      const seams = { exec: rejecting as unknown as ExecFn, resolveClaudeBinary: binary };
+      expect(await detectClaudeAuth(seams)).toEqual({ state: 'configured', ownApiKey: false });
+
+      // The same key the no-binary branch and `proxy clients` count as a key of the user's own.
+      vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-own');
+      expect(await detectClaudeAuth(seams)).toEqual({ state: 'configured', ownApiKey: true });
     });
 
     it('counts as configured when exec rejects, times out, prints nothing or prints junk', async () => {

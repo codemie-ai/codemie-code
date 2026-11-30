@@ -141,20 +141,16 @@ function isExtensionConnected(insiders: boolean): () => Promise<boolean> {
 }
 
 /**
- * A gateway config is connected to CodeMie when it points at a local gateway and its key is not one the daemon
- * refuses. A config that holds no key (VS Code BYOK) reads connected on the gateway alone.
+ * The default for a gateway target whose reader sees only CodeMie's own block (Codex desktop's managed provider, VS
+ * Code BYOK's CodeMie entry): connected when it points at a local gateway, whatever its key. A refused key there is
+ * still CodeMie's block, written under a key the current daemon does not accept, so `disconnect --all` removes it.
  */
-async function isGatewayConnected(gateway: ClientGatewaySpec): Promise<boolean> {
-  const read = await gateway.read(await probeDaemonState());
-  return read !== null && read.key !== 'refused';
-}
-
 function gatewayTarget(
   target: Omit<ClientTarget, 'isConnected'> & { gateway: ClientGatewaySpec; isConnected?: ClientTarget['isConnected'] }
 ): ClientTarget {
   return {
     ...target,
-    isConnected: target.isConnected ?? (() => isGatewayConnected(target.gateway)),
+    isConnected: target.isConnected ?? (async () => (await target.gateway.read(await probeDaemonState())) !== null),
   };
 }
 

@@ -22,10 +22,14 @@ import type { DoctorRemedies } from './doctor/plan.js';
 import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG, vendorFlag, type FlagRow } from './flag-list.js';
 import { hasClaudeCodeOtlpHooks } from './connectors/claude-code-otlp.js';
 import { readCodeMieDesktopGateway, readDesktopGateway } from './connectors/desktop.js';
-import { readVsCodeClaudeCodeGateway, readVsCodeClaudeCodeRouteState } from './connectors/vscode-claude-code.js';
+import {
+  readVsCodeClaudeCodeGateway,
+  readVsCodeClaudeCodeRouteState,
+  type VsCodeClaudeCodeRouteState,
+} from './connectors/vscode-claude-code.js';
 import { getVsCodeProductDir, type ConnectorGateway } from './connectors/vscode.js';
 import { DEFAULT_GATEWAY_KEY, readState, type DaemonState } from './daemon-manager.js';
-import { hasOwnApiKeyInShell } from './claude-client-config-state.js';
+import { decideDesktopRoute, detectClaudeAuth, hasOwnApiKeyInShell } from './claude-client-config-state.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
 
 /** A `which` / `where.exe` lookup still running at this deadline is killed and counts as found. */
@@ -141,8 +145,9 @@ export interface AnalyticsClientRow {
   connected: boolean;
   flag: string;
   /**
-   * Desktop's applied config is a loopback gateway with a key this proxy does not accept; the extension uses another
-   * gateway or a key of its own (VS Code settings or the shell's `ANTHROPIC_API_KEY`) rather than a Claude login.
+   * Desktop's applied config is another gateway or provider (a loopback gateway with a key this proxy does not
+   * accept, a remote gateway, Bedrock); the extension uses another route or key in its edition's VS Code settings,
+   * the shell's own `ANTHROPIC_API_KEY`, or an API key `claude auth status` reports, rather than a Claude login.
    */
   otherGateway: boolean;
   /** Its model requests go through the proxy: the extension's route, Desktop's gateway. */
@@ -348,12 +353,24 @@ function isExtensionRouted(routes: (ConnectorGateway | null)[], state: DaemonSta
 }
 
 /**
+ * Whether the extension, not routed through CodeMie, uses another gateway or a key or provider of the user's own
+ * rather than a Claude login: another route or key in its edition's VS Code settings (`foreign`), the shell's own
+ * `ANTHROPIC_API_KEY`, or, when `askClaude` (its hooks are on, so the row shows which it uses), an API key
+ * `claude auth status` reports (an `apiKeyHelper` included), the same rule `connect` decides by. Never rejects.
+ */
+async function usesOtherGatewayOrKey(editionState: VsCodeClaudeCodeRouteState, askClaude: boolean): Promise<boolean> {
+  if (editionState === 'foreign' || hasOwnApiKeyInShell()) return true;
+  if (!askClaude) return false;
+  return (await read('Claude auth', { state: 'configured', ownApiKey: false }, () => detectClaudeAuth())).ownApiKey;
+}
+
+/**
  * The five analytics clients `proxy connect` turns on, found and connected. With `state` null (no daemon) Claude
  * Desktop is not connected. Routes are judged by the key of the daemon, else the last one recorded, else the shared
  * default, so another tool's gateway reads the same with or without a daemon. The extension is connected when the
- * hooks are in place; its route in VS Code's settings (routed through the proxy) is `routed`, a separate fact. Reads
- * files and the shell's own `ANTHROPIC_API_KEY`; runs nothing, so a key only `claude auth status` reveals (an
- * `apiKeyHelper`) is not seen here. Never rejects.
+ * hooks are in place; its route in VS Code's settings (routed through the proxy) is `routed`, a separate fact.
+ * Desktop's other gateway is the one `connect --claude-otlp` skips. Reads files and the shell; runs `claude auth
+ * status` only for an extension whose hooks are on and whose files show no route or key of its own. Never rejects.
  */
 export async function collectAnalyticsClients(state: DaemonState | null): Promise<AnalyticsClientRow[]> {
   const routeKey = state?.gatewayKey ?? (await read('daemon state', null, readState))?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
@@ -377,17 +394,23 @@ export async function collectAnalyticsClients(state: DaemonState | null): Promis
   const [claude, copilot] = ANALYTICS_AGGREGATES.map((aggregate) => aggregate.flag);
   const vscode = stableDir || insidersDir;
   const desktopConnected = state !== null && isDesktopConnectedTo(gateway, state.gatewayKey, state.port);
-  const desktopOtherGateway = gateway !== null && !isDesktopPointedAtLocalProxy(gateway, routeKey);
+  // Another tool's loopback gateway, or any other applied provider (a remote gateway, Bedrock): what `connect
+  // --claude-otlp` skips as another gateway, so the row names `--claude-desktop`, the command that does switch it.
+  const desktopOtherGateway = !desktopConnected && (gateway !== null
+    ? !isDesktopPointedAtLocalProxy(gateway, routeKey)
+    : (await read('Claude Desktop route', 'route', () => decideDesktopRoute({ gatewayKey: routeKey }))) ===
+      'skip-other-gateway');
   const extensionRouted = isExtensionRouted([stableRoute, insidersRoute], state);
-  // Another gateway, or a key or provider of the user's own, in VS Code's settings or the shell: not a Claude login.
+  // The row names one edition (Insiders only when stable VS Code is not found); its settings decide, not the other's.
+  const extensionInsiders = insidersDir && !stableDir;
   const extensionOtherGateway = !extensionRouted &&
-    (stableState === 'foreign' || insidersState === 'foreign' || hasOwnApiKeyInShell());
+    await usesOtherGatewayOrKey(extensionInsiders ? insidersState : stableState, hooks);
   return [
     row({ client: 'claude-code', label: 'Claude Code', lookedUp: claudeBinary,
       connected: hooks, aggregateFlag: claude }),
     row({ client: 'vscode-claude-code', label: 'VS Code Claude Code extension',
       lookedUp: vscode, connected: hooks, routed: extensionRouted, otherGateway: extensionOtherGateway,
-      aggregateFlag: insidersDir && !stableDir ? `${claude} --insiders` : claude }),
+      aggregateFlag: extensionInsiders ? `${claude} --insiders` : claude }),
     row({ client: 'claude-desktop', label: 'Claude Desktop', lookedUp: desktopApp,
       connected: desktopConnected, aggregateFlag: claude, otherGateway: desktopOtherGateway, routed: desktopConnected }),
     row({ client: 'copilot-chat', label: 'Copilot Chat', lookedUp: stableDir,

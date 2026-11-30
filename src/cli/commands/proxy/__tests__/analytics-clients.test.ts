@@ -42,6 +42,12 @@ vi.mock('../daemon-manager.js', async (importOriginal) => ({
   readState: vi.fn(async () => null),
 }));
 
+vi.mock('../claude-client-config-state.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../claude-client-config-state.js')>()),
+  decideDesktopRoute: vi.fn(async () => 'route'),
+  detectClaudeAuth: vi.fn(async () => ({ state: 'configured', ownApiKey: false })),
+}));
+
 vi.mock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/claude-code-otlp.js')>()),
   hasClaudeCodeOtlpHooks: vi.fn(async () => false),
@@ -59,6 +65,7 @@ const { hasClaudeCodeOtlpHooks } = await import('../connectors/claude-code-otlp.
 const { readCodeMieDesktopGateway, readDesktopGateway } = await import('../connectors/desktop.js');
 const { readCopilotConnectorScope } = await import('@/agents/core/copilot-connector-scope.js');
 const { readState } = await import('../daemon-manager.js');
+const { decideDesktopRoute, detectClaudeAuth } = await import('../claude-client-config-state.js');
 const { getVsCodeProductDir } = await import('../connectors/vscode.js');
 const { writeVsCodeClaudeCodeConfigAtPath } = await import('../connectors/vscode-claude-code.js');
 const {
@@ -134,6 +141,8 @@ beforeEach(async () => {
   vi.mocked(readDesktopGateway).mockReset().mockResolvedValue(null);
   vi.mocked(readCodeMieDesktopGateway).mockReset().mockResolvedValue(null);
   vi.mocked(readState).mockReset().mockResolvedValue(null);
+  vi.mocked(decideDesktopRoute).mockReset().mockResolvedValue('route');
+  vi.mocked(detectClaudeAuth).mockReset().mockResolvedValue({ state: 'configured', ownApiKey: false });
   vi.stubEnv('ANTHROPIC_API_KEY', '');
   vi.stubEnv('ANTHROPIC_BASE_URL', '');
 });
@@ -215,6 +224,17 @@ describe('collectAnalyticsClients', () => {
     vi.mocked(readDesktopGatewayConfig).mockResolvedValue({ port: 4999, apiKey: 'other-tool-key' });
     expect(pick(await collectAnalyticsClients(null), 'claude-desktop'))
       .toMatchObject({ connected: false, routed: false, otherGateway: true });
+  });
+
+  it('reads Desktop on a remote gateway or another provider as another gateway, as connect --claude-otlp skips it', async () => {
+    await desktopApp();
+    vi.mocked(decideDesktopRoute).mockResolvedValue('skip-other-gateway');
+    expect(pick(await collectAnalyticsClients(state), 'claude-desktop'))
+      .toMatchObject({ connected: false, otherGateway: true });
+    expect(decideDesktopRoute).toHaveBeenCalledWith({ gatewayKey: state.gatewayKey });
+
+    vi.mocked(decideDesktopRoute).mockResolvedValue('skip-1p');
+    expect(pick(await collectAnalyticsClients(state), 'claude-desktop')).toMatchObject({ otherGateway: false });
   });
 
   it('reads Desktop on another port than the daemon as not connected, no other gateway', async () => {
@@ -346,6 +366,48 @@ describe('collectAnalyticsClients', () => {
     vi.stubEnv('ANTHROPIC_BASE_URL', 'https://gw.example.com');
 
     expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code')).toMatchObject({ otherGateway: false });
+  });
+
+  it('judges another gateway by the edition the row names: stable VS Code on the Claude login beside Insiders on another', async () => {
+    await stableDir();
+    await insidersDir();
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+    await route('Code - Insiders', 8123, 'litellm-key');
+
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+      .toMatchObject({ flag: '--claude-otlp', routed: false, otherGateway: false });
+  });
+
+  it('reads Insiders alone on another gateway as another gateway, on its --insiders row', async () => {
+    await insidersDir();
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+    await route('Code - Insiders', 8123, 'litellm-key');
+
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+      .toMatchObject({ flag: '--claude-otlp --insiders', otherGateway: true });
+  });
+
+  it('reads an API key claude auth status reports (an apiKeyHelper) as another gateway or key, as connect does', async () => {
+    await stableDir();
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+    vi.mocked(detectClaudeAuth).mockResolvedValue({ state: 'configured', ownApiKey: true });
+
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code')).toMatchObject({ otherGateway: true });
+  });
+
+  it('runs claude auth status only when the extension\'s hooks are on and its files show no route or key', async () => {
+    await stableDir();
+    await collectAnalyticsClients(state);
+    expect(detectClaudeAuth).not.toHaveBeenCalled();
+
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+    await route('Code', 8123, 'litellm-key');
+    await collectAnalyticsClients(state);
+    expect(detectClaudeAuth).not.toHaveBeenCalled();
+
+    await route('Code', state.port);
+    await collectAnalyticsClients(state);
+    expect(detectClaudeAuth).not.toHaveBeenCalled();
   });
 
   it('reads the extension not connected by its route without the hooks', async () => {

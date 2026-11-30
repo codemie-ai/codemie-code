@@ -287,12 +287,14 @@ describe('client-target table', () => {
     expect(gatewayReads.extension).toHaveBeenLastCalledWith(DEFAULT_GATEWAY_KEY, insiders);
   });
 
-  it('Codex desktop on a key this proxy refuses is not connected; on the shared key, on another port, it is', async () => {
-    const { CLIENT_TARGETS } = await import('../client-targets.js');
+  it('Codex desktop\'s managed block is connected whatever its key, so disconnect --all removes it', async () => {
+    const { CLIENT_TARGETS, listConnectedClientTargets } = await import('../client-targets.js');
     const codex = CLIENT_TARGETS.find((target) => target.id === 'codex-desktop');
 
+    // A refused key is still CodeMie's managed block, written under a key the current daemon does not accept.
     gatewayReads.codex.mockResolvedValue({ port: 4999, key: 'refused' });
-    expect(await codex?.isConnected()).toBe(false);
+    expect(await codex?.isConnected()).toBe(true);
+    expect((await listConnectedClientTargets()).map((target) => target.id)).toContain('codex-desktop');
     gatewayReads.codex.mockResolvedValue({ port: 4999, key: 'shared' });
     expect(await codex?.isConnected()).toBe(true);
     gatewayReads.codex.mockResolvedValue(null);

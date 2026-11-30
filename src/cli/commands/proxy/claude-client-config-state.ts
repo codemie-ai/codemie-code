@@ -121,7 +121,8 @@ export interface ClaudeAuth {
  * Whether the user has a Claude login or key of their own, and which: `claude auth status --json` run with the routing
  * variables of this shell stripped (see {@link routingVariablesToStrip}), so they do not hide the stored login. `authMethod: "none"` is
  * `logged-out` (the command exits 1 then, so the exit code is ignored); `api_key` is `configured` with `ownApiKey`;
- * any other method, a timed-out run or output that does not parse is `configured`. Without a `claude` binary the
+ * any other method, a timed-out run or output that does not parse is `configured` (with `ownApiKey` when the run
+ * fails and the shell holds its own `ANTHROPIC_API_KEY`). Without a `claude` binary the
  * shell's own `ANTHROPIC_API_KEY` is `configured` with `ownApiKey`, else `~/.claude.json` decides (an `oauthAccount`
  * key means configured).
  */
@@ -144,13 +145,9 @@ export async function detectClaudeAuth(seams: ClaudeClientConfigSeams = {}): Pro
     return { state: authMethod === 'none' ? 'logged-out' : 'configured', ownApiKey: authMethod === 'api_key' };
   } catch (error) {
     logger.debug('[proxy] claude auth status not usable; counting Claude as configured', ...sanitizeLogArgs({ error: String(error) }));
-    return { state: 'configured', ownApiKey: false };
+    // The shell's own key is still a key, not a login, as in the no-binary branch and in `proxy clients`.
+    return { state: 'configured', ownApiKey: hasOwnApiKeyInShell() };
   }
-}
-
-/** Whether the user has a Claude login or key of their own; see {@link detectClaudeAuth} for which. */
-export async function detectClaudeLogin(seams: ClaudeClientConfigSeams = {}): Promise<ClaudeLoginState> {
-  return (await detectClaudeAuth(seams)).state;
 }
 
 /**
