@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 15,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "15 files changed per diffstat (815 insertions), but 10 are test files and 2 are new (uninstall-leftovers.ts and its test); source changes are 6 files." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
