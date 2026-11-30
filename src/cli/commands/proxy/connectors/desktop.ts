@@ -99,6 +99,7 @@ export {
   type DesktopModel,
 } from '@/providers/plugins/sso/sso.desktop-models.js';
 
+/** The "no limit" host list: written when the user's source profile has no host limit, or there is no source. */
 export const DEFAULT_COWORK_EGRESS_ALLOWED_HOSTS = ['*'] as const;
 
 export const DEFAULT_MANAGED_MCP_SERVERS =
@@ -527,9 +528,17 @@ export function summarizeManagedOauthShapes(
   return summary;
 }
 
+/** An existing entry the reconcile did not keep, with the reason; the composer and the connect report read these. */
+export interface DroppedServer {
+  /** The entry's name as stored; empty for a nameless entry. */
+  name: string;
+  reason: string;
+}
+
 export interface ReconcileResult {
   servers: unknown[];
   managedNames: string[];
+  dropped: DroppedServer[];
 }
 
 /**
@@ -557,7 +566,8 @@ function stripDesktopLocalKeys(server: unknown): unknown {
  *   Desktop re-stamps entries it persists (we cannot rely on a custom marker
  *   field surviving Desktop's rewrite).
  *
- * Genuine user-added entries (never managed by us) are preserved.
+ * Genuine user-added entries (never managed by us) are preserved, whatever their name or URL; the ones superseded
+ * are returned in `dropped` with the reason.
  * Managed entries appear first in the returned array; user entries follow.
  */
 export function reconcileManagedMcpServers(
@@ -580,23 +590,41 @@ export function reconcileManagedMcpServers(
   // yields no identifiable entries to preserve, and a non-array value cannot be
   // written back into a field Desktop reads as an array — so [] is the
   // conservative answer to *this* question, not an inconsistency with the other.
-  const filtered = parseJsonArray(existingServers).filter((server) => {
+  // This is the only home of the user-vs-managed collision rule: a name equal to a managed (or previously managed)
+  // one, ignoring case, is superseded. There is no name-validity filter and no URL rule for named user entries.
+  const currentLower = new Set(managedNames.map((n) => n.toLowerCase()));
+  const kept: unknown[] = [];
+  const dropped: DroppedServer[] = [];
+  for (const server of parseJsonArray(existingServers)) {
     const name = getManagedMcpServerName(server);
     const url = getManagedMcpServerUrl(server);
     if (!name) {
       // Still drop nameless entries that point at a managed URL, so a managed
       // endpoint can never be double-registered under an anonymous entry.
-      return !(url && managedUrls.has(url));
+      if (url && managedUrls.has(url)) {
+        dropped.push({ name: '', reason: 'no name and the address of a managed server' });
+      } else {
+        kept.push(server);
+      }
+      continue;
     }
-    if (!isValidMcpServerName(name)) return false;
-    if (ownedLower.has(name.toLowerCase())) return false;
-    if (url && managedUrls.has(url)) return false;
-    return true;
-  }).map(stripDesktopLocalKeys);
+    if (ownedLower.has(name.toLowerCase())) {
+      dropped.push({
+        name,
+        reason: currentLower.has(name.toLowerCase())
+          ? 'same name as a managed server (letter case ignored); the managed entry wins'
+          : 'name CodeMie managed before and no longer does',
+      });
+      continue;
+    }
+    kept.push(server);
+  }
+  const filtered = kept.map(stripDesktopLocalKeys);
 
   return {
     servers: [...managed.map(cloneManagedEntry), ...filtered],
     managedNames,
+    dropped,
   };
 }
 

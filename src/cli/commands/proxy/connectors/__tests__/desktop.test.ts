@@ -1095,6 +1095,28 @@ describe('writeDesktopConfig', () => {
     expect(servers.map((s: any) => s.name)).toEqual(['Notion', 'Linear', 'Box', 'Canva', 'Vercel', 'Netlify', 'Miro']);
   });
 
+  it('keeps user servers with spaces, dots or a managed url, and drops one named like a bundled default', async () => {
+    const existingId = 'reuse-id';
+    await mkdir(libDir, { recursive: true });
+    await writeFile(metaPath, JSON.stringify({ appliedId: existingId, entries: [{ id: existingId, name: 'X' }] }), 'utf-8');
+    await writeFile(join(libDir, `${existingId}.json`), JSON.stringify({
+      managedMcpServers: JSON.stringify([
+        { name: 'my server', url: 'https://a.example', transport: 'http' },
+        { name: 'corp.tools', url: 'https://mcp.notion.com/mcp', transport: 'http' },
+        { name: 'notion', url: 'https://c.example', transport: 'http' },
+      ]),
+    }), 'utf-8');
+
+    const configPath = await writeDesktopConfig('http://127.0.0.1:4001', 'codemie-proxy', baseDir, [], statePath);
+
+    const written = JSON.parse(await readFile(configPath, 'utf-8'));
+    const names = JSON.parse(written.managedMcpServers).map((s: any) => s.name);
+    expect(names).toContain('my server');
+    expect(names).toContain('corp.tools');
+    expect(names).not.toContain('notion');
+    expect(names).toContain('Notion');
+  });
+
   it('seeds no bundled default on a failed fetch when the stored managed list cannot be parsed', async () => {
     // CR-005: a malformed stored value is NOT an empty config. Seeding the full
     // default set would let reconcile claim those names and evict whatever the
@@ -1737,18 +1759,34 @@ describe('reconcileManagedMcpServers', () => {
     ]);
   });
 
-  it('supersedes a user entry that collides only by url (non-colliding name)', () => {
+  it('keeps a user entry that shares only a managed url (no url rule)', () => {
     const existing = [
       { name: 'sample-legacy', url: 'https://mcp.example.com/mcp/sample', transport: 'http', oauth: true },
       { name: 'mine', url: 'https://mine', transport: 'http', oauth: true },
     ];
-    const { servers } = reconcileManagedMcpServers(existing, managed, []);
-    // sample-legacy is dropped via the URL-collision branch (its name does not
-    // collide with the managed set); the managed sample replaces it; mine stays.
+    const { servers, dropped } = reconcileManagedMcpServers(existing, managed, []);
+    expect(dropped).toEqual([]);
     expect(servers).toEqual([
       { name: 'sample', url: 'https://mcp.example.com/mcp/sample', transport: 'http', oauth: true },
+      { name: 'sample-legacy', url: 'https://mcp.example.com/mcp/sample', transport: 'http', oauth: true },
       { name: 'mine', url: 'https://mine', transport: 'http', oauth: true },
     ]);
+  });
+
+  it('names an entry dropped for carrying a managed name, ignoring case', () => {
+    const existing = [
+      { name: 'SAMPLE', url: 'https://old-sample', transport: 'http', oauth: true },
+      { name: 'mine', url: 'https://mine', transport: 'http', oauth: true },
+    ];
+    const { servers, dropped } = reconcileManagedMcpServers(existing, managed, []);
+    expect(dropped).toEqual([{ name: 'SAMPLE', reason: expect.any(String) }]);
+    expect(servers.map((s) => (s as { name: string }).name)).toEqual(['sample', 'mine']);
+  });
+
+  it('names a previously managed entry that is revoked', () => {
+    const existing = [{ name: 'old', url: 'https://old', transport: 'http' }];
+    const { dropped } = reconcileManagedMcpServers(existing, [], ['old']);
+    expect(dropped).toEqual([{ name: 'old', reason: expect.any(String) }]);
   });
 
   it('revokes a previously-managed entry that is no longer managed', () => {
@@ -1761,18 +1799,31 @@ describe('reconcileManagedMcpServers', () => {
     expect(servers).toEqual([{ name: 'mine', url: 'https://mine', transport: 'http', oauth: true }]);
   });
 
-  it('drops entries with invalid names', () => {
-    const existing = [{ name: 'bad name', url: 'https://b', transport: 'http' }];
-    const { servers } = reconcileManagedMcpServers(existing, [], []);
-    expect(servers).toEqual([]);
+  it('keeps user entries whose names have spaces or dots', () => {
+    const existing = [
+      { name: 'bad name', url: 'https://b', transport: 'http' },
+      { name: 'corp.tools', url: 'https://c', transport: 'http' },
+    ];
+    const { servers, dropped } = reconcileManagedMcpServers(existing, [], []);
+    expect(servers).toEqual(existing);
+    expect(dropped).toEqual([]);
+  });
+
+  it('keeps Foo and foo, which share no managed name', () => {
+    const existing = [
+      { name: 'Foo', url: 'https://a', transport: 'http' },
+      { name: 'foo', url: 'https://b', transport: 'http' },
+    ];
+    expect(reconcileManagedMcpServers(existing, managed, []).servers.slice(1)).toEqual(existing);
   });
 
   it('drops a nameless entry whose url collides with a managed entry', () => {
     const existing = [{ url: 'https://mcp.example.com/mcp/sample', transport: 'http' }];
-    const { servers } = reconcileManagedMcpServers(existing, managed, []);
+    const { servers, dropped } = reconcileManagedMcpServers(existing, managed, []);
     expect(servers).toEqual([
       { name: 'sample', url: 'https://mcp.example.com/mcp/sample', transport: 'http', oauth: true },
     ]);
+    expect(dropped).toEqual([{ name: '', reason: expect.any(String) }]);
   });
 
   it('keeps a nameless entry whose url does NOT collide with any managed entry', () => {
