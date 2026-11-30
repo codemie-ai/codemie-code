@@ -90,7 +90,7 @@ function copilotAdvice(connectorId: string, reason: string, path: string, remedi
 
 export type CoverageVerb = 'disable' | 'exclude';
 
-const CLAUDE_UNAFFECTED = 'the daily analytics collector and the session sync that `codemie claude` runs itself';
+const CLAUDE_UNAFFECTED = 'the daily analytics collector and the session sync that `codemie-claude` runs itself';
 
 /**
  * Channels these settings do NOT control, so a user who runs `disable` or `exclude` does not believe that

@@ -13,7 +13,7 @@ describe('coverage and resume notes', () => {
   it('names, per connector, the channels the settings do not control', async () => {
     const { unaffectedChannels, coverageNote } = await import('../analytics-hints.js');
     expect(unaffectedChannels(CLAUDE)).toMatch(/daily analytics collector/);
-    expect(unaffectedChannels(CLAUDE)).toMatch(/codemie claude/);
+    expect(unaffectedChannels(CLAUDE)).toMatch(/codemie-claude/);
     expect(unaffectedChannels(CLI)).toMatch(/copilot-cli/);
     expect(unaffectedChannels(CHAT)).toBe('the daily analytics collector');
     expect(coverageNote(CLI)).toMatch(/^Controls the hook pipeline only — not affected: .+\.$/);

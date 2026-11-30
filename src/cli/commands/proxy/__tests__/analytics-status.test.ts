@@ -133,7 +133,7 @@ describe('analytics-status', () => {
   });
 
   describe('formatClaudeAnalyticsStatus', () => {
-    const SENTENCE = 'These settings do not affect the daily analytics collector and the session sync that `codemie claude` runs itself.';
+    const SENTENCE = 'These settings do not affect the daily analytics collector and the session sync that `codemie-claude` runs itself.';
     const base: ClaudeAnalyticsStatus = {
       hooksInstalled: true,
       scope: 'user',

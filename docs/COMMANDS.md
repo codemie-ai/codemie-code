@@ -2056,10 +2056,10 @@ Claude Desktop Cowork sessions follow `disable` / `enable` and `exclude` / `incl
 
 A corrupt `claude-analytics.json` fails closed on the hook path (collection stops) and `status` reports it; a `disable`/`enable`/`exclude`/`include` write refuses to touch a corrupt file and exits with an error instead of overwriting it.
 
-**What is and is not covered.** These commands control the **hook pipeline**: the hooks that `connect --claude-otlp` installs in `~/.claude/settings.json`. `codemie claude` sessions load the same global hooks, so they are covered too. They do **not** control:
+**What is and is not covered.** These commands control the **hook pipeline**: the hooks that `connect --claude-otlp` installs in `~/.claude/settings.json`. `codemie-claude` sessions load the same global hooks, so they are covered too. They do **not** control:
 
 - the daily analytics collector, a separate scheduled job (outside this repository) that exports local session data;
-- the session sync that `codemie claude` runs through its own plugin hooks (`codemie hook` without `--agent`).
+- the session sync that `codemie-claude` runs through its own plugin hooks (`codemie hook` without `--agent`).
 
 `disable` and `exclude` repeat this boundary in their output, and `status` repeats it as a closing sentence.
 
@@ -2081,7 +2081,7 @@ Claude:
     codemie-ai/api-gateway
     work/legacy-app
 
-  These settings do not affect the daily analytics collector and the session sync that `codemie claude` runs itself.
+  These settings do not affect the daily analytics collector and the session sync that `codemie-claude` runs itself.
 
 Consented folders: none
 Delivery health — run: codemie proxy doctor
