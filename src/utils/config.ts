@@ -99,6 +99,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function hasProfiles(value: unknown): value is Record<string, ProviderProfile> {
+  return isPlainObject(value) && Object.keys(value).length > 0;
+}
+
 function hasActiveProfile(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
@@ -853,9 +857,30 @@ export class ConfigLoader {
    */
   static async saveLocalMultiProviderConfig(workingDir: string, config: MultiProviderConfig): Promise<void> {
     const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+    const onDisk: unknown = await this.loadJsonConfig(localConfigPath);
     const configDir = path.dirname(localConfigPath);
     await fs.mkdir(configDir, { recursive: true });
-    await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
+    await fs.writeFile(localConfigPath, JSON.stringify(this.omitPlaceholderKeys(onDisk, config), null, 2), 'utf-8');
+  }
+
+  /**
+   * Keeps a partial file partial: `profiles` / `activeProfile` that are still unset in
+   * `config` are written as they are on disk, or left out when the file has none.
+   */
+  private static omitPlaceholderKeys(onDisk: unknown, config: MultiProviderConfig): Record<string, unknown> {
+    const result: Record<string, unknown> = { ...config };
+    if (this.classifyLocalConfig(onDisk) !== 'partial') return result;
+
+    const disk = onDisk as Record<string, unknown>;
+    const unsetKeys = [
+      ...(hasProfiles(config.profiles) ? [] : ['profiles']),
+      ...(hasActiveProfile(config.activeProfile) ? [] : ['activeProfile'])
+    ];
+    for (const key of unsetKeys) {
+      if (key in disk) result[key] = disk[key];
+      else delete result[key];
+    }
+    return result;
   }
 
   /**

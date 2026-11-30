@@ -9,6 +9,9 @@ import * as path from 'path';
 import { ConfigLoader } from '../config.js';
 import * as paths from '../paths.js';
 import { logger } from '../logger.js';
+import { StorageScope, type CodemieSkill } from '../../env/types.js';
+import { SkillsAssistantsTopLevelMigration } from '../../migrations/004-skills-assistants-top-level.migration.js';
+import { DecoupleProviderWorkspaceConfigMigration } from '../../migrations/007-decouple-provider-workspace-config.migration.js';
 
 const ENV_KEYS = [
   'CODEMIE_PROVIDER', 'CODEMIE_MODEL', 'CODEMIE_BASE_URL', 'CODEMIE_API_KEY', 'CODEMIE_TIMEOUT',
@@ -40,6 +43,18 @@ async function writeJson(file: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, JSON.stringify(value, null, 2));
 }
+
+async function readJson(file: string): Promise<Record<string, unknown>> {
+  return JSON.parse(await fs.readFile(file, 'utf-8')) as Record<string, unknown>;
+}
+
+const SKILL: CodemieSkill = {
+  id: 'skill-1',
+  name: 'Skill',
+  slug: 'skill',
+  description: 'A skill',
+  registeredAt: '2026-01-01T00:00:00.000Z'
+};
 
 describe('ConfigLoader with a partial local config', () => {
   beforeEach(async () => {
@@ -119,5 +134,98 @@ describe('ConfigLoader with a partial local config', () => {
     await expect(ConfigLoader.loadLocalMultiProviderConfig(projectDir)).rejects.toThrow(
       `Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`
     );
+  });
+
+  describe('saving', () => {
+    it('round-trips a partial file without adding profiles or activeProfile', async () => {
+      const original = { version: 2, workspace: WORKSPACE, extra: 1 };
+      await writeJson(localConfigPath, original);
+
+      const loaded = await ConfigLoader.loadLocalMultiProviderConfig(projectDir);
+      await ConfigLoader.saveLocalMultiProviderConfig(projectDir, loaded);
+
+      expect(await readJson(localConfigPath)).toEqual(original);
+    });
+
+    it('keeps an empty profiles object on disk and adds no activeProfile', async () => {
+      await writeJson(localConfigPath, { version: 2, profiles: {} });
+
+      const loaded = await ConfigLoader.loadLocalMultiProviderConfig(projectDir);
+      await ConfigLoader.saveLocalMultiProviderConfig(projectDir, loaded);
+
+      expect(await readJson(localConfigPath)).toEqual({ version: 2, profiles: {} });
+    });
+
+    it('writes a profile that a save adds to a partial file', async () => {
+      await writeJson(localConfigPath, { version: 2, workspace: WORKSPACE });
+
+      const loaded = await ConfigLoader.loadLocalMultiProviderConfig(projectDir);
+      loaded.profiles.p = { name: 'p', provider: 'litellm' };
+      await ConfigLoader.saveLocalMultiProviderConfig(projectDir, loaded);
+
+      const saved = await readJson(localConfigPath);
+      expect(saved.profiles).toEqual({ p: { name: 'p', provider: 'litellm' } });
+      expect(saved.workspace).toEqual(WORKSPACE);
+      expect('activeProfile' in saved).toBe(false);
+    });
+
+    it('round-trips a complete file unchanged', async () => {
+      const original = { version: 2, activeProfile: 'p', profiles: { p: { name: 'p', provider: 'litellm' } }, workspace: WORKSPACE };
+      await writeJson(localConfigPath, original);
+
+      const loaded = await ConfigLoader.loadLocalMultiProviderConfig(projectDir);
+      await ConfigLoader.saveLocalMultiProviderConfig(projectDir, loaded);
+
+      expect(await readJson(localConfigPath)).toEqual(original);
+    });
+
+    describe.each([
+      ['workspace only', { version: 2, workspace: WORKSPACE }],
+      ['version only', { version: 2 }]
+    ])('startup migrations on a %s file', (_label, fixture) => {
+      beforeEach(async () => {
+        vi.spyOn(process, 'cwd').mockReturnValue(projectDir);
+        await writeJson(localConfigPath, fixture);
+      });
+
+      it.each([
+        ['004', () => new SkillsAssistantsTopLevelMigration()],
+        ['007', () => new DecoupleProviderWorkspaceConfigMigration()]
+      ])('migration %s adds neither profiles nor activeProfile', async (_id, create) => {
+        await expect(create().up()).resolves.toMatchObject({ success: true });
+
+        const saved = await readJson(localConfigPath);
+        expect(saved).toMatchObject(fixture);
+        expect('profiles' in saved).toBe(false);
+        expect('activeProfile' in saved).toBe(false);
+      });
+    });
+
+    it('adds only codemieSkills when a project-scope skill is saved into a workspace-only file', async () => {
+      const original = { version: 2, workspace: WORKSPACE };
+      await writeJson(localConfigPath, original);
+
+      await ConfigLoader.saveSkillsToProjectConfig(projectDir, StorageScope.LOCAL, [SKILL]);
+
+      expect(await readJson(localConfigPath)).toEqual({ ...original, codemieSkills: [SKILL] });
+    });
+
+    it('still writes the default profile scaffold when a skill is saved into a missing file', async () => {
+      await ConfigLoader.saveSkillsToProjectConfig(projectDir, StorageScope.LOCAL, [SKILL]);
+
+      expect(await readJson(localConfigPath)).toEqual({
+        version: 2, activeProfile: 'default', profiles: {}, codemieSkills: [SKILL]
+      });
+    });
+
+    it('still writes the default profile scaffold when a skill is saved into an empty object', async () => {
+      await writeJson(localConfigPath, {});
+
+      await ConfigLoader.saveSkillsToProjectConfig(projectDir, StorageScope.LOCAL, [SKILL]);
+
+      expect(await readJson(localConfigPath)).toEqual({
+        version: 2, activeProfile: 'default', profiles: {}, codemieSkills: [SKILL]
+      });
+    });
   });
 });
