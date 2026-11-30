@@ -1952,6 +1952,70 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(0);
     });
 
+    describe('no VS Code, with the real route decision', () => {
+      // The decision is the real one (the module is mocked for the rest of the file), so the user's login does not matter.
+      async function useRealVsCodeDecision(): Promise<void> {
+        const state = await import('../claude-client-config-state.js');
+        const actual = await vi.importActual<typeof import('../claude-client-config-state.js')>('../claude-client-config-state.js');
+        vi.mocked(state.decideVsCodeRoute).mockImplementation(actual.decideVsCodeRoute);
+        vi.mocked(state.decideDesktopRoute).mockResolvedValue('route');
+      }
+
+      it.each([
+        [false, 'VS Code', 'codemie proxy connect --claude-otlp'],
+        [true, 'VS Code Insiders', 'codemie proxy connect --claude-otlp --insiders'],
+      ] as const)('insiders %s: the extension is no route target, the confirmation does not name it, the warning follows', async (insiders, host, rerun) => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'claude');
+        const w = await writers();
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        await useRealVsCodeDecision();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders });
+
+        expect(vi.mocked(promptAnalyticsConfirmation).mock.calls[0][0].routedClients).toEqual(['Claude Desktop']);
+        expect(printed()).toContain(
+          `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
+          `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`);
+        expect(printed().some((line) => line.startsWith('✓ VS Code Claude Code extension'))).toBe(false);
+        expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+        expect(w.writeDesktopConfig).toHaveBeenCalled();
+        expect(process.exitCode).toBe(0);
+      });
+
+      it('declining the confirmation does not report the missing extension as "not routed"', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'claude');
+        await writers();
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+        await useRealVsCodeDecision();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+        expect(printed()).toContain('Claude Desktop: not routed through the proxy.');
+        expect(printed().some((line) => line.includes('VS Code Claude Code extension: not routed'))).toBe(false);
+        expect(printed().some((line) => line.includes('Claude Desktop and VS Code Claude Code extension'))).toBe(false);
+      });
+
+      it('--vscode-claude-code itself still fails with VS Code missing (no decision consulted)', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'claude');
+        const w = await writers();
+        const { ClientNotInstalledError } = await import('@/utils/errors.js');
+        vi.mocked(w.writeVsCodeClaudeCodeConfig).mockRejectedValue(new ClientNotInstalledError('not found'));
+        await useRealVsCodeDecision();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: { vscodeClaudeCode: true } });
+
+        expect(printed().some((line) => line.includes('Could not configure the VS Code Claude Code extension'))).toBe(true);
+        expect(process.exitCode).toBe(1);
+      });
+    });
+
     describe('the route decision of --claude-otlp', () => {
       const EXTENSION_SKIP =
         '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';

@@ -20,6 +20,7 @@ vi.mock('../connectors/vscode.js', async (importOriginal) => ({
   getVsCodeProductDir: vi.fn(() => vsCodeProductDir),
 }));
 
+const { getVsCodeProductDir } = await import('../connectors/vscode.js');
 const { readVsCodeClaudeCodeRouteState } = await import('../connectors/vscode-claude-code.js');
 const { detectClaudeLogin, decideVsCodeRoute, decideDesktopRoute } = await import('../claude-client-config-state.js');
 
@@ -123,13 +124,21 @@ describe('claude-client-config-state', () => {
       expect(await decideVsCodeRoute(false, { exec, resolveClaudeBinary: binary })).toBe(expected);
     });
 
-    it('routes, whatever the login, when VS Code has no user-data directory, so the writer reports it not installed', async () => {
+    it.each([false, true])('is not-installed, whatever the login, with no user-data directory (insiders %s)', async (insiders) => {
       vsCodeProductDir = join(scratch, 'missing-Code');
       vi.mocked(readVsCodeClaudeCodeRouteState).mockClear();
       for (const exec of [loggedOut, loggedIn]) {
-        expect(await decideVsCodeRoute(false, { exec, resolveClaudeBinary: binary })).toBe('route');
+        expect(await decideVsCodeRoute(insiders, { exec, resolveClaudeBinary: binary })).toBe('not-installed');
       }
+      expect(getVsCodeProductDir).toHaveBeenCalledWith(insiders);
       expect(readVsCodeClaudeCodeRouteState).not.toHaveBeenCalled();
+    });
+
+    it('is not-installed, and does not throw, on a platform with no VS Code directory', async () => {
+      vi.mocked(getVsCodeProductDir).mockImplementationOnce(() => {
+        throw new Error('VS Code BYOK configuration is not supported on platform "aix".');
+      });
+      expect(await decideVsCodeRoute(false, { exec: loggedIn, resolveClaudeBinary: binary })).toBe('not-installed');
     });
 
     it('reads the route state with the given gateway key', async () => {

@@ -173,7 +173,7 @@ interface ClaudeRoutePlan {
   /** Clients whose model requests go through the CodeMie proxy: a first route and a refreshed one. */
   routed: AnalyticsMember[];
   /** Clients left as configured, with the line that says so; their target is cleared. */
-  skipped: { member: AnalyticsMember; line: string }[];
+  skipped: { member: AnalyticsMember; line: string; notInstalled?: true }[];
   /** For a refreshed route: the way back to the client's own login. */
   refreshHints: { member: AnalyticsMember; line: string }[];
 }
@@ -220,7 +220,15 @@ async function resolveClaudeRoutes(
 
   if (members.has('vscodeClaudeCode') && activeTargets.vscodeClaudeCode && !explicitRoutes?.vscodeClaudeCode) {
     const decision = await decideVsCodeRoute(insiders);
-    if (decision === 'skip' || decision === 'skip-other-gateway') {
+    if (decision === 'not-installed') {
+      // Nothing to route, and no later step may treat the extension as a target.
+      activeTargets.vscodeClaudeCode = false;
+      plan.skipped.push({
+        member: 'vscodeClaudeCode',
+        line: vscodeClaudeCodeNotInstalledLine(insiders ? 'VS Code Insiders' : 'VS Code', extensionRerunCommand(insiders)),
+        notInstalled: true,
+      });
+    } else if (decision === 'skip' || decision === 'skip-other-gateway') {
       activeTargets.vscodeClaudeCode = false;
       const line = decision === 'skip' ? EXTENSION_SKIP_LINE : EXTENSION_OTHER_GATEWAY_SKIP_LINE;
       plan.skipped.push({ member: 'vscodeClaudeCode', line });
@@ -285,8 +293,8 @@ function dropDeclinedClaudeRoutes(
 
 /** The skip lines. A refresh hint is printed by its client's writer, once the route is written. */
 function printClaudeRoutePlan(plan: ClaudeRoutePlan, insiders: boolean): void {
-  for (const { member, line } of plan.skipped) {
-    if (member !== 'vscodeClaudeCode') {
+  for (const { member, line, notInstalled } of plan.skipped) {
+    if (member !== 'vscodeClaudeCode' || notInstalled) {
       console.log(chalk.yellow(line));
       continue;
     }
@@ -777,13 +785,19 @@ export interface TargetResult {
   skipped?: true;
 }
 
+function vscodeClaudeCodeNotInstalledLine(host: string, rerun: string): string {
+  return `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
+    `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`;
+}
+
+/** The command that connects the extension once VS Code is installed, in the edition of this run. */
+function extensionRerunCommand(insiders: boolean): string {
+  return `codemie proxy connect ${insiders ? `${aggregateFlagOf('vscodeClaudeCode')} --insiders` : aggregateFlagOf('vscodeClaudeCode')}`;
+}
+
+/** A write that finds VS Code gone after the decision (it was removed meanwhile): the same skip, not a failure. */
 function vscodeClaudeCodeNotInstalledResult(host: string, rerun: string): TargetResult {
-  console.log(
-    chalk.yellow(
-      `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
-      `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`
-    )
-  );
+  console.log(chalk.yellow(vscodeClaudeCodeNotInstalledLine(host, rerun)));
   return { label: 'VS Code Claude Code extension', ok: false, skipped: true };
 }
 
@@ -1396,7 +1410,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   }
   if (activeTargets.vscodeClaudeCode) {
     const skipRerun = members.has('vscodeClaudeCode')
-      ? `codemie proxy connect ${editionFlag(aggregateFlagOf('vscodeClaudeCode'))}`
+      ? extensionRerunCommand(insiders)
       : undefined;
     const extensionRefreshHint = routePlan.refreshHints.find(({ member }) => member === 'vscodeClaudeCode')?.line;
     await runClient(
