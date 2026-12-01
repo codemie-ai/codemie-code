@@ -20,9 +20,8 @@ import {
   removeClaudeCodeOtlpConfig,
   hasClaudeCodeOtlpEntries,
   hasClaudeCodeOtlpHooks,
-  readClaudeCodeHookCommand,
-  readClaudeCodeHookInstall,
 } from '../claude-code-otlp.js';
+import { readClaudeCodeHookCommand, readClaudeCodeHookInstall } from '../claude-code-hook-install.js';
 import {
   checkClaudeCodeOtlpEndpoint,
   isClaudeCodeOtlpConnected,

@@ -67,6 +67,9 @@ vi.mock('../connectors/omp.js', async (importOriginal) => ({
 vi.mock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/claude-code-otlp.js')>()),
   hasClaudeCodeOtlpHooks: async () => true,
+}));
+vi.mock('../connectors/claude-code-hook-install.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/claude-code-hook-install.js')>()),
   readClaudeCodeHookInstall: async () => null,
 }));
 vi.mock('../connectors/claude-code-otlp-scope.js', async (importOriginal) => ({

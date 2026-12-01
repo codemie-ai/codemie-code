@@ -39,7 +39,7 @@ import {
 import { getOmpExtensionPath, isOmpExtensionInstalled } from './connectors/omp.js';
 import { getCopilotCliHookFilePath, readCopilotCliHookInstall } from './connectors/copilot-cli-otlp.js';
 import { getCopilotChatHookFilePath, readCopilotChatHookInstall } from './connectors/copilot-chat-otlp.js';
-import { readClaudeCodeHookInstall } from './connectors/claude-code-otlp.js';
+import { readClaudeCodeHookInstall } from './connectors/claude-code-hook-install.js';
 import {
   disconnectClaudeCodeOtlp,
   disconnectClaudeDesktop,

@@ -63,6 +63,52 @@ function writtenSince(file: string, from: Date | undefined): boolean {
 /** Suffix of the ownership sidecars written by `writeOwnershipMarker` (session-origin-audit.ts). */
 const MARKER_FILE_SUFFIX = '-codemie-marker.json';
 
+/** Whether a parsed record is a JSON object: not a scalar, an array or `null`. */
+function isJsonObject(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Whether a record's `agentName` is text, or absent (`null` / `undefined`). */
+function isTextOrAbsent(agentName: unknown): boolean {
+  return agentName === null || agentName === undefined || typeof agentName === 'string';
+}
+
+/** The synthetic start event of a session record. */
+function syntheticStartEvent(sessionId: string, sessionMetadata: any): SessionStartEvent {
+  // Note: gitBranch is stored per-delta, not per-session
+  return {
+    recordId: sessionId,
+    type: 'session_start',
+    timestamp: sessionMetadata.startTime,
+    codeMieSessionId: sessionId,
+    agentName: sessionMetadata.agentName,
+    syncStatus: 'synced',
+    data: {
+      provider: sessionMetadata.provider,
+      workingDirectory: sessionMetadata.workingDirectory,
+      startTime: sessionMetadata.startTime
+    }
+  };
+}
+
+/** The synthetic end event of a completed session record with an end time; undefined otherwise. */
+function syntheticEndEvent(sessionId: string, sessionMetadata: any): SessionEndEvent | undefined {
+  if (sessionMetadata.status !== 'completed' || !sessionMetadata.endTime) return undefined;
+  return {
+    recordId: `${sessionId}-end`,
+    type: 'session_end',
+    timestamp: sessionMetadata.endTime,
+    codeMieSessionId: sessionId,
+    agentName: sessionMetadata.agentName,
+    syncStatus: 'synced',
+    data: {
+      endTime: sessionMetadata.endTime,
+      duration: sessionMetadata.endTime - sessionMetadata.startTime,
+      totalTurns: 0 // Will be calculated from deltas
+    }
+  };
+}
+
 /**
  * Load all metric files from ~/.codemie/sessions/
  */
@@ -176,7 +222,6 @@ export class MetricsDataLoader {
    */
   private loadSession(sessionId: string): RawSessionData | LeftOutRecord | null {
     const sessionFile = this.resolveSessionPath(sessionId, '.json');
-    const metricsFile = this.resolveSessionPath(sessionId, '_metrics.jsonl');
 
     let raw: string;
     try {
@@ -188,7 +233,7 @@ export class MetricsDataLoader {
 
     try {
       const sessionMetadata = JSON.parse(raw);
-      if (typeof sessionMetadata !== 'object' || sessionMetadata === null || Array.isArray(sessionMetadata)) {
+      if (!isJsonObject(sessionMetadata)) {
         return { file: sessionFile, reason: 'unparsable' };
       }
 
@@ -202,74 +247,50 @@ export class MetricsDataLoader {
       }
 
       // A record whose agentName is present and not a string is left out, as an unparsable one is.
-      const { agentName } = sessionMetadata;
-      if (agentName !== null && agentName !== undefined && typeof agentName !== 'string') {
+      if (!isTextOrAbsent(sessionMetadata.agentName)) {
         return { file: sessionFile, reason: 'agent_name_not_text' };
       }
 
-      // Create synthetic start event from session metadata
-      // Note: gitBranch is stored per-delta, not per-session
-      const startEvent: SessionStartEvent = {
-        recordId: sessionId,
-        type: 'session_start',
-        timestamp: sessionMetadata.startTime,
-        codeMieSessionId: sessionId,
-        agentName: sessionMetadata.agentName,
-        syncStatus: 'synced',
-        data: {
-          provider: sessionMetadata.provider,
-          workingDirectory: sessionMetadata.workingDirectory,
-          startTime: sessionMetadata.startTime
-        }
+      return {
+        sessionId,
+        startEvent: syntheticStartEvent(sessionId, sessionMetadata),
+        endEvent: syntheticEndEvent(sessionId, sessionMetadata),
+        deltas: this.readMetricDeltas(sessionId),
+        agentSessionFile: recordTranscriptPath(sessionMetadata)
       };
-
-      // Create synthetic end event if session is completed
-      let endEvent: SessionEndEvent | undefined;
-      if (sessionMetadata.status === 'completed' && sessionMetadata.endTime) {
-        endEvent = {
-          recordId: `${sessionId}-end`,
-          type: 'session_end',
-          timestamp: sessionMetadata.endTime,
-          codeMieSessionId: sessionId,
-          agentName: sessionMetadata.agentName,
-          syncStatus: 'synced',
-          data: {
-            endTime: sessionMetadata.endTime,
-            duration: sessionMetadata.endTime - sessionMetadata.startTime,
-            totalTurns: 0 // Will be calculated from deltas
-          }
-        };
-      }
-
-      const deltas: MetricDelta[] = [];
-
-      // Read metrics JSONL file if it exists
-      try {
-        const content = readFileSync(metricsFile, 'utf-8');
-        const lines = content.trim().split('\n').filter(line => line.trim());
-
-        for (const line of lines) {
-          try {
-            const record = JSON.parse(line) as MetricsRecord;
-
-            // The _metrics.jsonl files contain direct MetricDelta records
-            // Check if it has the MetricDelta structure (recordId, sessionId, syncStatus)
-            if ('recordId' in record && 'sessionId' in record && 'syncStatus' in record && !('type' in record)) {
-              deltas.push(record as MetricDelta);
-            }
-          } catch {
-            // Skip malformed lines
-            continue;
-          }
-        }
-      } catch {
-        // Metrics file doesn't exist or can't be read - that's okay, session might have no metrics yet
-      }
-
-      return { sessionId, startEvent, endEvent, deltas, agentSessionFile: recordTranscriptPath(sessionMetadata) };
     } catch {
       return { file: sessionFile, reason: 'unparsable' };
     }
+  }
+
+  /** The metric deltas of the session's `_metrics.jsonl`; none when the file does not open, malformed lines skipped. */
+  private readMetricDeltas(sessionId: string): MetricDelta[] {
+    const deltas: MetricDelta[] = [];
+
+    // Read metrics JSONL file if it exists
+    try {
+      const content = readFileSync(this.resolveSessionPath(sessionId, '_metrics.jsonl'), 'utf-8');
+      const lines = content.trim().split('\n').filter(line => line.trim());
+
+      for (const line of lines) {
+        try {
+          const record = JSON.parse(line) as MetricsRecord;
+
+          // The _metrics.jsonl files contain direct MetricDelta records
+          // Check if it has the MetricDelta structure (recordId, sessionId, syncStatus)
+          if ('recordId' in record && 'sessionId' in record && 'syncStatus' in record && !('type' in record)) {
+            deltas.push(record as MetricDelta);
+          }
+        } catch {
+          // Skip malformed lines
+          continue;
+        }
+      }
+    } catch {
+      // Metrics file doesn't exist or can't be read - that's okay, session might have no metrics yet
+    }
+
+    return deltas;
   }
 
   /**

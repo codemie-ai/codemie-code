@@ -18,7 +18,7 @@ import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
 import { endedWithWarning, lastRunText, parseLastRun, readMarkerState, type StatusDeps } from '../../analytics/sync/status.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
-import { readClaudeCodeHookCommand } from '../../proxy/connectors/claude-code-otlp.js';
+import { readClaudeCodeHookCommand } from '../../proxy/connectors/claude-code-hook-install.js';
 import { readCopilotChatHookCommand } from '../../proxy/connectors/copilot-chat-otlp.js';
 import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-otlp.js';
 import { PROXY_DOCTOR_GROUPS, type ProxyDoctorGroup } from '../../proxy/doctor/groups.js';
