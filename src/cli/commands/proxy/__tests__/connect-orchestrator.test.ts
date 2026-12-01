@@ -411,6 +411,22 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('connect --scope project prints the session-analytics notice once; user scope prints none', async () => {
+    await setupHappyMocks();
+    const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+    vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel').mockResolvedValueOnce('cancel');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+    const copy = 'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
+    const notices = (): unknown[] => console_.log().mock.calls.filter((c: unknown[]) => String(c[0]).includes(copy));
+
+    await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project' });
+    expect(notices()).toHaveLength(1);
+
+    console_.log().mockClear();
+    await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'user' });
+    expect(notices()).toHaveLength(0);
+  });
+
   it('does not start the proxy when Claude Code analytics confirmation is declined', async () => {
     await setupHappyMocks();
     const { checkStatus } = await import('../daemon-manager.js');

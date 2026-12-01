@@ -44,6 +44,7 @@ import {
 import { addConsentCommands } from './analytics-consent-command.js';
 import { addResendCommand } from './analytics-resend-command.js';
 import { vendorFlag } from './flag-list.js';
+import { printSessionAnalyticsNotice, SESSION_ANALYTICS_NOTICE } from './session-analytics-notice.js';
 
 export { resolveAnalyticsConnector, selectTargetConnectors, type TargetSelection } from './analytics-targets.js';
 
@@ -75,6 +76,7 @@ async function setEnabled(enabled: boolean, opts: ConnectorOptions): Promise<voi
   const verb = enabled ? 'enable' : 'disable';
   const { remedies } = (await resolveCollection()).doctor;
   const succeeded = await forEachTarget(verb, opts, (connector) => setEnabledFor(connector.id, enabled, remedies), remedies);
+  if (!enabled) printSessionAnalyticsNotice();
   if (succeeded) printNext(`proxy analytics ${verb}`);
 }
 
@@ -126,6 +128,7 @@ async function excludeFor(connectorId: AnalyticsConnectorId, path: string | unde
 async function excludeProject(path: string | undefined, opts: ConnectorOptions): Promise<void> {
   const { remedies } = (await resolveCollection()).doctor;
   await forEachTarget('exclude', opts, (connector) => excludeFor(connector.id, path), remedies);
+  printSessionAnalyticsNotice();
 }
 
 /** An excluded entry other than `target` itself that still covers it, or undefined. */
@@ -269,8 +272,9 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
         : consentedFolders.length === 0
           ? { message: 'Consented folders: none' }
           : { message: 'Consented folders:', items: consentedFolders.map((c) => (c.allFolders ? 'any repository' : `${c.folder} (${c.project})`)) };
+    const sessionRow: ReportRow = { message: SESSION_ANALYTICS_NOTICE };
     const { lines } = await plan.deliveryHealth({ json: false });
-    console.log([...sections, [...formatReportRows([consentRow]), ...lines].join('\n')].join('\n\n'));
+    console.log([...sections, [...formatReportRows([consentRow, sessionRow]), ...lines].join('\n')].join('\n\n'));
     printNext('proxy analytics status');
   });
 }

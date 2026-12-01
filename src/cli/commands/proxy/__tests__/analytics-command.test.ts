@@ -199,6 +199,46 @@ describe('createProxyAnalyticsCommand', () => {
     expect(prefs.excludedProjects).toEqual([parent]);
   });
 
+  describe('session-analytics off-switch notice', () => {
+    const COPY = 'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
+    const noticeLines = (): string[] =>
+      logSpy.mock.calls.map((c: unknown[]) => stripVTControlCharacters(String(c[0]))).filter((l: string) => l.includes(COPY));
+
+    it('disable exits as before and prints the notice once', async () => {
+      await runCommand(['disable', '--claude-code-otlp']);
+      expect(await readPreferences()).toMatchObject({ enabled: false });
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(noticeLines()).toHaveLength(1);
+    });
+
+    it('exclude exits as before and prints the notice once', async () => {
+      await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
+      expect(await readPreferences()).toMatchObject({ excludedProjects: [expect.any(String)] });
+      expect(noticeLines()).toHaveLength(1);
+    });
+
+    it('is silent in a hook and in a scheduled run', async () => {
+      const argv = process.argv;
+      try {
+        process.argv = ['node', 'codemie', 'hook'];
+        await runCommand(['disable', '--claude-code-otlp']);
+        process.argv = ['node', 'codemie', 'analytics', 'sync', 'run', '--scheduled'];
+        await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
+      } finally {
+        process.argv = argv;
+      }
+      expect(noticeLines()).toHaveLength(0);
+    });
+
+    it('status shows the fact as a line, and not in --json', async () => {
+      await runCommand(['status']);
+      expect(noticeLines()).toHaveLength(1);
+      logSpy.mockClear();
+      await runCommand(['status', '--json']);
+      expect(noticeLines()).toHaveLength(0);
+    });
+  });
+
   it('status prints formatted output through the real command wiring (CR-004)', async () => {
     await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
     logSpy.mockClear();

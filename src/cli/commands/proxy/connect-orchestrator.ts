@@ -107,6 +107,7 @@ import {
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { printSessionAnalyticsNotice } from './session-analytics-notice.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -1177,6 +1178,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   }
 
   warnIgnoredAnalyticsFlags(targets, opts.scope, Boolean(opts.yes), Boolean(opts.includePersonalSubscriptions));
+  // A project scope narrows only the sessions the connector tracks; CodeMie-inference launches are always reported.
+  if (opts.scope === 'project' && ANALYTICS_TARGETS.some((t) => targets[t.key])) printSessionAnalyticsNotice();
   // Coalesced only after the ignored-flag checks above, which need to see an omitted --scope.
   const scope: AllowlistScope = opts.scope ?? 'user';
 

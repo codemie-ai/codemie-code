@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Added
+
+- `codemie-claude` and `codemie-copilot` launches on CodeMie inference (SSO) report their analytics through their own session proxy to the launch profile's project, with no `codemie proxy connect` needed. The Copilot launcher writes `hooks/codemie-copilot-launcher-hooks.json` into `$COPILOT_HOME`
+- `codemie hook --source <name>` tells a hook which entry invoked it, so an event reaches the analytics once when both a launch's entry and a connector's entry fire
+
+### Changed
+
+- CodeMie-inference agent sessions are always reported to the project that pays, so `codemie proxy analytics disable`, `codemie proxy analytics exclude` and `codemie proxy connect --scope project` no longer apply to them. The commands work as before, print a note saying so, and `codemie proxy analytics status` shows the same line; other sessions follow the settings as before
+- A JWT launch prints a one-line notice that its analytics are not reported, and its hooks stop
+
 ## [0.17.5] - 2026-12-01
 
 ### Added
