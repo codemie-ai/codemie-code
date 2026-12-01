@@ -4,13 +4,13 @@ import { getRawGitOrigin, repoKeyFromRemote } from '@/utils/processes.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { resolveEmailFromCredentials } from '../identity-resolver.js';
-import { loadHookConfig, resolveSessionProject, type ProjectPolicy } from '../event-fields/identity-fields.js';
+import { loadHookConfig, resolveAnalyticsProject, type ProjectPolicy } from '../event-fields/identity-fields.js';
 import { apiIdentity, ownerHash } from './api-identity.js';
 import { launchMode, type FundingRoute, type RoutingResult } from './routing.js';
 import { resolveConsent } from './consent-store.js';
 import { parseProjectBinding, PROJECT_BINDING_ENV, type ProjectBindingState } from '@/utils/project-binding.js';
 import { canonicalizePath } from '../project-allowlist.js';
-import { createOrRead, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
+import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
 import { isSSOCredentials, type SSOCredentials } from '@/providers/core/types.js';
@@ -37,7 +37,18 @@ export type StampResult =
   | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOCredentials }
   | { ok: false; reason: string; detail?: string; pending?: { fp: string; fields: PendingFields } };
 
-/** The hook-time facts of a new record, everything but the owner. */
+/** `detail` of a stamp refused because the proxy profile's analytics project could not be looked up (no record is made). */
+export const PROJECT_UNRESOLVED = 'project_unresolved';
+
+/** The proxy profile's analytics project could not be looked up; nothing is stamped. */
+class ProjectUnresolvedError extends Error {
+  constructor() {
+    super('analytics project unresolved');
+    this.name = 'ProjectUnresolvedError';
+  }
+}
+
+/** The hook-time facts of a new record, everything but the owner. Throws {@link ProjectUnresolvedError}. */
 async function hookTimeFields(
   context: OtlpHookContext,
   inputs: EvidenceInputs,
@@ -47,8 +58,13 @@ async function hookTimeFields(
 ): Promise<PendingFields> {
   const hookConfig = await loadHookConfig(context.cwd, { walk: policy.walkFromCwd });
   const configDir = hookConfig?.configDir ?? context.cwd;
-  const project = (await resolveSessionProject(context.cwd, sessionId, policy)) || undefined;
-  const project_source = await projectSource(project, hookConfig, configDir);
+  const resolved = await resolveAnalyticsProject(context.cwd, sessionId, policy);
+  // A fallback after a failed proxy lookup would become the session's project for good: refuse it, a later hook retries
+  if (resolved.unresolved) throw new ProjectUnresolvedError();
+  const project = resolved.project || undefined;
+  // The origin travels from the resolver (pin → record), never re-derived: a proxy profile's project is 'profile'.
+  const fromProxy = resolved.origin === 'proxy' && project !== undefined;
+  const project_source = fromProxy ? 'profile' : await projectSource(project, hookConfig, configDir);
   const rawOrigin = await getRawGitOrigin(context.cwd);
   return {
     session_id: sessionId,
@@ -62,6 +78,7 @@ async function hookTimeFields(
     api_identity: api,
     profile: hookConfig?.config.name,
     projectBinding: projectBindingFor(project),
+    ...(fromProxy ? { po: 'p' as const } : {}),
     ...(inputs.funding_route !== undefined ? { funding_route: inputs.funding_route, negotiate_publication: true as const } : {}),
     ...(inputs.agent ? { agent: inputs.agent } : {}),
     // The generation is scope evidence in its own right (a new-contract stamp always has one); never invented for a stamp without it.
@@ -164,7 +181,7 @@ export async function stampEvidence(
     const hookFields = await hookTimeFields(context, inputs, sessionId, api, policy);
     // Explicit work consent is frozen as a path-free reference; only the new contract carries it, and only with a project.
     const consent_ref = hookFields.funding_route !== undefined && hookFields.project
-      ? await resolveConsent({ owner_hash: ownerHash(email), api_identity: api, project: hookFields.project }, context.cwd)
+      ? await resolveConsent({ owner_hash: ownerHash(email), api_identity: api, project: hookFields.project, proxyProject: isProxyOrigin(hookFields) }, context.cwd)
       : undefined;
     const fields = await withSessionFolder({ ...hookFields, ...(consent_ref ? { consent_ref } : {}), owner_hash: ownerHash(email) }, context.cwd);
     let created = await createOrRead(key, fields);
@@ -178,6 +195,6 @@ export async function stampEvidence(
     return { ok: false, reason: created.kind, ...(detail ? { detail } : {}) };
   } catch (error) {
     logger.debug(`[evidence-stamp] failed: ${error instanceof Error ? error.name : 'error'}`);
-    return { ok: false, reason: 'unavailable' };
+    return { ok: false, reason: 'unavailable', ...(error instanceof ProjectUnresolvedError ? { detail: PROJECT_UNRESOLVED } : {}) };
   }
 }

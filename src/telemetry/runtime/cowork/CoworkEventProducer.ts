@@ -386,9 +386,15 @@ export class CoworkEventProducer {
     if (projectSource) await publishProducerAttribution(cliSessionId, { project, projectSource, routedViaCodemie: true });
   }
 
-  /** The existing working-directory, config and profile-fallback rules, plus where the project came from. */
+  /**
+   * The daemon profile's analytics project (its global record only, `ConfigLoader.analyticsProjectOf`; the profile comes
+   * from the spawn args, never from the daemon's state file), else the existing working-directory, config and
+   * profile-fallback rules, plus where the project came from.
+   */
   private async resolveProject(workingDirectory: string): Promise<CoworkAttribution> {
     const profile = this.options.profile;
+    const analyticsProject = await ConfigLoader.analyticsProjectOf(profile);
+    if (analyticsProject) return { project: analyticsProject, projectSource: 'profile' };
     const config = await ConfigLoader.load(workingDirectory, profile ? { name: profile } : undefined);
     const project = config.codeMieProject ?? '';
     if (!project) throw new AnalyticsSourceError('Session project is unresolved; retrying before pinning or appending');
