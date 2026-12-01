@@ -1,6 +1,7 @@
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { liveDelivery } from './delivery-state.js';
+import { readLastDrop } from './drop-ledger.js';
 import { listSessionIdsStrict, SPOOL_STREAMS, type SpoolStream } from './spool-paths.js';
 import { createStatus, readStatus, type SessionStatus } from './session-status.js';
 import { readSpoolState } from './spool-state.js';
@@ -23,6 +24,9 @@ const ORGANIZATION_ENCODING_STALL_REASON = 'organization_encoding_unsupported';
 
 /** How long a session may wait on `stamp_pending` before it counts as stuck rather than a new session's short wait. */
 export const STAMP_PENDING_STALE_MS = 15 * 60_000;
+
+/** The reason shown for a drop known only from `last-drop.json`, whose session status is already deleted. */
+const RETENTION_DROP_REASON = 'retention_limit';
 
 const STAMP_PENDING_REASON = 'stamp_pending';
 const ENDPOINT_MISMATCH_REASON = 'analytics_endpoint_mismatch';
@@ -90,8 +94,9 @@ export interface SpoolDeliverySummary {
    */
   organizationEncodingStalled: boolean;
   /**
-   * The newest drop any session status records: a backend discard (`lastDiscard`, `local: false`) or a
-   * local loss (`lastLoss`, `local: true`); `at` in epoch milliseconds. Absent when none records one.
+   * The newest drop: a backend discard (`lastDiscard`, `local: false`) or a local loss (`lastLoss`, `local: true`)
+   * from a session status, or the time of the last drop at the retention bound from `last-drop.json`
+   * (`drop-ledger.ts`), which outlives the status; `at` in epoch milliseconds. Informational only. Absent when none.
    */
   latestDrop?: LatestDrop;
 }
@@ -226,5 +231,8 @@ export async function summarizeSpoolDelivery(): Promise<SpoolDeliverySummary> {
     summary.incomplete = true;
     logger.debug('[otlp-spool] delivery summary incomplete', ...sanitizeLogArgs({ err: err instanceof Error ? err.message : String(err) }));
   }
+  // The status of a session names its own drop; this one only keeps the time once that status is deleted.
+  const droppedAt = await readLastDrop();
+  if (droppedAt !== undefined) summary.latestDrop = newer(summary.latestDrop, { reason: RETENTION_DROP_REASON, at: droppedAt, local: true });
   return summary;
 }

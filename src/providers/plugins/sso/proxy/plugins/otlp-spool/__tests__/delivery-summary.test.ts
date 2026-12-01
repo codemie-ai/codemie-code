@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { summarizeSpoolDelivery } from '../delivery-summary.js';
+import { recordDrop } from '../drop-ledger.js';
 import { createStatus, type SessionStatus } from '../session-status.js';
 import { spoolRoot, statusFile, streamFile, type SpoolStream } from '../spool-paths.js';
 
@@ -275,5 +276,27 @@ describe('summarizeSpoolDelivery', () => {
       s.lastLoss = { reason: 'delivery_failed', at: 3_000, bytes: 50 };
     });
     expect((await summarizeSpoolDelivery()).latestDrop).toEqual({ reason: 'delivery_failed', at: 3_000, local: true });
+  });
+
+  describe('the last drop time kept after the session status is deleted', () => {
+    it('reports it with the generic retention reason when no session records a drop', async () => {
+      const at = Date.now() - 1_000;
+      await recordDrop(at);
+      expect(await summarizeSpoolDelivery()).toMatchObject({ latestDrop: { reason: 'retention_limit', at, local: true } });
+    });
+
+    it('yields to a newer drop from a session status, which names its own reason', async () => {
+      const at = Date.now() - 2_000;
+      await recordDrop(at);
+      await session('newer', {}, (s) => {
+        s.lastLoss = { reason: 'delivery_failed', at: at + 1_000, bytes: 5, stream: 'hooks' };
+      });
+      expect((await summarizeSpoolDelivery()).latestDrop).toEqual({ reason: 'delivery_failed', stream: 'hooks', at: at + 1_000, local: true });
+    });
+
+    it('never changes the delivery flags', async () => {
+      await recordDrop(Date.now());
+      expect(await summarizeSpoolDelivery()).toMatchObject({ mismatchHeld: false, stampPendingStale: false, classificationStalled: false });
+    });
   });
 });
