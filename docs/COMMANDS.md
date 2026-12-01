@@ -120,7 +120,7 @@ codemie proxy reset-mcp-auth --claude-desktop   # Clear Claude Desktop's saved M
 
 **After an update.** A daemon started by an older CLI is replaced on its own port by `proxy connect`, `proxy start`, `proxy restart` and a hook's cold start: a hook and `proxy start` start the new daemon from the old one's own state, `proxy restart` keeps its port and key, and `proxy connect` starts it from the profile it connects with, as a connect always does. Claude Code's `UserPromptSubmit` and `PostCompact` hooks keep a live older daemon for that prompt. `proxy connect`, `proxy start` and `proxy restart` then move every client that still holds the bare gateway key to its own key and print one line per client with the application to restart; a config that cannot be written gives one warning line and does not fail the command. After a reboot nothing starts the daemon but a hook or a typed command: run `codemie proxy start`. After a downgrade to an older CLI run `codemie proxy connect` again with that CLI: its daemon accepts the bare gateway key only.
 
-**On a machine in the local mode** (the local analytics mode, turned on by `codemie analytics sync install` on a machine with no CLI profile where it set up a supported client, see [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) the daemon is the local proxy, started with `--mode local`: no upstream, no profile. `proxy start` starts it (honouring `--port`) or prints `The local analytics proxy is running on <url>.`; `proxy restart` stops it and starts it on its port; both refuse `--profile`. `proxy stop` stops it until the next hook event. `proxy connect` and `proxy disconnect` refuse with `This machine runs the local analytics mode of \`codemie analytics sync\`. Run \`codemie analytics sync uninstall\` first.`
+**On a machine in the local mode** (the local analytics mode, turned on by `codemie analytics sync install` — or, once, by the scheduled run of an install made by a CLI that had no local mode — on a machine with no CLI profile where it set up a supported client, see [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) the daemon is the local proxy, started with `--mode local`: no upstream, no profile. `proxy start` starts it (honouring `--port`) or prints `The local analytics proxy is running on <url>.`; `proxy restart` stops it and starts it on its port; both refuse `--profile`. `proxy stop` stops it until the next hook event. `proxy connect` and `proxy disconnect` refuse with `This machine runs the local analytics mode of \`codemie analytics sync\`. Run \`codemie analytics sync uninstall\` first.` `codemie setup` refuses with the same line before its first prompt. Every `codemie-<agent>` launcher and `codemie --task` refuse before the agent starts with `This machine runs the local analytics mode of \`codemie analytics sync\`. Run \`codemie analytics sync uninstall\` first, then \`codemie proxy connect\`.` — `--version` and `health` of a launcher still answer.
 
 **Model list.** The connector writes no model list into the Desktop config. Desktop asks the daemon's `GET /v1/models` on every start, and the daemon answers from the CodeMie catalog of the profile's project: every Claude model the project allows plus every router that routes only to Claude models, each under its CodeMie name. The newest preferred Opus, Sonnet and Haiku come first (the first is Desktop's default), then the routers, then the rest in catalog order. Non-Claude models the profile opted into with `codemie-claude models select` come last. After the project's Models tab changes, quit and reopen Claude Desktop; `connect` does not need to run again. The daemon must be running when Desktop starts, otherwise the picker stays empty until Desktop retries.
 
@@ -285,7 +285,7 @@ After the config is written, quit and reopen Claude Desktop.
 
 **`codemie proxy doctor`** prints one heading per section, in this order: `Daemon`, `Authentication and upstream`, `Clients`, `Analytics connectors`, `Analytics delivery`, `Claude Desktop collection`, `Environment` (an older CodeMie CLI first on `PATH`). Every section shows at least one line; when there is nothing to report it is an `ok` or `info` line, e.g. `None connected` with `no analytics collected — run: codemie proxy connect --claude-otlp (or --copilot-otlp)` under `Analytics connectors`. With nothing connected and the daemon stopped, only the `Daemon` line names `codemie proxy connect` and nothing is an error. A repair command for an analytics connector names `--scope user` for a connector in user scope and no `--scope` for one in project scope, so its project list is kept (`--scope project` would add the current directory). The report ends with one count line, e.g. `2 warnings, 0 errors`; the exit code is 1 only when a section is an error. `--json` carries every section with its `id`.
 
-On a machine in the local mode the doctor has no `Authentication and upstream` and no `Analytics delivery` group, and adds a `Local analytics` group (section id `local`) after `Analytics connectors`: the analytics folder (`Local analytics folder: <n> sessions, newest <time>`, or a warning when it is missing), the scheduled job of the saved name (`ok` when registered, an error when not, and an error when the Node or the CLI it runs is gone), and per target the last run (a warning when it failed, or when its log line carries a warning: a part of the run not built, sessions left out, the marker not saved) and the last delivery (`Nothing delivered yet to <target>` before the first, which is no problem; a warning when the delivery marker cannot be read). Its fixes name `codemie analytics sync install`, `codemie analytics sync run` or the marker file to remove, never `proxy connect`; the daemon line reads `local analytics mode`, and a stopped daemon's fix is `codemie proxy start, or the next Claude Code or Copilot event starts it`.
+On a machine in the local mode the doctor has no `Authentication and upstream` and no `Analytics delivery` group, and adds a `Local analytics` group (section id `local`) after `Analytics connectors`: the analytics folder (`Local analytics folder: <n> sessions, newest <time>`, or a warning when it is missing), the scheduled job of the saved name (`ok` when registered, an error when not, and an error when the Node or the CLI it runs is gone — read from the registered job, or from the paths the install saved when the job cannot be read back), the Node and the CLI of each Copilot hook (an error when either is gone), a warning for each supported client that is on the machine and is not set up for the mode (`<client> is on this machine and is not set up for the local mode`, with the reason when the client's own config gives one — a `settings.json` that does not parse, for one), and per target the last run (a warning when it failed, or when its log line carries a warning: a part of the run not built, sessions left out, the marker not saved) and the last delivery (`Nothing delivered yet to <target>` before the first, which is no problem; a warning when the delivery marker cannot be read). Its fixes name `codemie analytics sync install`, `codemie analytics sync run` or the marker file to remove, never `proxy connect`; the daemon line reads `local analytics mode`, and a stopped daemon's fix is `codemie proxy start, or the next Claude Code or Copilot event starts it`.
 
 **`codemie proxy doctor` with Claude Desktop connected** reports Claude Desktop collection:
 
@@ -683,6 +683,8 @@ codemie-claude \
 
 ### Headless Mode with JWT Authentication
 
+A machine in the local analytics mode refuses every launcher, `--jwt-token` included, until `codemie analytics sync uninstall`.
+
 For CI/CD environments where SSO login is not possible, combine `--task` with `--jwt-token`:
 
 ```bash
@@ -1036,7 +1038,9 @@ exists and is neither the previously installed job nor the platform default, ins
 that it will be deleted and overwritten: it asks `y/N` (default No) when you typed the name
 at the prompt, and otherwise refuses unless `--force` is given. `status` prints the resolved
 name as `OS job name`; `uninstall` and `status` resolve it from saved settings (an unreadable
-file is reported, not guessed). `bootstrap` asks for an optional name and prints `--task-name`
+file is reported, not guessed); in the local mode an `uninstall` whose settings are gone or hold `{}`
+finds the sync jobs of its own home by their command instead, whatever their name, and its summary
+has a line for each. `bootstrap` asks for an optional name and prints `--task-name`
 in the install command. Manual `launchctl`/`systemctl`/`schtasks` commands must use the
 resolved name.
 
@@ -1058,15 +1062,18 @@ and the run log are kept.
 **Local analytics mode.** On a machine whose CodeMie CLI config holds no profile (and where no
 CodeMie proxy runs with an upstream), `install` turns on the local mode: it saves `local: true`,
 starts the local proxy and writes the hooks of Claude Code, Copilot CLI and Copilot Chat when it
-finds them, with no sign-in; the job then delivers `codemie-analytics-<email slug>-<UTC date>.otlp.jsonl.gz` from
+finds them, with no sign-in; the job then delivers `codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (the digits: a hash of the email and the machine's installation id) from
 `~/.codemie/analytics/sessions/`, cut into `.part-<k>-of-<n>.otlp.jsonl.gz` files no larger than 70 MB when one
-would be larger, beside the JSON report, which it goes on delivering as on any other machine. When it finds none of the three clients it registers the job without the mode, says so in its summary (`Local mode: not turned on — no supported client could be set up …; the JSON report is delivered`) and the machine delivers the JSON report alone; on a machine that is local already such an install fails and changes nothing. On a machine with a profile it prints
+would be larger, beside the JSON report, which it goes on delivering as on any other machine. When it finds none of the three clients it registers the job without the mode, says so in its summary (`Local mode: not turned on — no supported client could be set up …; the JSON report is delivered`) and the machine delivers the JSON report alone; on a machine that is local already such an install fails and changes nothing. A scheduled `run` of an install made by a CLI that had no local mode turns the mode on the same way, once (`localSwitchTried` in the settings; a `run` started by hand never does), and writes `ok local analytics mode turned on: …` or `ok local analytics mode not turned on: …` into the run log before the run's own line — with `warn` in place of `ok` when a client that was found could not be set up or a step failed. On a machine with a profile it prints
 `Local analytics mode not turned on: this machine has a CodeMie CLI profile (<names>). To turn it on, delete the profile and run this command again.` and works as
 above; on a machine that is local already and has a profile or a CodeMie proxy with an upstream by then it ends ``Install failed: This machine runs the local analytics mode and has a CodeMie CLI profile (<names>). Delete the profile, or run `codemie analytics sync uninstall` to leave the local mode.`` (the proxy's own text for a proxy) and changes nothing. `status` adds `Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report` (the folder by its real path, `~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it);
 `uninstall` also removes the hooks, the local proxy and the local spool, then the job and the
 settings, and the exclusion marks last, and keeps the analytics folder; it removes them as well on
 a machine with no profile whose settings no longer say `local`, when something of the local mode
-is still there. See
+is still there. With `CODEMIE_HOME` set, `install` writes its absolute path into the job's
+environment and into the `env` of each client's hooks, and `uninstall` is run with the same value.
+The job and the Copilot hooks record the `node` that `PATH` resolves when it is the running binary;
+`status` prints `Sync email: <email>` and a line when the job's Node or CLI is gone. See
 [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode).
 
 See [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync) for the
@@ -1387,7 +1394,9 @@ For implementation details including the SSO proxy plugin, URL rewriting, and SS
 
 ### `codemie setup`
 
-Interactive configuration wizard for setting up AI providers.
+Interactive configuration wizard for setting up AI providers. On a machine in the local analytics
+mode it stops before its first prompt and names `codemie analytics sync uninstall`
+([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#limitations)).
 
 **Usage:**
 ```bash
@@ -1646,6 +1655,10 @@ codemie doctor [options]
 - Installed agents and their versions
 - Provider connectivity and health endpoints
 - Configuration file validity
+
+On a machine in the local analytics mode the missing profile is the row
+`No CLI profile: this machine is in the local analytics mode`, which fails nothing: the doctor exits
+0 when every other check passes.
 
 ### `codemie profile`
 

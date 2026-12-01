@@ -73,6 +73,45 @@ describe('resolveCollection', () => {
   });
 });
 
+describe('resolveGuardCollection', () => {
+  const refusal = (): string =>
+    `The sync settings at ${settingsPath()} cannot be read, and this machine runs the local analytics mode of ` +
+    '`codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.';
+  const NAMES = ['connect', 'disconnect', 'launch', 'setup'] as const;
+
+  it.each([
+    ['a daemon state that says local', () => writeFileSync(stateFile(home), JSON.stringify({ pid: 999999, port: 4001, mode: 'local' }))],
+    ['the local spool folder', () => mkdirSync(join(home, 'analytics', 'spool'), { recursive: true })],
+    ['the exclusion-marks folder', () => mkdirSync(join(home, 'analytics', 'excluded'), { recursive: true })],
+  ] as const)('settings that are not JSON with %s → refuses every command, naming the file', async (_trace, leave) => {
+    writeSettings('{not json');
+    leave();
+    const { resolveGuardCollection } = await import('../resolve.js');
+    const { ConfigurationError } = await import('@/utils/errors.js');
+    const collection = await resolveGuardCollection();
+
+    for (const name of NAMES) {
+      expect(() => collection.guardProxyCommand(name)).toThrow(new ConfigurationError(refusal()));
+    }
+    await expect(collection.daemon.start({})).rejects.toThrow(new ConfigurationError(refusal()));
+    await expect(collection.daemon.start({ profile: 'work' })).rejects.toThrow(new ConfigurationError(refusal()));
+    await expect(collection.daemon.restart({})).rejects.toThrow(new ConfigurationError(refusal()));
+  });
+
+  it.each([
+    ['settings that are not JSON with no trace', '{not json', false],
+    ['no settings file with the local spool folder', undefined, true],
+  ] as const)('%s → refuses nothing', async (_name, settings, trace) => {
+    if (settings !== undefined) writeSettings(settings);
+    if (trace) mkdirSync(join(home, 'analytics', 'spool'), { recursive: true });
+    const { resolveGuardCollection } = await import('../resolve.js');
+    const collection = await resolveGuardCollection();
+
+    for (const name of NAMES) expect(() => collection.guardProxyCommand(name)).not.toThrow();
+    expect(collection.daemon).toEqual((await import('../backend.js')).backendCollection().daemon);
+  });
+});
+
 describe('resolveInstallCollection', () => {
   async function resolved(previous: SyncSettings | null): Promise<{ kind: string; note?: string }> {
     const { resolveInstallCollection } = await import('../resolve.js');

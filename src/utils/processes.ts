@@ -8,9 +8,11 @@
 import { exec as childProcessExec, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
+import { realpath } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { logger } from './logger.js';
 import { exec, type ExecOptions, type ExecResult } from './exec.js';
-import { extractRepository } from './paths.js';
+import { extractRepository, isSamePath, isSamePathResolved } from './paths.js';
 import { getNpmPrefixArgs } from '@/utils/npm-prefix.js';
 
 const execAsync = promisify(childProcessExec);
@@ -82,6 +84,29 @@ export async function getCommandPath(
     if (options.throwIfUnanswered) throw error;
     return null;
   }
+}
+
+/**
+ * The Node a scheduled job or a hook records: the `node` PATH resolves when it is the binary that runs this process
+ * and the folder holding it is a real folder (no link on the way to it — a per-shell link folder of a version manager
+ * or a junction may go away sooner than the binary), else `process.execPath`. Never throws.
+ */
+export async function resolveRecordedNode(): Promise<string> {
+  try {
+    const found = await getCommandPath('node');
+    if (found !== null && (await isSamePathResolved(found, process.execPath))) {
+      const folder = dirname(found);
+      if (isSamePath(await realpath(folder), folder)) return found;
+    }
+  } catch (error) {
+    // The message alone: the logger sanitises what it writes, and the sanitiser's module, which reads the CodeMie
+    // home when it loads, stays out of this one's imports.
+    logger.debug(
+      '[processes] the PATH node not resolved; the running binary is recorded',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+  return process.execPath;
 }
 
 /**

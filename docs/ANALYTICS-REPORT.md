@@ -478,10 +478,13 @@ sync bootstrap` in [COMMANDS.md](COMMANDS.md#team-lead-setup-analytics-sync-boot
 On a machine whose CodeMie CLI config holds no profile, `install` turns on the local analytics
 mode ([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) when it sets up a supported client: a local proxy gathers Claude
 Code, Copilot CLI and Copilot Chat, and the job delivers an OTLP file,
-`codemie-analytics-<email slug>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
+`codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
 `~/.codemie/analytics/sessions/` — or several, each no larger than 70 MB, when one would be
 larger — beside the JSON report, which it goes on delivering as on any other machine, the Codex,
-Gemini and Pi sessions in it.
+Gemini and Pi sessions in it. An install made by a CLI that had no local mode is switched to it
+once, at its first scheduled run after the update — never at a run started by hand, and not on a
+machine with a profile, a `userEmail` in the CLI config, the trace of a CodeMie proxy with an
+upstream, or a policy that gathers nothing there.
 
 ### Commands
 
@@ -595,7 +598,9 @@ fails, the job is still registered and the failure is only a warning in the inst
 
 The job always invokes `<node> <realpath of the CLI entry script> analytics sync run
 --scheduled` — the absolute `process.execPath` and the realpath of the running entry
-script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows).
+script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows). In the local
+mode the Node is the one `PATH` resolves when it is the running binary and its folder is a real
+folder, and a set `CODEMIE_HOME` goes into the job's environment.
 `--scheduled` is hidden from `--help`; a manual `codemie analytics sync run` never passes
 it. When the CLI starts with it, `bin/codemie.js` skips the update check/prompt and the
 "what's new" notice and runs pending migrations silently, since the job has no terminal and
@@ -643,7 +648,7 @@ with its reason, or "never"), and the time of the last successful send (the mark
 "never"). Nothing installed reports "not installed" with the install command and exits 0.
 Settings present but the job missing or disabled outside the CLI reports "disabled" and
 tells the developer to run install again. In the local mode it adds the line
-`Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report` (the folder by its real path, `~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it) after the first line.
+`Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report` (the folder by its real path, `~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it) after the first line, then `Sync email: <email>` and a line for a Node or CLI of the job that is gone.
 
 ### `uninstall`
 
@@ -675,7 +680,7 @@ All paths resolve via `getCodemiePath()` under `~/.codemie`:
 
 | What | Path |
 |---|---|
-| Settings (webhook, git target, run time, lookback, policy; `local` and `localJob` in the local mode) | `analytics-sync.json` (mode `600`, re-applied on every write; written to a temporary file and renamed over it) |
+| Settings (webhook, git target, run time, lookback, policy; `local` and `localJob` in the local mode, `localSwitchTried` once the clients were looked for) | `analytics-sync.json` (mode `600`, re-applied on every write; written to a temporary file and renamed over it) |
 | Local mode: the analytics folder | `analytics/sessions/` (one `.jsonl` per session and stream, never cleaned) |
 | Local mode: the local proxy's spool and the exclusion marks | `analytics/spool/`, `analytics/excluded/` (removed by `uninstall`) |
 | Last-sent marker (webhook) | `analytics-last-sent` (ISO timestamp; a collector-written marker is honoured as-is) |

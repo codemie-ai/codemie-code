@@ -14,6 +14,7 @@ import type { CostSummary, SessionCostIndex } from './cost/types.js';
 import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
+import type { LocalSwitchOutcome } from '../shared/analytics-collection/local-switch.js';
 import { logger } from '../../../utils/logger.js';
 import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
@@ -27,6 +28,7 @@ import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
 import { ConfigurationError, SyncConfigError } from '@/utils/errors.js';
 import { getInvocationContext } from '@/utils/invocation-context.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import {
   DEPRECATION_REMOVE_ON,
   deprecate,
@@ -247,14 +249,14 @@ function createSyncStatusCommand(): Command {
       const { runStatus, createRealStatusDeps } = await import('./sync/status.js');
       const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
       const collection = await resolveCollection();
-      process.exitCode = await runStatus(createRealStatusDeps(() => collection.statusLines()));
+      process.exitCode = await runStatus(createRealStatusDeps((context) => collection.statusLines(context)));
     });
 }
 
 /** `codemie analytics sync run` — sends the pending analytics window to the webhook now.
  * `--scheduled` is passed by the OS job itself (see `bin/codemie.js`/`scheduled-run.ts`) to
- * skip the interactive startup checks; it is hidden from `--help` since developers invoke
- * `run` without it. */
+ * skip the interactive startup checks and to make the one-time switch to the local mode
+ * before the run; it is hidden from `--help` since developers invoke `run` without it. */
 function createSyncRunCommand(): Command {
   return new Command('run')
     .allowExcessArguments(false)
@@ -262,10 +264,25 @@ function createSyncRunCommand(): Command {
       'Developer or the daily scheduled job: send the pending analytics report (in the local analytics mode, the OTLP files and the report) to the configured webhook and/or team git repository now'
     )
     .addOption(new Option('--scheduled').hideHelp())
-    .action(async () => {
-      const { runSync, realSyncDeps } = await import('./sync/run-sync.js');
+    .action(async (options: { scheduled?: boolean }) => {
+      const { runSync, realSyncDeps, emitRunLine } = await import('./sync/run-sync.js');
       const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
-      process.exitCode = await runSync(realSyncDeps(await resolveCollection()));
+      let switched: LocalSwitchOutcome | null = null;
+      if (options.scheduled === true) {
+        try {
+          const { switchToLocalOnce } = await import('../shared/analytics-collection/local-switch.js');
+          switched = await switchToLocalOnce();
+        } catch (error) {
+          logger.debug(
+            '[analytics] the one-time switch to the local mode failed',
+            ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+          );
+        }
+      }
+      // Resolved after the switch, so a run that switched delivers as the local collection.
+      const deps = realSyncDeps(await resolveCollection());
+      if (switched !== null) await emitRunLine(deps, deps.now(), switched.outcome, switched.text);
+      process.exitCode = await runSync(deps);
     });
 }
 
@@ -282,7 +299,9 @@ function createSyncUninstallCommand(): Command {
       const { runUninstall, createRealUninstallDeps } = await import('./sync/uninstall.js');
       const { resolveUninstallCollection } = await import('../shared/analytics-collection/resolve.js');
       const collection = await resolveUninstallCollection();
-      process.exitCode = await runUninstall(createRealUninstallDeps((removeInstall) => collection.teardown(removeInstall)));
+      process.exitCode = await runUninstall(
+        createRealUninstallDeps((removeInstall) => collection.teardown(removeInstall), collection.uninstall)
+      );
     });
 }
 
