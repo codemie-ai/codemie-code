@@ -20,7 +20,6 @@ import {
   profilePath,
   V2_KEYS,
   withGatewayKey,
-  writeProfile,
   type ConfigMeta,
   type ConfigMetaEntry,
   type ParsedList,
@@ -44,13 +43,6 @@ import { readDesktopState } from './desktop-library.js';
 import { isSymbolicLink } from './vscode.js';
 import managedMcpServers from './desktop-managed-mcp-servers.json' with { type: 'json' };
 import { isValidOAuthConfig, type CanonicalMcpEntry, type McpOAuthConfig } from './managed-mcp-remote.js';
-
-/**
- * Claude Desktop's Bedrock parameters (`inferenceBedrockRegion`, `inferenceBedrockProfile`, ...). They never
- * coexist with the gateway provider a connect write ends on. Kept in step with `BEDROCK.desktopKeyPrefix` in
- * src/agents/plugins/claude/cloud-provider-conflict/provider.ts (not imported: the CLI does not reach into plugins).
- */
-const DESKTOP_BEDROCK_KEY_PREFIX = 'inferenceBedrock';
 
 const INFERENCE_KEYS = [
   'inferenceProvider',
@@ -506,35 +498,6 @@ export function selectDefaultsForFailedFetch(
   );
 }
 
-export interface ManagedOauthShapeSummary {
-  /** Entries forwarding a structured OAuth client configuration. */
-  oauthConfigured: number;
-  /** Entries carrying only the legacy `oauth: true` flag. */
-  oauthFlagged: number;
-  /** Entries with `oauth: false` or no auth information at all. */
-  noAuth: number;
-}
-
-/**
- * Count the resolved oauth shapes so a silent downgrade (every entry landing on
- * `false`) or a mass validation drop is visible in the daemon log.
- *
- * Accepts loosely-typed entries so the reconciled array — managed entries plus the
- * user entries preserved beside them — can be summarized exactly as serialized.
- */
-export function summarizeManagedOauthShapes(
-  entries: readonly unknown[] | null,
-): ManagedOauthShapeSummary {
-  const summary: ManagedOauthShapeSummary = { oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 };
-  for (const entry of entries ?? []) {
-    const oauth = isRecord(entry) ? entry.oauth : undefined;
-    if (isRecord(oauth)) summary.oauthConfigured += 1;
-    else if (oauth === true) summary.oauthFlagged += 1;
-    else summary.noAuth += 1;
-  }
-  return summary;
-}
-
 /** An existing entry the reconcile did not keep, with the reason; the composer and the connect report read these. */
 export interface DroppedServer {
   /** The entry's name as stored; empty for a nameless entry. */
@@ -944,15 +907,6 @@ export function withDesktopConfigLock<T>(managedStatePath: string, fn: () => Pro
   );
 }
 
-export interface DesktopGatewayConfig {
-  inferenceProvider: 'gateway';
-  inferenceGatewayBaseUrl: string;
-  inferenceGatewayApiKey: string;
-  inferenceGatewayAuthScheme: 'bearer';
-  /** Pins Desktop to the static gateway key, so it never starts an interactive gateway SSO sign-in. */
-  inferenceCredentialKind: 'static';
-}
-
 /** Name `connect` gives the Claude Desktop config entry it owns in `configLibrary/_meta.json`. */
 export const CODEMIE_DESKTOP_CONFIG_NAME = 'CodeMie Proxy';
 
@@ -967,10 +921,6 @@ export interface CodeMieDesktopConfigTarget {
   appliedId: string | undefined;
   /** Name of the applied entry when it is not the CodeMie one and has a `_meta.json` entry. */
   previousAppliedName: string | undefined;
-}
-
-export function buildGatewayConfig(proxyUrl: string, gatewayKey: string): DesktopGatewayConfig {
-  return writeProfile({ provider: 'gateway', gatewayUrl: proxyUrl, gatewayKey }, 'flat') as unknown as DesktopGatewayConfig;
 }
 
 /**
@@ -1162,248 +1112,6 @@ export async function getCodeMieDesktopConfigPath(
   return join(libDir, `${configId}.json`);
 }
 
-export interface WriteDesktopConfigResult {
-  /** Absolute path of the config file written. */
-  configPath: string;
-  /** Name of the entry that was active before connect switched Desktop to CodeMie's; absent when nothing was switched or no named entry was active. */
-  switchedFrom?: string;
-  /** True when `appliedId` changed to the CodeMie entry. */
-  activated: boolean;
-}
-
-/**
- * Write/merge the CodeMie gateway settings into Claude Desktop's CodeMie config entry
- * (`configLibrary/<UUID>.json`, see {@link resolveCodeMieDesktopConfig}) and make it the applied
- * entry in `_meta.json`, so the app picks them up even when another config was active. No other
- * config file is touched. Desktop is given its named key, `<gatewayKey>.claude-desktop`; the
- * catalog read through the daemon keeps the shared `gatewayKey`.
- *
- * Preserves unrelated keys in the existing config file and unknown `_meta.json` fields; `_meta.json`
- * is rewritten only when the entry was added or was not applied yet.
- *
- * `targetConfigPath` is the entry an earlier {@link getCodeMieDesktopConfigPath} chose (the connect gate inspected
- * it), so the write lands on the same file whichever gateway key each side read; a path outside the library is
- * ignored and the entry is resolved here. It is a pin, not an order: when an entry CodeMie owns has appeared
- * meanwhile under another id, the write fails and asks to run the command again.
- *
- * The model check runs first; everything that reads or writes `_meta.json`, the config file or the managed-MCP
- * marker then runs under a lock, so two concurrent connects register one entry and never overwrite each other.
- */
-export async function writeDesktopConfig(
-  proxyUrl: string,
-  gatewayKey: string,
-  baseDir: string = getDesktopBaseDir(),
-  orgMcpServers: ManagedMcpServerEntry[] | null = null,
-  managedStatePath: string = getManagedMcpStatePath(),
-  project?: string,
-  targetConfigPath?: string
-): Promise<WriteDesktopConfigResult> {
-  // Check the Claude models the profile's project offers Desktop, so a project with none
-  // fails here with a clear message. The list itself is not written: with no
-  // `inferenceModels` in its config Desktop asks the proxy's `GET /v1/models` on every
-  // start (DesktopModelsPlugin), so later changes on the project's Models tab reach it.
-  // `null` means the upstream catalog failed, so the check is skipped rather than failed.
-  // Network I/O: done before the lock is taken, never under it.
-  const discoveredModels = await fetchClaudeModels(proxyUrl, gatewayKey, project);
-  if (discoveredModels !== null && discoveredModels.length === 0) {
-    throw new ConfigurationError(
-      project
-        ? `Project "${project}" does not allow any Claude models. Select at least one Claude model or router ` +
-          'on the project\'s Models tab, then run `codemie proxy connect --claude-desktop` again.'
-        : `Local proxy did not expose any Claude models from ${buildProxyLlmModelsUrl(proxyUrl, undefined)}.`
-    );
-  }
-  return withDesktopConfigLock(managedStatePath, () =>
-    writeDesktopConfigLocked(proxyUrl, gatewayKey, baseDir, orgMcpServers, managedStatePath, discoveredModels, targetConfigPath)
-  );
-}
-
-async function writeDesktopConfigLocked(
-  proxyUrl: string,
-  gatewayKey: string,
-  baseDir: string,
-  orgMcpServers: ManagedMcpServerEntry[] | null,
-  managedStatePath: string,
-  discoveredModels: DesktopModel[] | null,
-  targetConfigPath: string | undefined
-): Promise<WriteDesktopConfigResult> {
-  const libDir = join(baseDir, 'configLibrary');
-  if (!existsSync(libDir)) {
-    await mkdir(libDir, { recursive: true });
-  }
-  const desktopKey = `${gatewayKey}.${CLAUDE_DESKTOP}`;
-
-  const metaPath = join(libDir, '_meta.json');
-  const meta = await readConfigMeta(metaPath);
-
-  const pinnedId = configIdOfPath(libDir, targetConfigPath);
-  const target = await resolveCodeMieDesktopConfig(libDir, meta, gatewayKey, pinnedId);
-  if (pinnedId !== undefined) {
-    const current = await resolveCodeMieDesktopConfig(libDir, meta, gatewayKey);
-    if (!current.isNew && current.configId !== pinnedId) {
-      throw new ConfigurationError(
-        'Claude Desktop configuration changed while connecting; run the command again.'
-      );
-    }
-  }
-  const { configId } = target;
-  const configPath = join(libDir, `${configId}.json`);
-
-  let existing: Record<string, unknown> = {};
-  if (existsSync(configPath)) {
-    try {
-      existing = JSON.parse(await readFile(configPath, 'utf-8')) as Record<string, unknown>;
-    } catch {
-      existing = {};
-    }
-  }
-  const targetOwned = isCodeMieDesktopConfig(meta, configId, existing, gatewayKey);
-
-  // `orgMcpServers === null` means the catalog fetch FAILED (or was skipped for a
-  // missing CodeMie URL) — distinct from a successful fetch that returned []. On
-  // failure we must NOT revoke previously-managed org entries (a transient backend
-  // outage would otherwise strip the user's internal MCPs) and must leave the
-  // marker state untouched so a later successful run can still revoke.
-  const orgFetchSucceeded = orgMcpServers !== null;
-
-  // Dedup bundled public defaults against the org catalog so an entry the
-  // backend also publishes is written once (see mergeManagedMcpServers for the
-  // collision precedence). On a FAILED fetch the defaults are first narrowed to
-  // those the config does not already hold, so a previously-written org entry
-  // that shadowed a default is never evicted by the public endpoint it replaced.
-  const org = orgMcpServers ?? [];
-  const seedDefaults = orgFetchSucceeded
-    ? DEFAULT_MANAGED_MCP_SERVERS
-    : selectDefaultsForFailedFetch(existing.managedMcpServers);
-  const { managed: managedSet, oauthDowngrades, displacedDefaults } = mergeManagedMcpServers(seedDefaults, org);
-  if (oauthDowngrades.length > 0) {
-    logger.warn(
-      '[proxy] Managed MCP entry published without the auth its bundled default declares (auth downgrade) — forwarding it as published',
-      ...sanitizeLogArgs({
-        oauthDowngradeCount: oauthDowngrades.length,
-        sourceBundledDefaults: oauthDowngrades.map((downgrade) => downgrade.defaultName),
-        downgradedBackendEntries: oauthDowngrades.map((downgrade) => downgrade.backendName),
-        downgradedUrls: oauthDowngrades.map((downgrade) => downgrade.url),
-      })
-    );
-  }
-  const history = orgFetchSucceeded
-    ? await readManagedMcpState(managedStatePath, configId, targetOwned)
-    : NO_MANAGED_MCP_HISTORY;
-  const { servers: managedMcpServers, managedNames, fingerprints, priorFingerprints } = reconcileManagedMcpServers(
-    existing.managedMcpServers,
-    managedSet,
-    history.managedNames,
-    history.fingerprints,
-    history.pendingFingerprints,
-  );
-
-  // Marker write-ahead (successful fetch only): record the UNION of previously-
-  // and newly-managed names BEFORE writing the config. If we crash between this
-  // write and the config write, the next run still sees every name we might have
-  // left in the config and can revoke it — so neither an add nor a revoke can
-  // orphan an entry. The fingerprints are journaled the same way: what the
-  // entries in the config match now stays as the previous baseline, and what this
-  // run is about to write goes in as the pending one, so whichever side of the
-  // config write a crash falls on, no entry CodeMie wrote reads as a user edit.
-  // The marker is narrowed to the exact managed set AFTER the config is durable
-  // (see below), which releases revoked names so a user can later reclaim them. On
-  // a failed fetch we leave the prior marker untouched so a later successful run
-  // can still revoke.
-  if (orgFetchSucceeded) {
-    const unionNames = [...new Set([...history.managedNames, ...managedNames])];
-    await writeManagedMcpRecord(managedStatePath, configId, {
-      managedNames: unionNames,
-      fingerprints: priorFingerprints,
-      pendingFingerprints: fingerprints,
-    });
-  }
-
-  // Summarize the reconciled list we are about to serialize (not the org catalog
-  // index.ts already logs), so the shape counts always add up to
-  // managedMcpServerCount and a logged auth downgrade is visible in the field.
-  // seededDefaultCount reports what was offered to the merge, not what was
-  // written — displacedDefaultCount and displacedDefaults reconcile the difference.
-  const writtenOauthShapes = summarizeManagedOauthShapes(managedMcpServers);
-  logger.info(
-    '[proxy] Preparing Claude Desktop config payload',
-    ...sanitizeLogArgs({
-      baseDir,
-      configPath,
-      inferenceGatewayBaseUrl: proxyUrl,
-      inferenceGatewayApiKey: desktopKey,
-      discoveredModelCount: discoveredModels?.length ?? null,
-      discoveredModels: discoveredModels?.map((model) => model.id) ?? null,
-      managedMcpServerCount: managedMcpServers.length,
-      seededDefaultCount: seedDefaults.length,
-      displacedDefaultCount: displacedDefaults.length,
-      displacedDefaults,
-      oauthDowngradeCount: oauthDowngrades.length,
-      oauthConfiguredCount: writtenOauthShapes.oauthConfigured,
-      oauthFlaggedCount: writtenOauthShapes.oauthFlagged,
-      noAuthCount: writtenOauthShapes.noAuth,
-      existingConfigKeys: Object.keys(existing),
-    })
-  );
-
-  for (const key of [...INFERENCE_KEYS, ...GATEWAY_SIGN_IN_KEYS]) {
-    delete existing[key];
-  }
-  for (const key of Object.keys(existing)) {
-    if (key.startsWith(DESKTOP_BEDROCK_KEY_PREFIX)) delete existing[key];
-  }
-  delete existing.inferenceModels;
-  delete existing.modelDiscoveryEnabled;
-  delete existing.coworkEgressAllowedHosts;
-  delete existing.managedMcpServers;
-
-  const merged = {
-    ...existing,
-    ...buildGatewayConfig(proxyUrl, desktopKey),
-    modelDiscoveryEnabled: true,
-    coworkEgressAllowedHosts: JSON.stringify([...DEFAULT_COWORK_EGRESS_ALLOWED_HOSTS]),
-    managedMcpServers: JSON.stringify(managedMcpServers),
-  };
-  await writeFileAtomic(configPath, JSON.stringify(merged, null, 2));
-  logger.info(
-    '[proxy] Claude Desktop config file updated',
-    ...sanitizeLogArgs({
-      configPath,
-      inferenceGatewayBaseUrl: proxyUrl,
-      inferenceGatewayApiKey: desktopKey,
-      managedMcpServerCount: managedMcpServers.length,
-      finalConfigKeys: Object.keys(merged),
-    })
-  );
-
-  // Narrow the marker to exactly what we just wrote, now that the config is
-  // durable (see the write-ahead union above). This releases names dropped from
-  // the managed set so they no longer count as owned on the next run.
-  if (orgFetchSucceeded) {
-    await writeManagedMcpRecord(managedStatePath, configId, { managedNames, fingerprints });
-  }
-
-  const entries = Array.isArray(meta.entries) ? [...meta.entries] : [];
-  const appended = !entries.some((entry) => entry?.id === configId);
-  if (appended) {
-    entries.push({ id: configId, name: CODEMIE_DESKTOP_CONFIG_NAME });
-  }
-  const activated = target.appliedId !== configId;
-  if (appended || activated) {
-    const updatedMeta: ConfigMeta = { ...meta, appliedId: configId, entries };
-    await writeFileAtomic(metaPath, JSON.stringify(updatedMeta, null, 2));
-  }
-  if (activated) {
-    logger.info(
-      '[proxy] Activated the CodeMie Claude Desktop config',
-      ...sanitizeLogArgs({ configId, previousAppliedId: target.appliedId ?? null })
-    );
-  }
-
-  const switchedFrom = activated ? target.previousAppliedName : undefined;
-  return switchedFrom === undefined ? { configPath, activated } : { configPath, activated, switchedFrom };
-}
-
 /**
  * Moves Claude Desktop's applied config from the shared key of the daemon of gateway key `gatewayKey` on `port` to
  * Desktop's named key, `<gatewayKey>.claude-desktop`: only `inferenceGatewayApiKey` of the applied entry changes;
@@ -1515,7 +1223,7 @@ export async function readCodeMieDesktopGateway(baseDir?: string, stateFile?: st
 }
 
 /**
- * Reverse {@link writeDesktopConfig}: strip the CodeMie gateway settings and managed MCP
+ * Reverse of `connect` (the in-place form earlier versions wrote): strip the CodeMie gateway settings and managed MCP
  * servers from the CodeMie `configLibrary/<UUID>.json` ({@link resolveCodeMieDesktopConfig}),
  * whichever config is applied, so Claude Desktop returns to its normal login. Never creates an
  * entry and never touches another config; `appliedId` is dropped only when it named the deleted entry.

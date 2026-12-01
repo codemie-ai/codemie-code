@@ -151,7 +151,7 @@ export async function readDesktopState(): Promise<DesktopState | null> {
 
 /**
  * Runs `fn` holding the one Desktop-config lock (`withDesktopConfigLock`, next to the managed-MCP marker). Connect,
- * disconnect and `writeDesktopConfig` all take it, so no two of them change Desktop's files at once. Not re-entrant.
+ * disconnect and the in-place `removeDesktopConfig` all take it, so no two of them change Desktop's files at once. Not re-entrant.
  */
 export function withDesktopLock<T>(fn: () => Promise<T>): Promise<T> {
   return withDesktopConfigLock(getManagedMcpStatePath(), fn);

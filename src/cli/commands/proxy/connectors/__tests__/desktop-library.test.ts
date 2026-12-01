@@ -386,17 +386,17 @@ describe('desktop library', () => {
       expect(existsSync(lockPath())).toBe(false);
     });
 
-    it('is the lock writeDesktopConfig takes: a second holder waits, whichever writer it is', async () => {
+    it('is the lock the legacy in-place remover takes: a second holder waits, whichever of them it is', async () => {
       let release: () => void = () => undefined;
       const held = new Promise<void>((resolve) => { release = resolve; });
       const order: string[] = [];
       const first = withDesktopLock(async () => { await held; order.push('connect'); });
       await vi.waitFor(() => expect(existsSync(lockPath())).toBe(true));
 
-      const second = withDesktopConfigLock(getManagedMcpStatePath(), async () => { order.push('writeDesktopConfig'); });
+      const second = withDesktopConfigLock(getManagedMcpStatePath(), async () => { order.push('legacy remover'); });
       setTimeout(release, 100);
       await Promise.all([first, second]);
-      expect(order).toEqual(['connect', 'writeDesktopConfig']);
+      expect(order).toEqual(['connect', 'legacy remover']);
     });
 
     it('is not reentrant: a second use inside the first waits for it and times out rather than running', async () => {

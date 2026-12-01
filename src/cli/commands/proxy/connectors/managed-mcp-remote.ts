@@ -174,7 +174,7 @@ export async function fetchManagedMcpServers(
     }
     // A non-empty payload where NOTHING survived is a backend contract failure,
     // not an authoritative empty catalog. Returning [] here would make
-    // writeDesktopConfig revoke every org MCP server the tenant has.
+    // connect revoke every org MCP server the tenant has.
     if (json.length > 0 && valid.length === 0) return null;
     return valid;
   } catch (error) {

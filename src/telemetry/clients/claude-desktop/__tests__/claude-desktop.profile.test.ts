@@ -469,7 +469,7 @@ describe('writeProfile', () => {
     expect(written.coworkEgressAllowedHosts).toBe(JSON.stringify(['a.com', '127.0.0.1']));
   });
 
-  it('writes only the connection for a shape that holds nothing else (what buildGatewayConfig emits)', () => {
+  it('writes only the connection for a shape that holds nothing else (the connection alone, as the connect path writes it)', () => {
     expect(writeProfile({ provider: 'gateway', gatewayUrl: 'http://localhost:4001', gatewayKey: 'k' }, 'flat')).toEqual({
       inferenceProvider: 'gateway',
       inferenceGatewayBaseUrl: 'http://localhost:4001',
