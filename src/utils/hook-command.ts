@@ -139,9 +139,14 @@ export function parseHookCommandHead(command: string): { head: string; paths: st
   return { head, paths, rest };
 }
 
+/** A POSIX or a Windows absolute path. */
+export function isAbsolutePath(path: string): boolean {
+  return ABSOLUTE_PATH.test(path);
+}
+
 /** An absolute path to a `codemie` shim, `codemie.cmd` / `.ps1` / `.exe`, or a `codemie.js` script. */
 export function isAbsoluteCodemiePath(path: string): boolean {
-  return ABSOLUTE_PATH.test(path) && isCodemieCliName(path);
+  return isAbsolutePath(path) && isCodemieCliName(path);
 }
 
 /**
@@ -150,7 +155,7 @@ export function isAbsoluteCodemiePath(path: string): boolean {
  * commands in place of the CLI. EPMCDME-14035.
  */
 export function isAbsoluteAgentWrapperPath(path: string): boolean {
-  return ABSOLUTE_PATH.test(path) && AGENT_WRAPPER_NAME.test(fileName(path));
+  return isAbsolutePath(path) && AGENT_WRAPPER_NAME.test(fileName(path));
 }
 
 // Rewrite a leading `codemie` token to `binary`; other commands pass through.

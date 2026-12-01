@@ -201,6 +201,18 @@ describe('buildSyncReport', () => {
 
     expect(await filesFor({ rawSessions: [], leftOut: [] })).toBeNull();
   });
+
+  it('answers an empty list that names the records left out when the loaded sessions aggregate to none', async () => {
+    const result = await filesFor({
+      rawSessions: [{ ...session('s1'), deltas: [] }],
+      cost: { index: new Map(), summary: cost('s1').summary },
+      leftOut: [{ file: '/h/broken.json', reason: 'unparsable' }],
+    });
+    expect(result).toHaveLength(0);
+    expect(result?.leftOut).toBe(
+      'JSON report built without 1 broken session record, remove the file to clear this line: /h/broken.json (cannot be parsed)'
+    );
+  });
 });
 
 describe('ReportSource', () => {

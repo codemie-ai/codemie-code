@@ -241,6 +241,19 @@ describe('localDoctorPlan — the rows of a missing Node or CLI', () => {
     expect(await hookMessages()).toEqual([]);
   });
 
+  it('a Claude Code hook of a bare node and a script that exists: no hook row', async () => {
+    writeClaudeHook(`"node" "${entry()}"`);
+
+    expect(await hookMessages()).toEqual([]);
+  });
+
+  it('a Claude Code hook of a bare node and a script that is gone: one row, for the script', async () => {
+    const script = join(home, 'gone', 'codemie.js');
+    writeClaudeHook(`"node" "${script}"`);
+
+    expect(await hookMessages()).toEqual([`The Claude Code hook points at a missing Node or CLI (${script})`]);
+  });
+
   it('a Claude Code hook of a bare codemie: no hook row', async () => {
     writeClaudeHook('codemie');
 

@@ -228,37 +228,10 @@ export class MetricsDataLoader {
       const seenSessionIds = new Set<string>();
 
       for (const sessionFile of sessionFiles) {
-        // Extract session ID from filename. `hook.ts` renames `<id>.json` to
-        // `completed_<id>.json` on SessionEnd — strip that prefix so filtering
-        // and the returned sessionId always use the bare UUID (matches the
-        // fallback pattern in src/cli/commands/log/reader.ts).
-        const sessionId = sessionFile.replace('.json', '').replace(/^completed_/, '');
-
-        // Skip if filtering by session ID (a UUID also selects its `/clear` generations `<uuid>-<gen>`, and the
-        // generations re-keyed under a fresh id to stay in the delivery queue, which name it as `originSessionId`)
-        const rekeyed = !!filter?.sessionId && !matchesSessionIdFilter(sessionId, filter.sessionId) && this.isRekeyedFrom(sessionFile, filter.sessionId);
-        if (filter?.sessionId && !rekeyed && !matchesSessionIdFilter(sessionId, filter.sessionId)) {
-          continue;
-        }
-
-        // Guard against a stale/active filename pair for the same id (e.g. an
-        // interrupted, non-atomic hook.ts rename leaving both on disk at once) —
-        // resolveSessionPath() would resolve both filenames to the same file, so
-        // without this the session would be loaded and counted twice.
-        if (seenSessionIds.has(sessionId)) {
-          continue;
-        }
-        seenSessionIds.add(sessionId);
-
-        const sessionData = this.loadSession(sessionId);
-        if (sessionData !== null && 'reason' in sessionData) {
-          if (writtenSince(sessionData.file, filter?.fromDate)) leftOut.push(sessionData);
-          continue;
-        }
-        if (!sessionData || !this.matchesFilter(sessionData, rekeyed ? { ...filter, sessionId: undefined } : filter)) {
-          continue;
-        }
-        sessions.push(sessionData);
+        const read = this.readListedFile(sessionFile, seenSessionIds, filter);
+        if (read === null) continue;
+        if ('reason' in read) leftOut.push(read);
+        else sessions.push(read);
       }
     } catch {
       // Sessions directory doesn't exist or can't be read
@@ -269,8 +242,50 @@ export class MetricsDataLoader {
   }
 
   /**
+   * One listed session file: the session `filter` selects, the broken record to list (written at or after
+   * `filter.fromDate` when set), or null when the file yields neither. Adds the session id of a file it goes on to load to
+   * `seenSessionIds`.
+   */
+  private readListedFile(
+    sessionFile: string,
+    seenSessionIds: Set<string>,
+    filter?: AnalyticsFilter
+  ): RawSessionData | LeftOutRecord | null {
+    // Extract session ID from filename. `hook.ts` renames `<id>.json` to
+    // `completed_<id>.json` on SessionEnd — strip that prefix so filtering
+    // and the returned sessionId always use the bare UUID (matches the
+    // fallback pattern in src/cli/commands/log/reader.ts).
+    const sessionId = sessionFile.replace('.json', '').replace(/^completed_/, '');
+
+    // Skip if filtering by session ID (a UUID also selects its `/clear` generations `<uuid>-<gen>`, and the
+    // generations re-keyed under a fresh id to stay in the delivery queue, which name it as `originSessionId`)
+    const rekeyed = !!filter?.sessionId && !matchesSessionIdFilter(sessionId, filter.sessionId) && this.isRekeyedFrom(sessionFile, filter.sessionId);
+    if (filter?.sessionId && !rekeyed && !matchesSessionIdFilter(sessionId, filter.sessionId)) {
+      return null;
+    }
+
+    // Guard against a stale/active filename pair for the same id (e.g. an
+    // interrupted, non-atomic hook.ts rename leaving both on disk at once) —
+    // resolveSessionPath() would resolve both filenames to the same file, so
+    // without this the session would be loaded and counted twice.
+    if (seenSessionIds.has(sessionId)) {
+      return null;
+    }
+    seenSessionIds.add(sessionId);
+
+    const sessionData = this.loadSession(sessionId);
+    if (sessionData !== null && 'reason' in sessionData) {
+      return writtenSince(sessionData.file, filter?.fromDate) ? sessionData : null;
+    }
+    if (!sessionData || !this.matchesFilter(sessionData, rekeyed ? { ...filter, sessionId: undefined } : filter)) {
+      return null;
+    }
+    return sessionData;
+  }
+
+  /**
    * Load a single session's records: the session; a {@link LeftOutRecord} for a record that was read and whose content
-   * cannot be parsed or whose `agentName` is not text; null for a session resumed outside CodeMie or a record whose file
+   * cannot be parsed, is not a JSON object (a number, a string, an array, `null`), or whose `agentName` is not text; null for a session resumed outside CodeMie or a record whose file
    * does not open (gone since the listing, held by another process, denied).
    */
   private loadSession(sessionId: string): RawSessionData | LeftOutRecord | null {
@@ -287,6 +302,9 @@ export class MetricsDataLoader {
 
     try {
       const sessionMetadata = JSON.parse(raw);
+      if (typeof sessionMetadata !== 'object' || sessionMetadata === null || Array.isArray(sessionMetadata)) {
+        return { file: sessionFile, reason: 'unparsable' };
+      }
 
       // A confirmed external-resume session must never surface in analytics. Its own
       // metrics upload is already skipped (hook.ts / SessionSyncer), but cost-enrichment

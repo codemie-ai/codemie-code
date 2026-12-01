@@ -13,6 +13,7 @@ import {
   MOVING_SUFFIX,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { ConfigurationError } from '@/utils/errors.js';
+import { isAbsolutePath } from '@/utils/hook-command.js';
 import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
 import { endedWithWarning, lastRunText, parseLastRun, readMarkerState, type StatusDeps } from '../../analytics/sync/status.js';
@@ -120,8 +121,9 @@ async function jobRows(settings: SyncSettings, status: StatusDeps): Promise<Sect
 }
 
 /**
- * One row per missing Node or CLI of the Claude Code, Copilot CLI and Copilot Chat hooks; none for a client with no
- * codemie hook, or a Claude Code hook that runs a bare `codemie` through `PATH`.
+ * One row per missing Node or CLI of the Claude Code, Copilot CLI and Copilot Chat hooks: an absolute path that does not
+ * exist; none for a client with no codemie hook, or for a path that is not absolute: the hook resolves a bare `codemie`
+ * or `node` through its own `PATH` and a relative path against its own folder, neither known here.
  */
 async function hookRows(): Promise<Sections> {
   const hooks = [
@@ -133,7 +135,7 @@ async function hookRows(): Promise<Sections> {
     command === null
       ? []
       : [command.node, command.script]
-        .filter((path): path is string => path !== null && !existsSync(path))
+        .filter((path): path is string => path !== null && isAbsolutePath(path) && !existsSync(path))
         .map((path) => ({
           id: 'local' as const,
           status: 'error' as const,

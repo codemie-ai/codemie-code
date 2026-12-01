@@ -240,4 +240,13 @@ describe('hook-command resolver', () => {
     expect(rewriteHooksCommandTree(hooks, '/abs/codemie')).toBe(false);
     expect(rewriteHooksCommandTree(null, '/abs/codemie')).toBe(false);
   });
+
+  it('isAbsolutePath answers true for a POSIX or a Windows absolute path, false for a bare or a relative one', async () => {
+    const { isAbsolutePath } = await import('../hook-command.js');
+    expect(isAbsolutePath('/abs/bin/node')).toBe(true);
+    expect(isAbsolutePath('C:/n/node.exe')).toBe(true);
+    expect(isAbsolutePath('C:\\n\\node.exe')).toBe(true);
+    expect(isAbsolutePath('node')).toBe(false);
+    expect(isAbsolutePath('bin/node')).toBe(false);
+  });
 });

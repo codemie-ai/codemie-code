@@ -466,6 +466,22 @@ describe('MetricsDataLoader.readSessions — broken records left out', () => {
     expect(sessions.map(s => s.sessionId)).toEqual(['valid']);
     expect(leftOut).toEqual([{ file: join(dir, 'nullrecord.json'), reason: 'unparsable' }]);
   });
+
+  it('edge: lists records whose content is a JSON number, string or array as unparsable and answers the other sessions', () => {
+    writeRecord('valid', { agentName: 'claude' });
+    writeFileSync(join(dir, 'numberrecord.json'), '5');
+    writeFileSync(join(dir, 'stringrecord.json'), '"text"');
+    writeFileSync(join(dir, 'arrayrecord.json'), '[]');
+
+    const { sessions, leftOut } = new MetricsDataLoader(dir).readSessions();
+
+    expect(sessions.map(s => s.sessionId)).toEqual(['valid']);
+    expect(leftOut).toEqual([
+      { file: join(dir, 'arrayrecord.json'), reason: 'unparsable' },
+      { file: join(dir, 'numberrecord.json'), reason: 'unparsable' },
+      { file: join(dir, 'stringrecord.json'), reason: 'unparsable' },
+    ]);
+  });
 });
 
 describe('MetricsDataLoader.loadSessions — /clear generations', () => {
