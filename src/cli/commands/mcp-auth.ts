@@ -15,6 +15,9 @@ import { listPendingLogins, type PendingLogin } from '../../mcp/auth/pending-log
 /** The proxy that started the login is gone, so pasting again cannot help. */
 export class LoginGoneError extends Error {}
 
+/** The server or user refused the login; the proxy has ended it, so pasting again cannot help. */
+export class LoginFailedError extends LoginGoneError {}
+
 /** GET the callback URL from the given address, keeping the URL's own Host header. */
 function sendCallback(url: URL, address: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -60,6 +63,12 @@ export async function deliverCallback(pasted: string, logins: PendingLogin[]): P
     }
     if (status >= 400) {
       throw new Error(`The MCP proxy rejected the callback (HTTP ${status})`);
+    }
+    // The callback server answers 200 for an OAuth error too, then rejects the login
+    const oauthError = url.searchParams.get('error');
+    if (oauthError) {
+      const description = url.searchParams.get('error_description');
+      throw new LoginFailedError(`Login to ${login.serverUrl} failed: ${oauthError}${description ? ` (${description})` : ''}`);
     }
     return login.serverUrl;
   }
@@ -109,6 +118,11 @@ export function createMcpAuthCommand(): Command {
               console.log(chalk.green('  Authorized'));
               break;
             } catch (error) {
+              if (error instanceof LoginFailedError) {
+                console.error(chalk.red(`  ${error.message}`));
+                process.exitCode = 1;
+                break;
+              }
               if (error instanceof LoginGoneError) {
                 console.error(chalk.red(`  ${error.message}.`));
                 process.exitCode = 1;
