@@ -908,8 +908,8 @@ async function awaitClaudeTranscript(event: SessionStartEvent, agentName: string
   const ready = await waitForTranscript(event.transcript_path);
   if (!ready) {
     const { sanitizeLogArgs } = await import('../../utils/security.js');
-    logger.warn(...(sanitizeLogArgs(
-      `[hook:SessionStart] Transcript ${event.transcript_path} is absent; correlation stays pending`
+    logger.info(...(sanitizeLogArgs(
+      `[hook:SessionStart] Transcript ${event.transcript_path} is not written yet; correlation stays pending until SessionEnd`
     ) as [string]));
   }
   return ready;

@@ -104,6 +104,7 @@ describe('hook.ts SessionStart transcript correlation', () => {
     cleanup(sessionId, transcriptPath);
     mockWait.mockResolvedValue(false);
     const warn = vi.spyOn(logger, 'warn');
+    const info = vi.spyOn(logger, 'info');
 
     const { processEvent } = await import('../hook.js');
     await processEvent(startEvent('claude-missing', transcriptPath), { ...baseConfig, sessionId });
@@ -112,7 +113,8 @@ describe('hook.ts SessionStart transcript correlation', () => {
     expect(saved.correlation.status).toBe('pending');
     expect(saved.correlation.agentSessionFile).toBeUndefined();
     expect(saved.correlation.agentSessionId).toBe('claude-missing');
-    expect(warn).toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('not written yet'));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not written yet'));
     expect(markerFiles(transcriptPath)).toHaveLength(0);
     cleanup(sessionId, transcriptPath);
   });

@@ -57,7 +57,7 @@ export async function recordLocatedTranscript(record: Session, transcriptPath: s
   if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return;
   // Claude's announced path may name a file it never wrote: match only a transcript that is on disk
   if (record.agentName === 'claude' && !claudeTranscriptPresent(transcriptPath)) {
-    logger.debug('[hook:SessionEnd] Claude transcript is absent; correlation stays pending');
+    logger.warn('[hook:SessionEnd] Claude transcript is still absent; correlation stays pending and metrics may be missing');
     return;
   }
   record.correlation = { ...record.correlation, status: 'matched', agentSessionFile: transcriptPath };
