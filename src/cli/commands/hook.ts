@@ -957,6 +957,21 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
     // a new generation (`clear`, another native session) never reaches it over a live record, which is
     // closed and moved aside first.
     const existing = await sessionStore.loadSession(sessionId);
+
+    // Claude announces a transcript_path it may not have flushed yet: wait briefly, and never mark the
+    // record matched from a path that is not on disk (the SessionEnd back-fill matches it later).
+    let transcriptReady = true;
+    if (agentName === 'claude' && event.transcript_path && !isSharedTranscriptStore(event.transcript_path)) {
+      const { waitForTranscript } = await import('../../agents/core/session/no-transcript-correlation.js');
+      transcriptReady = await waitForTranscript(event.transcript_path);
+      if (!transcriptReady) {
+        const { sanitizeLogArgs } = await import('../../utils/security.js');
+        logger.warn(...(sanitizeLogArgs(
+          `[hook:SessionStart] Transcript ${event.transcript_path} is absent; correlation stays pending`
+        ) as [string]));
+      }
+    }
+
     if (existing && existing.status === 'active' && existing.endTime === undefined) {
       const {
         writeOwnershipMarker: writeMarker,
@@ -973,9 +988,9 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       }
       existing.correlation = {
         ...existing.correlation,
-        status: 'matched',
+        ...(transcriptReady && { status: 'matched' as const }),
         ...(event.session_id && { agentSessionId: event.session_id }),
-        ...(event.transcript_path && !isSharedTranscriptStore(event.transcript_path) && { agentSessionFile: event.transcript_path }),
+        ...(transcriptReady && event.transcript_path && !isSharedTranscriptStore(event.transcript_path) && { agentSessionFile: event.transcript_path }),
       };
       // Preserve an already-set origin; only derive from env for pre-existing records that
       // predate this field. An established origin must never flip on re-entry.
@@ -983,7 +998,7 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
         existing.origin = SESSION_ORIGIN.EXTERNAL_RESUME;
       }
       await sessionStore.saveSession(existing);
-      if (event.transcript_path && !isExternalOrigin(existing)) {
+      if (transcriptReady && event.transcript_path && !isExternalOrigin(existing)) {
         writeMarker(event.transcript_path, sessionId, agentName);
         writeAudit('transcript_marker_written', {
           codemieSessionId: sessionId,
@@ -1048,9 +1063,9 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       ...(continuesPriorSession && { continuesPriorSession: true as const }),
       ...frozenConsent,
       correlation: {
-        status: 'matched' as const,
+        status: transcriptReady ? 'matched' as const : 'pending' as const,
         agentSessionId: event.session_id,
-        agentSessionFile: isSharedTranscriptStore(event.transcript_path) ? undefined : event.transcript_path,
+        agentSessionFile: !transcriptReady || isSharedTranscriptStore(event.transcript_path) ? undefined : event.transcript_path,
         retryCount: 0
       },
       // A resumed Claude transcript already holds earlier records: the first processing run
