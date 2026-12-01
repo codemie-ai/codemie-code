@@ -40,7 +40,9 @@
   function labelFor(agent) { return AGENT_LABELS[agent] || agent; }
 
   // ---- formatting ---------------------------------------------------------
-  function fmtNum(n) { return (n || 0).toLocaleString('en-US'); }
+  // The number formatters go into markup unescaped, so a value that is not a number (a report
+  // built from an edited export) is escaped rather than passed through.
+  function fmtNum(n) { n = n || 0; return typeof n === 'number' ? n.toLocaleString('en-US') : esc(n); }
   function fmtUSD(n) {
     if (!n) return '$0.00';
     if (n < 0.01) return '$' + n.toFixed(4);
@@ -64,7 +66,7 @@
     if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
     if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
     if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-    return String(n || 0);
+    return esc(n || 0);
   }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function shortPath(p) { var parts = String(p || '').split('/'); return parts[parts.length - 1] || p; }
@@ -1836,7 +1838,7 @@
   }
 
   // ---- table + misc helpers ----------------------------------------------
-  function tdNum(v) { return '<span class="td-number">' + (typeof v === 'number' ? fmtNum(v) : v) + '</span>'; }
+  function tdNum(v) { return '<span class="td-number">' + (typeof v === 'number' ? fmtNum(v) : esc(v)) + '</span>'; }
   // numericCols: optional boolean[] marking right-aligned numeric columns. Default = every
   // column except the first (back-compat). Text columns (agent, project, branch, status) must
   // be left-aligned, so callers with interleaved/leading text pass an explicit mask.
