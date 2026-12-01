@@ -1867,14 +1867,15 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.includes('codemie proxy connect --profile <yours>'))).toBe(true);
     });
 
-    it('flags a consent for another project with the grant command', async () => {
+    it('names a consent for another project as covering the analytics project', async () => {
       const { currentEvidenceIdentity } = await import('@/agents/core/evidence/hook-identity.js');
       const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
       vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
       vi.mocked(listConsents).mockResolvedValueOnce({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
       await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
       const lines = (await runStatus(['status'])).map(plain);
-      expect(lines.some((line) => line.includes('codemie proxy analytics consent grant "/work/repo" --project P'))).toBe(true);
+      expect(lines).toContain('  Consent for /work/repo (granted for project epm-cdme) covers the analytics project P');
+      expect(lines.some((line) => line.includes('consent grant'))).toBe(false);
     });
   });
 

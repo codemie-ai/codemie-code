@@ -42,7 +42,7 @@ export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts):
   // A proxy profile's project is not the folder's: only a cwd-sourced project is compared with the folder.
   if (!isProxyOrigin(record) && canon(facts.projectAtCwd) !== canon(record.project ?? '')) return 'folder_changed';
   if (record.consent_ref) {
-    const scope = { owner_hash: record.owner_hash, api_identity: record.api_identity, project: record.project ?? '' };
+    const scope = { owner_hash: record.owner_hash, api_identity: record.api_identity, project: record.project ?? '', proxyProject: isProxyOrigin(record) };
     if (!facts.cwd) return 'folder_changed'; // coverage of the folder cannot be shown
     if (!(await consentHolds(record.consent_ref, scope, facts.cwd))) {
       return (await consentHolds(record.consent_ref, scope)) ? 'folder_changed' : 'consent_revoked';

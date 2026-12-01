@@ -16,7 +16,7 @@ vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdent
 vi.mock('@/agents/core/evidence/consent-store.js', () => ({ listConsents: mocks.listConsents, ALL_FOLDERS: '*' }));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 
-const { analyticsProjectLines } = await import('../analytics-project-report.js');
+const { analyticsProjectFindings, analyticsProjectLines } = await import('../analytics-project-report.js');
 
 const own = { owner_hash: 'o', api_identity: 'a' };
 const entry = (folder: string, project: string, extra: Record<string, unknown> = {}) => ({ ...own, folder, project, id: 'x', ...extra });
@@ -56,16 +56,17 @@ describe('analyticsProjectLines', () => {
     expect(lines.some((l) => l.endsWith('— run: codemie proxy connect --profile <yours>'))).toBe(true);
   });
 
-  it('flags a consented folder whose project differs and prints the grant command; matching and all-folders entries are quiet', async () => {
+  it('names a consented folder whose project differs as covering the analytics project; matching and all-folders entries are quiet', async () => {
     mocks.listConsents.mockResolvedValue({
       kind: 'ok',
       entries: [entry('/work/repo', 'epm-cdme'), entry('/work/mine', 'p'), entry('*', '*', { all_folders: true })],
     });
-    const lines = await analyticsProjectLines();
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain('/work/repo');
-    expect(lines[1]).toContain('epm-cdme');
-    expect(lines[1]).toContain('codemie proxy analytics consent grant "/work/repo" --project P');
+    const findings = await analyticsProjectFindings();
+    expect(findings).toHaveLength(2);
+    expect(findings[1]).toEqual({
+      level: 'ok',
+      message: 'Consent for /work/repo (granted for project epm-cdme) covers the analytics project P',
+    });
     expect(mocks.listConsents).toHaveBeenCalledWith(own);
   });
 

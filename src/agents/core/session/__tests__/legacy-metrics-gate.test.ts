@@ -170,13 +170,14 @@ describe('legacy /v1/metrics gate', () => {
 
   describe('the frozen analytics project (the proxy profile\'s, not the launcher\'s)', () => {
     /** A launch on project Y whose OTLP record is stamped with the proxy profile's analytics project P. */
-    async function launch(analyticsProject: string | undefined, launchProject = 'launch-y') {
+    async function launch(analyticsProject: string | undefined, launchProject = 'launch-y', fromProxy = false) {
       const startTime = Date.now();
-      const frozen = await freezeLegacyMetricsConsent(GATED, analyticsProject ?? launchProject, folder);
+      const frozen = await freezeLegacyMetricsConsent(GATED, analyticsProject ?? launchProject, folder, fromProxy);
       return {
         provider: GATED,
         project: launchProject,
         ...(analyticsProject && { analyticsProject }),
+        ...(fromProxy && { analyticsProjectOrigin: 'proxy' as const }),
         workingDirectory: folder,
         startTime,
         correlation: { agentSessionId: NATIVE_ID },
@@ -208,7 +209,36 @@ describe('legacy /v1/metrics gate', () => {
       expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
     });
 
-    it("a folder consent only for the launcher's project is no consent for the analytics project", async () => {
+    it("a folder consent for the launcher's project covers the proxy profile's analytics project", async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const s = await launch('proxy-p', 'launch-y', true);
+      expect(s.legacyMetricsConsent).toBeDefined();
+      expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it('a covering folder consent of another project disconnected after the freeze is consent-revoked', async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const s = await launch('proxy-p', 'launch-y', true);
+      await accept(NATIVE_ID, 'proxy-p');
+      await disconnectFolder({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash }, folder);
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'consent-revoked' });
+    });
+
+    it('a store unreadable at start is looked up at send time with the proxy origin', async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const { readFileSync } = await import('node:fs');
+      const good = readFileSync(consentStorePath(), 'utf-8');
+      writeFileSync(consentStorePath(), '{not json');
+      const s = await launch('proxy-p', 'launch-y', true);
+      expect(s.legacyMetricsConsentUnresolved).toBeDefined();
+      writeFileSync(consentStorePath(), good);
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it("without the proxy origin a folder consent only for the launcher's project is no consent for the analytics project", async () => {
       await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
       const s = await launch('proxy-p');
       expect(s.legacyMetricsConsent).toBeUndefined();

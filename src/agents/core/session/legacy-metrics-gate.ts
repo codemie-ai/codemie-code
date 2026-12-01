@@ -67,6 +67,11 @@ export function legacyMetricsProject(session: Pick<Session, 'project' | 'analyti
   return session?.analyticsProject?.trim() || session?.project;
 }
 
+/** Whether the legacy project is the proxy profile's analytics project, which any folder consent covers. */
+function legacyProjectFromProxy(session: Pick<Session, 'analyticsProject' | 'analyticsProjectOrigin'>): boolean {
+  return session.analyticsProjectOrigin === 'proxy' && !!session.analyticsProject?.trim();
+}
+
 type FrozenConsent = Pick<Session, 'legacyMetricsConsent' | 'legacyMetricsConsentUnresolved'>;
 
 /**
@@ -78,7 +83,8 @@ type FrozenConsent = Pick<Session, 'legacyMetricsConsent' | 'legacyMetricsConsen
 export async function freezeLegacyMetricsConsent(
   provider: string | undefined,
   project: string | undefined,
-  cwd: string
+  cwd: string,
+  proxyProject = false
 ): Promise<FrozenConsent> {
   if (!isLegacyGatedProvider(provider) || !project?.trim()) return {};
   try {
@@ -86,7 +92,7 @@ export async function freezeLegacyMetricsConsent(
     const identity = await currentEvidenceIdentity();
     if (!identity) return {};
     const { lookupConsent } = await import('@/agents/core/evidence/consent-store.js');
-    const found = await lookupConsent({ ...identity, project }, cwd);
+    const found = await lookupConsent({ ...identity, project, ...(proxyProject && { proxyProject }) }, cwd);
     if (found.kind === 'unknown') {
       return { legacyMetricsConsentUnresolved: { apiIdentity: identity.api_identity, ownerHash: identity.owner_hash } };
     }
@@ -100,7 +106,7 @@ export async function freezeLegacyMetricsConsent(
 }
 
 type GateInput = Pick<Session, 'provider' | 'project' | 'workingDirectory' | 'legacyMetricsConsent'> &
-  Partial<Pick<Session, 'analyticsProject' | 'legacyMetricsConsentUnresolved' | 'legacyMetricsWithheld' | 'startTime'>> & {
+  Partial<Pick<Session, 'analyticsProject' | 'analyticsProjectOrigin' | 'legacyMetricsConsentUnresolved' | 'legacyMetricsWithheld' | 'startTime'>> & {
     correlation?: { agentSessionId?: string };
   };
 
@@ -164,7 +170,7 @@ async function consentToCheck(session: GateInput): Promise<NonNullable<Session['
   if (!identity || !project) return { publish: false, reason: 'no-work-consent' };
   const { lookupConsent } = await import('@/agents/core/evidence/consent-store.js');
   const found = await lookupConsent(
-    { owner_hash: identity.ownerHash, api_identity: identity.apiIdentity, project },
+    { owner_hash: identity.ownerHash, api_identity: identity.apiIdentity, project, proxyProject: legacyProjectFromProxy(session) },
     session.workingDirectory
   );
   if (found.kind === 'unknown') return { publish: false, reason: 'verdict-unavailable', transient: true };
@@ -185,7 +191,12 @@ export async function legacyMetricsVerdict(session: GateInput): Promise<LegacyMe
     const consent = await consentToCheck(session);
     if ('publish' in consent) return consent;
     const { consentStatus } = await import('@/agents/core/evidence/consent-store.js');
-    const scope = { owner_hash: consent.ownerHash, api_identity: consent.apiIdentity, project: legacyMetricsProject(session) ?? '' };
+    const scope = {
+      owner_hash: consent.ownerHash,
+      api_identity: consent.apiIdentity,
+      project: legacyMetricsProject(session) ?? '',
+      proxyProject: legacyProjectFromProxy(session),
+    };
     const held = await consentStatus(consent.ref, scope, session.workingDirectory);
     if (held === 'revoked') return { publish: false, reason: 'consent-revoked' };
     if (held === 'unknown') return { publish: false, reason: 'verdict-unavailable', transient: true };

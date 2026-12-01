@@ -899,13 +899,20 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
 
 /**
  * The analytics project of a gated launch (see `Session.analyticsProject`): the one the session's OTLP record is stamped
- * with, pinned under the agent's native session id. Never throws; undefined leaves the legacy path on the launcher's project.
+ * with, pinned under the agent's native session id, and whether it is the proxy profile's. Never throws; undefined
+ * leaves the legacy path on the launcher's project.
  */
-async function launchAnalyticsProject(cwd: string, nativeSessionId: string | undefined, launchProject: string | undefined): Promise<string | undefined> {
+async function launchAnalyticsProject(
+  cwd: string,
+  nativeSessionId: string | undefined,
+  launchProject: string | undefined
+): Promise<{ project: string; fromProxy: boolean } | undefined> {
   try {
     const { resolveLaunchAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
     const pinId = nativeSessionId && nativeSessionId !== 'unknown' ? nativeSessionId : undefined;
-    return (await resolveLaunchAnalyticsProject(cwd, pinId, launchProject)).project.trim() || undefined;
+    const resolved = await resolveLaunchAnalyticsProject(cwd, pinId, launchProject);
+    const project = resolved.project.trim();
+    return project ? { project, fromProxy: resolved.origin === 'proxy' } : undefined;
   } catch (error) {
     logger.debug('[hook:SessionStart] Analytics project could not be resolved:', error instanceof Error ? error.name : 'unknown');
     return undefined;
@@ -1038,8 +1045,9 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
 
     // Project and work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
     const { freezeLegacyMetricsConsent, isLegacyGatedProvider } = await import('../../agents/core/session/legacy-metrics-gate.js');
-    const analyticsProject = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(workingDirectory, event.session_id, project) : undefined;
-    const frozenConsent = await freezeLegacyMetricsConsent(provider, analyticsProject ?? project, workingDirectory);
+    const analytics = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(workingDirectory, event.session_id, project) : undefined;
+    const analyticsProject = analytics?.project;
+    const frozenConsent = await freezeLegacyMetricsConsent(provider, analyticsProject ?? project, workingDirectory, analytics?.fromProxy === true);
 
     // Create session record with correlation already matched
     const startTime = event.startTime ?? Date.now();
@@ -1049,6 +1057,7 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       provider,
       ...(project && { project }),
       ...(analyticsProject && { analyticsProject }),
+      ...(analytics?.fromProxy && { analyticsProjectOrigin: 'proxy' as const }),
       ...owner,
       ...(codemieUrl && { codemieUrl }),
       ...(clientType && { clientType }),

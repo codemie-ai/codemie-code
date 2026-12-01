@@ -205,13 +205,14 @@ describe('composeProxyDoctor', () => {
       expect(sections.some((section) => section.hint?.includes('codemie proxy connect --profile <yours>'))).toBe(true);
     });
 
-    it('flags a consent for another project with the grant command', async () => {
+    it('names a consent for another project as covering the analytics project, with no warning', async () => {
       coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
       analyticsProjectOf.mockResolvedValue('P');
       currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
       listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
       const sections = await projectSections();
-      expect(sections.find((section) => section.status === 'warn')?.hint).toContain('codemie proxy analytics consent grant "/work/repo" --project P');
+      expect(sections.some((section) => section.status === 'warn')).toBe(false);
+      expect(sections.some((section) => section.message === 'Consent for /work/repo (granted for project epm-cdme) covers the analytics project P')).toBe(true);
     });
   });
 

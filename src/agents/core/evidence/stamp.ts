@@ -10,7 +10,7 @@ import { launchMode, type FundingRoute, type RoutingResult } from './routing.js'
 import { resolveConsent } from './consent-store.js';
 import { parseProjectBinding, PROJECT_BINDING_ENV, type ProjectBindingState } from '@/utils/project-binding.js';
 import { canonicalizePath } from '../project-allowlist.js';
-import { createOrRead, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
+import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
 import { isSSOCredentials, type SSOCredentials } from '@/providers/core/types.js';
@@ -168,7 +168,7 @@ export async function stampEvidence(
     const hookFields = await hookTimeFields(context, inputs, sessionId, api, policy);
     // Explicit work consent is frozen as a path-free reference; only the new contract carries it, and only with a project.
     const consent_ref = hookFields.funding_route !== undefined && hookFields.project
-      ? await resolveConsent({ owner_hash: ownerHash(email), api_identity: api, project: hookFields.project }, context.cwd)
+      ? await resolveConsent({ owner_hash: ownerHash(email), api_identity: api, project: hookFields.project, proxyProject: isProxyOrigin(hookFields) }, context.cwd)
       : undefined;
     const fields = await withSessionFolder({ ...hookFields, ...(consent_ref ? { consent_ref } : {}), owner_hash: ownerHash(email) }, context.cwd);
     let created = await createOrRead(key, fields);

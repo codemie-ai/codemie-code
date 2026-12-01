@@ -1,7 +1,8 @@
 /**
  * What `proxy start|connect|restart|status` and `doctor` report about the analytics project: the CodeMie project OTLP
  * analytics sessions are attributed to (the proxy profile's, from its global record), a warning when it has none,
- * a hint when no proxy was ever connected, and the connected folders whose consent is for another project.
+ * a hint when no proxy was ever connected, and the connected folders whose consent, granted for another project, now
+ * covers the analytics project (`ConsentScope.proxyProject`).
  */
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
@@ -44,7 +45,7 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
         fix: { reason: 'pin the proxy profile', command: 'codemie proxy connect --profile <yours>' },
       });
     }
-    if (project) findings.push(...(await consentMismatches(project)));
+    if (project) findings.push(...(await carriedConsents(project)));
     return findings;
   } catch (error) {
     logger.debug(`[analytics-project] report unavailable: ${error instanceof Error ? error.message : String(error)}`);
@@ -86,8 +87,11 @@ function noProjectWarning(profile: string | undefined): string {
   return `Analytics project: none (${who} has no CodeMie project in the global config); sessions fall back to the folder's project`;
 }
 
-/** One finding per folder the signed-in account connected for a project other than `project`; none when signed out. */
-async function consentMismatches(project: string): Promise<AnalyticsProjectFinding[]> {
+/**
+ * One `ok` finding per folder the signed-in account connected for a project other than `project`: that consent covers
+ * the proxy profile's analytics project too, so the user sees where its sessions now go. None when signed out.
+ */
+async function carriedConsents(project: string): Promise<AnalyticsProjectFinding[]> {
   const identity = await currentEvidenceIdentity();
   if (!identity) return [];
   const listed = await listConsents(identity);
@@ -95,11 +99,7 @@ async function consentMismatches(project: string): Promise<AnalyticsProjectFindi
   return listed.entries
     .filter((entry) => !entry.all_folders && canon(entry.project) !== canon(project))
     .map((entry) => ({
-      level: 'warn' as const,
-      message: `Consent for ${entry.folder} is for project ${entry.project}, not the analytics project ${project}`,
-      fix: {
-        reason: 'grant consent for the analytics project',
-        command: `codemie proxy analytics consent grant "${entry.folder}" --project ${project}`,
-      },
+      level: 'ok' as const,
+      message: `Consent for ${entry.folder} (granted for project ${entry.project}) covers the analytics project ${project}`,
     }));
 }

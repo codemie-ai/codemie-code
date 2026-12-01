@@ -33,6 +33,15 @@ describe('scopeViolation — proxy-origin records', () => {
     expect(await scopeViolation(r, { cwd: '/uncovered', projectAtCwd: 'epm-cdme', generation: 0 })).toBe('folder_changed');
   });
 
+  it('the consent scope carries the proxy origin, so a folder consent granted for another project can hold', async () => {
+    mocks.consentHolds.mockResolvedValue(true);
+    await scopeViolation(record({ po: 'p', consent_ref: 'abcdef0123456789' }), { cwd: '/repo', projectAtCwd: 'epm-cdme', generation: 0 });
+    expect(mocks.consentHolds).toHaveBeenCalledWith('abcdef0123456789', expect.objectContaining({ project: 'P', proxyProject: true }), '/repo');
+    mocks.consentHolds.mockClear();
+    await scopeViolation(record({ consent_ref: 'abcdef0123456789' }), { cwd: '/repo', projectAtCwd: 'P', generation: 0 });
+    expect(mocks.consentHolds).toHaveBeenCalledWith('abcdef0123456789', expect.objectContaining({ proxyProject: false }), '/repo');
+  });
+
   it('a cwd record is still compared with the folder project', async () => {
     expect(await scopeViolation(record(), { cwd: '/other', projectAtCwd: 'epm-cdme', generation: 0 })).toBe('folder_changed');
   });

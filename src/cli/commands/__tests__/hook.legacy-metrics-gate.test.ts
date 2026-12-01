@@ -383,13 +383,30 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
       expect(metricCalls().every((m) => m.project === 'proxy-p')).toBe(true);
     });
 
-    it("a folder consent only for the launcher's project is no-work-consent for the analytics project", async () => {
+    it("a folder consent granted for the launcher's project covers the proxy profile's analytics project", async () => {
       const nativeId = 'agent-17054-proxy-c';
       await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
       await acceptFor(nativeId, 'proxy-p');
 
       const sessionId = await runProxySession(nativeId);
 
+      const record = await new SessionStore().loadSession(sessionId);
+      expect(record).toMatchObject({ analyticsProject: 'proxy-p', analyticsProjectOrigin: 'proxy' });
+      expect(lifecycleStatuses()).toEqual(['started', 'completed']);
+      expect(metricCalls().every((m) => m.project === 'proxy-p')).toBe(true);
+      expect(await endMetricSkipped(sessionId)).toBeUndefined();
+    });
+
+    it('with no proxy project a folder consent for another project still does not cover the launcher project', async () => {
+      analyticsProjectOf.mockResolvedValue(undefined);
+      const nativeId = 'agent-17054-proxy-d';
+      await connectFolder({ ...IDENTITY, project: 'another' }, repo);
+      await acceptFor(nativeId, 'test321');
+
+      const sessionId = await runProxySession(nativeId);
+
+      const record = await new SessionStore().loadSession(sessionId);
+      expect(record?.analyticsProjectOrigin).toBeUndefined();
       expect(metricCalls()).toEqual([]);
       expect(await endMetricSkipped(sessionId)).toBe('no-work-consent');
     });
