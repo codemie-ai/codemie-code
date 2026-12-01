@@ -77,6 +77,20 @@ describe('profile auth commands', () => {
     });
   });
 
+  describe('non-headless failure', () => {
+    it('keeps the exit code unchanged when a browser login fails', async () => {
+      process.exitCode = undefined;
+      mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+      mockAuthenticate.mockResolvedValue({ success: false, error: 'denied' });
+      try {
+        await run(createLoginCommand());
+        expect(process.exitCode).toBeUndefined();
+      } finally {
+        process.exitCode = undefined;
+      }
+    });
+  });
+
   describe('headless login', () => {
     it.each([['--no-browser'], ['--headless']])('%s authenticates headless without a spinner', async (flag) => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
