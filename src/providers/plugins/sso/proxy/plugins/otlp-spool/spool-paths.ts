@@ -47,6 +47,21 @@ export function withSpoolSegment<T>(segment: string, fn: () => Promise<T>): Prom
   return segmentScope.run(segment, fn);
 }
 
+/** The segment `withSpoolSegment` set for the current async call chain; undefined at the spool root. */
+export function currentSpoolSegment(): string | undefined {
+  return segmentScope.getStore();
+}
+
+/** The destination segments present under the spool root: its subdirectories, never a file. Empty when unreadable. */
+export async function listSpoolSegments(): Promise<string[]> {
+  try {
+    const entries = await readdir(spoolBaseRoot(), { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
 /** The record of the destination a session was first spooled with, at the spool root (never inside a segment). */
 export function destinationRecordFile(sessionId: string): string {
   return join(spoolBaseRoot(), sessionId + DESTINATION_EXT);
@@ -122,7 +137,8 @@ export async function listSessionIds(): Promise<string[]> {
 export async function listSessionIdsStrict(): Promise<string[]> {
   let entries: string[];
   try {
-    entries = await readdir(spoolRoot());
+    // Files only: a destination segment (a subdirectory) is never a session, whatever its name.
+    entries = (await readdir(spoolRoot(), { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // spool root may not exist yet
     throw err;

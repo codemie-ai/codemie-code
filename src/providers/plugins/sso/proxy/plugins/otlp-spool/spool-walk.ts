@@ -1,0 +1,33 @@
+/**
+ * Which part of the spool a proxy walks: the spool root (destination-less sessions, as every version before) plus the
+ * one destination segment that matches the proxy's own environment and owner. Another proxy's segment is never walked.
+ */
+import { isJWTCredentials, type JWTCredentials, type SSOCredentials } from '../../../../../core/types.js';
+import type { ProxyConfig } from '../../proxy-types.js';
+import { listSessionIds, withSpoolSegment } from './spool-paths.js';
+
+/**
+ * The proxy's own segment: a session proxy's is its configured destination's; a background daemon's is its login's
+ * `owner` on its environment (`syncApiUrl`). A JWT login, an empty owner or no environment matches no segment.
+ */
+export async function ownSpoolSegment(
+  config: Pick<ProxyConfig, 'analyticsDestination' | 'syncApiUrl'> | undefined,
+  credentials: SSOCredentials | JWTCredentials | undefined,
+  owner: string
+): Promise<string | undefined> {
+  // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+  const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+  if (config?.analyticsDestination) return spoolSegment(config.analyticsDestination);
+  if (!credentials || isJWTCredentials(credentials)) return undefined;
+  const environmentUrl = config?.syncApiUrl?.trim();
+  return environmentUrl && owner.trim() ? spoolSegment({ environmentUrl, owner: owner.trim() }) : undefined;
+}
+
+/**
+ * Runs `visit` with the session ids of the spool root, then with those of `segment` inside that segment's scope (every
+ * spool path the visit resolves is the segment's). No segment: the root only.
+ */
+export async function walkSpool(segment: string | undefined, visit: (sessionIds: string[]) => Promise<void>): Promise<void> {
+  await visit(await listSessionIds());
+  if (segment) await withSpoolSegment(segment, async () => visit(await listSessionIds()));
+}

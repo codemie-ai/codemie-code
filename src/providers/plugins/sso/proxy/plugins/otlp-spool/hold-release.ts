@@ -6,7 +6,7 @@ import { isStopped } from '@/agents/core/evidence/stop-marker.js';
 import { consentHoldReleaser } from './consent-hold-releaser.js';
 import type { HoldReason } from './session-project.js';
 import { readStatus } from './session-status.js';
-import { listSessionIdsStrict, statusFile } from './spool-paths.js';
+import { listSessionIdsStrict, statusFile, withSpoolSegment } from './spool-paths.js';
 
 /*
  * Releasing sessions the proxy holds locally once what held them is resolved (`codemie proxy analytics resend`; later
@@ -53,6 +53,8 @@ export interface HoldReleaseResult {
 export interface HoldReleaseOptions {
   /** Only these hold reasons (default: every reason with a releaser). */
   reasons?: readonly HoldReason[];
+  /** The signed-in login's destination segment, walked after the spool root (default: the root only). */
+  segment?: string;
 }
 
 const RELEASERS: readonly HoldReleaser[] = [consentHoldReleaser];
@@ -96,6 +98,13 @@ export async function releaseHoldLocked(
  * the spool directory cannot be listed.
  */
 export async function releaseHeldSessions(identity: EvidenceIdentity, options: HoldReleaseOptions = {}): Promise<HoldReleaseResult[]> {
+  const results = await releaseListed(identity, options);
+  if (options.segment) results.push(...(await withSpoolSegment(options.segment, () => releaseListed(identity, options))));
+  return results;
+}
+
+/** `releaseHeldSessions` over the sessions of the current spool scope (the root, or a segment). */
+async function releaseListed(identity: EvidenceIdentity, options: HoldReleaseOptions): Promise<HoldReleaseResult[]> {
   const results: HoldReleaseResult[] = [];
   for (const sessionId of await listSessionIdsStrict()) {
     // Cheap pre-filter without the lock; the locked call reads the status again.

@@ -10,6 +10,7 @@ import { releaseHeldSessions, type HoldReleaseResult } from '@/providers/plugins
 import { assertClaudeOnly, requireIdentity } from './analytics-consent-command.js';
 import { withConnectorOptions, withErrorHandling, type ConnectorOptions } from './analytics-targets.js';
 import { isDaemonAlive, readState } from './daemon-manager.js';
+import { backgroundDestination, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 
 /** Why a session is still held, by `<reason>:<detail>` of its releaser. A releaser for a new hold reason adds its texts here. */
 const KEPT_TEXT: Record<string, string> = {
@@ -51,10 +52,23 @@ function printResults(results: HoldReleaseResult[]): number {
   return released;
 }
 
+/**
+ * The destination segment of the signed-in login: its owner on the daemon's environment (else the login's own). None
+ * when either is unknown: then only the spool root is walked.
+ */
+async function signedInSegment(): Promise<string | undefined> {
+  const destination = await backgroundDestination();
+  const environmentUrl = (await readState())?.syncApiUrl?.trim() || destination?.environmentUrl;
+  const owner = destination?.owner;
+  return environmentUrl && owner ? spoolSegment({ environmentUrl, owner }) : undefined;
+}
+
 async function resendHeld(opts: ConnectorOptions): Promise<void> {
   await withErrorHandling(async () => {
     assertClaudeOnly(opts);
-    const results = await releaseHeldSessions(await requireIdentity());
+    const identity = await requireIdentity();
+    const segment = await signedInSegment();
+    const results = await (segment ? releaseHeldSessions(identity, { segment }) : releaseHeldSessions(identity));
     if (results.length === 0) {
       console.log(chalk.dim('Nothing to resend: no session is held for a reason this command can resolve.'));
       return;

@@ -31,7 +31,7 @@ import {
 } from './spool-io.js';
 import { areCredentialsStale, markCredentialsStale } from './auth-state.js';
 import { withSessionLock } from './session-lock.js';
-import { authHeadersFor, resolveAnalyticsEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
+import { authHeadersFor, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import { advertisesContract } from './policy-cache.js';
 import { MAX_SNAPSHOT_BYTES, proveHookLines, proveRange, type ProofReason } from './otlp-reader.js';
 import { proveJsonRecord } from './otlp-json-reader.js';
@@ -167,6 +167,8 @@ interface SendRequest {
   evidence?: EvidenceContext;
   /** The recorded session's privacy guard for every attempt, whatever the wire headers (an evidence context is one too). */
   guard?: RecordGuard;
+  /** A segment session's recorded destination project: its wire project, in place of the spool's. */
+  recordedProject?: string;
 }
 
 /** A recorded session's key and frozen record: all  needs. */
@@ -175,12 +177,13 @@ export interface RecordGuard { key: string; record: EvidenceRecord }
 async function requestHeaders(req: SendRequest): Promise<Record<string, string>> {
   if (req.evidence && req.evidence.wireMode !== 'legacy') return evidenceHeaders(req.sessionId, req.evidence);
   // Unrecorded producers may supply durable spool metadata; a recorded session always answers to its record.
+  const wireProject = req.recordedProject ?? req.project;
   if (!req.evidence && !req.guard) {
-    const funded = await producerAttributionHeaders(req.sessionId, req.project);
+    const funded = await producerAttributionHeaders(req.sessionId, wireProject);
     if (funded) return funded;
   }
   // Legacy request: no Session-Id or evidence header; no project = no Project header (AC8).
-  const project = rawProjectHeader(req.project);
+  const project = rawProjectHeader(wireProject);
   return project ? { [PROJECT_HEADER]: project } : {};
 }
 
@@ -388,7 +391,8 @@ async function forwardHooks(
   baseUrl: string,
   credentials: SSOCredentials | JWTCredentials,
   evidence?: EvidenceContext,
-  guard?: RecordGuard
+  guard?: RecordGuard,
+  recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   if ((await deliveryGate(sessionId, 'hooks', Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return 'idle';
   const batch = await snapshotPendingHookRecords(sessionId);
@@ -429,7 +433,7 @@ async function forwardHooks(
     sessionId, stream: 'hooks', url: `${baseUrl}${CODEMIE_ENDPOINTS.CLI_ANALYTICS_EVENT_HOOKS}`,
     body: payload.ndjson, contentType: 'application/x-ndjson', credentials, project: batch.project,
     range: { cursor: batch.cursor, end: batch.cursor + consumed, filtered: batch.filtered === true },
-    evidence, guard,
+    evidence, guard, recordedProject,
   });
   if (!acknowledged(result)) {
     return result;
@@ -459,7 +463,8 @@ async function forwardOtelStream(
   baseUrl: string,
   credentials: SSOCredentials | JWTCredentials,
   evidence?: EvidenceContext,
-  guard?: RecordGuard
+  guard?: RecordGuard,
+  recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   let last: SendOutcome | 'idle' = 'idle';
   if ((await deliveryGate(sessionId, stream, Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return last;
@@ -481,7 +486,7 @@ async function forwardOtelStream(
       sessionId, stream, url: `${baseUrl}${OTEL_ENDPOINTS[stream]}`, body: bytes,
       contentType: 'application/x-protobuf', credentials, project: pending.project,
       range: { cursor: pending.cursor, end: pending.cursor + bytes.length, filtered: false },
-      evidence, guard,
+      evidence, guard, recordedProject,
     });
     if (!acknowledged(result)) return result;
 
@@ -499,7 +504,8 @@ async function forwardOtelJsonStream(
   baseUrl: string,
   credentials: SSOCredentials | JWTCredentials,
   evidence?: EvidenceContext,
-  guard?: RecordGuard
+  guard?: RecordGuard,
+  recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   if ((await deliveryGate(sessionId, stream, Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return 'idle';
   const batch = await snapshotPendingNdjsonRecords(sessionId, stream);
@@ -526,7 +532,7 @@ async function forwardOtelJsonStream(
       if (proof.hold) return 'idle';
     }
     const result = await send({ sessionId, stream, url, body: record, contentType: 'application/json', credentials,
-      project: batch.project, range, evidence, guard });
+      project: batch.project, range, evidence, guard, recordedProject });
     if (!acknowledged(result)) return result;
     cursor += recordByteLength;
     await acknowledge(sessionId, stream, cursor, recordByteLength, result);
@@ -576,9 +582,11 @@ export async function forwardSession(
   resolved?: AnalyticsEndpoint
 ): Promise<void> {
   // Resolved once per pass (the tick passes its own); a mismatching destination sends nothing.
-  const endpoint = resolved ?? (await resolveAnalyticsEndpoint(credentials));
+  const endpoint = resolved ?? (await resolveSessionEndpoint(sessionId, credentials));
   if (!endpoint) return;
   const { baseUrl } = endpoint;
+  // A segment session's legacy Project header is its recorded destination's project.
+  const recordedProject = endpoint.project || undefined;
 
   const status = await withSessionLock(sessionId, () => readStatus(sessionId));
   let evidence: EvidenceContext | undefined;
@@ -600,7 +608,7 @@ export async function forwardSession(
     guard = recorded;
   }
 
-  const hooksResult = await forwardHooks(sessionId, baseUrl, credentials, evidence, guard);
+  const hooksResult = await forwardHooks(sessionId, baseUrl, credentials, evidence, guard, recordedProject);
   if (authExpired(hooksResult)) {
     markCredentialsStale();
     return;
@@ -614,7 +622,7 @@ export async function forwardSession(
   if (await holdForIdleReopen(sessionId)) return;
 
   for (const stream of OTEL_STREAMS) {
-    const result = await forwardOtelStream(sessionId, stream, baseUrl, credentials, evidence, guard);
+    const result = await forwardOtelStream(sessionId, stream, baseUrl, credentials, evidence, guard, recordedProject);
     if (authExpired(result)) {
       markCredentialsStale();
       return;
@@ -622,7 +630,7 @@ export async function forwardSession(
   }
 
   for (const stream of OTEL_JSON_STREAMS) {
-    const result = await forwardOtelJsonStream(sessionId, stream, baseUrl, credentials, evidence, guard);
+    const result = await forwardOtelJsonStream(sessionId, stream, baseUrl, credentials, evidence, guard, recordedProject);
     if (authExpired(result)) {
       markCredentialsStale();
       return;

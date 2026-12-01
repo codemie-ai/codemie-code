@@ -6,7 +6,9 @@ import type { SSOCredentials, JWTCredentials } from '../../../../core/types.js';
 import { withVerifiedOwner } from '../../../../core/credential-owner.js';
 import { logger } from '../../../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../../../utils/security.js';
-import { listSessionIds, proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool-paths.js';
+import { proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool-paths.js';
+import { ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
+import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
 import { processSessionTick } from './otlp-spool/tick-processor.js';
 import { recordStampLoss } from './otlp-spool/spool-io.js';
@@ -60,6 +62,7 @@ class OtlpInterceptor implements ProxyInterceptor {
   private ticking = false;
   private lastStoredRead = 0;
   private stopped = false;
+  private segment?: string;
   private readonly intake: OtlpIntake;
 
   constructor(
@@ -84,6 +87,19 @@ class OtlpInterceptor implements ProxyInterceptor {
 
   healthStatus(): AnalyticsHealthReply {
     return { credentials: areCredentialsStale() ? 'stale' : 'ok' };
+  }
+
+  /**
+   * This proxy's own destination segment, computed once, by the startup tick: a session proxy's from its configured
+   * destination; a background daemon's from its login's verified owner on its environment (retried by each tick until
+   * one is known). A JWT login or an unknown owner has none and walks the spool root only.
+   */
+  private async ownSegment(creds?: SSOCredentials | JWTCredentials): Promise<string | undefined> {
+    if (this.segment === undefined && (this.config?.analyticsDestination || creds)) {
+      const owner = creds ? resolveEmailFromCredentials(creds) : '';
+      this.segment = await ownSpoolSegment(this.config, creds, owner);
+    }
+    return this.segment;
   }
 
   async onProxyStart(): Promise<void> {
@@ -145,7 +161,7 @@ class OtlpInterceptor implements ProxyInterceptor {
     }
 
     try {
-      await sweepSpool();
+      await sweepSpool(this.segment);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.debug('[otlp-ingest] sweep error', ...sanitizeLogArgs({ err: msg }));
@@ -191,22 +207,24 @@ class OtlpInterceptor implements ProxyInterceptor {
       return;
     }
 
-    const sessionIds = await listSessionIds();
-    await this.hookLifecycle?.beforeSessionTicks(sessionIds);
+    // The spool root, then this proxy's own destination segment; no other segment is walked.
+    await walkSpool(await this.ownSegment(creds), async (sessionIds) => {
+      await this.hookLifecycle?.beforeSessionTicks(sessionIds);
 
-    // Different sessions are independent (per-session locking happens inside
-    // processSessionTick), so they are processed concurrently.
-    await Promise.all(
-      sessionIds.map((sessionId) =>
-        processSessionTick(sessionId, creds).catch((err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.debug(
-            '[otlp-ingest] session tick error',
-            ...sanitizeLogArgs({ sessionId, err: msg })
-          );
-        })
-      )
-    );
+      // Different sessions are independent (per-session locking happens inside
+      // processSessionTick), so they are processed concurrently.
+      await Promise.all(
+        sessionIds.map((sessionId) =>
+          processSessionTick(sessionId, creds).catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            logger.debug(
+              '[otlp-ingest] session tick error',
+              ...sanitizeLogArgs({ sessionId, err: msg })
+            );
+          })
+        )
+      );
+    });
 
     // Hook events held for a login whose owner was unknown: replay under this login, expire past retention (no hook
     // needed). After the walk, so a replayed session is sent by the next tick.

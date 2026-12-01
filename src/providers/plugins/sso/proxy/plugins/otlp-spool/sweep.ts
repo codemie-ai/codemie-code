@@ -1,18 +1,23 @@
-import { unlink } from 'node:fs/promises';
+import { stat, unlink } from 'node:fs/promises';
 import { logger } from '@/utils/logger.js';
 import { sweepRecords } from '@/agents/core/evidence/record-store.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import {
   SPOOL_STREAMS,
+  currentSpoolSegment,
+  destinationRecordFile,
   listSessionIds,
+  listSpoolSegments,
   statusFile,
   streamFile,
+  withSpoolSegment,
 } from './spool-paths.js';
+import { walkSpool } from './spool-walk.js';
 import { withSessionLock } from './session-lock.js';
 import { repairDestinationIntent } from './destination-intent.js';
 import { createStatus, readStatus, type SessionStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
-import { abandonedSessionGraceMs, endedSessionGraceMs } from './spool-config.js';
+import { abandonedSessionGraceMs, endedSessionGraceMs, evidenceRecordIdleDays } from './spool-config.js';
 
 /**
  * Lightweight garbage collection for the OTLP spool.
@@ -47,18 +52,27 @@ export async function pendingSpoolSessionIds(): Promise<Set<string>> {
   return pending;
 }
 
-export async function sweepSpool(): Promise<void> {
+/**
+ * Sweeps the spool root and the proxy's own destination segment (`segment`) by the drained/grace rules, and removes
+ * every session of another segment idle past the evidence idle limit, judged by its files' mtimes alone.
+ */
+export async function sweepSpool(segment?: string): Promise<void> {
   const pending = new Set<string>();
-  for (const sessionId of await listSessionIds()) {
-    try {
-      const status = (await readStatus(sessionId)) ?? createStatus();
-      // An owed destination marker pins the record too: the marker is written for it later
-      if (status.destinationIntent || !isSessionDrained(await readSpoolState(sessionId, status))) pending.add(sessionId);
-      await sweepSession(sessionId);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.debug('[otlp-sweep] per-session error', ...sanitizeLogArgs({ sessionId, err: msg }));
+  await walkSpool(segment, async (sessionIds) => {
+    for (const sessionId of sessionIds) {
+      try {
+        const status = (await readStatus(sessionId)) ?? createStatus();
+        // An owed destination marker pins the record too: the marker is written for it later
+        if (status.destinationIntent || !isSessionDrained(await readSpoolState(sessionId, status))) pending.add(sessionId);
+        await sweepSession(sessionId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.debug('[otlp-sweep] per-session error', ...sanitizeLogArgs({ sessionId, err: msg }));
+      }
     }
+  });
+  for (const other of await listSpoolSegments()) {
+    if (other !== segment) await withSpoolSegment(other, removeIdleSessions);
   }
   // Evidence records have their own retention (90 d idle / file cap); records of sessions with
   // undelivered spool are never evicted. reserve:1 keeps room for the next new session.
@@ -110,9 +124,33 @@ export function isPastGrace(status: Pick<SessionStatus, 'endedAt'>, activityMs: 
   return Date.now() - idleSince >= timeoutMs;
 }
 
-/** Removes every stream file and the status of a session. Called under the session lock. */
+/**
+ * In a segment no proxy here walks: removes each session whose spool files were all last written longer ago than the
+ * evidence idle limit. Nothing is opened (neither the files nor any evidence record) — only listed and stat'ed.
+ */
+async function removeIdleSessions(): Promise<void> {
+  const idleMs = evidenceRecordIdleDays() * 86_400_000;
+  for (const sessionId of await listSessionIds()) {
+    try {
+      const times = await Promise.all(
+        [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)].map((path) =>
+          stat(path).then((s) => s.mtimeMs, () => 0)
+        )
+      );
+      if (Date.now() - Math.max(...times) >= idleMs) await deleteSession(sessionId);
+    } catch (err) {
+      logger.debug('[otlp-sweep] idle segment session error', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
+    }
+  }
+}
+
+/**
+ * Removes every stream file and the status of a session — and, for a session of a destination segment, the record of
+ * its destination at the spool root. Called under the session lock.
+ */
 export async function deleteSession(sessionId: string): Promise<void> {
   const paths = [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)];
+  if (currentSpoolSegment()) paths.push(destinationRecordFile(sessionId));
   for (const path of paths) {
     try {
       await unlink(path);

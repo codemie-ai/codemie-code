@@ -7,17 +7,21 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { writeFile, readFile, unlink, mkdir, rm } from 'fs/promises';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync } from 'fs';
 
-const DEFAULT_TEST_STATE_FILE = join(tmpdir(), 'proxy-daemon.json');
-const DEFAULT_TEST_CONNECTION_FILE = join(tmpdir(), 'proxy-connection.json');
+// A home of this file's own: daemon-manager.test.ts runs in parallel and owns the files directly under tmpdir().
+const TEST_HOME = join(tmpdir(), 'codemie-daemon-spawn-test');
+mkdirSync(TEST_HOME, { recursive: true });
+const DEFAULT_TEST_STATE_FILE = join(TEST_HOME, 'proxy-daemon.json');
+const DEFAULT_TEST_CONNECTION_FILE = join(TEST_HOME, 'proxy-connection.json');
 vi.mock('../../../../utils/paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../utils/paths.js')>();
+  const home = join(tmpdir(), 'codemie-daemon-spawn-test');
   return {
     ...actual,
-    getCodemieHome: () => tmpdir(),
-    getCodemiePath: (...p: string[]) => join(tmpdir(), ...p),
-    getDirname: () => tmpdir(),
+    getCodemieHome: () => home,
+    getCodemiePath: (...p: string[]) => join(home, ...p),
+    getDirname: () => home,
     resolveHomeDir: (p: string) => p,
   };
 });

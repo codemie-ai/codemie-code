@@ -33,7 +33,7 @@ import type { PolicyState } from './policy-cache.js';
 import { readVerdictState } from './verdict-store.js';
 import { heldRetentionMs } from './spool-config.js';
 import { isPreEpoch, readOrCreateEpoch, sessionBirthMs } from './epoch.js';
-import { classifySession, resolveAnalyticsEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
+import { classifySession, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
 
@@ -232,7 +232,8 @@ async function processLockedTick(
   let classification: ClassResult | undefined;
   // Re-decided every tick: the policy is refreshed (when due) before the classification below.
   // One analytics endpoint per tick, validated against the credential identity before any network call.
-  const endpoint = areCredentialsStale() ? undefined : await resolveAnalyticsEndpoint(credentials);
+  // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
+  const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, credentials);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
   const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';
   const policyState = endpoint ? await tickPolicyState(credentials, endpoint, reprobe, sessionId) : undefined;
