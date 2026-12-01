@@ -2,7 +2,7 @@ import { getAnalyticsPlatformSource, getPlatformUrl, getStoredAnalyticsCredentia
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { ORG_ENCODING_V1 } from '@/agents/core/evidence/org-encoding.js';
 import { applicableAuthMarker } from '@/providers/plugins/sso/sso.auth-gate.js';
-import { summarizeSpoolDelivery, type HeldSession, type LatestDrop, type SendFailure } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
+import { summarizeSpoolDelivery, type HeldSession, type LatestDrop, type SendFailure, type SpoolDeliverySummary } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
 import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
 import { readRecordsForSessions } from '@/agents/core/evidence/record-store.js';
 import { forwarderIdentity } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js';
@@ -115,14 +115,13 @@ const HOLD_REASON_BY_VERDICT = {
 
 /**
  * The profile whose restart releases the sessions held for the verdict's own reason: the profile of the records stamped
- * under another api identity than the daemon's, the one holding the most bytes (ties by name). Sessions held for any
- * other reason are ignored. Known limitation: a record that differs from the daemon's only by `owner_hash` is not
- * detected, so the generic fix applies.
+ * under another identity than the daemon's — a different api identity or a different owner on the same backend — the one
+ * holding the most bytes (ties by name). Sessions held for any other reason are ignored.
  */
 async function profileToRestart(
   allHeldSessions: HeldSession[],
   verdict: keyof typeof HOLD_REASON_BY_VERDICT,
-  daemonIdentity: string
+  daemon: { api_identity: string; owner_hash: string }
 ): Promise<string | undefined> {
   try {
     const heldSessions = allHeldSessions.filter((h) => h.reason === HOLD_REASON_BY_VERDICT[verdict]);
@@ -130,7 +129,8 @@ async function profileToRestart(
     const records = await readRecordsForSessions(new Set(heldSessions.map((h) => h.sessionId)));
     const bytesByProfile = new Map<string, number>();
     for (const held of heldSessions) {
-      const profile = (records.get(held.sessionId) ?? []).find((r) => r.apiIdentity !== daemonIdentity && r.profile)?.profile;
+      const profile = (records.get(held.sessionId) ?? [])
+        .find((r) => (r.apiIdentity !== daemon.api_identity || r.ownerHash !== daemon.owner_hash) && r.profile)?.profile;
       if (profile) bytesByProfile.set(profile, (bytesByProfile.get(profile) ?? 0) + held.bytes);
     }
     return [...bytesByProfile.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
@@ -138,6 +138,74 @@ async function profileToRestart(
     logger.debug('[delivery-health] Could not resolve the profile to restart:', error);
     return undefined;
   }
+}
+
+/** A profile name as one shell word, so a name with spaces or shell characters survives a copy-paste of the fix command. */
+function quoteProfile(profile: string): string {
+  return /^[\w.@-]+$/.test(profile) ? profile : `"${profile.replace(/[\\"$`]/g, '\\$&')}"`;
+}
+
+/**
+ * The first reason that applies, most specific first. Capability is a single resolved value, so at most one of the
+ * capability branches ever applies. `evidence` means the backend answered with a usable policy that still does not
+ * advertise the negotiated publication contract — a stalled session under it is just as stuck as under `legacy`, it
+ * just means "answered, but still missing the capability" rather than "never answered". A contract stall clears once
+ * the contract is advertised, so an advertising backend stays quiet; an organization-encoding stall does not, so it is
+ * judged by the encodings the last policy advertised, which stay readable after the policy expires: an expired cache
+ * is an outage, not a missing encoding.
+ */
+function deliveryReason(
+  reply: AnalyticsHealthReply | undefined,
+  marker: unknown,
+  spool: SpoolDeliverySummary,
+  policyState: PolicyState | null
+): DeliveryReason | undefined {
+  if (reply?.credentials === 'stale') return 'credentials_expired';
+  if (marker) return 'auth_rejected';
+  if (spool.mismatchHeld) return 'identity_mismatch';
+  if (spool.sendFailure) return 'send_failed';
+  if (spool.stampPendingStale) return 'session_unmatched';
+  if (!spool.classificationStalled && !spool.organizationEncodingStalled) return undefined;
+  const capability = policyState?.capability;
+  if (spool.classificationStalled && capability === 'unknown') return 'classification_unreachable';
+  if (spool.classificationStalled && capability === 'legacy') return 'classification_unsupported';
+  if (spool.classificationStalled && capability === 'evidence' && !advertisesContract(policyState!)) return 'classification_unsupported';
+  if (spool.organizationEncodingStalled && capability === 'evidence' && !policyState!.organizationEncodings?.includes(ORG_ENCODING_V1)) {
+    return 'classification_unsupported';
+  }
+  return undefined;
+}
+
+/** The unsent-data fields: absent altogether when the spool could not be read, since that is not the same as none. */
+function pendingFields(spool: SpoolDeliverySummary): Pick<DeliveryHealth, 'pendingBytes' | 'heldBytes' | 'heldByReason' | 'nextDropByReason'> {
+  if (spool.incomplete) return {};
+  const nextDropByReason = spool.heldSinceByReason
+    ? Object.fromEntries(Object.entries(spool.heldSinceByReason).map(([r, since]) => [r, since + heldRetentionMs()]))
+    : undefined;
+  return {
+    pendingBytes: spool.pendingBytes,
+    ...(spool.heldBytes ? { heldBytes: spool.heldBytes } : {}),
+    ...(spool.heldBytes && spool.heldByReason ? { heldByReason: spool.heldByReason } : {}),
+    ...(spool.heldBytes && spool.heldByReason && nextDropByReason ? { nextDropByReason } : {}),
+  };
+}
+
+/**
+ * The per-run restart command naming the profile that releases the held sessions, when there is one. Besides the two
+ * restart-fixable verdicts it also applies under `send_failed` while sessions wait for a stamp: a failing send must not
+ * hide the restart that saves data which is deleted at the next drop. Other reasons keep their own static command.
+ */
+async function restartFix(
+  reason: DeliveryReason,
+  spool: SpoolDeliverySummary,
+  identity: ResolvedPolicy['identity']
+): Promise<Pick<DeliveryHealth, 'fixCommand'>> {
+  const verdict = reason === 'send_failed' && spool.stampPendingStale ? 'session_unmatched'
+    : reason === 'identity_mismatch' || reason === 'session_unmatched' ? reason
+      : undefined;
+  if (!verdict || !identity || !spool.heldSessions) return {};
+  const profile = await profileToRestart(spool.heldSessions, verdict, identity);
+  return profile ? { fixCommand: `codemie proxy restart --profile ${quoteProfile(profile)}` } : {};
 }
 
 /**
@@ -165,42 +233,12 @@ export async function collectDeliveryHealth(
       summarizeSpoolDelivery(),
     ]);
 
-    const reason: DeliveryReason | undefined =
-      reply?.credentials === 'stale' ? 'credentials_expired'
-        : marker ? 'auth_rejected'
-          : spool.mismatchHeld ? 'identity_mismatch'
-            : spool.sendFailure ? 'send_failed'
-              : spool.stampPendingStale ? 'session_unmatched'
-              // Capability is a single resolved value, so at most one of the capability branches ever applies.
-              // `evidence` means the backend answered with a usable policy but one that still does not advertise
-              // the negotiated publication contract — a stalled session under it is just as stuck as under
-              // `legacy`, it just means "answered, but still missing the capability" rather than "never answered".
-              // A contract stall clears once the contract is advertised, so an advertising backend stays quiet; an
-              // organization-encoding stall does not, so it is judged by the encodings the last policy advertised,
-              // which stay readable after the policy expires: an expired cache is an outage, not a missing encoding.
-              : spool.classificationStalled && policyState?.capability === 'unknown' ? 'classification_unreachable'
-                : spool.classificationStalled && policyState?.capability === 'legacy' ? 'classification_unsupported'
-                  : spool.classificationStalled && policyState?.capability === 'evidence' && !advertisesContract(policyState) ? 'classification_unsupported'
-                    : spool.organizationEncodingStalled && policyState?.capability === 'evidence' && !policyState.organizationEncodings?.includes(ORG_ENCODING_V1)
-                      ? 'classification_unsupported'
-                      : undefined;
-
+    const reason = deliveryReason(reply, marker, spool, policyState);
     const drop = spool.latestDrop ? { latestDrop: spool.latestDrop } : {};
-    const nextDropByReason = spool.heldSinceByReason
-      ? Object.fromEntries(Object.entries(spool.heldSinceByReason).map(([r, since]) => [r, since + heldRetentionMs()]))
-      : undefined;
-    const pending = spool.incomplete ? {} : {
-      pendingBytes: spool.pendingBytes, ...(spool.heldBytes ? { heldBytes: spool.heldBytes } : {}),
-      ...(spool.heldBytes && spool.heldByReason ? { heldByReason: spool.heldByReason } : {}),
-      ...(spool.heldBytes && spool.heldByReason && nextDropByReason ? { nextDropByReason } : {}),
-    };
+    const pending = pendingFields(spool);
     if (reason) {
       const failure = reason === 'send_failed' && spool.sendFailure ? { sendFailure: spool.sendFailure } : {};
-      const profile = (reason === 'identity_mismatch' || reason === 'session_unmatched') && identity && spool.heldSessions
-        ? await profileToRestart(spool.heldSessions, reason, identity.api_identity)
-        : undefined;
-      const fix = profile ? { fixCommand: `codemie proxy restart --profile ${profile}` } : {};
-      return { status: 'unhealthy', reason, ...pending, ...failure, ...fix, ...drop };
+      return { status: 'unhealthy', reason, ...pending, ...failure, ...await restartFix(reason, spool, identity), ...drop };
     }
     if (spool.incomplete) {
       return { status: 'unknown', incomplete: true, ...drop };

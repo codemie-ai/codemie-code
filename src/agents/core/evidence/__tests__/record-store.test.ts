@@ -46,8 +46,8 @@ describe('record-store', () => {
     writeFileSync(join(evidenceDir(), `${'f'.repeat(64)}.json`), '{not json');
     const got = await readRecordsForSessions(new Set(['s-a', 's-b']));
     expect([...got.keys()].sort()).toEqual(['s-a', 's-b']);
-    expect(got.get('s-a')).toEqual([{ apiIdentity: 'https://api.example.com', profile: 'pa' }]);
-    expect(got.get('s-b')).toEqual([{ apiIdentity: 'https://other.example.com' }]);
+    expect(got.get('s-a')).toEqual([{ apiIdentity: 'https://api.example.com', ownerHash: 'a'.repeat(64), profile: 'pa' }]);
+    expect(got.get('s-b')).toEqual([{ apiIdentity: 'https://other.example.com', ownerHash: 'a'.repeat(64) }]);
   });
 
   it('readRecordsForSessions reads more files than one batch and keeps every matching record', async () => {
@@ -59,7 +59,7 @@ describe('record-store', () => {
     }
     const got = await readRecordsForSessions(wanted);
     expect(got.size).toBe(40);
-    expect(got.get('s-78')).toEqual([{ apiIdentity: 'https://api.example.com', profile: 'p78' }]);
+    expect(got.get('s-78')).toEqual([{ apiIdentity: 'https://api.example.com', ownerHash: 'a'.repeat(64), profile: 'p78' }]);
     expect(got.has('s-1')).toBe(false);
   });
 

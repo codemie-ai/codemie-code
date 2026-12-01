@@ -252,12 +252,35 @@ describe('collectDeliveryHealth', () => {
     it('leaves the generic fix when the record has the daemon identity, no profile, or the lookup throws', async () => {
       summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 40, mismatchHeld: true, heldSessions: held });
       readRecordsForSessions.mockResolvedValue(new Map([
-        ['s1', [{ apiIdentity: 'id', profile: 'a' }]],
-        ['s2', [{ apiIdentity: 'other' }]],
+        ['s1', [{ apiIdentity: 'id', ownerHash: 'hash', profile: 'a' }]],
+        ['s2', [{ apiIdentity: 'other', ownerHash: 'hash' }]],
       ]));
       expect(await collectDeliveryHealth(state, ok)).not.toHaveProperty('fixCommand');
       readRecordsForSessions.mockRejectedValue(new Error('boom'));
       expect(await collectDeliveryHealth(state, ok)).toMatchObject({ reason: 'identity_mismatch' });
+    });
+
+    it('names the profile of a record that differs from the daemon only by owner_hash', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, mismatchHeld: true, heldSessions: [held[0]] });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'id', ownerHash: 'someone-else', profile: 'other-account' }]]]));
+      expect((await collectDeliveryHealth(state, ok)).fixCommand).toBe('codemie proxy restart --profile other-account');
+    });
+
+    it('quotes a profile name that is not a plain word', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, mismatchHeld: true, heldSessions: [held[0]] });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', ownerHash: 'hash', profile: 'my work $1' }]]]));
+      expect((await collectDeliveryHealth(state, ok)).fixCommand).toBe('codemie proxy restart --profile "my work \\$1"');
+    });
+
+    it('keeps the restart fix for stale stamp_pending holds while a send is failing', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({
+        pendingBytes: 10, mismatchHeld: false, stampPendingStale: true, sendFailure: FAILURE,
+        heldSessions: [{ sessionId: 's1', reason: 'stamp_pending', bytes: 10 }],
+      });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', ownerHash: 'hash', profile: 'work' }]]]));
+      expect(await collectDeliveryHealth(state, ok)).toMatchObject({
+        reason: 'send_failed', fixCommand: 'codemie proxy restart --profile work',
+      });
     });
 
     it('takes the profile only from sessions held for the verdict\'s own reason', async () => {
