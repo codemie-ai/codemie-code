@@ -137,7 +137,7 @@ describe('compose MCP servers', () => {
     const result = compose(source, new Set<Category>(['mcp']), managed);
 
     expect(result.shape.mcpServers).toEqual([]);
-    expect(result.skipped).toEqual([{ item: JSON.stringify(server), reason: expect.any(String) }]);
+    expect(result.skipped).toEqual([{ item: '(no name) #1', reason: expect.any(String) }]);
   });
 
   it('skips an MCP server with a sealed value and names it', () => {
@@ -151,6 +151,16 @@ describe('compose MCP servers', () => {
     expect(result.skipped).toEqual([{ item: 'secret', reason: expect.stringContaining('sealed') }]);
   });
 
+  it('names a sealed nameless server by position, never by its content', () => {
+    const plain = { name: 'plain', url: 'https://p.example' };
+    const sealed = { url: 'https://s.example/?token=SECRET', env: { TOKEN: '__sealed__:abc' } };
+
+    const result = compose(shape({ mcpServers: [plain, sealed] }), new Set<Category>(['mcp']), none);
+
+    expect(result.skipped).toEqual([{ item: '(no name) #2', reason: expect.stringContaining('sealed') }]);
+    expect(JSON.stringify(result.skipped)).not.toContain('SECRET');
+  });
+
   it('keeps two nameless servers apart', () => {
     const one = { url: 'https://one.example', transport: 'http' };
     const two = { url: 'https://two.example', transport: 'http' };
@@ -161,19 +171,20 @@ describe('compose MCP servers', () => {
     expect(result.imported.mcp).toEqual(['(no name)', '(no name)']);
   });
 
-  it('names a dropped nameless server by its JSON text', () => {
-    const dropped = { url: 'https://mcp.notion.com/mcp', transport: 'http' };
+  it('names a dropped nameless server by position, never by its content', () => {
+    const dropped = { url: 'https://mcp.notion.com/mcp', transport: 'http', headers: { Authorization: 'Bearer SECRET' } };
     const kept = { url: 'https://other.example', transport: 'http' };
 
     const result = compose(shape({ mcpServers: [dropped, kept] }), new Set<Category>(['mcp']), managed);
 
     expect(result.shape.mcpServers).toEqual([kept]);
-    expect(result.skipped).toEqual([{ item: JSON.stringify(dropped), reason: expect.any(String) }]);
+    expect(result.skipped).toEqual([{ item: '(no name) #1', reason: expect.any(String) }]);
+    expect(JSON.stringify(result.skipped)).not.toContain('SECRET');
   });
 
   it('names a non-object MCP entry and an unreadable MCP list as skipped', () => {
-    const entries = compose(shape({ mcpDropped: ['7', '"text"'] }), new Set<Category>(['mcp']), none);
-    expect(entries.skipped.map((s) => s.item)).toEqual(['7', '"text"']);
+    const entries = compose(shape({ mcpDroppedCount: 2 }), new Set<Category>(['mcp']), none);
+    expect(entries.skipped.map((s) => s.item)).toEqual(['(non-object entry 1)', '(non-object entry 2)']);
 
     const list = compose(shape({ mcpUnreadable: true }), new Set<Category>(['mcp']), none);
     expect(list.skipped).toEqual([{ item: 'MCP servers', reason: expect.stringContaining('could not be read') }]);

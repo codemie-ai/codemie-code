@@ -188,15 +188,16 @@ describe('normalizeProfile', () => {
     const unparseable = normalizeProfile(flatGateway({ managedMcpServers: '{nope' }));
     expect(unparseable.mcpServers).toEqual([]);
     expect(unparseable.mcpUnreadable).toBe(true);
-    expect(unparseable.mcpDropped).toBeUndefined();
+    expect(unparseable.mcpDroppedCount).toBeUndefined();
 
     const mixed = normalizeProfile(flatGateway({ managedMcpServers: [7, { name: 'a', url: 'https://a' }, 'text'] }));
     expect(mixed.mcpServers).toEqual([{ name: 'a', url: 'https://a' }]);
-    expect(mixed.mcpDropped).toEqual(['7', '"text"']);
+    expect(mixed.mcpDroppedCount).toBe(2);
+    expect(JSON.stringify(mixed)).not.toContain('text');
     expect(mixed.mcpUnreadable).toBeUndefined();
 
     const clean = normalizeProfile(flatGateway({ managedMcpServers: [{ name: 'a', url: 'https://a' }] }));
-    expect(clean.mcpDropped).toBeUndefined();
+    expect(clean.mcpDroppedCount).toBeUndefined();
     expect(clean.mcpUnreadable).toBeUndefined();
   });
 

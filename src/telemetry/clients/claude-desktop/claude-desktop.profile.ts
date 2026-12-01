@@ -28,8 +28,8 @@ export interface NormalizedProfile {
   mcpServers: Record<string, unknown>[];
   /** True only when the MCP list is present but cannot be read: not the same as holding no servers. */
   mcpUnreadable?: boolean;
-  /** JSON text of each MCP list entry that is not a server object; omitted when there is none. */
-  mcpDropped?: string[];
+  /** How many MCP list entries are not server objects; omitted when none. Their text is never kept: it can hold secrets. */
+  mcpDroppedCount?: number;
   /** The egress host list; null when the profile holds none, or one that cannot be read (see `hostsUnreadable`). */
   hosts: string[] | null;
   /** True only when a host list is present but cannot be read: not the same as holding none, which means no limit. */
@@ -235,16 +235,16 @@ function readLists(
   mcpRaw: unknown,
   hostsRaw: unknown,
   absentForm: 'string' | 'array'
-): Pick<NormalizedProfile, 'mcpServers' | 'mcpUnreadable' | 'mcpDropped' | 'hosts' | 'hostsUnreadable' | 'listForm'> {
+): Pick<NormalizedProfile, 'mcpServers' | 'mcpUnreadable' | 'mcpDroppedCount' | 'hosts' | 'hostsUnreadable' | 'listForm'> {
   const formOf = (value: unknown): 'string' | 'array' =>
     typeof value === 'string' ? 'string' : Array.isArray(value) ? 'array' : absentForm;
   const mcp = parseListValue(mcpRaw);
   const hosts = hostsRaw === undefined || hostsRaw === null ? null : toStringList(parseListValue(hostsRaw));
-  const dropped = mcp.parsed ? mcp.servers.filter((entry) => !isRecord(entry)).map((entry) => JSON.stringify(entry) ?? String(entry)) : [];
+  const dropped = mcp.parsed ? mcp.servers.filter((entry) => !isRecord(entry)).length : 0;
   return {
     mcpServers: mcp.parsed ? mcp.servers.filter(isRecord) : [],
     ...(mcp.parsed ? {} : { mcpUnreadable: true }),
-    ...(dropped.length > 0 ? { mcpDropped: dropped } : {}),
+    ...(dropped > 0 ? { mcpDroppedCount: dropped } : {}),
     hosts,
     ...(hosts === null && hostsRaw !== undefined && hostsRaw !== null ? { hostsUnreadable: true } : {}),
     listForm: { mcp: formOf(mcpRaw), hosts: formOf(hostsRaw) },

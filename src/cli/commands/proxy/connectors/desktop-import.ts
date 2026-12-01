@@ -56,6 +56,11 @@ function serverName(server: Record<string, unknown>): string {
   return typeof server.name === 'string' && server.name !== '' ? displayName(server.name) || NO_NAME : NO_NAME;
 }
 
+/** A nameless MCP server is shown by its place in the source list, never by its content, which can hold secrets. */
+function namelessLabel(index: number): string {
+  return index >= 0 ? `${NO_NAME} #${index + 1}` : NO_NAME;
+}
+
 /** A marketplace entry as a short name: a string as it is, an object by its repo, url, path, name or source. */
 function marketplaceName(entry: unknown): string {
   if (typeof entry === 'string') return displayName(entry);
@@ -122,15 +127,18 @@ function importMcp(source: NormalizedProfile, managed: { org: Record<string, unk
     else collisions.push({ name: displayName(name), with: orgLower.has(name.toLowerCase()) ? 'org' : 'bundled' });
   }
   if (namelessReason !== undefined) {
-    for (const server of source.mcpServers.filter((record) => !hasName(record) && !keptJson.has(JSON.stringify(record)))) {
-      skipped.push({ item: displayName(JSON.stringify(server)), reason: namelessReason });
-    }
+    source.mcpServers.forEach((record, index) => {
+      if (!hasName(record) && !keptJson.has(JSON.stringify(record))) {
+        skipped.push({ item: namelessLabel(index), reason: namelessReason as string });
+      }
+    });
   }
   for (const server of reconciled.filter(containsSealedValue)) {
-    skipped.push({ item: hasName(server) ? serverName(server) : displayName(JSON.stringify(server)), reason: SEALED_VALUE_REASON });
+    const position = source.mcpServers.findIndex((record) => JSON.stringify(record) === JSON.stringify(server));
+    skipped.push({ item: hasName(server) ? serverName(server) : namelessLabel(position), reason: SEALED_VALUE_REASON });
   }
-  for (const text of source.mcpDropped ?? []) {
-    skipped.push({ item: displayName(text), reason: 'MCP entry that is not a server object; not copied' });
+  for (let entry = 1; entry <= (source.mcpDroppedCount ?? 0); entry += 1) {
+    skipped.push({ item: `(non-object entry ${entry})`, reason: 'MCP entry that is not a server object; not copied' });
   }
   if (source.mcpUnreadable === true) {
     skipped.push({ item: 'MCP servers', reason: 'the source MCP list could not be read' });
