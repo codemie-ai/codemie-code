@@ -675,6 +675,34 @@ describe('connectDesktop', () => {
     type MarkerRecord = { managedNames: string[]; fingerprints: Record<string, string>; pendingFingerprints?: Record<string, string> };
     const records = (text: string): Record<string, MarkerRecord> => (JSON.parse(text) as { configs: Record<string, MarkerRecord> }).configs;
 
+    const OLD_SERVER = { name: 'oldserver', url: 'https://mine.example.com/mcp', transport: 'http', oauth: false };
+
+    it('adopts an untied marker state when the existing profile is CodeMie-written', async () => {
+      await seed(
+        { appliedId: 'b', entries: [{ id: 'b', name: 'CodeMie Proxy' }] },
+        { b: { ...CODEMIE_MARKED, managedMcpServers: JSON.stringify([OLD_SERVER]) } }
+      );
+      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
+      await writeFile(markerPath(), JSON.stringify({ managedNames: ['oldserver'] }), 'utf-8');
+
+      await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(servers((await codemieProfile()).profile).map((s) => s.name)).not.toContain('oldserver');
+    });
+
+    it('ignores an untied marker state when the existing profile is not CodeMie-written', async () => {
+      await seed(
+        { appliedId: 'b', entries: [{ id: 'b', name: 'CodeMie Proxy' }] },
+        { b: { someUserPreference: 'x', managedMcpServers: JSON.stringify([OLD_SERVER]) } }
+      );
+      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
+      await writeFile(markerPath(), JSON.stringify({ managedNames: ['oldserver'] }), 'utf-8');
+
+      await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(servers((await codemieProfile()).profile)).toContainEqual(OLD_SERVER);
+    });
+
     it('a source that changed during prepare leaves the marker file untouched', async () => {
       await seed(ONE_USER_META, { 'user-1': userProfile() });
       await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });

@@ -23,6 +23,7 @@ import {
   fetchClaudeModels,
   getDesktopBaseDir,
   getManagedMcpStatePath,
+  isCodeMieDesktopConfig,
   mapCanonicalToDesktop,
   mergeManagedMcpServers,
   NO_MANAGED_MCP_HISTORY,
@@ -485,10 +486,9 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   const { managed, composed: first, orgFetchSucceeded } = composeProfile(source, choice.accepted, org, existing?.shape);
   if (first.markerLossWarning.length > 0) warn(markerLossLine(first.markerLossWarning));
   const marker = getManagedMcpStatePath();
-  // The history is the marker's record of this CodeMie profile (upstream's per-config record with sha256 fingerprints).
-  const history = orgFetchSucceeded && existing !== undefined
-    ? await readManagedMcpState(marker, codemieId, true)
-    : NO_MANAGED_MCP_HISTORY;
+  // The history is the marker's record of this CodeMie profile; an untied record applies only to a profile CodeMie wrote.
+  const owned = record?.codemieProfileId === codemieId || isCodeMieDesktopConfig(library.meta, codemieId, existing?.raw, state.gatewayKey);
+  const history = orgFetchSucceeded && existing !== undefined ? await readManagedMcpState(marker, codemieId, owned) : NO_MANAGED_MCP_HISTORY;
   const reconciled = reconcileManagedMcpServers(
     first.shape.mcpServers ?? [],
     managed,
