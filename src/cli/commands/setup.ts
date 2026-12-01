@@ -39,6 +39,7 @@ export function createSetupCommand(): Command {
     .addCommand(createAssistantsSetupCommand().name('assistants'))
     .addCommand(createSkillsSetupCommand().name('skills'))
     .action(async (options: { force?: boolean; verbose?: boolean }) => {
+      await (await import('./shared/analytics-collection/guard.js')).exitIfRefused('setup');
       // Enable debug mode if verbose flag is set
       if (options.verbose) {
         process.env.CODEMIE_DEBUG = 'true';

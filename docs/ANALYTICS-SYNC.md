@@ -24,7 +24,7 @@ never run) has no CodeMie session records; its report is built from the clients'
 such a machine `install` turns on the [local analytics mode](#local-analytics-mode) when it can set up a supported client: a local proxy
 gathers the analytics of Claude Code, Copilot CLI and Copilot Chat into
 `~/.codemie/analytics/sessions/`, and the daily job delivers an OTLP file,
-`codemie-analytics-<email slug>-<UTC date>.otlp.jsonl.gz` — or several, each no larger than 70 MB,
+`codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` — or several, each no larger than 70 MB,
 when one would be larger — beside the JSON report, which it goes on delivering as on any other
 machine. Nothing is sent anywhere else. A machine where `install` finds none of the three clients
 gets the job without the mode and delivers the JSON report alone.
@@ -295,9 +295,15 @@ always runs the installed CLI, so there is nothing to re-install after an update
 `--lookback-days` stays as you set it; the default follows the CLI.
 
 In the local mode the proxy of the earlier version keeps running after an update until the next
-hook event replaces it, or until `codemie proxy restart`. The job runs the Node and the CLI entry
-it was installed with; if either moves (another Node, the CLI installed elsewhere),
-`codemie proxy doctor` reports it and a re-install points the job at the new place.
+hook event replaces it, or until `codemie proxy restart`. The job and the hooks of Copilot CLI and
+Copilot Chat run the Node and the CLI entry the install recorded: the `node` that `PATH` resolves when
+it is the binary that runs the install and its folder is a real folder (so an upgrade that keeps
+that path, Homebrew's for one, keeps them working), else the running binary's own path. When either
+is gone (another Node, the CLI installed elsewhere), `codemie analytics sync status` and
+`codemie proxy doctor` say so — `The scheduled job points at a missing Node or CLI (<path>) — Run
+`codemie analytics sync install` again.`, and the doctor has the same row for a Copilot hook — and a
+re-install points them at the new place. Under a version manager that keeps each Node in a folder of
+its own (nvm), the recorded path holds the version: a version switch needs `sync install` again.
 
 ### Uninstall
 
@@ -321,6 +327,12 @@ A session still in its grace in the local spool has not been moved into the fold
 never delivered.
 A client that holds nothing only CodeMie writes is not touched: for Claude Code that is CodeMie's hooks, or the local proxy's telemetry endpoint with its header — telemetry settings of your own, an endpoint on another host included, stay as they are. A client set up before the install
 loses its CodeMie hooks too, since the install rewrote them to the local proxy.
+An install made with `CODEMIE_HOME` set is removed by an uninstall run with the same `CODEMIE_HOME`:
+without it the uninstall reads the default home and finds nothing of that install. The `CODEMIE_HOME`
+key in the `env` of Claude Code's settings is removed only when its value is the home the uninstall
+runs with — one you put there yourself with that value included; after an uninstall under another
+home, or a re-install with the variable unset, the key stays and keeps sending Claude Code's hooks
+to that home until an uninstall under it.
 A Claude Code settings file that cannot be read or does not parse stops the uninstall before
 anything is removed: `Uninstall failed: …`, exit 1, the settings kept.
 A step that fails stops the uninstall with exit 1 and the settings kept, so the local mode stays in
@@ -332,8 +344,14 @@ job and the settings are gone by then.
 - Hooks left by a CLI of an earlier version are removed with `codemie proxy disconnect --all`.
 - A settings file that does not load stops `uninstall` before it removes anything. Fix or remove
   `~/.codemie/analytics-sync.json` and run `uninstall` again.
-- A job installed under a name of its own (`--task-name`) is not found once its settings are gone:
-  run `codemie analytics sync install --task-name <name> --force`, then `uninstall`.
+- Settings that are gone or hold `{}` on a machine that still has something of the local mode: the
+  uninstall finds the sync jobs of its own home by their command (`codemie.js … analytics sync run
+  --scheduled`), whatever their name, and removes them; its summary has a line for each job —
+  removed, could not be removed, not found — and names the settings only when the file was removed.
+  A job that cannot be read back (a hand-edited plist or unit, on Windows a path the console cannot
+  print) is not found this way, and neither is a job under a name of its own on a machine with
+  nothing of the local mode left: run `codemie analytics sync install --task-name <name> --force`,
+  then `uninstall`.
 - Settings that no longer say `local` on a machine with nothing of the local mode left to tell it
   by — its proxy stopped with `codemie proxy stop` and no session in the local spool: `uninstall`
   removes the job and the settings alone. Run `codemie analytics sync install` again, then
@@ -485,9 +503,13 @@ result is one file per developer per day. A second run on the same UTC day sends
 the same name, which replaces the earlier one (see [Known gaps](#known-gaps)).
 
 In the local mode the run delivers, beside the report under that name,
-`codemie-analytics-<lowercased email slug>-<UTC date>.otlp.jsonl.gz`: one gzip stream, no archive.
+`codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.otlp.jsonl.gz`: one gzip stream, no archive.
+`<hash>` is the first 8 hex digits of the SHA-256 of the lowercased email and the machine's
+installation id (`~/.codemie/installation-id`), so two machines of one developer, and two emails
+with one slug, deliver under different names; when the id cannot be read or made, the hash is of the
+email alone. The JSON report's name carries no hash.
 When the run's lines do not fit in 70 MB they are cut at a line into
-`codemie-analytics-<lowercased email slug>-<UTC date>.part-<k>-of-<n>.otlp.jsonl.gz`
+`codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.part-<k>-of-<n>.otlp.jsonl.gz`
 (`part-01-of-03`), each a gzip stream of whole lines by itself, read in any order. After a repeated
 run of a UTC day whose lines are cut differently, the parts of the earlier cut lie beside the new
 ones: a reader takes every file and keeps one copy of a line by its id.
@@ -506,7 +528,8 @@ same bytes twice.
 In a git repository the file goes to `<git-path>/<email slug>/<file name>`; in the local mode the
 OTLP files of a run and the JSON report go there together, in one commit. Each developer
 writes only inside their own folder, so pushes from different developers never conflict on
-content.
+content — while one email has one machine: the OTLP files of two machines differ by their hash,
+the JSON report of both is one path (see [Known gaps](#known-gaps)).
 
 ### Export size limit
 
@@ -567,6 +590,16 @@ profile it:
 5. registers the OS job, as on any machine, and saves the `node` and CLI entry it runs as
    `localJob`.
 
+With `CODEMIE_HOME` set, its absolute path goes into everything steps 4 and 5 write, so the job and a
+client started outside your shell use the same home: the job's environment (launchd
+`EnvironmentVariables`, systemd `Environment=`, the Task Scheduler command), the `env` of Claude
+Code's settings and the `env` of each Copilot CLI and Copilot Chat hook entry. Unset, nothing is
+added. On Windows a home holding `%` or `"` is not passed to the job: the install prints a warning
+and the job runs under the default home — choose a value without them and run `sync install` again.
+Copilot Chat is skipped with a note when the home lies outside your user folder, where VS Code loads
+no hooks file. A Claude Code settings file that already holds another `CODEMIE_HOME` is a conflict:
+that client is skipped with a note naming the key — run `sync uninstall` with the old home first.
+
 When step 4 could set up no client, the install undoes steps 2–4, registers the job as on a machine
 that is not local and says so in its summary (`Local mode: not turned on — no supported client could
 be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered`): the machine
@@ -599,13 +632,16 @@ be read or does not parse.
 
 | Command | What it does there |
 | --- | --- |
-| `codemie analytics sync status` | adds the line `Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report`, the folder named by its real path (`~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it) |
+| `codemie analytics sync status` | adds the line `Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report`, the folder named by its real path (`~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it); then `Sync email: <email>` — the email the delivered files are named after — and a line for a Node or CLI of the job that is gone |
 | `codemie analytics sync run` | delivers the OTLP files of the window and the JSON report, as the job does |
 | `codemie analytics sync uninstall` | removes the local mode as well (see [Uninstall](#uninstall)) |
-| `codemie proxy doctor` | no sign-in, upstream or delivery section; a `Local analytics` group with the folder, the job and the last delivery per target |
+| `codemie proxy doctor` | no sign-in, upstream or delivery section; a `Local analytics` group with the folder, the job, the Node and CLI the job and the Copilot hooks point at, and the last delivery per target |
+| `codemie doctor` | in place of `No configuration found`, the row `No CLI profile: this machine is in the local analytics mode`, which fails nothing |
 | `codemie proxy start` / `restart` | start or restart the local proxy; `--profile` is refused |
 | `codemie proxy stop` | stops it; the next hook event starts it again |
 | `codemie proxy connect` / `disconnect` | refused, naming `codemie analytics sync uninstall` |
+| `codemie setup` | refused before its first prompt, naming `codemie analytics sync uninstall` |
+| `codemie-claude` and every other `codemie-<agent>` launcher, `codemie --task` | refused before the agent starts: `Run `codemie analytics sync uninstall` first, then `codemie proxy connect`.`; `--version` and `health` still answer |
 | `codemie proxy analytics exclude` / `include` / `enable` / `disable` | the developer's filters, as on any machine |
 | `codemie proxy analytics status` | the filters, and the folder and job lines in place of the delivery health |
 
@@ -642,15 +678,30 @@ Every `resource` of every line carries the attribute `user.email` = the sync ema
 with its case, so a reader takes the developer from the file itself; it is set when the run builds the file, and a
 resource-level `user.email` of Claude Code's telemetry gives way to it. With no CodeMie login a record's `user_email`
 is empty; a hook event also names the developer in `developer_name` — the git `user.email` or `user.name`, else the
-CLI config's email or the OS user. A session's telemetry
+CLI config's email or the OS user. The developer of a delivered file is its `user.email`; `developer_name` is the
+name the hook found on the machine and can differ from it (a repository with a git email of its own). The sync email
+is the CLI config's `userEmail`, else `git config --global user.email`; `codemie analytics sync status` prints it.
+Claude Code's hook events also carry fields Copilot's events do not:
+
+- `os_user` — the login name of the operating system's user, on `agent.session.start`;
+- `git_email` — the git `user.email` the session's folder resolves, on `agent.session.start`;
+- `codemie_cli_email` — the email of the CLI config, on `agent.session.start`;
+- `timezone` — the machine's IANA time zone, on `agent.session.start` and `agent.session.env`;
+- `hostname_hash` — an HMAC-SHA256 of the host name keyed by the machine's installation id, never the name itself,
+  on `agent.session.env`.
+
+A session's telemetry
 travels whole with its hook events, so the part of a session resumed outside the policy is in the
 file: OTLP carries no working directory. A session that fires a hook while your filters leave it out — analytics
 switched off, an excluded project, a project outside the tracked list — is not gathered from
 then on, a return to a tracked folder and `proxy analytics enable` / `include` included; what
 was moved before stays. A Claude Code settings file that cannot be read or does not parse, a project list in it
 that is not a list of absolute paths, or a hook that names no folder while that list is not empty is not a filter:
-that hook is not gathered, no mark is left, and the session goes on once the file reads again. A
-file is no larger than 70 MB: a larger run is cut into several (see [Export size limit](#export-size-limit)).
+that hook is not gathered, no mark is left, and the session goes on once the file reads again. The
+telemetry of a session that is not gathered still reaches the local proxy, which keeps it in the local
+spool and then deletes it, never delivering it: within one sweep (15 minutes) for a session your
+filters leave out, and up to 75 minutes under `--include-external never`, or `windows` off Windows.
+A file is no larger than 70 MB: a larger run is cut into several (see [Export size limit](#export-size-limit)).
 
 ### Limitations
 
@@ -682,12 +733,17 @@ file is no larger than 70 MB: a larger run is cut into several (see [Export size
   client is started through CodeMie. `proxy connect` is refused until `sync uninstall`, and the
   commands of the local mode start no other proxy. A hook that finds another CodeMie proxy running
   replaces it with the local proxy: one left running would take the hook events to a backend.
-  Starting a client through `codemie` (`codemie claude`) with a project's own profile is outside
-  the mode: it starts that profile's proxy in place of the local one.
+  Every `codemie-<agent>` launcher (`codemie-claude`, `codemie-copilot`, …), `codemie --task` and
+  `codemie setup` are refused too, with a profile of the project's own or launch flags as well: a
+  session started through CodeMie would bring up that profile's proxy in place of the local one.
+  To use a CodeMie backend on the machine, run `codemie analytics sync uninstall`, then
+  `codemie setup` and `codemie proxy connect`.
 - **The hints.** Where another machine's `proxy doctor` or clients' list names `proxy connect` or
   `proxy disconnect`, a local machine's names `codemie analytics sync install`, the one command that
   writes the clients' settings there and never refuses in the mode. It is named for a routed VS Code
-  extension or a project list as well, which the mode has no command of its own for.
+  extension or a project list as well, which the mode has no command of its own for. `codemie doctor`
+  names no `codemie setup` for the missing profile; inside a repository with a `.codemie/` of its own
+  its profile rows still do, and so does the first-run screen — the command they name is refused.
 - **Settings that do not load.** A `~/.codemie/analytics-sync.json` that cannot be read or is not valid
   is taken as no local mode: Claude Code's hooks gather nothing, while a hook of Copilot CLI or
   Copilot Chat is still stored by the running local proxy and its session moved into the folder,
@@ -695,7 +751,14 @@ file is no larger than 70 MB: a larger run is cut into several (see [Export size
   mended or `sync install` runs again. `sync status` and `sync uninstall` stop on the file.
   Mend or remove it and run `sync install` again; with a job installed under a name of its own
   (`--task-name`) that install asks for `--force`.
-- **The job** runs the Node and the CLI it was installed with.
+- **The job and the Copilot hooks** run the Node and the CLI the install recorded. Where the
+  recorded path holds the Node's version (nvm), a Node upgrade or a version switch stops them until
+  `codemie analytics sync install` is run again; `sync status` and `proxy doctor` say when that
+  happened. A machine with a CodeMie profile records the running binary's own path, and its
+  `sync status` gives no such line.
+- **`CODEMIE_HOME` on Windows.** A value holding `%` or `"` is not passed to the job (the install
+  warns); the hooks carry it.
+- **`CODEMIE_HOME` outside your user folder.** Copilot Chat is not set up there.
 - **Nothing stored is removed by itself**, `sync uninstall` included: the folder grows by every
   session and stays until you delete it.
 - **Never cleaned by itself, cleared by `sync uninstall`:** the exclusion marks, and a session whose
@@ -722,7 +785,8 @@ the day:
 
 The job records the **absolute** paths to `node` and to the CLI's real entry script, because
 schedulers don't run with your interactive `PATH`. On Windows it never goes through a `.cmd`
-shim.
+shim. In the local mode the recorded `node` is the one `PATH` resolves (see [Updates](#updates)),
+and with `CODEMIE_HOME` set the job carries it in its environment.
 
 The names above are the defaults; see [Name the scheduled job](#name-the-scheduled-job) for
 custom names.
@@ -774,6 +838,21 @@ run whose files are cut differently leaves the earlier files beside the new ones
 one copy of a line by its `codemie.line_id`. A local-mode run that fails at a later file leaves the files the
 target already accepted; the marker stays, and the next run sends the window again under its own date and count — the
 reader keeps one copy of a line by its id.
+
+**One report name for two writers.** The JSON report of two machines with one email, and of two
+emails with one slug (`john.doe@x.com`, `john_doe@x.com`), has one name: the later delivery replaces
+the earlier. The OTLP files do not share a name (their hash differs).
+
+**The day of the update, two OTLP names.** A file delivered before the update keeps its name without
+the hash; the first run after it delivers the same window under the new name. A reader keeps one
+copy of a line by its `codemie.line_id`.
+
+**A session record that cannot be read is left out of the JSON report.** A record whose agent name
+is not text is skipped like a file that does not parse, with no line in the run's log.
+
+**A late end of a Copilot CLI session after its folder file was deleted.** An end that arrives after
+the session moved into the folder is recognised by the session's file there; with that file removed
+by hand it is stored and delivered as a second end.
 
 **A session can still arrive incomplete.** A session open at 03:00 is sent as it is then.
 Later runs re-send it with its later activity, but an analysis tool that keeps the first copy

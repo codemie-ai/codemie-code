@@ -8,6 +8,7 @@ import { restartProxy } from '../../../proxy/restart.js';
 import { PROXY_DOCTOR_GROUPS } from '../../../proxy/doctor/groups.js';
 import type { DaemonState } from '../../../proxy/daemon-manager.js';
 import { defaultSchedulerName, type JobCommand, type Scheduler } from '../../../analytics/sync/scheduler/index.js';
+import type { SyncSettings } from '../../../analytics/sync/types.js';
 
 const STATE = { pid: 1, port: 4001, url: 'http://127.0.0.1:4001', profile: 'work', gatewayKey: 'gk' } as DaemonState;
 
@@ -56,9 +57,11 @@ describe('backendCollection', () => {
     const removeInstall = vi.fn(async () => undefined);
     await collection.teardown(removeInstall);
     expect(removeInstall).toHaveBeenCalledOnce();
-    expect(collection.statusLines({ job: {} as Scheduler })).toEqual([]);
+    expect(collection.statusLines({ job: {} as Scheduler, settings: {} as SyncSettings, resolveIdentity: async () => 'jane.doe@x.com' })).toEqual([]);
     expect(() => collection.guardProxyCommand('connect')).not.toThrow();
     expect(() => collection.guardProxyCommand('disconnect')).not.toThrow();
+    expect(() => collection.guardProxyCommand('launch')).not.toThrow();
+    expect(() => collection.guardProxyCommand('setup')).not.toThrow();
   });
 
   it('starts and restarts the daemon with the proxy commands', () => {

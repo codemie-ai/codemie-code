@@ -66,6 +66,7 @@ function status(job: Partial<Scheduler> = {}, localJob?: { node: string; entry: 
     now: () => new Date('2026-11-22T00:00:00.000Z'),
     print: () => undefined,
     modeLines: () => [],
+    resolveIdentity: async () => 'jane.doe@x.com',
   };
 }
 

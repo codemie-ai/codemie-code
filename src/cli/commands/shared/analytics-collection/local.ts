@@ -32,20 +32,28 @@ import { LocalPolicy } from './local-policy.js';
 import type { AnalyticsCollection, FoundSyncJob, StatusContext, UninstallPlan } from './types.js';
 
 /**
- * The status lines, built when printed (the folder's path follows `CODEMIE_HOME`): the mode, then one line per missing
- * Node or CLI of the job (`jobPaths`). Never throws: a failure to read the job leaves the mode line alone.
+ * The status lines, built when printed (the folder's path follows `CODEMIE_HOME`): the mode, the sync email, then one
+ * line per missing Node or CLI of the job (`jobPaths`). Never throws: no sync email leaves out its line, a failure to
+ * read the job leaves out the path lines; neither leaves out the other.
  */
-async function statusLines({ job, settings }: StatusContext): Promise<string[]> {
+async function statusLines({ job, settings, resolveIdentity }: StatusContext): Promise<string[]> {
   const mode = `Mode: ${localModeText()}`;
+  const email = await resolveIdentity().then(
+    (identity) => [`  Sync email:            ${identity}`],
+    (error: unknown) => {
+      logger.debug('[local] no sync email for the status', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
+      return [];
+    }
+  );
   try {
     const missing = missingJobPaths(await jobPaths(job, settings)).map(missingJobPathRow);
-    return [mode, ...missing.map((row) => `  ${row.message} — ${row.hint}`)];
+    return [mode, ...email, ...missing.map((row) => `  ${row.message} — ${row.hint}`)];
   } catch (error) {
     logger.debug(
       '[local] the scheduled job not read for the status',
       ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
     );
-    return [mode];
+    return [mode, ...email];
   }
 }
 
@@ -81,10 +89,10 @@ const localUninstallPlan: UninstallPlan = {
   },
 };
 
-function refusal(): ConfigurationError {
-  return new ConfigurationError(
-    'This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first.'
-  );
+/** The refusal of a command on a local machine; a launch also names `codemie proxy connect` as the step after the uninstall. */
+function refusal(name?: Parameters<AnalyticsCollection['guardProxyCommand']>[0]): ConfigurationError {
+  const text = 'This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first';
+  return new ConfigurationError(name === 'launch' ? `${text}, then \`codemie proxy connect\`.` : `${text}.`);
 }
 
 /** The sync settings, read again: whether the local mode is still installed. */
@@ -210,8 +218,8 @@ export function localCollection(settings: SyncSettings | null): AnalyticsCollect
     teardown,
     statusLines,
     doctor: localDoctorPlan(createRealStatusDeps(statusLines)),
-    guardProxyCommand: () => {
-      throw refusal();
+    guardProxyCommand: (name) => {
+      throw refusal(name);
     },
     daemon: {
       async start(opts) {

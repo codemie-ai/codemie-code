@@ -189,7 +189,8 @@ interactive startup for it: `<node> <realpath of bin/codemie.js> analytics sync 
 --scheduled`, the command the `codemie analytics sync install` OS job (launchd/systemd
 user timer/Task Scheduler) always runs. Detection (`isScheduledSyncRun`,
 `src/utils/scheduled-run.ts:20`) is a pure `argv` check: the contiguous tokens `analytics`,
-`sync`, `run`, with `--scheduled` anywhere after `run`.
+`sync`, `run`, with `--scheduled` anywhere after `run`. The same check tells a sync job from any
+other registered job when the local uninstall looks for its jobs by their command.
 
 When detected, `bin/codemie.js` runs pending migrations with `silent: true`, and skips the
 CLI update check/prompt and the once-per-upgrade "what's new" notice — the job has no

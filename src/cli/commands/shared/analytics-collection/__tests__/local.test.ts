@@ -76,6 +76,11 @@ async function collection(settings: SyncSettings = SETTINGS) {
 }
 
 const SYNC_ARGS = ['analytics', 'sync', 'run', '--scheduled'];
+/** A machine with no sync email: the identity rejects as `resolveSyncIdentity` does. */
+const noIdentity = async (): Promise<string> => {
+  const { SyncIdentityMissingError } = await import('@/utils/errors.js');
+  throw new SyncIdentityMissingError();
+};
 
 /** A scheduler of one job: nothing registered, nothing removed, unless `overrides` says so. */
 function scheduler(overrides: Partial<Scheduler> = {}): Scheduler {
@@ -92,7 +97,7 @@ function scheduler(overrides: Partial<Scheduler> = {}): Scheduler {
 
 const NOW = new Date('2026-10-29T12:00:00.000Z');
 const EMAIL = 'Jane.Doe@x.com';
-const OTLP_NAME = 'codemie-analytics-jane-doe-x-com-2026-10-29.otlp.jsonl.gz';
+const OTLP_NAME = 'codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.otlp.jsonl.gz';
 const REPORT_NAME = 'codemie-analytics-jane-doe-x-com-2026-10-29.report.json';
 
 /** A session in the analytics folder, its file written a day before NOW. */
@@ -132,7 +137,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { OtlpFolderSource } = await import('../../../analytics/sync/otlp-file-builder.js');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
-    return new LocalExportSource(new OtlpFolderSource(), new ReportSource(source)).build(input());
+    return new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource(source)).build(input());
   }
 
   it('is the export source of the local collection', async () => {
@@ -190,7 +195,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { OtlpFolderSource } = await import('../../../analytics/sync/otlp-file-builder.js');
 
-    const files = await new LocalExportSource(new OtlpFolderSource(), failingReport).build(input());
+    const files = await new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), failingReport).build(input());
 
     expect(files?.map((file) => file.fileName)).toEqual([OTLP_NAME]);
     expect(files?.warning).toBe('JSON report not built, the marker stays and the next run tries it again: cannot load the sessions');
@@ -200,7 +205,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { OtlpFolderSource } = await import('../../../analytics/sync/otlp-file-builder.js');
 
-    await expect(new LocalExportSource(new OtlpFolderSource(), failingReport).build(input())).rejects.toThrow('cannot load the sessions');
+    await expect(new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), failingReport).build(input())).rejects.toThrow('cannot load the sessions');
   });
 
   it('both failing: the report\'s error', async () => {
@@ -297,7 +302,7 @@ describe('localCollection', () => {
   });
 
   it('prints the mode as the status line of sync status, naming the analytics folder under CODEMIE_HOME', async () => {
-    expect(await (await collection()).statusLines({ job: scheduler({ command: async () => null }), settings: SETTINGS })).toEqual([
+    expect(await (await collection()).statusLines({ job: scheduler({ command: async () => null }), settings: SETTINGS, resolveIdentity: noIdentity })).toEqual([
       `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`,
     ]);
   });
@@ -308,7 +313,7 @@ describe('localCollection', () => {
     const gone = join(home, 'gone', 'node');
     const job = scheduler({ command: async () => ({ node: gone, entry, args: SYNC_ARGS, env: {} }) });
 
-    expect(await (await collection()).statusLines({ job, settings: SETTINGS })).toEqual([
+    expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: noIdentity })).toEqual([
       `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`,
       `  The scheduled job points at a missing Node or CLI (${gone}) — Run \`codemie analytics sync install\` again.`,
     ]);
@@ -319,15 +324,60 @@ describe('localCollection', () => {
     writeFileSync(entry, '');
     const job = scheduler({ command: async () => ({ node: process.execPath, entry, args: SYNC_ARGS, env: {} }) });
 
-    expect(await (await collection()).statusLines({ job, settings: SETTINGS })).toHaveLength(1);
+    expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: noIdentity })).toHaveLength(1);
   });
 
   it('prints the mode alone when the job cannot be read', async () => {
     const job = scheduler({ command: async () => { throw new Error('EACCES'); } });
 
-    expect(await (await collection()).statusLines({ job, settings: SETTINGS })).toEqual([
+    expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: noIdentity })).toEqual([
       `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`,
     ]);
+  });
+
+  describe('the sync email', () => {
+    const MODE = () => `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`;
+    const identity = async () => 'Jane.Doe@x.com';
+
+    it('the email line after the mode, before the path lines', async () => {
+      const entry = join(home, 'codemie.js');
+      writeFileSync(entry, '');
+      const gone = join(home, 'gone', 'node');
+      const job = scheduler({ command: async () => ({ node: gone, entry, args: SYNC_ARGS, env: {} }) });
+
+      expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: identity })).toEqual([
+        MODE(),
+        '  Sync email:            Jane.Doe@x.com',
+        `  The scheduled job points at a missing Node or CLI (${gone}) — Run \`codemie analytics sync install\` again.`,
+      ]);
+    });
+
+    it('no identity → no email line', async () => {
+      const job = scheduler({ command: async () => null });
+
+      expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: noIdentity })).toEqual([MODE()]);
+    });
+
+    it('a job whose read rejects → the mode and the email still printed', async () => {
+      const job = scheduler({ command: async () => { throw new Error('EACCES'); } });
+
+      expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: identity })).toEqual([
+        MODE(),
+        '  Sync email:            Jane.Doe@x.com',
+      ]);
+    });
+
+    it('no identity and a job with a gone Node → the mode and the path line', async () => {
+      const entry = join(home, 'codemie.js');
+      writeFileSync(entry, '');
+      const gone = join(home, 'gone', 'node');
+      const job = scheduler({ command: async () => ({ node: gone, entry, args: SYNC_ARGS, env: {} }) });
+
+      expect(await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: noIdentity })).toEqual([
+        MODE(),
+        `  The scheduled job points at a missing Node or CLI (${gone}) — Run \`codemie analytics sync install\` again.`,
+      ]);
+    });
   });
 
   describe('a registered job that cannot be read: the saved paths', () => {
@@ -343,7 +393,7 @@ describe('localCollection', () => {
       const { gone, settings } = savedJob();
       const job = scheduler({ exists: async () => 'present', command: async () => null });
 
-      expect(await (await collection()).statusLines({ job, settings })).toEqual([
+      expect(await (await collection()).statusLines({ job, settings, resolveIdentity: noIdentity })).toEqual([
         MODE(),
         `  The scheduled job points at a missing Node or CLI (${gone}) — Run \`codemie analytics sync install\` again.`,
       ]);
@@ -353,7 +403,7 @@ describe('localCollection', () => {
       const { settings } = savedJob();
       const job = scheduler({ exists: async () => presence, command: async () => null });
 
-      expect(await (await collection()).statusLines({ job, settings })).toEqual([MODE()]);
+      expect(await (await collection()).statusLines({ job, settings, resolveIdentity: noIdentity })).toEqual([MODE()]);
     });
 
     it('a present job that reads back with existing paths while localJob\'s are gone: no line', async () => {
@@ -363,14 +413,14 @@ describe('localCollection', () => {
         command: async () => ({ node: process.execPath, entry: join(home, 'codemie.js'), args: SYNC_ARGS, env: {} }),
       });
 
-      expect(await (await collection()).statusLines({ job, settings })).toEqual([MODE()]);
+      expect(await (await collection()).statusLines({ job, settings, resolveIdentity: noIdentity })).toEqual([MODE()]);
     });
 
     it('settings with no localJob and a present job that cannot be read: no line', async () => {
       const settings: SyncSettings = { ...SETTINGS, localJob: undefined };
       const job = scheduler({ exists: async () => 'present', command: async () => null });
 
-      expect(await (await collection()).statusLines({ job, settings })).toEqual([MODE()]);
+      expect(await (await collection()).statusLines({ job, settings, resolveIdentity: noIdentity })).toEqual([MODE()]);
     });
   });
 
@@ -386,12 +436,22 @@ describe('localCollection', () => {
     expect(doctor.daemonLabel(state)).toBe('local analytics mode');
   });
 
-  it.each(['connect', 'disconnect'] as const)('refuses proxy %s, naming sync uninstall', async (name) => {
+  it.each(['connect', 'disconnect', 'setup'] as const)('refuses %s, naming sync uninstall', async (name) => {
     const { ConfigurationError } = await import('@/utils/errors.js');
     const local = await collection();
 
     expect(() => local.guardProxyCommand(name)).toThrow(ConfigurationError);
     expect(() => local.guardProxyCommand(name)).toThrow(REFUSAL);
+  });
+
+  it('refuses a launch, naming sync uninstall and then proxy connect', async () => {
+    const { ConfigurationError } = await import('@/utils/errors.js');
+    const local = await collection();
+
+    expect(() => local.guardProxyCommand('launch')).toThrow(ConfigurationError);
+    expect(() => local.guardProxyCommand('launch')).toThrow(
+      'This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first, then `codemie proxy connect`.'
+    );
   });
 });
 

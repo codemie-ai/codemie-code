@@ -371,13 +371,18 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     expect(spoolAtRemoval).toBe(false);
   });
 
-  it('"sync status" passes the local mode line', async () => {
+  it('"sync status" passes the local mode line and the sync email', async () => {
     writeLocalSettings();
     await parse(['sync', 'status']);
 
-    const statusLines = createRealStatusDepsMock.mock.calls[0][0] as (context: { job: { command(): Promise<null> }; settings: object }) => Promise<string[]>;
-    expect(await statusLines({ job: { command: async () => null }, settings: {} })).toEqual([
+    const statusLines = createRealStatusDepsMock.mock.calls[0][0] as (context: {
+      job: { command(): Promise<null> };
+      settings: object;
+      resolveIdentity(): Promise<string>;
+    }) => Promise<string[]>;
+    expect(await statusLines({ job: { command: async () => null }, settings: {}, resolveIdentity: async () => 'jane.doe@x.com' })).toEqual([
       `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`,
+      '  Sync email:            jane.doe@x.com',
     ]);
   });
 

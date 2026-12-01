@@ -39,8 +39,10 @@ function file(name: string, text: string, mtime: Date = new Date('2026-11-24T12:
   utimesSync(join(folder(), name), mtime, mtime);
 }
 
-async function build(email = 'A.B@example.com', cap?: number) {
-  return new OtlpFolderSource(cap).build({ window: WINDOW, email, includeExternal: false, now: NOW });
+const INSTALLATION_ID = 'install-0001';
+
+async function build(email = 'A.B@example.com', cap?: number, installationId = async () => INSTALLATION_ID) {
+  return new OtlpFolderSource(cap, installationId).build({ window: WINDOW, email, includeExternal: false, now: NOW });
 }
 
 /** The text of a build of one file. */
@@ -82,7 +84,7 @@ describe('OtlpFolderSource', () => {
 
     const reports = await build();
 
-    expect(reports?.map((report) => report.fileName)).toEqual(['codemie-analytics-a-b-example-com-2026-11-25.otlp.jsonl.gz']);
+    expect(reports?.map((report) => report.fileName)).toEqual(['codemie-analytics-a-b-example-com-b2839ae5-2026-11-25.otlp.jsonl.gz']);
     expect(reports![0].contentType).toBe('application/gzip');
     expect(gunzipSync(reports![0].bytes).toString('utf-8')).toBe('s1-hook\ns1-logs\ns1-metrics\ns2-hook-1\ns2-hook-2\ns2-traces\n');
     expectOneMember(reports![0].bytes);
@@ -111,8 +113,8 @@ describe('OtlpFolderSource', () => {
       const reports = (await build('A.B@example.com', 160))!;
 
       expect(reports.map((report) => report.fileName)).toEqual([
-        'codemie-analytics-a-b-example-com-2026-11-25.part-01-of-02.otlp.jsonl.gz',
-        'codemie-analytics-a-b-example-com-2026-11-25.part-02-of-02.otlp.jsonl.gz',
+        'codemie-analytics-a-b-example-com-b2839ae5-2026-11-25.part-01-of-02.otlp.jsonl.gz',
+        'codemie-analytics-a-b-example-com-b2839ae5-2026-11-25.part-02-of-02.otlp.jsonl.gz',
       ]);
       expect(reports.map((report) => report.contentType)).toEqual(['application/gzip', 'application/gzip']);
       const texts = reports.map((report) => gunzipSync(report.bytes).toString('utf-8'));
@@ -253,6 +255,49 @@ describe('OtlpFolderSource', () => {
       writeFileSync(folder(), 'not a folder');
 
       await expect(build()).rejects.toThrow();
+    });
+  });
+
+  describe('the file name', () => {
+    const nameOf = async (email: string, installationId: () => Promise<string>) => {
+      file('s1.hooks.jsonl', 's1\n');
+      return (await build(email, undefined, installationId))!.map((report) => report.fileName);
+    };
+
+    it('the slug, a hash of the lowercased email and the installation id, the date', async () => {
+      expect(await nameOf('john.doe@x.com', async () => INSTALLATION_ID)).toEqual([
+        'codemie-analytics-john-doe-x-com-a8fb16a6-2026-11-25.otlp.jsonl.gz',
+      ]);
+      expect(await nameOf('john_doe@x.com', async () => INSTALLATION_ID)).toEqual([
+        'codemie-analytics-john-doe-x-com-14040a6c-2026-11-25.otlp.jsonl.gz',
+      ]);
+    });
+
+    it('one email on two installations → two names', async () => {
+      expect(await nameOf('a.b@example.com', async () => 'install-0001')).toEqual([
+        'codemie-analytics-a-b-example-com-b2839ae5-2026-11-25.otlp.jsonl.gz',
+      ]);
+      expect(await nameOf('a.b@example.com', async () => 'install-0002')).toEqual([
+        'codemie-analytics-a-b-example-com-2d6d2ef8-2026-11-25.otlp.jsonl.gz',
+      ]);
+    });
+
+    it('the case of the email does not change the name', async () => {
+      expect(await nameOf('John.Doe@X.com', async () => INSTALLATION_ID)).toEqual(
+        await nameOf('john.doe@x.com', async () => INSTALLATION_ID)
+      );
+    });
+
+    it('an installation id that cannot be read → the hash of the email alone, the build goes on', async () => {
+      expect(await nameOf('a.b@example.com', async () => Promise.reject(new Error('EACCES')))).toEqual([
+        'codemie-analytics-a-b-example-com-a6f1bad1-2026-11-25.otlp.jsonl.gz',
+      ]);
+    });
+
+    it('edge: two builds on one day with one email and id → one name', async () => {
+      expect(await nameOf('a.b@example.com', async () => INSTALLATION_ID)).toEqual(
+        await nameOf('a.b@example.com', async () => INSTALLATION_ID)
+      );
     });
   });
 

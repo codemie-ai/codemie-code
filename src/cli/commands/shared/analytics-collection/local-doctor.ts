@@ -207,5 +207,6 @@ export function localDoctorPlan(status: StatusDeps): DoctorPlan {
         lines: plain.map((row) => (row.hint ? `${row.message} — ${row.hint}` : row.message)),
       };
     },
+    noProfileRow: () => ({ status: 'info', message: 'No CLI profile: this machine is in the local analytics mode' }),
   };
 }

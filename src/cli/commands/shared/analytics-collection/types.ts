@@ -57,10 +57,14 @@ export interface UninstallPlan {
   summary(removed: { asked: AskedJob[]; jobs: string[]; settings: boolean }): string[];
 }
 
-/** What `sync status` hands the mode's status lines: `job` — the scheduler of the saved name; `settings` — the loaded sync settings. */
+/**
+ * What `sync status` hands the mode's status lines: `job` — the scheduler of the saved name; `settings` — the loaded
+ * sync settings; `resolveIdentity` — the sync email, rejecting when there is none.
+ */
 export interface StatusContext {
   job: Scheduler;
   settings: SyncSettings;
+  resolveIdentity(): Promise<string>;
 }
 
 export interface AnalyticsCollection {
@@ -80,8 +84,8 @@ export interface AnalyticsCollection {
   /** The lines `sync status` prints after its first line. */
   statusLines(context: StatusContext): string[] | Promise<string[]>;
   doctor: DoctorPlan;
-  /** Refuses a `proxy` command the mode does not allow; returns when it may run. */
-  guardProxyCommand(name: 'connect' | 'disconnect'): void;
+  /** Refuses a command the mode does not allow — a `proxy` command, an agent's launch, `codemie setup`; returns when it may run. */
+  guardProxyCommand(name: 'connect' | 'disconnect' | 'launch' | 'setup'): void;
   /** What `proxy start` and `proxy restart` do. */
   daemon: {
     start(opts: ProxyStartOptions): Promise<void>;

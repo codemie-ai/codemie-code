@@ -56,6 +56,7 @@ function makeDeps(overrides: Partial<StatusDeps> = {}): Harness {
       printed.push(line);
     },
     modeLines: () => [],
+    resolveIdentity: async () => 'jane.doe@x.com',
     ...overrides,
   };
 
@@ -234,15 +235,17 @@ describe('runStatus', () => {
       modeLines: async (context) => [
         context.job === job ? 'Mode: local' : 'Mode: another job',
         `saved job: ${context.settings.localJob?.node} ${context.settings.localJob?.entry}`,
+        `identity: ${await context.resolveIdentity()}`,
       ],
     });
 
     await expect(runStatus(deps)).resolves.toBe(0);
 
-    expect(printed.slice(0, 4)).toEqual([
+    expect(printed.slice(0, 5)).toEqual([
       'Analytics sync: enabled',
       'Mode: local',
       'saved job: /saved/node /saved/codemie.js',
+      'identity: jane.doe@x.com',
       '  OS job name:           my-sync',
     ]);
   });
@@ -263,6 +266,7 @@ describe('runStatus', () => {
     const readBack = await statusOf(async () => ({ node: process.execPath, entry: process.execPath, args: [], env: {} }));
 
     expect(rejected.printed[1]).toMatch(/^Mode: local — /);
+    expect(rejected.printed[2]).toBe('  Sync email:            jane.doe@x.com');
     expect(rejected.printed.filter((line) => line.includes('points at a missing'))).toEqual([]);
     expect(rejected.code).toBe(readBack.code);
     expect(rejected.printed).toEqual(readBack.printed);
