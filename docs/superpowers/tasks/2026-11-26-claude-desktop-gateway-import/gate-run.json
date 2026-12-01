@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "branch": "EPMCDME-17807_claude-desktop-gateway-import",
-  "head": "1b5f6b626b4ddaca5e4d2b7b4fd5ab2834c304be",
+  "head": "17230456830dc9f7ecbcbe02ca99c3a9954c0da5",
   "runner": "npm",
-  "started_at": "2026-12-01T06:30:51Z",
-  "completed_at": "2026-12-01T06:41:51Z",
+  "started_at": "2026-12-01T10:02:31Z",
+  "completed_at": "2026-12-01T10:18:51Z",
   "status": "PASSED",
   "drift_detected": false,
   "gates": [
@@ -12,7 +12,7 @@
       "id": "license-check",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 5595,
+      "duration_ms": 4434,
       "command": "npm run license-check",
       "exit_code": 0
     },
@@ -20,7 +20,7 @@
       "id": "lint",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 71733,
+      "duration_ms": 60613,
       "command": "npm run lint",
       "exit_code": 0
     },
@@ -28,7 +28,7 @@
       "id": "typecheck",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 28282,
+      "duration_ms": 18850,
       "command": "npm run typecheck",
       "exit_code": 0
     },
@@ -36,7 +36,7 @@
       "id": "build",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 25729,
+      "duration_ms": 28719,
       "command": "npm run build",
       "exit_code": 0
     },
@@ -44,46 +44,37 @@
       "id": "unit",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 351116,
+      "duration_ms": 537273,
       "command": "npx vitest run --project unit",
       "exit_code": 0,
-      "notes": "673 files passed, 13002 tests passed, 7 skipped; spool-io CR001c passed on 1b5f6b62"
+      "notes": "741 files passed; 14102 tests passed, 7 skipped."
     },
     {
       "id": "integration",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 166644,
-      "command": "npx vitest run --project cli",
+      "duration_ms": 264603,
+      "command": "E=$(mktemp -d); unshare -rm sh -c \"mount --bind $E /etc/bash_completion.d && npx vitest run --project cli\"",
       "exit_code": 0,
-      "notes": "47 files passed, 2 skipped; 390 tests passed, 12 skipped"
+      "notes": "Run with /etc/bash_completion.d hidden via: E=$(mktemp -d); unshare -rm sh -c \"mount --bind $E /etc/bash_completion.d && npx vitest run --project cli\" (environment workaround: global-python-argcomplete sets a default completion handler that breaks tests/integration/completion/documented-setup.test.ts on this machine; file identical to origin/main). 60 files passed, 3 skipped; 517 tests passed, 14 skipped."
     },
     {
       "id": "commitlint",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 430,
+      "duration_ms": 1490,
       "command": "npm run commitlint:last",
       "exit_code": 0,
-      "notes": "Verifies HEAD~1..HEAD only"
+      "notes": "npm run commitlint:last is --from HEAD~1 --to HEAD; on the merge commit HEAD~1 is the first parent so the range includes the merged upstream commits; 0 problems, 0 warnings."
     },
     {
       "id": "secrets",
       "source": "hook",
       "status": "SKIPPED",
-      "duration_ms": 434,
+      "duration_ms": 792,
       "command": "npm run validate:secrets",
       "exit_code": 0,
-      "notes": "Self-skip: output 'No staged changes to scan' (exit 0, nothing scanned). To run locally, stage changes with Docker/Gitleaks available; CI secrets-detection (reusable workflow) re-runs the scan unconditionally."
-    },
-    {
-      "id": "ci-secrets-detection",
-      "source": "ci",
-      "status": "N/A",
-      "duration_ms": 0,
-      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml@main",
-      "exit_code": null,
-      "notes": "Remote reusable workflow; cannot be run locally."
+      "notes": "Self-skip: exit 0 but output was 'No staged changes to scan' (script scans only the staged diff; tree is clean). Supplementary: same gitleaks v8.30.1 image and .gitleaks.toml run via docker on 'git diff origin/main...HEAD' (555817 bytes) exited 0, 'no leaks found'. CI scans unconditionally."
     }
   ],
   "failures": {}
