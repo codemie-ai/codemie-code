@@ -10,7 +10,7 @@ import { proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool-paths.js';
 import { ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
-import { processSessionTick } from './otlp-spool/tick-processor.js';
+import { processSessionTick, type SessionTickOptions } from './otlp-spool/tick-processor.js';
 import { recordStampLoss } from './otlp-spool/spool-io.js';
 import { createOtlpIntake, type OtlpIntake } from './otlp-intake.js';
 import { hookEventProjectNames } from './otlp-spool/session-project.js';
@@ -28,6 +28,12 @@ import { areCredentialsStale, clearCredentialsStale, resolveFreshCredentials } f
  * and is sent by the next proxy start.
  */
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 5_000;
+
+/**
+ * Part of that budget a stop spends waiting for the hook lifecycle's pending work (a Copilot usage enrichment) before
+ * its final tick, so the tick always keeps time to send. What is still pending then is sent by the next proxy.
+ */
+const SHUTDOWN_PENDING_WORK_WAIT_MS = 3_000;
 
 export interface OtlpHookSpoolData {
   agentName: string;
@@ -52,6 +58,8 @@ export interface OtlpHookLifecycle {
   beforeSessionTicks(sessionIds: readonly string[]): Promise<void>;
   skipAppend(agentName: string, sessionId: string, events: OtlpHookBatchRequest['hookEvents']): (() => Promise<boolean>) | undefined;
   afterBatchAccepted(agentName: string, events: OtlpHookBatchRequest['hookEvents']): void;
+  /** Resolves once the follow-up work started by `afterBatchAccepted` has settled; a stopping proxy waits, bounded. */
+  pendingWork?(): Promise<void>;
 }
 
 class OtlpInterceptor implements ProxyInterceptor {
@@ -124,18 +132,34 @@ class OtlpInterceptor implements ProxyInterceptor {
     this.tickHandle = undefined;
     this.sweepHandle = undefined;
 
-    // Bounded final flush: better delivery latency, but shutdown must never hang.
-    // The cap timer is cleared once the flush settles so it never holds the exit.
+    // Bounded final flush: better delivery latency, but shutdown must never hang. Pending lifecycle work (a Copilot
+    // usage enrichment) is waited for first, within the same budget; then the final tick sends an ended hooks-only
+    // session without the hooks-only wait. Cut short, nothing is lost: cursors only advance on an acknowledged send,
+    // so whatever is left stays spooled for the next matching proxy. The timers are cleared once settled.
     let flushTimeout: NodeJS.Timeout | undefined;
+    let workTimeout: NodeJS.Timeout | undefined;
+    const finalFlush = async (): Promise<void> => {
+      const work = this.hookLifecycle?.pendingWork?.();
+      if (work) {
+        await Promise.race([
+          work.catch(() => undefined),
+          new Promise((resolve) => {
+            workTimeout = setTimeout(resolve, SHUTDOWN_PENDING_WORK_WAIT_MS);
+          }),
+        ]);
+      }
+      await this.tick({ final: true });
+    };
     try {
       await Promise.race([
-        this.tick().catch(() => undefined),
+        finalFlush().catch(() => undefined),
         new Promise((resolve) => {
           flushTimeout = setTimeout(resolve, SHUTDOWN_FLUSH_TIMEOUT_MS);
         }),
       ]);
     } finally {
       clearTimeout(flushTimeout);
+      clearTimeout(workTimeout);
     }
   }
 
@@ -197,7 +221,7 @@ class OtlpInterceptor implements ProxyInterceptor {
     }
   }
 
-  private async tick(): Promise<void> {
+  private async tick(options: SessionTickOptions = {}): Promise<void> {
     await this.refreshCredentialsIfStale(true);
 
     // Same owner the hook stamps with: the forwarder's evidence key must match it.
@@ -215,7 +239,7 @@ class OtlpInterceptor implements ProxyInterceptor {
       // processSessionTick), so they are processed concurrently.
       await Promise.all(
         sessionIds.map((sessionId) =>
-          processSessionTick(sessionId, creds).catch((err) => {
+          (options.final ? processSessionTick(sessionId, creds, options) : processSessionTick(sessionId, creds)).catch((err) => {
             const msg = err instanceof Error ? err.message : String(err);
             logger.debug(
               '[otlp-ingest] session tick error',

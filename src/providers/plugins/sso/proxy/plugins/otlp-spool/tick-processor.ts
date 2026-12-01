@@ -20,6 +20,7 @@ import {
 } from './spool-io.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
+import { readHookRecordsLocked } from './copilot-usage-spool.js';
 import { forwardSession } from './forwarder.js';
 import { areCredentialsStale } from './auth-state.js';
 import {
@@ -207,9 +208,20 @@ async function holdEndpointMismatch(sessionId: string, now: number = Date.now())
  * so the pending-data check is what keeps a fully drained tick from issuing
  * any HTTP requests.
  */
+export interface SessionTickOptions {
+  /** The proxy's final flush on stop: an ended hooks-only session is sent without the hooks-only wait. */
+  final?: boolean;
+}
+
+/** A session-end event is in the hooks spool (the caller holds the session lock). */
+async function hooksSpoolHasEnd(sessionId: string): Promise<boolean> {
+  return (await readHookRecordsLocked(sessionId)).some((record) => record['type'] === 'agent.session.end');
+}
+
 export async function processSessionTick(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials
+  credentials: SSOCredentials | JWTCredentials,
+  options: SessionTickOptions = {}
 ): Promise<void> {
   // The daemon and wrapper share the spool. Hold the lock across checkpoint recovery and
   // forwarding so a live send cannot be mistaken for an interrupted one by another tick.
@@ -217,7 +229,7 @@ export async function processSessionTick(
   if (!lock) return;
 
   try {
-    await processLockedTick(sessionId, credentials);
+    await processLockedTick(sessionId, credentials, options);
   } finally {
     await lock.release();
   }
@@ -225,7 +237,8 @@ export async function processSessionTick(
 
 async function processLockedTick(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials
+  credentials: SSOCredentials | JWTCredentials,
+  options: SessionTickOptions
 ): Promise<void> {
   let shouldForward = false;
   let hooksOnly = false;
@@ -277,7 +290,9 @@ async function processLockedTick(
       return;
     }
 
-    let decision = gateDecision(spool, status);
+    // Only the final flush reads the hooks spool for an end event, and only for a hooks-only session.
+    const ended = options.final === true && hooksGroupPresent(spool) && (await hooksSpoolHasEnd(sessionId));
+    let decision = gateDecision(spool, status, { final: options.final, ended });
     // A valid evidence record proves the project is tracked (the hook stamps only tracked projects),
     // which is what the OTEL-only invariant guards: such a session no longer waits to be skipped.
     if (evidenceSend && !hooksGroupPresent(spool) && decision !== 'noop') {

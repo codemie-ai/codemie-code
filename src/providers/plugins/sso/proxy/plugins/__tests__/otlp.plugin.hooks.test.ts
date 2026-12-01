@@ -3,7 +3,7 @@
  * to the spool as a single write, so the client's commit decision can be a single boolean
  * (honest 500 on a spool-write failure, 202 only once the batch is actually durable).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
@@ -27,6 +27,19 @@ const getAnalyticsAgentMock = vi.fn((name: string) =>
 );
 vi.mock('@/agents/registry.js', () => ({
   AgentRegistry: { getAnalyticsAgent: getAnalyticsAgentMock },
+}));
+
+// The stop path's final tick: walk, owner and per-session processing are stubbed (the route tests never reach them).
+const processSessionTickMock = vi.fn(async (_sessionId: string, _creds: unknown, _options?: { final?: boolean }) => {});
+vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: processSessionTickMock }));
+const walkSpoolMock = vi.fn(async (_segment: string | undefined, visit: (ids: string[]) => Promise<void>) => visit(['s1']));
+vi.mock('../otlp-spool/spool-walk.js', () => ({ walkSpool: walkSpoolMock, ownSpoolSegment: vi.fn(async () => undefined) }));
+vi.mock('../otlp-spool/owner-pending-replay.js', () => ({ processPendingOwner: vi.fn(async () => {}) }));
+vi.mock('../../../../../core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn(async (creds: unknown) => creds) }));
+vi.mock('../otlp-spool/auth-state.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  areCredentialsStale: vi.fn(() => false),
+  resolveFreshCredentials: vi.fn(async () => undefined),
 }));
 
 const { OtlpPlugin } = await import('../otlp.plugin.js');
@@ -313,5 +326,76 @@ describe('OtlpPlugin — session_id validation', () => {
       hookEvents: [hookEvent('c73ecba6-c21a-415d-b40f-cb0cdb416155')],
     });
     expect(res.statusCode).toBe(202);
+  });
+});
+
+describe('OtlpPlugin — final delivery on stop', () => {
+  const stopContext = {
+    credentials: { cookies: {}, apiUrl: 'https://api' },
+    config: { targetApiUrl: 'https://api' },
+  } as never;
+  const interceptorWith = (pendingWork?: () => Promise<void>) =>
+    new OtlpPlugin({ ...hookLifecycle, ...(pendingWork ? { pendingWork } : {}) }).createInterceptor(stopContext);
+
+  beforeEach(() => {
+    processSessionTickMock.mockReset();
+    processSessionTickMock.mockResolvedValue(undefined);
+    walkSpoolMock.mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stop waits, bounded, for a pending Copilot usage enrichment before the final tick', async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    let finishEnrichment!: () => void;
+    const enrichment = new Promise<void>((resolve) => {
+      finishEnrichment = resolve;
+    }).then(() => {
+      order.push('enriched');
+    });
+    processSessionTickMock.mockImplementation(async () => {
+      order.push('tick');
+    });
+
+    const stopping = interceptorWith(() => enrichment).onProxyStop!();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(processSessionTickMock).not.toHaveBeenCalled();
+    finishEnrichment();
+    await stopping;
+    expect(order).toEqual(['enriched', 'tick']);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true });
+
+    // An enrichment that never settles: the final tick still runs, and the stop ends inside the 5 s budget.
+    processSessionTickMock.mockClear();
+    let stopped = false;
+    void interceptorWith(() => new Promise<void>(() => {})).onProxyStop!().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true });
+    expect(stopped).toBe(true);
+  });
+
+  it('a stop interrupted mid-flush leaves the session sendable by the next proxy', async () => {
+    vi.useFakeTimers();
+    // First proxy: its send hangs past the budget (the process exits mid-flush).
+    processSessionTickMock.mockImplementationOnce(() => new Promise<void>(() => {}));
+    let firstStopped = false;
+    void interceptorWith().onProxyStop!().then(() => {
+      firstStopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(firstStopped).toBe(true);
+
+    // Second proxy: its send rejects. The stop still completes without throwing.
+    processSessionTickMock.mockRejectedValueOnce(new Error('send failed'));
+    await expect(interceptorWith().onProxyStop!()).resolves.toBeUndefined();
+
+    // The next proxy on the machine still walks the session and sends it.
+    await interceptorWith().onProxyStop!();
+    expect(processSessionTickMock).toHaveBeenCalledTimes(3);
+    expect(processSessionTickMock.mock.calls.every(([sessionId]) => sessionId === 's1')).toBe(true);
   });
 });
