@@ -6,8 +6,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   appliedConfigId,
   classify,
@@ -23,6 +23,12 @@ import { logger } from '@/utils/logger.js';
 import { getCodemiePath } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { DEFAULT_GATEWAY_KEY, readState } from '../daemon-manager.js';
+import {
+  configIdOfPath,
+  getManagedMcpStatePath,
+  resolveCodeMieDesktopConfig,
+  withDesktopConfigLock,
+} from './desktop.js';
 
 export const CODEMIE_PROFILE_NAME = 'CodeMie Proxy';
 
@@ -58,20 +64,20 @@ export interface ApplyArgs {
   state: Omit<DesktopState, 'applied' | 'previousAppliedId'>;
   /** The daemon's shared gateway key, to tell a local key from a plain one; read from the daemon's record when absent. */
   localKey?: string;
-}
-
-export interface LockOptions {
-  /** How long to wait for another holder before giving up. */
-  waitMs?: number;
+  /**
+   * The entry the orchestrator resolved before its provider-settings gate (`getCodeMieDesktopConfigPath`). A pin, not an
+   * order: when upstream's resolver now finds another CodeMie entry, nothing is written and the command is run again.
+   */
+  targetConfigPath?: string;
+  /** Called once the target is chosen and checked, before the first file is written (the managed-MCP write-ahead). */
+  beforeWrite?: (profileId: string) => Promise<void>;
+  /** Called when every file is written (the managed-MCP marker narrows to the exact set). */
+  afterWrite?: (profileId: string) => Promise<void>;
+  /** Called when a write failed, before the error goes on (the marker goes back to what it was). */
+  onFailure?: (profileId: string) => Promise<void>;
 }
 
 const STATE_FILE = 'desktop-profile-state.json';
-const LOCK_FILE = 'desktop-profile.lock';
-const DEFAULT_LOCK_WAIT_MS = 10_000;
-const LOCK_RETRY_MIN_MS = 25;
-const LOCK_RETRY_MAX_MS = 200;
-/** A lock file with no readable pid (a holder that died between creating and filling it) is stale after this long. */
-const UNREADABLE_LOCK_STALE_MS = 30_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -143,82 +149,12 @@ export async function readDesktopState(): Promise<DesktopState | null> {
   }
 }
 
-function pidIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM: the process exists under another user
-    return (error as NodeJS.ErrnoException)?.code !== 'ESRCH';
-  }
-}
-
-/** Whether the lock file at `path` belongs to a holder that is gone; a file that vanished meanwhile is not stale, just free. */
-async function lockIsStale(path: string): Promise<boolean> {
-  let text: string;
-  try {
-    text = await readFile(path, 'utf-8');
-  } catch {
-    return false;
-  }
-  const pid = Number.parseInt(text.trim(), 10);
-  if (Number.isInteger(pid) && pid > 0) return !pidIsAlive(pid);
-  try {
-    return Date.now() - (await stat(path)).mtimeMs > UNREADABLE_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
-async function acquireLock(path: string, waitMs: number): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const deadline = Date.now() + waitMs;
-  let delay = LOCK_RETRY_MIN_MS;
-  for (;;) {
-    try {
-      await writeFile(path, String(process.pid), { flag: 'wx', mode: 0o600 });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
-    }
-    if (await lockIsStale(path)) {
-      logger.debug('[claude-desktop] Reclaiming a Desktop profile lock left by a process that is gone');
-      await unlink(path).catch(() => undefined);
-      continue;
-    }
-    if (Date.now() >= deadline) {
-      throw new ConfigurationError(
-        `Another CodeMie command is changing Claude Desktop's profiles (lock file ${path}). ` +
-        'Wait for it to finish and retry. No file was changed.'
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, delay));
-    delay = Math.min(delay * 2, LOCK_RETRY_MAX_MS);
-  }
-}
-
-async function releaseLock(path: string): Promise<void> {
-  try {
-    // Only remove a lock that is still ours
-    if ((await readFile(path, 'utf-8')).trim() === String(process.pid)) await unlink(path);
-  } catch (error) {
-    logger.debug('[claude-desktop] Desktop profile lock not released', ...sanitizeLogArgs(error));
-  }
-}
-
 /**
- * Runs `fn` holding the exclusive Desktop profile lock (one file under `~/.codemie/proxy/`, shared by connect and
- * disconnect). A lock whose holder process is gone is reclaimed; one held by a live process is waited for with a short
- * backoff, then fails with a `ConfigurationError` naming the lock file. Not re-entrant.
+ * Runs `fn` holding the one Desktop-config lock (`withDesktopConfigLock`, next to the managed-MCP marker). Connect,
+ * disconnect and `writeDesktopConfig` all take it, so no two of them change Desktop's files at once. Not re-entrant.
  */
-export async function withDesktopLock<T>(fn: () => Promise<T>, options: LockOptions = {}): Promise<T> {
-  const path = getCodemiePath('proxy', LOCK_FILE);
-  await acquireLock(path, options.waitMs ?? DEFAULT_LOCK_WAIT_MS);
-  try {
-    return await fn();
-  } finally {
-    await releaseLock(path);
-  }
+export function withDesktopLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withDesktopConfigLock(getManagedMcpStatePath(), fn);
 }
 
 function hostPortOf(url: string | undefined): string | null {
@@ -255,8 +191,18 @@ function entriesOf(meta: ConfigMeta): ConfigMetaEntry[] {
   return Array.isArray(meta.entries) ? meta.entries : [];
 }
 
-/** The id the CodeMie profile is written under: an explicit one, else the record's, else the name fallback, else new. */
-function resolveCodemieId(args: ApplyArgs, library: Library, kinds: Map<string, ProfileKind>, record: DesktopState | null): string {
+/**
+ * The id the CodeMie profile is written under: an explicit one; else the record's profile while it still passes
+ * `classify`; else upstream's resolver (the entry named "CodeMie Proxy", the applied entry when it is positively
+ * CodeMie's, else a new id), honouring the pin the orchestrator took earlier.
+ */
+async function resolveCodemieId(
+  args: ApplyArgs,
+  library: Library,
+  kinds: Map<string, ProfileKind>,
+  record: DesktopState | null,
+  localKey: string
+): Promise<string> {
   if (args.profileId !== null) {
     profilePath(library.libDir, args.profileId);
     if (library.profiles.has(args.profileId) && kinds.get(args.profileId) !== 'codemie') {
@@ -266,16 +212,33 @@ function resolveCodemieId(args: ApplyArgs, library: Library, kinds: Map<string, 
     }
     return args.profileId;
   }
-  for (const [id, kind] of kinds) {
-    if (kind === 'codemie') return id;
+  const pinnedId = configIdOfPath(library.libDir, args.targetConfigPath);
+  if (pinnedId !== undefined) {
+    const current = await resolveCodeMieDesktopConfig(library.libDir, library.meta, localKey);
+    if (!current.isNew && current.configId !== pinnedId) {
+      throw new ConfigurationError('Claude Desktop configuration changed while connecting; run the command again. No file was changed.');
+    }
   }
-  if (record?.codemieProfileId) {
-    logger.debug('[claude-desktop] The recorded CodeMie profile is gone or no longer CodeMie\'s; a new one is made');
+  const recorded = record?.codemieProfileId ?? null;
+  if (recorded !== null && kinds.get(recorded) === 'codemie') return recorded;
+  if (recorded !== null) {
+    logger.debug('[claude-desktop] The recorded CodeMie profile is gone or no longer CodeMie\'s; the resolver picks the entry');
   }
-  return randomUUID();
+  const target = await resolveCodeMieDesktopConfig(library.libDir, library.meta, localKey, pinnedId);
+  // Upstream's resolver takes any entry named "CodeMie Proxy". One that is a user's own gateway (or any profile CodeMie
+  // did not write) is never rewritten (story AC9): the profile CodeMie writes is a new one, beside it.
+  if (library.profiles.has(target.configId) && kinds.get(target.configId) !== 'codemie') return randomUUID();
+  return target.configId;
 }
 
-function classifyAll(library: Library, record: DesktopState | null, localKey: string): Map<string, ProfileKind> {
+/**
+ * Every profile's kind, one rule for connect, apply and disconnect: `classify` (the record's id first, whatever the
+ * profile's host list; then the name "CodeMie Proxy"; then the shape connect writes, which makes an unrecorded loopback
+ * profile legacy). Upstream's finder is not used to promote a legacy profile: it would adopt and rewrite, in place, an
+ * applied sealed-key profile of the written shape, while story AC17 leaves such a profile unchanged and never offers it
+ * as a source or a restore target. The finder still decides which entry CodeMie writes (see `resolveCodemieId`).
+ */
+export function classifyAll(library: Library, record: DesktopState | null, localKey: string): Map<string, ProfileKind> {
   const kinds = new Map<string, ProfileKind>();
   for (const [id, profile] of library.profiles) {
     kinds.set(id, classify(profile.shape, id, profile.name, record, localKey));
@@ -339,7 +302,9 @@ function withCodemieEntry(meta: ConfigMeta, profileId: string): ConfigMeta {
  * CodeMie profile is reused (never duplicated); `_meta.json` keeps every unknown field and every other entry. A failed
  * write names the files already written. The caller holds {@link withDesktopLock}.
  */
-export async function applyCodemieProfile(args: ApplyArgs): Promise<{ profileId: string; previousAppliedId: string | null }> {
+export async function applyCodemieProfile(
+  args: ApplyArgs
+): Promise<{ profileId: string; previousAppliedId: string | null; switchedFrom?: string }> {
   const localKey = args.localKey ?? (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
   const stored = await readDesktopState();
   const record = stored !== null && stored.baseDir === args.baseDir ? stored : null;
@@ -348,7 +313,7 @@ export async function applyCodemieProfile(args: ApplyArgs): Promise<{ profileId:
   assertSourceUnchanged(library, args.sourceHash);
   const kinds = classifyAll(library, record, localKey);
 
-  const profileId = resolveCodemieId(args, library, kinds, record);
+  const profileId = await resolveCodemieId(args, library, kinds, record, localKey);
   const profileFile = profilePath(library.libDir, profileId);
   const previousAppliedId = previousAppliedOf(library, kinds, profileId, record);
 
@@ -365,11 +330,22 @@ export async function applyCodemieProfile(args: ApplyArgs): Promise<{ profileId:
   };
 
   const metaPath = join(library.libDir, '_meta.json');
-  await writeInOrder(
-    [[profileFile, args.profile], [getDesktopStatePath(), nextState], [metaPath, withCodemieEntry(library.meta, profileId)]],
-    metaPath
-  );
-  return { profileId, previousAppliedId };
+  await args.beforeWrite?.(profileId);
+  try {
+    await writeInOrder(
+      [[profileFile, args.profile], [getDesktopStatePath(), nextState], [metaPath, withCodemieEntry(library.meta, profileId)]],
+      metaPath
+    );
+  } catch (error) {
+    await args.onFailure?.(profileId);
+    throw error;
+  }
+  await args.afterWrite?.(profileId);
+  const appliedBefore = appliedConfigId(library.meta);
+  const switchedFrom = appliedBefore !== undefined && appliedBefore !== profileId
+    ? entriesOf(library.meta).find((entry) => entry?.id === appliedBefore)?.name
+    : undefined;
+  return switchedFrom === undefined ? { profileId, previousAppliedId } : { profileId, previousAppliedId, switchedFrom };
 }
 
 export type RestoreOutcome =

@@ -15,6 +15,7 @@ import {
   FLAT_KEYS,
   UNCONFIRMED_KEYS,
   classify,
+  hasCodeMieShape,
   normalizeProfile,
   profilePath,
   withGatewayKey,
@@ -210,26 +211,51 @@ describe('classify', () => {
     expect(classify(shape, 'p1', 'x', { codemieProfileId: 'p1' }, LOCAL_KEY)).toBe('codemie');
   });
 
-  it('drops the record when the recorded profile holds a key that is not the local one, and calls it legacy', () => {
+  it('drops the record when the recorded profile holds a key that is not the local one: it is the user\'s own local gateway', () => {
     const shape = codemie({ inferenceGatewayApiKey: 'sk-user-own' });
-    expect(classify(shape, 'p1', 'CodeMie Proxy', { codemieProfileId: 'p1' }, LOCAL_KEY)).toBe('legacy');
+    expect(classify(shape, 'p1', 'CodeMie Proxy', { codemieProfileId: 'p1' }, LOCAL_KEY)).toBe('user');
   });
 
   it('adopts by the exact name "CodeMie Proxy" only when no record exists', () => {
     expect(classify(codemie(), 'p1', 'CodeMie Proxy', null, LOCAL_KEY)).toBe('codemie');
     expect(classify(normalizeProfile({ managedMcpServers: '[]' }), 'p1', 'CodeMie Proxy', null, LOCAL_KEY)).toBe('codemie');
     expect(classify(codemie(), 'p1', 'CodeMie Proxy', { codemieProfileId: 'p2' }, LOCAL_KEY)).toBe('legacy');
-    expect(classify(codemie(), 'p1', 'CodeMie Proxy', { codemieProfileId: null }, LOCAL_KEY)).toBe('legacy');
+    // A record that names no profile (it was dropped) leaves the name rule open, like no record at all.
+    expect(classify(codemie(), 'p1', 'CodeMie Proxy', { codemieProfileId: null }, LOCAL_KEY)).toBe('codemie');
   });
 
   it('calls a loopback gateway profile named "not a CodeMie Proxy" legacy when no record exists', () => {
     expect(classify(codemie(), 'p1', 'not a CodeMie Proxy', null, LOCAL_KEY)).toBe('legacy');
   });
 
-  it('calls any other loopback gateway profile legacy, whatever its key', () => {
+  it('calls a loopback gateway profile with the shape connect writes legacy, and any other local gateway the user\'s', () => {
+    // the local key is enough
     expect(classify(codemie(), 'p1', 'Mine', null, LOCAL_KEY)).toBe('legacy');
-    expect(classify(codemie({ inferenceGatewayApiKey: 'sk-x' }), 'p1', 'Mine', null, LOCAL_KEY)).toBe('legacy');
-    expect(classify(codemie({ inferenceGatewayApiKey: '__sealed__:v1:QUJD' }), 'p1', 'Mine', { codemieProfileId: 'p9' }, LOCAL_KEY)).toBe('legacy');
+    // a sealed key only counts with the rest of the written shape: static credentials, discovery on, no host limit
+    const sealedShape = { inferenceGatewayApiKey: '__sealed__:v1:QUJD', modelDiscoveryEnabled: true, coworkEgressAllowedHosts: '["*"]' };
+    expect(classify(codemie(sealedShape), 'p1', 'Mine', { codemieProfileId: 'p9' }, LOCAL_KEY)).toBe('legacy');
+    // the user's own local gateway (a plain key of its own, or a sealed one with another shape) is theirs, not CodeMie's
+    expect(classify(codemie({ inferenceGatewayApiKey: 'sk-x' }), 'p1', 'Mine', null, LOCAL_KEY)).toBe('user');
+    expect(classify(codemie({ inferenceGatewayApiKey: '__sealed__:v1:QUJD' }), 'p1', 'Mine', null, LOCAL_KEY)).toBe('user');
+    expect(classify(codemie({ ...sealedShape, coworkEgressAllowedHosts: '["a.example"]' }), 'p1', 'Mine', null, LOCAL_KEY)).toBe('user');
+  });
+
+  describe('a CodeMie profile that holds an imported host list', () => {
+    const imported = { inferenceGatewayApiKey: '__sealed__:v1:QUJD', modelDiscoveryEnabled: true, coworkEgressAllowedHosts: '["github.com","127.0.0.1"]' };
+
+    it('is still CodeMie\'s by the record\'s id, whatever its host list', () => {
+      expect(classify(codemie(imported), 'p1', 'Mine', { codemieProfileId: 'p1' }, LOCAL_KEY)).toBe('codemie');
+    });
+
+    it('is still CodeMie\'s by the name "CodeMie Proxy" when no record names a profile', () => {
+      expect(classify(codemie(imported), 'p1', 'CodeMie Proxy', null, LOCAL_KEY)).toBe('codemie');
+      expect(classify(codemie(imported), 'p1', 'CodeMie Proxy', { codemieProfileId: null }, LOCAL_KEY)).toBe('codemie');
+    });
+
+    it('is not taken for CodeMie\'s by shape alone: its limited host list makes it the user\'s', () => {
+      expect(hasCodeMieShape(normalizeProfile(flatGateway(imported)), LOCAL_KEY)).toBe(false);
+      expect(classify(codemie(imported), 'p1', 'Mine', null, LOCAL_KEY)).toBe('user');
+    });
   });
 
   it('calls a gateway on a non-loopback URL a user profile, even when it is named "CodeMie Proxy"', () => {

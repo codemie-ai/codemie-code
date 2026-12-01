@@ -5,9 +5,9 @@
  * own profile files are never written; nothing CodeMie-specific goes into Desktop's files (the record is separate).
  */
 
+import { join } from 'node:path';
 import {
   appliedConfigId,
-  classify,
   writeProfile,
   type NormalizedProfile,
   type ProfileKind,
@@ -25,10 +25,12 @@ import {
   getManagedMcpStatePath,
   mapCanonicalToDesktop,
   mergeManagedMcpServers,
+  NO_MANAGED_MCP_HISTORY,
   readManagedMcpState,
   reconcileManagedMcpServers,
+  type ManagedMcpHistory,
   selectDefaultsForFailedFetch,
-  writeManagedMcpState,
+  writeManagedMcpRecord,
   type ManagedMcpServerEntry,
 } from './desktop.js';
 import { compose, displayName, type Category, type ComposeResult } from './desktop-import.js';
@@ -41,6 +43,7 @@ import {
 } from './desktop-report.js';
 import {
   applyCodemieProfile,
+  classifyAll,
   readDesktopState,
   withDesktopLock,
   type DesktopState,
@@ -57,6 +60,8 @@ export interface DesktopConnectOptions {
   interactive: boolean;
   state: DaemonState;
   verbose?: boolean;
+  /** The CodeMie entry the orchestrator resolved before its provider-settings gate; the write must land on it. */
+  targetConfigPath?: string;
 }
 
 export interface DesktopConnectSeams {
@@ -75,6 +80,10 @@ export interface DesktopConnectSeams {
 export interface DesktopConnectResult {
   status: 'applied' | 'cancelled';
   profileId?: string;
+  /** The profile file written. */
+  configPath?: string;
+  /** The name of the profile that was applied before connect switched Desktop to CodeMie's, when it did. */
+  switchedFrom?: string;
   /** What was found in the source profile, the projects statement and the option that imports it (steps 4-5). */
   listing: string[];
   /** The final report (step 7): applied profile, imports, skips, collisions, added hosts, notes, restart notice. */
@@ -221,10 +230,7 @@ function unique(values: string[]): string[] {
 
 /** Step 2: what each profile in the library is; names the profiles CodeMie will not touch. */
 function classifyLibrary(library: Library, record: DesktopState | null, localKey: string, warn: (line: string) => void): Map<string, ProfileKind> {
-  const kinds = new Map<string, ProfileKind>();
-  for (const [id, profile] of library.profiles) {
-    kinds.set(id, classify(profile.shape, id, profile.name, record, localKey));
-  }
+  const kinds = classifyAll(library, record, localKey);
   for (const [id, profile] of library.profiles) {
     if (kinds.get(id) === 'legacy') {
       warn(
@@ -281,17 +287,25 @@ function composeProfile(
 }
 
 /**
- * The second reconcile (against the names CodeMie managed before) can still supersede an imported server. Such a server
- * is not in the written profile, so it is named as skipped with the reconcile's reason and removed from `imported`.
+ * The second reconcile (against what CodeMie managed before) can still supersede an imported server. An import counts as
+ * lost only when no server of its exact name is left in the written list: CodeMie's own earlier entry of the same name
+ * (letter case aside) is dropped too, and must not be blamed on the user's server. A lost server is named as skipped with
+ * the reconcile's reason and removed from `imported`.
  */
-function withoutDroppedImports(composed: ComposeResult, dropped: { name: string; reason: string }[]): ComposeResult {
+function withoutDroppedImports(
+  composed: ComposeResult,
+  dropped: { name: string; reason: string }[],
+  written: unknown[]
+): ComposeResult {
+  const writtenNames = new Set(written.map((server) => (typeof server === 'object' && server !== null ? (server as { name?: unknown }).name : undefined)));
   const reasons = new Map(dropped.filter(({ name }) => name !== '').map(({ name, reason }) => [displayName(name).toLowerCase(), reason]));
-  const lost = composed.imported.mcp.filter((name) => reasons.has(name.toLowerCase()));
+  const lost = composed.imported.mcp.filter((name) => !writtenNames.has(name));
   if (lost.length === 0) return composed;
+  const reasonOf = (name: string): string => reasons.get(name.toLowerCase()) ?? 'CodeMie manages a server of that name';
   return {
     ...composed,
-    imported: { ...composed.imported, mcp: composed.imported.mcp.filter((name) => !reasons.has(name.toLowerCase())) },
-    skipped: [...composed.skipped, ...lost.map((name) => ({ item: name, reason: reasons.get(name.toLowerCase()) as string }))],
+    imported: { ...composed.imported, mcp: composed.imported.mcp.filter((name) => writtenNames.has(name)) },
+    skipped: [...composed.skipped, ...lost.map((name) => ({ item: name, reason: reasonOf(name) }))],
   };
 }
 
@@ -327,37 +341,57 @@ function nextRecord(
   };
 }
 
-/** Step 6: the managed-MCP write-ahead, then the profile, then the exact managed set, all under the lock. */
+/** What the reconcile decided and the marker held before it; the marker is journaled around the profile write. */
+interface ManagedWrite {
+  reconciled: ReturnType<typeof reconcileManagedMcpServers>;
+  history: ManagedMcpHistory;
+  orgFetchSucceeded: boolean;
+}
+
+/**
+ * Step 6: the profile under the one Desktop-config lock, with upstream's journal around it: the union of earlier and new
+ * managed names and both fingerprint sets are recorded before the profile (so a crash between the two never orphans an
+ * entry or makes CodeMie's own write look like a user edit), and the exact set after it is durable. A failed apply puts
+ * the record back as it was. The marker is the record of the profile the apply writes, so it is keyed by that id.
+ */
 async function applyUnderLock(
   options: DesktopConnectOptions,
   baseDir: string,
   source: Candidate | null,
   profile: Record<string, unknown>,
   nextState: Omit<DesktopState, 'applied' | 'previousAppliedId'>,
-  managedNames: string[],
-  orgFetchSucceeded: boolean
-): Promise<{ profileId: string }> {
+  managed: ManagedWrite
+): Promise<{ profileId: string; switchedFrom?: string }> {
   return withDesktopLock(async () => {
-    // The union of earlier and new managed names is recorded before the profile, so a crash between the two never
-    // orphans an entry; it is narrowed to the exact set once the profile is durable.
-    const previouslyManaged = orgFetchSucceeded ? await readManagedMcpState(getManagedMcpStatePath()) : [];
-    if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), unique([...previouslyManaged, ...managedNames]));
-    try {
-      const done = await applyCodemieProfile({
-        baseDir,
-        profileId: null,
-        profile,
-        sourceHash: source === null ? null : { id: source.id, hash: source.profile.hash },
-        state: nextState,
-        localKey: options.state.gatewayKey,
-      });
-      if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), managedNames);
-      return done;
-    } catch (error) {
-      // Nothing was applied: the managed names go back to what they were.
-      if (orgFetchSucceeded) await writeManagedMcpState(getManagedMcpStatePath(), previouslyManaged).catch(() => undefined);
-      throw error;
-    }
+    const marker = getManagedMcpStatePath();
+    const { reconciled, history, orgFetchSucceeded } = managed;
+    // The id is only known to the apply; it journals through this hook once it has chosen and checked the target.
+    return applyCodemieProfile({
+      baseDir,
+      profileId: null,
+      profile,
+      sourceHash: source === null ? null : { id: source.id, hash: source.profile.hash },
+      state: nextState,
+      localKey: options.state.gatewayKey,
+      targetConfigPath: options.targetConfigPath,
+      beforeWrite: async (profileId) => {
+        if (!orgFetchSucceeded) return;
+        await writeManagedMcpRecord(marker, profileId, {
+          managedNames: unique([...history.managedNames, ...reconciled.managedNames]),
+          fingerprints: reconciled.priorFingerprints,
+          pendingFingerprints: reconciled.fingerprints,
+        });
+      },
+      afterWrite: async (profileId) => {
+        if (!orgFetchSucceeded) return;
+        await writeManagedMcpRecord(marker, profileId, { managedNames: reconciled.managedNames, fingerprints: reconciled.fingerprints });
+      },
+      onFailure: async (profileId) => {
+        if (!orgFetchSucceeded) return;
+        const before = history.tied ? { managedNames: history.managedNames, fingerprints: history.fingerprints } : null;
+        await writeManagedMcpRecord(marker, profileId, before).catch(() => undefined);
+      },
+    });
   });
 }
 
@@ -456,15 +490,27 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   // 6. Warn, then apply
   const { managed, composed: first, orgFetchSucceeded } = composeProfile(source, choice.accepted, org, existing?.shape);
   if (first.markerLossWarning.length > 0) warn(markerLossLine(first.markerLossWarning));
-  const previouslyManaged = orgFetchSucceeded ? await readManagedMcpState(getManagedMcpStatePath()) : [];
-  const reconciled = reconcileManagedMcpServers(first.shape.mcpServers ?? [], managed, previouslyManaged);
-  const composed = withoutDroppedImports(first, reconciled.dropped);
+  const marker = getManagedMcpStatePath();
+  // The history is the marker's record of this CodeMie profile (upstream's per-config record with sha256 fingerprints).
+  const history = orgFetchSucceeded && codemieId !== undefined
+    ? await readManagedMcpState(marker, codemieId, true)
+    : NO_MANAGED_MCP_HISTORY;
+  const reconciled = reconcileManagedMcpServers(
+    first.shape.mcpServers ?? [],
+    managed,
+    history.managedNames,
+    history.fingerprints,
+    history.pendingFingerprints
+  );
+  const composed = withoutDroppedImports(first, reconciled.dropped, reconciled.servers);
   const profile = buildProfile(state, composed, reconciled.servers, existing?.raw);
   const nextState = nextRecord(baseDir, source, composed, record, existing !== undefined);
-  const applied = await applyUnderLock(options, baseDir, source, profile, nextState, reconciled.managedNames, orgFetchSucceeded);
+  const applied = await applyUnderLock(options, baseDir, source, profile, nextState, { reconciled, history, orgFetchSucceeded });
 
   // 7. Report
   result.profileId = applied.profileId;
+  result.configPath = join(library.libDir, `${applied.profileId}.json`);
+  if (applied.switchedFrom !== undefined) result.switchedFrom = applied.switchedFrom;
   result.report = reportLines(applied.profileId, source === null ? null : { label: labelOf(source.name, source.id) }, composed, composed.collisions);
   logApplied(applied.profileId, composed);
   return result;

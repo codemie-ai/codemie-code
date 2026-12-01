@@ -32,10 +32,15 @@ function userProfile(extra: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
+// What an earlier connect left: a sealed key beside the rest of the shape connect writes. A sealed local gateway with
+// any other shape is the user's own, not CodeMie's.
 const LEGACY_PROFILE = {
   inferenceProvider: 'gateway',
   inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
   inferenceGatewayApiKey: '__sealed__:v1:QUJD',
+  inferenceCredentialKind: 'static',
+  modelDiscoveryEnabled: true,
+  coworkEgressAllowedHosts: '["*"]',
 };
 
 function daemonState(overrides: Partial<DaemonState> = {}): DaemonState {
@@ -442,19 +447,30 @@ describe('connectDesktop', () => {
       expect(servers((await codemieProfile()).profile).map((s) => s.name)).not.toContain('heroes');
     });
 
-    it('names an imported server the second reconcile drops (a name CodeMie managed before) and keeps it out of imported', async () => {
+    it('keeps an imported server named like one CodeMie managed before: it differs from what CodeMie wrote, so it is the user\'s', async () => {
       await seed(ONE_USER_META, { 'user-1': userProfile({ managedMcpServers: JSON.stringify([{ name: 'Heroes', url: 'https://mine.example/h' }]) }) });
-      // the org published "heroes" on an earlier connect, so CodeMie recorded it as a name it managed
+      // the org published "heroes" on an earlier connect: the marker holds the name and a fingerprint of what CodeMie wrote
       fetchCatalog.mockResolvedValue([{ name: 'heroes', transport: 'http', url: 'https://h.example/mcp', oauth: true }]);
       await connectDesktop(options(), seams());
-      // the org no longer publishes it: the user's "Heroes" passes the first compose but not the managed-before rule
+      // the org no longer publishes it: CodeMie's own "heroes" goes, the user's "Heroes" does not match its fingerprint and stays
       fetchCatalog.mockResolvedValue([]);
       const result = await connectDesktop(options({ import: ['mcp'] }), seams());
 
-      expect(servers((await codemieProfile()).profile).map((s) => s.name.toLowerCase())).not.toContain('heroes');
-      const report = result.report.join('\n');
-      expect(report).toContain('Not imported: Heroes');
-      expect(report).not.toMatch(/MCP servers \(\d+\):[^;.]*Heroes/);
+      const names = servers((await codemieProfile()).profile).map((s) => s.name);
+      expect(names).toContain('Heroes');
+      expect(names).not.toContain('heroes');
+      expect(result.report.join('\n')).not.toContain('Not imported: Heroes');
+      expect((await readDesktopState())?.imported.mcp).toContain('Heroes');
+    });
+
+    it('names an imported server that is not in the written list, and keeps it out of imported', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile({ managedMcpServers: JSON.stringify([{ name: 'Heroes', url: 'https://mine.example/h' }]) }) });
+      // an org entry of the same name, in the same run: the first compose already names the collision and skips it
+      fetchCatalog.mockResolvedValue([{ name: 'heroes', transport: 'http', url: 'https://h.example/mcp', oauth: true }]);
+      const result = await connectDesktop(options({ import: ['mcp'] }), seams());
+
+      expect(servers((await codemieProfile()).profile).map((s) => s.name)).not.toContain('Heroes');
+      expect(result.report.join('\n')).toContain('Heroes');
       expect((await readDesktopState())?.imported.mcp).not.toContain('Heroes');
     });
 
@@ -586,5 +602,121 @@ describe('connectDesktop', () => {
 
     expect(result.warnings.join('\n')).toContain('no longer CodeMie');
     expect(await readFile(join(libDir, 'cm.json'), 'utf-8')).toBe(before);
+  });
+
+  describe('merged with the upstream writer: one marker, one lock, one finder', () => {
+    const CODEMIE_MARKED = {
+      inferenceProvider: 'gateway',
+      inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
+      inferenceGatewayApiKey: `${GATEWAY_KEY}.claude-desktop`,
+      managedMcpServers: '[]',
+    };
+
+    it('writes the managed-MCP record upstream\'s way: per config, with sha256 fingerprints', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      fetchCatalog.mockResolvedValue([{ name: 'heroes', transport: 'http', url: 'https://h.example/mcp', oauth: true }]);
+
+      await connectDesktop(options(), seams());
+
+      const { id } = await codemieProfile();
+      const marker = await readJson(join(root, '.codemie', 'proxy', 'desktop-managed-mcp-state.json'));
+      const record = (marker.configs as Record<string, { managedNames: string[]; fingerprints: Record<string, string> }>)[id];
+      expect(record.managedNames).toContain('heroes');
+      expect(record.fingerprints.heroes).toMatch(/^[0-9a-f]{64}$/);
+      expect(existsSync(join(root, '.codemie', 'proxy', 'desktop-managed-mcp-state.json.tmp'))).toBe(false);
+    });
+
+    it('takes the one Desktop-config lock next to that marker, and releases it', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      const lockFile = join(root, '.codemie', 'proxy', 'desktop-managed-mcp-state.json.lock');
+      let heldDuringFetch: boolean | undefined;
+      fetchModels.mockImplementation(async () => { heldDuringFetch = existsSync(lockFile); return []; });
+      fetchModels.mockResolvedValueOnce(null);
+      fetchCatalog.mockImplementation(async () => { heldDuringFetch = existsSync(lockFile); return null; });
+
+      await connectDesktop(options(), seams());
+
+      expect(heldDuringFetch).toBe(false);           // the network is never fetched under the lock
+      expect(existsSync(lockFile)).toBe(false);      // and nothing is left behind
+      expect(existsSync(join(root, '.codemie', 'proxy', 'desktop-profile.lock'))).toBe(false); // no second lock
+    });
+
+    it('finds CodeMie\'s entry through upstream\'s finder: the one named "CodeMie Proxy" is reused, not duplicated', async () => {
+      await seed(
+        { appliedId: 'user-1', entries: [{ id: 'user-1', name: 'Work gateway' }, { id: 'cm', name: 'CodeMie Proxy' }] },
+        { 'user-1': userProfile(), cm: CODEMIE_MARKED }
+      );
+
+      const result = await connectDesktop(options(), seams());
+
+      expect(result.profileId).toBe('cm');
+      expect(((await readJson(metaPath)).entries as unknown[])).toHaveLength(2);
+    });
+
+    it('reports the name of the profile it switched Desktop away from', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+
+      const result = await connectDesktop(options(), seams());
+
+      expect(result.switchedFrom).toBe('Work gateway');
+      expect(result.configPath).toBe(join(libDir, `${result.profileId}.json`));
+    });
+
+    it('reports no switch when the CodeMie profile was already the applied one', async () => {
+      await seed(
+        { appliedId: 'cm', entries: [{ id: 'cm', name: 'CodeMie Proxy' }] },
+        { cm: CODEMIE_MARKED }
+      );
+
+      const result = await connectDesktop(options(), seams());
+
+      expect(result.switchedFrom).toBeUndefined();
+    });
+
+    it('writes to the entry the orchestrator inspected earlier (the pin)', async () => {
+      await seed(
+        { appliedId: 'user-1', entries: [{ id: 'user-1', name: 'Work gateway' }, { id: 'cm', name: 'CodeMie Proxy' }] },
+        { 'user-1': userProfile(), cm: CODEMIE_MARKED }
+      );
+
+      const result = await connectDesktop(options({ targetConfigPath: join(libDir, 'cm.json') }), seams());
+
+      expect(result.profileId).toBe('cm');
+    });
+
+    it('stops with nothing written when the CodeMie entry changed since the orchestrator inspected it', async () => {
+      await seed(
+        { appliedId: 'user-1', entries: [{ id: 'user-1', name: 'Work gateway' }, { id: 'cm', name: 'CodeMie Proxy' }] },
+        { 'user-1': userProfile(), cm: CODEMIE_MARKED }
+      );
+      const before = await snapshotLibrary();
+
+      const attempt = connectDesktop(options({ targetConfigPath: join(libDir, 'older-entry.json') }), seams());
+
+      await expect(attempt).rejects.toThrow(ConfigurationError);
+      await expect(attempt).rejects.toThrow('configuration changed while connecting');
+      expect(await snapshotLibrary()).toEqual(before);
+    });
+
+    it('still finds a CodeMie profile that holds an imported host list, by the record\'s id and by its name', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      // first connect imports the user's settings, so the CodeMie profile holds the user's host list (not `["*"]`)
+      await connectDesktop(options({ import: 'all' }), seams());
+      const first = await codemieProfile();
+      const hosts = JSON.parse(first.profile.coworkEgressAllowedHosts as string) as string[];
+      expect(hosts).toContain('github.com');
+      expect(hosts).not.toContain('*');
+
+      // by the record's id: a reconnect reuses that profile and makes no second one
+      const second = await connectDesktop(options({ import: 'none' }), seams());
+      expect(second.profileId).toBe(first.id);
+      expect(((await readJson(metaPath)).entries as unknown[])).toHaveLength(2);
+
+      // by its name, once the record is gone: still the same profile
+      await rm(getDesktopStatePath(), { force: true });
+      const third = await connectDesktop(options({ import: 'none' }), seams());
+      expect(third.profileId).toBe(first.id);
+      expect(((await readJson(metaPath)).entries as unknown[])).toHaveLength(2);
+    });
   });
 });

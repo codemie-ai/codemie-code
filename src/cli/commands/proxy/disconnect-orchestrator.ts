@@ -16,7 +16,7 @@ import { removeCopilotCliOtlpConfig } from './connectors/copilot-cli-otlp.js';
 import { removeOmpExtension } from './connectors/omp.js';
 import { getDesktopBaseDir, removeDesktopConfig } from './connectors/desktop.js';
 import { displayName } from './connectors/desktop-import.js';
-import { restoreUserProfile, withDesktopLock, type RestoreResult } from './connectors/desktop-library.js';
+import { restoreUserProfile, type RestoreResult } from './connectors/desktop-library.js';
 import { removeVsCodeClaudeCodeConfig } from './connectors/vscode-claude-code.js';
 import { removeVsCodeLanguageModelsConfig } from './connectors/vscode.js';
 import {
@@ -110,7 +110,8 @@ export async function disconnectClaudeDesktop(): Promise<void> {
     }
 
     // No record of a CodeMie profile: strip the legacy in-place config the way earlier versions wrote it.
-    const result = await withDesktopLock(() => removeDesktopConfig());
+    // removeDesktopConfig takes the shared Desktop-config lock itself
+    const result = await removeDesktopConfig();
 
     if (!result.removed) {
       const reason = result.reason ? ` (${result.reason})` : '';

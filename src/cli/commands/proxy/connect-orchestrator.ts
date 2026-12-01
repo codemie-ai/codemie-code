@@ -28,18 +28,18 @@ import {
   isOlderDaemon,
   readConnectionRecord,
   readState,
-  spawnDaemon,
   stopDaemon,
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
+import { spawnDaemon } from './daemon-spawn.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, DaemonLockError, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { describeProjectBinding, sanitizeDisplayText, type ProjectBindingState } from '../../../utils/project-binding.js';
 import {
   fetchClaudeModels,
-  getDesktopBaseDir,
-  getDesktopConfigPath,
+  getCodeMieDesktopConfigPath,
+  CODEMIE_DESKTOP_CONFIG_NAME,
   readDesktopGateway,
   describeManagedSettingsOverride,
 } from './connectors/desktop.js';
@@ -504,12 +504,13 @@ function resolveVsCodeSettingsFiles(insiders: boolean): string[] {
 /** The client files this run is about to configure, or null when no Claude target is selected. */
 async function claudeConnectTargets(
   targets: ConnectTargets,
-  insiders: boolean
+  insiders: boolean,
+  desktopConfigFile: string | undefined
 ): Promise<ProviderSettingsConnectTargets | null> {
   if (!targets.claudeDesktop && !targets.vscodeClaudeCode && !targets.claudeCodeOtlp) return null;
   return {
-    ...(targets.claudeDesktop
-      ? { desktop: { configFile: await getDesktopConfigPath(), managedFile: getClaudeDesktopManagedSettingsPath() } }
+    ...(targets.claudeDesktop && desktopConfigFile !== undefined
+      ? { desktop: { configFile: desktopConfigFile, managedFile: getClaudeDesktopManagedSettingsPath() } }
       : {}),
     ...(targets.vscodeClaudeCode ? { vscodeSettingsFiles: resolveVsCodeSettingsFiles(insiders) } : {}),
     claudeCodeOtlp: targets.claudeCodeOtlp,
@@ -524,10 +525,10 @@ async function claudeConnectTargets(
 async function checkClaudeProviderSettings(
   targets: ConnectTargets,
   profile: ProviderSettingsProfile,
-  options: { silent: boolean; insiders: boolean }
+  options: { silent: boolean; insiders: boolean; desktopConfigFile: string | undefined }
 ): Promise<ProviderSettingsSwitch | null> {
-  const { silent, insiders } = options;
-  const connect = await claudeConnectTargets(targets, insiders);
+  const { silent, insiders, desktopConfigFile } = options;
+  const connect = await claudeConnectTargets(targets, insiders, desktopConfigFile);
   if (!connect) return null;
   const { AgentRegistry } = await import('@/agents/registry.js');
   const claude = AgentRegistry.getAgent(CLAUDE_AGENT);
@@ -787,10 +788,23 @@ interface DesktopImportChoice {
   import?: Category[] | 'all' | 'none';
 }
 
-async function runClaudeDesktop(state: DaemonState, verbose: boolean, importChoice: DesktopImportChoice = {}): Promise<TargetResult> {
+/** `desktopConfigFile` is the CodeMie entry the provider-settings gate inspected; the write targets the same file. */
+async function runClaudeDesktop(
+  state: DaemonState,
+  verbose: boolean,
+  desktopConfigFile: string | undefined,
+  importChoice: DesktopImportChoice = {}
+): Promise<TargetResult> {
   try {
     const result = await connectDesktop(
-      { from: importChoice.from, import: importChoice.import, interactive: canPromptForProject(), state, verbose },
+      {
+        from: importChoice.from,
+        import: importChoice.import,
+        interactive: canPromptForProject(),
+        state,
+        verbose,
+        targetConfigPath: desktopConfigFile,
+      },
       {
         prompts: DESKTOP_IMPORT_PROMPTS,
         fetchCatalog: fetchManagedMcpServers,
@@ -821,9 +835,15 @@ async function runClaudeDesktop(state: DaemonState, verbose: boolean, importChoi
         ...sanitizeLogArgs({ managedSettingsWarning })
       );
     }
+    if (result.switchedFrom !== undefined) {
+      console.log(chalk.yellow(
+        `  Switched Claude Desktop's active configuration from "${sanitizeDisplayText(result.switchedFrom)}" ` +
+        `to "${CODEMIE_DESKTOP_CONFIG_NAME}".`
+      ));
+    }
     for (const line of result.report) console.log(line.startsWith('Restart ') ? chalk.yellow(`  ${line}`) : `  ${line}`);
     if (verbose) {
-      console.log(`  Config:  ${await getDesktopConfigPath(getDesktopBaseDir())}`);
+      console.log(`  Config:  ${result.configPath ?? desktopConfigFile ?? ''}`);
       console.log(`  Gateway: ${state.url}`);
       console.log(chalk.dim('  Telemetry: metrics and conversations will sync as claude-desktop.'));
     }
@@ -1194,6 +1214,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
+  /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
+  let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
   try {
     // Pre-lock phase: the scope confirmation runs before SSO, the daemon or any config is touched,
@@ -1258,7 +1280,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
     // configured (an aggregate flag leaves out the ones not found on this machine) are checked.
-    settingsSwitch = await checkClaudeProviderSettings(activeTargets, config, { silent: Boolean(opts.yes), insiders });
+    // Resolved once: the gate inspects this Desktop entry and the write below targets it, whichever key each would read.
+    desktopConfigFile = activeTargets.claudeDesktop ? await getCodeMieDesktopConfigPath() : undefined;
+    settingsSwitch = await checkClaudeProviderSettings(
+      activeTargets,
+      config,
+      { silent: Boolean(opts.yes), insiders, desktopConfigFile }
+    );
 
     if (activeTargets.claudeCodeOtlp && otlpDisplay) {
       const confirmed = await confirmClaudeCodeOtlp(
@@ -1335,7 +1363,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   };
   const editionFlag = (flag: string): string => (insiders ? `${flag} --insiders` : flag);
   if (activeTargets.claudeDesktop) {
-    await runClient('--claude-desktop', runClaudeDesktop(state, verbose, { from: opts.from, import: opts.import }), 'claudeDesktop');
+    await runClient('--claude-desktop', runClaudeDesktop(state, verbose, desktopConfigFile, { from: opts.from, import: opts.import }), 'claudeDesktop');
   }
   if (activeTargets.vscode) {
     await runClient(editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));

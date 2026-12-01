@@ -22,6 +22,8 @@ export interface NormalizedProfile {
   /** The gateway key as the profile holds it; never a sealed value (see `keyKind`). */
   gatewayKey?: string;
   modelDiscovery?: boolean;
+  /** The credential kind the profile names (`static` for what connect writes); absent when it names none. */
+  credentialKind?: string;
   keyKind: ProfileKeyKind;
   mcpServers: Record<string, unknown>[];
   /** The egress host list; null when the profile holds none, or one that cannot be read (see `hostsUnreadable`). */
@@ -272,9 +274,11 @@ function readConnection(
   baseUrl: unknown,
   apiKey: unknown,
   discovery: unknown,
-  localKey: string | undefined
+  localKey: string | undefined,
+  credentialKind?: unknown
 ): void {
   shape.provider = providerOf(provider);
+  if (typeof credentialKind === 'string') shape.credentialKind = credentialKind;
   if (typeof baseUrl === 'string') shape.gatewayUrl = baseUrl;
   const sealed = typeof apiKey === 'string' && isSealedKey(apiKey);
   if (typeof apiKey === 'string' && !sealed) shape.gatewayKey = apiKey;
@@ -284,7 +288,7 @@ function readConnection(
 
 function normalizeFlat(raw: Record<string, unknown>, localKey: string | undefined): NormalizedProfile {
   const shape = emptyShape('flat');
-  readConnection(shape, raw[FLAT_KEYS.provider], raw[FLAT_KEYS.baseUrl], raw[FLAT_KEYS.apiKey], raw[FLAT_KEYS.modelDiscovery], localKey);
+  readConnection(shape, raw[FLAT_KEYS.provider], raw[FLAT_KEYS.baseUrl], raw[FLAT_KEYS.apiKey], raw[FLAT_KEYS.modelDiscovery], localKey, raw[FLAT_KEYS.credentialKind]);
   Object.assign(shape, readLists(raw[FLAT_KEYS.mcp], raw[FLAT_KEYS.hosts], 'string'));
 
   const known = new Set<string>([
@@ -315,7 +319,8 @@ function normalizeV2(raw: Record<string, unknown>, localKey: string | undefined)
     getPath(raw, V2_KEYS.baseUrl),
     getPath(raw, V2_KEYS.apiKey),
     getPath(raw, V2_KEYS.modelDiscovery),
-    localKey
+    localKey,
+    getPath(raw, V2_KEYS.credentialKind)
   );
   Object.assign(shape, readLists(getPath(raw, V2_KEYS.mcp), getPath(raw, V2_KEYS.hosts), 'array'));
 
@@ -368,10 +373,28 @@ function effectiveKeyKind(shape: NormalizedProfile, localKey: string): ProfileKe
 }
 
 /**
+ * True when a loopback gateway profile has the shape `connect` writes. A key CodeMie can read (the local key) is enough;
+ * a sealed key cannot be read, so it only counts together with the rest of the written shape: static credentials, model
+ * discovery on, and no host limit (`*`, or none). Another local gateway, such as the user's own proxy, can look the same
+ * apart from that shape. Used for the no-record case only: the record's id and the name `CodeMie Proxy` decide before it.
+ */
+export function hasCodeMieShape(shape: NormalizedProfile, localKey: string): boolean {
+  const kind = effectiveKeyKind(shape, localKey);
+  if (kind === 'local') return true;
+  if (kind !== 'sealed') return false;
+  const unlimited = shape.hosts === null || (shape.hosts.length === 1 && shape.hosts[0] === '*');
+  return shape.credentialKind === 'static' && shape.modelDiscovery === true && unlimited && shape.hostsUnreadable !== true;
+}
+
+/**
  * Whose profile this is. The record's id first (when the profile still holds a loopback gateway and the local or a
- * sealed key); the exact name "CodeMie Proxy" only when no record exists; any other loopback gateway profile is
- * legacy (an earlier connect's, never a source or restore target); a non-loopback gateway is the user's. Never reads
- * the auth scheme.
+ * sealed key; its host list does not matter, so a profile that holds an imported list is still CodeMie's); the exact name
+ * "CodeMie Proxy" when no record names a profile that exists; any other loopback gateway profile with the shape `connect`
+ * writes is legacy (an earlier connect's, never a source or restore target); every other gateway profile is the user's,
+ * a local gateway of their own included. Never reads the auth scheme.
+ *
+ * `record` is the state record, or null when there is none. A record that names no profile (`codemieProfileId: null`, as
+ * after the recorded profile was dropped) leaves the name rule open like no record at all.
  */
 export function classify(
   shape: NormalizedProfile,
@@ -385,8 +408,9 @@ export function classify(
     const kind = effectiveKeyKind(shape, localKey);
     if (kind === 'local' || kind === 'sealed') return 'codemie';
   }
-  if (record === null && name === CODEMIE_PROFILE_NAME && (loopbackGateway || shape.provider === undefined)) return 'codemie';
-  if (loopbackGateway) return 'legacy';
+  const unclaimed = record === null || record.codemieProfileId === null;
+  if (unclaimed && name === CODEMIE_PROFILE_NAME && (loopbackGateway || shape.provider === undefined)) return 'codemie';
+  if (loopbackGateway && hasCodeMieShape(shape, localKey)) return 'legacy';
   if (shape.provider === 'gateway' && shape.gatewayUrl !== undefined) return 'user';
   return 'other';
 }

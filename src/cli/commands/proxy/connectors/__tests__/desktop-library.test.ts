@@ -5,7 +5,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 
@@ -33,7 +32,7 @@ import {
   withDesktopLock,
   type DesktopState,
 } from '../desktop-library.js';
-import { getDesktopConfigPath } from '../desktop.js';
+import { getDesktopConfigPath, getManagedMcpStatePath, withDesktopConfigLock } from '../desktop.js';
 
 const LOCAL_KEY = 'test-local-key';
 
@@ -43,10 +42,15 @@ const USER_PROFILE = {
   inferenceGatewayApiKey: 'user-secret-key',
   someSetting: 'user-value',
 };
+// What an earlier connect left: a sealed key beside the rest of the shape connect writes (static credentials, discovery
+// on, no host limit). A sealed local gateway with any other shape is the user's own, not CodeMie's.
 const LEGACY_PROFILE = {
   inferenceProvider: 'gateway',
   inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
   inferenceGatewayApiKey: '__sealed__:v1:QUJD',
+  inferenceCredentialKind: 'static',
+  modelDiscoveryEnabled: true,
+  coworkEgressAllowedHosts: '["*"]',
 };
 const CODEMIE_PROFILE = {
   inferenceProvider: 'gateway',
@@ -270,7 +274,7 @@ describe('desktop library', () => {
         state: emptyState({ baseDir, codemieProfileId: 'codemie-1' }), localKey: LOCAL_KEY,
       });
 
-      expect(result).toEqual({ profileId: 'codemie-1', previousAppliedId: 'user-1' });
+      expect(result).toEqual({ profileId: 'codemie-1', previousAppliedId: 'user-1', switchedFrom: 'Mine' });
       expect((await readJson(metaPath)).entries).toHaveLength(2);
     });
 
@@ -366,7 +370,8 @@ describe('desktop library', () => {
   });
 
   describe('withDesktopLock', () => {
-    const lockPath = (): string => join(root, '.codemie', 'proxy', 'desktop-profile.lock');
+    // One lock for every Desktop-config writer: it is upstream's lock next to the managed-MCP marker, not a second one.
+    const lockPath = (): string => `${getManagedMcpStatePath()}.lock`;
 
     it('runs the function, returns its value and removes the lock', async () => {
       await expect(withDesktopLock(async () => {
@@ -381,40 +386,28 @@ describe('desktop library', () => {
       expect(existsSync(lockPath())).toBe(false);
     });
 
-    it('reclaims a lock held by a process that is gone', async () => {
-      const dead = spawnSync(process.execPath, ['-e', '']).pid;
-      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
-      await writeFile(lockPath(), String(dead), 'utf-8');
-      await expect(withDesktopLock(async () => 'ran')).resolves.toBe('ran');
-      expect(existsSync(lockPath())).toBe(false);
-    });
-
-    it('fails cleanly, naming the lock file, when another holder keeps it past the wait', async () => {
-      let release: () => void = () => undefined;
-      const held = new Promise<void>((resolve) => { release = resolve; });
-      const first = withDesktopLock(() => held);
-      await vi.waitFor(() => expect(existsSync(lockPath())).toBe(true));
-
-      const second = withDesktopLock(async () => 'never', { waitMs: 150 });
-      await expect(second).rejects.toThrow(ConfigurationError);
-      await expect(second).rejects.toThrow(lockPath());
-
-      release();
-      await first;
-      expect(existsSync(lockPath())).toBe(false);
-    });
-
-    it('waits for the holder and then runs', async () => {
+    it('is the lock writeDesktopConfig takes: a second holder waits, whichever writer it is', async () => {
       let release: () => void = () => undefined;
       const held = new Promise<void>((resolve) => { release = resolve; });
       const order: string[] = [];
-      const first = withDesktopLock(async () => { await held; order.push('first'); });
+      const first = withDesktopLock(async () => { await held; order.push('connect'); });
       await vi.waitFor(() => expect(existsSync(lockPath())).toBe(true));
 
-      const second = withDesktopLock(async () => { order.push('second'); }, { waitMs: 3000 });
+      const second = withDesktopConfigLock(getManagedMcpStatePath(), async () => { order.push('writeDesktopConfig'); });
       setTimeout(release, 100);
       await Promise.all([first, second]);
-      expect(order).toEqual(['first', 'second']);
+      expect(order).toEqual(['connect', 'writeDesktopConfig']);
+    });
+
+    it('is not reentrant: a second use inside the first waits for it and times out rather than running', async () => {
+      let inner: Promise<string> | undefined;
+      await withDesktopLock(async () => {
+        inner = Promise.race([
+          withDesktopLock(async () => 'ran'),
+          new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 300)),
+        ]);
+        expect(await inner).toBe('still waiting');
+      });
     });
   });
 

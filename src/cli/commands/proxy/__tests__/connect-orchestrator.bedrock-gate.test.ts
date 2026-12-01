@@ -22,13 +22,13 @@ vi.mock('../daemon-manager.js', async (importOriginal) => ({
   isDaemonAlive: (await importOriginal<typeof import('../daemon-manager.js')>()).isDaemonAlive,
   checkStatus: vi.fn(),
   readState: vi.fn(),
-  spawnDaemon: vi.fn(),
   stopDaemon: vi.fn(),
   readConnectionRecord: vi.fn(),
   writeConnectionRecord: vi.fn(),
   seedConnectionRecord: vi.fn(),
   hasLegacyClientIdentity: vi.fn(() => false),
 }));
+vi.mock('../daemon-spawn.js', () => ({ spawnDaemon: vi.fn() }));
 vi.mock('@/utils/processes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/processes.js')>()),
   spawnDetached: vi.fn(),
@@ -44,8 +44,10 @@ vi.mock('../connectors/desktop-connect.js', () => ({
 }));
 vi.mock('../connectors/desktop.js', () => ({
   fetchClaudeModels: vi.fn(),
+  CODEMIE_DESKTOP_CONFIG_NAME: 'CodeMie Proxy',
   getDesktopBaseDir: vi.fn().mockReturnValue('/mock/desktop/base'),
   getDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/applied.json'),
+  getCodeMieDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/codemie.json'),
   mapCanonicalToDesktop: vi.fn().mockReturnValue([]),
   summarizeManagedOauthShapes: vi.fn().mockReturnValue({ oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 }),
   describeManagedSettingsOverride: vi.fn().mockReturnValue(null),
@@ -60,6 +62,16 @@ vi.mock('../connectors/vscode.js', async (importOriginal) => ({
   writeVsCodeLanguageModelsConfig: vi.fn(),
 }));
 vi.mock('../connectors/omp.js', () => ({ writeOmpExtension: vi.fn() }));
+vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
+  writeCopilotChatOtlpConfig: vi.fn().mockResolvedValue({
+    settingsPath: '/mock/vscode/settings.json', hookFilePath: '/mock/vscode/hooks.json', hookEvents: 8, allowlist: [],
+  }),
+}));
+vi.mock('../connectors/copilot-cli-otlp.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/copilot-cli-otlp.js')>()),
+  writeCopilotCliOtlpConfig: vi.fn().mockResolvedValue({ hookFilePath: '/mock/copilot/hooks.json', hookEvents: 8, allowlist: [] }),
+}));
 vi.mock('../connectors/vscode-claude-code.js', () => ({
   writeVsCodeClaudeCodeConfig: vi.fn(),
   getVsCodeClaudeCodeSettingsPath: vi.fn((insiders?: boolean) =>
@@ -121,7 +133,8 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
   const { ConfigLoader } = await import('../../../../utils/config.js');
   const { ProviderRegistry } = await import('../../../../providers/index.js');
   const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-  const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+  const { checkStatus } = await import('../daemon-manager.js');
+  const { spawnDaemon } = await import('../daemon-spawn.js');
   const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
   vi.mocked(ConfigLoader.load).mockResolvedValue({
     name: 'p',
@@ -154,7 +167,7 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
   const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
   const { getVsCodeClaudeCodeSettingsPath } = await import('../connectors/vscode-claude-code.js');
   const { canPromptForProject } = await import('@/utils/interactive.js');
-  vi.mocked(writeDesktopConfig).mockReset().mockResolvedValue({ status: 'applied', profileId: 'p', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
+  vi.mocked(writeDesktopConfig).mockReset().mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
   vi.mocked(getVsCodeClaudeCodeSettingsPath).mockReset().mockImplementation((insiders?: boolean) =>
     insiders ? '/mock/vscode-insiders/User/settings.json' : '/mock/vscode/User/settings.json'
   );
@@ -246,7 +259,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     expect(vi.mocked(detectAndAsk).mock.calls[0][0]).toMatchObject({ canPrompt: false });
   });
 
-  it('resolves the Desktop applied and managed files and hands the profile to the gate; project layers are never supplied', async () => {
+  it('resolves the CodeMie Desktop config and managed files and hands the profile to the gate; project layers are never supplied', async () => {
     await setupHappyMocks();
     const { detectAndAsk } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
@@ -257,7 +270,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     expect(input.flow).toBe('connect-desktop');
     expect(input.profile).toMatchObject({ provider: 'ai-run-sso' });
     expect(input.paths).toEqual({
-      desktopApplied: '/mock/desktop/base/configLibrary/applied.json',
+      desktopApplied: '/mock/desktop/base/configLibrary/codemie.json',
       desktopManaged: '/mock/desktop/managed-settings.json',
     });
     expect(input.paths).not.toHaveProperty('projectSettings');
@@ -342,7 +355,8 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
       await setupHappyMocks();
       const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
       vi.mocked(detectAndAsk).mockResolvedValue({ kind: 'stop', reason, guidance: `GUIDANCE for ${reason}` });
-      const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-spawn.js');
       const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
       const { connectTargets } = await import('../connect-orchestrator.js');
@@ -378,7 +392,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     await setupHappyMocks();
     const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     vi.mocked(detectAndAsk).mockResolvedValueOnce({ kind: 'stop', reason: 'cancel', guidance: 'BOTH CANCELLED' });
-    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await expect(
@@ -396,7 +410,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     const { applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
     const { syncPluginSkills } = await import('../../../../cli/commands/skills/setup/sync-plugin.js');
-    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: { claudeDesktop: true } });
@@ -410,7 +424,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
   it('does not change a no-conflict connect: inert apply, targets written, exit code 0', async () => {
     await setupHappyMocks();
     const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: { claudeDesktop: true } });
@@ -424,7 +438,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     await setupHappyMocks();
     const { applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     vi.mocked(applyConsented).mockResolvedValue(emptyResult('/backups/claude-1'));
-    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
     vi.mocked(spawnDaemon).mockRejectedValue(new Error('daemon did not start'));
     const { connectTargets } = await import('../connect-orchestrator.js');
 

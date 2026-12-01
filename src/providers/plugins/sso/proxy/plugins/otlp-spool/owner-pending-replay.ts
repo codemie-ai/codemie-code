@@ -18,10 +18,12 @@ import { credentialFingerprint } from '@/providers/core/credential-owner.js';
 import { isSSOCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
 import { heldRetentionMs } from './spool-config.js';
 import { appendSpool, recordStampLoss } from './spool-io.js';
+import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 import { hookEventProjectNames } from './session-project.js';
 
 const STALE_TMP_MS = 60 * 60_000;
 const EXPIRED_REASON = 'owner_unresolved_expired';
+const UNDELIVERED_EXPIRED_REASON = 'daemon_undelivered_expired';
 
 const list = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
 
@@ -43,16 +45,25 @@ async function sweepPending(now: number): Promise<void> {
           const bytes = (await stat(path)).size;
           let sessionId = '';
           let events = 1;
+          let undelivered = false;
           try {
             const entry = JSON.parse(await readFile(path, 'utf8')) as Partial<PendingOwnerEntry>;
             sessionId = typeof entry.session_id === 'string' ? entry.session_id : '';
             events = Array.isArray(entry.events) ? Math.max(1, entry.events.length) : 1;
+            undelivered = entry.undelivered === true;
           } catch {
-            /* unreadable: still expires */
+            /* unreadable: still expires, with the identity-outage reason */
           }
           await unlink(path);
-          logger.warn('[owner-pending] held hook events dropped: owner not resolved within the retention window', ...sanitizeLogArgs({ reason: EXPIRED_REASON, bytes, events }));
-          if (sessionId && isSafeSessionId(sessionId)) await recordStampLoss(sessionId, EXPIRED_REASON, events, now);
+          // A known-owner entry the daemon never took has no unresolved owner: it names its own loss.
+          const reason = undelivered ? UNDELIVERED_EXPIRED_REASON : EXPIRED_REASON;
+          logger.warn(
+            undelivered
+              ? '[owner-pending] held hook events dropped: the daemon did not take them within the retention window'
+              : '[owner-pending] held hook events dropped: owner not resolved within the retention window',
+            ...sanitizeLogArgs({ reason, bytes, events })
+          );
+          if (sessionId && isSafeSessionId(sessionId)) await recordStampLoss(sessionId, reason, events, now);
         }
       } catch (error) {
         logger.debug(`[owner-pending] sweep skipped an entry: ${error instanceof Error ? error.name : 'error'}`);
@@ -72,7 +83,13 @@ async function sessionOf(path: string): Promise<string | undefined> {
 }
 
 /** `true` only when the entry's events are in the spool; `false` leaves it queued (and blocks the session's later entries, keeping order). */
-async function replayEntry(path: string, fp: string, api: string, email: string): Promise<boolean> {
+async function replayEntry(
+  path: string,
+  fp: string,
+  api: string,
+  email: string,
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>
+): Promise<boolean> {
   let entry: PendingOwnerEntry;
   try {
     entry = JSON.parse(await readFile(path, 'utf8')) as PendingOwnerEntry;
@@ -118,8 +135,12 @@ async function replayEntry(path: string, fp: string, api: string, email: string)
   // Hook-time facts stay as captured; only identity comes from the verified login (never git/OS/config values).
   const events = entry.events.map((event) => ({ ...event, user_email: email, developer_name: email, identity_source: 'jwt' }));
   const lines = events.map((event) => JSON.stringify({ agentName: entry.agentName, hookEvent: JSON.stringify(event), evidence_v: 1 }));
-  const appended = await appendSpool(entry.session_id, 'hooks', lines.join('\n') + '\n', events.flatMap((event) => hookEventProjectNames(event)), entry.first_at);
-  if (!appended) return false; // not the head of the pending range, or too many ranges: stays queued with its original age
+  // A skipped duplicate is consumed under the spool lock after the scope check. A refused write retries.
+  const covered = lifecycle?.skipAppend(entry.agentName, entry.session_id, events);
+  let deduplicated = false;
+  const skipIf = covered && (async (): Promise<boolean> => (deduplicated = await covered()));
+  const appended = await appendSpool(entry.session_id, 'hooks', lines.join('\n') + '\n', events.flatMap((event) => hookEventProjectNames(event)), { carriedSince: entry.undelivered ? undefined : entry.first_at, skipIf });
+  if (!appended && !deduplicated) return false; // not the head of the pending range, or too many ranges: stays queued with its original age
   await rename(path, path.replace(/\.json$/, '.done'));
   await unlink(path.replace(/\.json$/, '.done')).catch(() => undefined);
   return true;
@@ -131,7 +152,8 @@ async function replayEntry(path: string, fp: string, api: string, email: string)
  */
 export async function processPendingOwner(
   credentials: SSOCredentials | JWTCredentials | undefined,
-  now: number = Date.now()
+  now: number = Date.now(),
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>
 ): Promise<void> {
   try {
     await sweepPending(now);
@@ -146,7 +168,7 @@ export async function processPendingOwner(
       try {
         const sid = await sessionOf(join(dir, file));
         if (sid && blocked.has(sid)) continue;
-        if (!(await replayEntry(join(dir, file), fp, api, email)) && sid) blocked.add(sid);
+        if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle)) && sid) blocked.add(sid);
       } catch (error) {
         const sid = await sessionOf(join(dir, file));
         if (sid) blocked.add(sid);
