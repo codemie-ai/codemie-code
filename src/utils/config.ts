@@ -1818,16 +1818,16 @@ const INSTALLATION_ID_PATH = getCodemiePath('installation-id');
 
 /**
  * Get or create installation ID
- * Returns a persistent UUID that uniquely identifies this CodeMie installation
+ * Returns a persistent UUID that uniquely identifies this CodeMie installation; a new one is made and written only
+ * when the file does not exist, any other read failure is thrown and nothing is written.
  */
 export async function getInstallationId(): Promise<string> {
   try {
-    // Try to read existing ID
     const { readFile } = await import('node:fs/promises');
     const id = await readFile(INSTALLATION_ID_PATH, 'utf-8');
     return id.trim();
-  } catch {
-    // Generate new ID if file doesn't exist
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     const id = randomUUID();
 
     // Save for future use (directory already exists via getCodemiePath)

@@ -1007,13 +1007,26 @@ describe('localInstallPlan — the Node and the home the job and the hooks recor
 
   it('a CODEMIE_HOME of another value in Claude Code\'s settings skips the client with a note naming the key, the file untouched', async () => {
     touch(claudeSettingsPath());
-    const before = JSON.stringify({ env: { CODEMIE_HOME: join(home, 'other') } }, null, 2);
+    const before = JSON.stringify({ env: { CODEMIE_HOME: '/elsewhere' } }, null, 2);
     writeFileSync(claudeSettingsPath(), before);
 
     const result = await installAll();
 
-    expect(result.printed).toContain('  Skipped:          Claude Code — its settings already set CODEMIE_HOME');
+    expect(result.printed).toContain(
+      '  Skipped:          Claude Code — its settings already set CODEMIE_HOME=/elsewhere: run `codemie analytics sync uninstall` with CODEMIE_HOME=/elsewhere first'
+    );
     expect(readFileSync(claudeSettingsPath(), 'utf-8')).toBe(before);
+  });
+
+  it('a CODEMIE_HOME of another value beside a non-array hooks entry names the home alone in the uninstall hint', async () => {
+    touch(claudeSettingsPath());
+    writeFileSync(claudeSettingsPath(), JSON.stringify({ env: { CODEMIE_HOME: '/elsewhere' }, hooks: { Stop: {} } }, null, 2));
+
+    const result = await installAll();
+
+    expect(result.printed).toContain(
+      '  Skipped:          Claude Code — its settings already set CODEMIE_HOME=/elsewhere; non-array hooks entries for: Stop: run `codemie analytics sync uninstall` with CODEMIE_HOME=/elsewhere first'
+    );
   });
 });
 

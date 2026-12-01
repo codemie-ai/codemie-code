@@ -10,7 +10,7 @@ import { dirname } from 'node:path';
 import type { HookEvent } from '@anthropic-ai/claude-agent-sdk';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { writeFileAtomic } from '@/utils/atomic-write.js';
-import { ConfigurationError } from '@/utils/errors.js';
+import { ClaudeCodeSettingsConflictError, ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
@@ -588,8 +588,13 @@ export async function writeClaudeCodeOtlpConfig(
     envConflicts.push(key);
   }
   const runtimeEnv = opts.runtime?.env ?? {};
+  // A runtime key's conflict names the value found: the folder of another install, which its own uninstall clears.
+  const foundEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(runtimeEnv)) {
-    if (existingEnv[key] !== undefined && existingEnv[key] !== value) envConflicts.push(key);
+    if (existingEnv[key] !== undefined && existingEnv[key] !== value) {
+      envConflicts.push(`${key}=${existingEnv[key]}`);
+      foundEnv[key] = existingEnv[key];
+    }
   }
 
   // A non-array value under ANY existing hooks event key (not just the ones we
@@ -610,11 +615,12 @@ export async function writeClaudeCodeOtlpConfig(
     if (malformedHookEvents.length > 0) {
       parts.push(`non-array hooks entries for: ${malformedHookEvents.join(', ')}`);
     }
-    throw new ConfigurationError(
+    throw new ClaudeCodeSettingsConflictError(
       renderHint({
         reason: `Claude Code settings already contain ${parts.join('; ')}`,
         action: 're-run with --overwrite to replace them',
-      })
+      }),
+      foundEnv
     );
   }
 

@@ -33,7 +33,7 @@ import { resolveProjectRoot } from '@/utils/project-root.js';
 import { resolveHomeDir, getCodemiePath } from '@/utils/paths.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { ConfigurationError } from '@/utils/errors.js';
+import { ClaudeCodeSettingsConflictError, ConfigurationError } from '@/utils/errors.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -1921,8 +1921,13 @@ describe('claude-code-otlp connector', () => {
     it('refuses a runtime env key there with another value through the conflict error, the file untouched', async () => {
       const before = await writeSettings({ env: { CODEMIE_HOME: '/elsewhere' } });
 
-      await expect(writeClaudeCodeOtlpConfig({ promptStatus: null, runtime: { node: '/opt/node', env: HOME_ENV } }))
-        .rejects.toThrow('Claude Code settings already contain conflicting env values for: CODEMIE_HOME');
+      const rejection = writeClaudeCodeOtlpConfig({ promptStatus: null, runtime: { node: '/opt/node', env: HOME_ENV } });
+      await expect(rejection).rejects.toMatchObject({
+        message: 'Claude Code settings already contain conflicting env values for: CODEMIE_HOME=/elsewhere — re-run with --overwrite to replace them',
+      });
+      await expect(rejection).rejects.toHaveProperty('foundEnv', { CODEMIE_HOME: '/elsewhere' });
+      await expect(rejection).rejects.toBeInstanceOf(ClaudeCodeSettingsConflictError);
+      await expect(rejection).rejects.toBeInstanceOf(ConfigurationError);
       expect(await readRaw(settingsPath())).toBe(before);
     });
 

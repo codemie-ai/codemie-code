@@ -288,10 +288,8 @@ describe('OtlpFolderSource', () => {
       );
     });
 
-    it('an installation id that cannot be read → the hash of the email alone, the build goes on', async () => {
-      expect(await nameOf('a.b@example.com', async () => Promise.reject(new Error('EACCES')))).toEqual([
-        'codemie-analytics-a-b-example-com-a6f1bad1-2026-11-25.otlp.jsonl.gz',
-      ]);
+    it('an installation id that cannot be read → the build rejects with the id\'s error', async () => {
+      await expect(nameOf('a.b@example.com', async () => Promise.reject(new Error('EACCES')))).rejects.toThrow('EACCES');
     });
 
     it('edge: two builds on one day with one email and id → one name', async () => {

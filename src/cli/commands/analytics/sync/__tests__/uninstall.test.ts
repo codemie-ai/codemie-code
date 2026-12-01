@@ -193,6 +193,26 @@ describe('runUninstall', () => {
     expect(names).toEqual(['mine']);
   });
 
+  it('a found job that unregister does not remove → the header says so and exits 1', async () => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(false),
+      removeWorkingCopy: vi.fn(async () => false),
+      plan: {
+        jobNames: async () => [{ name: 'orphan', seen: true }],
+        summary: () => ['  The OS job orphan could not be removed.'],
+      },
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(printed).toEqual([
+      'Analytics sync uninstalled, but an OS job could not be removed.',
+      '  The OS job orphan could not be removed.',
+      '  The last-sent markers (webhook and git) and the run log were kept.',
+    ]);
+    expect(code).toBe(1);
+  });
+
   it('prints a redacted failure message and exits 1 when deleteSettings throws', async () => {
     const { deps, printed } = makeDeps({
       deleteSettings: vi.fn(async () => {

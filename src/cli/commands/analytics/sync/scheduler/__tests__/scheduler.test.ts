@@ -713,6 +713,30 @@ describe('findSyncJobs', () => {
     ]);
   });
 
+  it('win32: the listing and each /XML query run bounded; a query that rejects passes its task over', async () => {
+    const listing: ExecResult = {
+      code: 0,
+      stdout: ['"\\Hung","N/A","Ready"', '"\\Sync A","N/A","Ready"', ''].join('\r\n'),
+      stderr: ''
+    };
+    const calls: { args: string[]; options: unknown }[] = [];
+    const exec = (async (_command: string, args: string[] = [], options?: unknown) => {
+      calls.push({ args, options });
+      if (args.includes('Hung')) throw new Error('Command timed out after 30000ms');
+      return args.includes('/XML') ? { code: 0, stdout: taskSchedulerXml(syncA, '03:00'), stderr: '' } : listing;
+    }) as unknown as typeof realExec;
+
+    const found = await findSyncJobs(baseDeps('win32', exec, fakeFs()));
+
+    expect(found.map((job) => job.name)).toEqual(['Sync A']);
+    const bounded = { timeout: 30_000, closeStdin: true, killGraceMs: 500 };
+    expect(calls).toEqual([
+      { args: ['/Query', '/FO', 'CSV', '/NH'], options: bounded },
+      { args: ['/Query', '/TN', 'Hung', '/XML'], options: bounded },
+      { args: ['/Query', '/TN', 'Sync A', '/XML'], options: bounded }
+    ]);
+  });
+
   it.each(['darwin', 'linux'] as const)('%s: answers [] when the folder does not exist', async (platform) => {
     await expect(findSyncJobs(baseDeps(platform, fakeExec([]).exec, fakeFs()))).resolves.toEqual([]);
   });

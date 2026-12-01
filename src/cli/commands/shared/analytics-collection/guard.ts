@@ -4,16 +4,17 @@
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { resolveCollection } from './resolve.js';
+import { resolveGuardCollection } from './resolve.js';
 
 /**
- * Asks this machine's collection whether `name` may run: allowed — returns; refused — prints `✗ <the refusal>` and exits 1,
+ * Asks this machine's collection as `resolveGuardCollection()` answers it whether `name` may run — sync settings that do
+ * not load on a machine with a trace of the local mode refuse it: allowed — returns; refused — prints `✗ <the refusal>` and exits 1,
  * through `printProxyError`, or by itself when that printer cannot be loaded or fails. A collection that does not
  * resolve, or a failure of the check itself, refuses nothing. Never throws.
  */
 export async function exitIfRefused(name: 'launch' | 'setup'): Promise<void> {
   try {
-    (await resolveCollection()).guardProxyCommand(name);
+    (await resolveGuardCollection()).guardProxyCommand(name);
   } catch (error) {
     if (!(error instanceof ConfigurationError)) {
       logger.debug(

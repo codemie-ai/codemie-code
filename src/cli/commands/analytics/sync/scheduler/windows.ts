@@ -105,15 +105,18 @@ export async function unregisterWindows(deps: SchedulerDeps, name: string): Prom
   return succeeded(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
 }
 
-/** The XML of the task of this name, `null` when the query fails. */
+/** The bound of each query of the search of the sync jobs: a `schtasks` that hangs rejects instead of holding the search. */
+const SEARCH_EXEC_OPTIONS = { timeout: 30_000, closeStdin: true, killGraceMs: 500 };
+
+/** The XML of the task of this name, `null` when the query fails; rejects when it times out. */
 export async function windowsTaskXml(deps: SchedulerDeps, name: string): Promise<string | null> {
-  const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML']);
+  const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], SEARCH_EXEC_OPTIONS);
   return result.code === 0 ? result.stdout : null;
 }
 
-/** The names of the user's top-level tasks. */
+/** The names of the user's top-level tasks; rejects when the listing times out. */
 export async function windowsJobNames(deps: SchedulerDeps): Promise<string[]> {
-  const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
+  const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH'], SEARCH_EXEC_OPTIONS);
   if (result.code !== 0) return [];
   return result.stdout.split(/\r?\n/).flatMap((line) => {
     const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');

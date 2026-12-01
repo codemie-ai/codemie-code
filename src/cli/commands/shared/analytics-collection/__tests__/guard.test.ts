@@ -4,18 +4,19 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setUpHome, tearDownHome } from './stand.js';
+import { setUpHome, stateFile, tearDownHome } from './stand.js';
 
 const h = vi.hoisted(() => ({ resolveError: undefined as Error | undefined }));
 vi.mock('../resolve.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../resolve.js')>();
   return {
     ...actual,
-    resolveCollection: async () => {
+    // The actual module of this test's module graph: the factory's copy holds the error classes of the first graph.
+    resolveGuardCollection: async () => {
       if (h.resolveError) throw h.resolveError;
-      return actual.resolveCollection();
+      return (await vi.importActual<typeof import('../resolve.js')>('../resolve.js')).resolveGuardCollection();
     },
   };
 });
@@ -101,6 +102,37 @@ describe('exitIfRefused', () => {
     ['settings that do not load', '{not json'],
   ] as const)('%s: returns and prints nothing', async (_name, settings) => {
     if (settings !== undefined) writeSettings(settings);
+
+    for (const name of ['launch', 'setup'] as const) await exitIfRefused(name);
+
+    expect(printed).toEqual([]);
+    expect(exitCodes).toEqual([]);
+  });
+
+  const unreadableRefusal = (): string =>
+    `The sync settings at ${join(home, 'analytics-sync.json')} cannot be read, and this machine runs the local analytics ` +
+    'mode of `codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.';
+  const traces = {
+    'a daemon state that says local': () =>
+      writeFileSync(stateFile(home), JSON.stringify({ pid: 999999, port: 4001, url: 'http://127.0.0.1:4001', mode: 'local' })),
+    'the local spool folder': () => mkdirSync(join(home, 'analytics', 'spool'), { recursive: true }),
+    'the exclusion-marks folder': () => mkdirSync(join(home, 'analytics', 'excluded'), { recursive: true }),
+  };
+
+  it.each(
+    Object.keys(traces).flatMap((trace) => (['launch', 'setup'] as const).map((name) => [trace, name] as const))
+  )('settings that do not load with %s → refuses %s: prints the refusal once and exits 1', async (trace, name) => {
+    writeSettings('{not json');
+    traces[trace as keyof typeof traces]();
+
+    await exitIfRefused(name);
+
+    expect(plain(printed)).toEqual([`✗ ${unreadableRefusal()}`]);
+    expect(exitCodes).toEqual([1]);
+  });
+
+  it('no settings with a trace of the local mode → returns and prints nothing', async () => {
+    traces['the local spool folder']();
 
     for (const name of ['launch', 'setup'] as const) await exitIfRefused(name);
 

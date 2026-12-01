@@ -340,7 +340,8 @@ working copy (`analytics-sync-repo/`). It's safe to run when nothing is installe
 to run twice.
 
 On a machine in the local mode it also removes, in this order: the hooks of Claude Code,
-Copilot CLI and Copilot Chat; then, holding the daemon lock, the local proxy, the moves into the
+Copilot CLI and Copilot Chat; then, holding the daemon lock, the local proxy — its state file too
+when the proxy is no longer running, after a restart of the machine for one — the moves into the
 folder left half-done and the local spool (`~/.codemie/analytics/spool/`, with the sessions not yet
 moved); then the job and the settings; and the exclusion marks (`~/.codemie/analytics/excluded/`)
 last. It removes the same on a machine whose settings no longer say `local` — replaced or removed
@@ -372,6 +373,10 @@ job and the settings are gone by then.
   uninstall finds the sync jobs of its own home by their command (`codemie.js … analytics sync run
   --scheduled`), whatever their name, and removes them; its summary has a line for each job —
   removed, could not be removed, not found — and names the settings only when the file was removed.
+  When a job it found could not be removed, the summary starts with `Analytics sync uninstalled, but
+  an OS job could not be removed.` and the command exits 1: the job is still registered, run
+  `uninstall` again. On Windows each `schtasks` query of that search is given 30 seconds; a task
+  whose query takes longer is passed over like one that cannot be read back.
   A job that records no `CODEMIE_HOME` counts for the default home; under a `CODEMIE_HOME` of your
   own such a job counts only by the platform's default job name — so an uninstall run under that
   home with lost settings also removes the default-name job of an install made under the default
@@ -537,8 +542,11 @@ In the local mode the run delivers, beside the report under that name,
 `codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.otlp.jsonl.gz`: one gzip stream, no archive.
 `<hash>` is the first 8 hex digits of the SHA-256 of the lowercased email and the machine's
 installation id (`~/.codemie/installation-id`), so two machines of one developer, and two emails
-with one slug, deliver under different names; when the id cannot be read or made, the hash is of the
-email alone. The JSON report's name carries no hash.
+with one slug, deliver under different names. The id is made once, when its file does not exist; a
+file that exists and cannot be read is never written over, and the run then builds no OTLP file: the
+JSON report is still delivered with the warning `OTLP files not built, the marker stays and the next
+run tries them again: …`, and the next run that reads the id delivers them. The JSON report's name
+carries no hash.
 When the run's lines do not fit in 70 MB they are cut at a line into
 `codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.part-<k>-of-<n>.otlp.jsonl.gz`
 (`part-01-of-03`), each a gzip stream of whole lines by itself, read in any order. After a repeated
@@ -633,7 +641,8 @@ On Windows a home holding `%` or `"` is not passed to the job: the install print
 and the job runs under the default home — choose a value without them and run `sync install` again.
 Copilot Chat is skipped with a note when the home lies outside your user folder, where VS Code loads
 no hooks file. A Claude Code settings file that already holds another `CODEMIE_HOME` is a conflict:
-that client is skipped with a note naming the key — run `sync uninstall` with the old home first.
+the value is not replaced, and that client is skipped with a note naming the value found and the way
+out — ``its settings already set CODEMIE_HOME=<value>: run `codemie analytics sync uninstall` with CODEMIE_HOME=<value> first``.
 
 When step 4 could set up no client, the install undoes steps 2–4, registers the job as on a machine
 that is not local and says so in its summary (`Local mode: not turned on — no supported client could
@@ -803,6 +812,11 @@ A file is no larger than 70 MB: a larger run is cut into several (see [Export si
   Copilot Chat is still stored by the running local proxy and its session moved into the folder,
   under your own folder filters and without the lead's `--include-external` — until the file is
   mended or `sync install` runs again. `sync status` and `sync uninstall` stop on the file.
+  While the machine still holds something of the local mode — its proxy's state, the local spool or
+  the exclusion marks — a launch through `codemie`, `codemie setup`, `codemie proxy connect` /
+  `disconnect` and `codemie proxy start` / `restart` are refused:
+  ``The sync settings at <path> cannot be read, and this machine runs the local analytics mode of `codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.``
+  A machine with none of the three is not refused.
   Mend or remove it and run `sync install` again; with a job installed under a name of its own
   (`--task-name`) that install asks for `--force`.
 - **The job and the Copilot hooks** run the Node and the CLI the install recorded. Where the

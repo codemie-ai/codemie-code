@@ -4,6 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { RawSessionData } from '../../../analytics/data-loader.js';
@@ -804,6 +805,17 @@ describe('localCollection.teardown', () => {
     expect(await (await collection()).teardown(async () => undefined)).toBe(false);
   });
 
+  it('clears the state of a local daemon that is not alive and says it took nothing away', async () => {
+    const exited = spawnSync(process.execPath, ['-e', '']).pid;
+    writeFileSync(stateFile(home), JSON.stringify({
+      pid: exited, port: 4001, url: 'http://127.0.0.1:4001', profile: '', gatewayKey: 'codemie-proxy', mode: 'local',
+      startedAt: new Date().toISOString(),
+    }));
+
+    expect(await (await collection()).teardown(async () => undefined)).toBe(false);
+    expect(existsSync(stateFile(home))).toBe(false);
+  });
+
   it('leaves a live daemon that is not the local one running', async () => {
     const backend = await writeLiveState(home, { profile: 'work', targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso' });
     const removeInstall = vi.fn(async () => undefined);
@@ -878,6 +890,7 @@ describe('localCollection.uninstall through sync uninstall', () => {
 
     expect(result.unregistered).toEqual(['orphan']);
     expect(result.printed).toEqual(['Analytics sync uninstalled.', '  The OS job orphan was removed.', KEPT]);
+    expect(result.code).toBe(0);
   });
 
   it('lost settings and two sync jobs found: both removed, a line each', async () => {
@@ -888,6 +901,7 @@ describe('localCollection.uninstall through sync uninstall', () => {
     });
 
     expect(result.printed).toEqual(['Analytics sync uninstalled.', '  The OS job a was removed.', '  The OS job b was removed.', KEPT]);
+    expect(result.code).toBe(0);
   });
 
   it('settings written as {} (removed) and none found: the no-job line and the settings line', async () => {
@@ -905,7 +919,9 @@ describe('localCollection.uninstall through sync uninstall', () => {
   it('a found job that could not be removed is said so, never not found', async () => {
     const result = await uninstall({ settings: null, jobs: ['orphan'], stuck: ['orphan'], find: async () => [asJob('orphan', { CODEMIE_HOME: home })] });
 
+    expect(result.printed[0]).toBe('Analytics sync uninstalled, but an OS job could not be removed.');
     expect(result.printed).toContain('  The OS job orphan could not be removed.');
+    expect(result.code).toBe(1);
   });
 
   it('lost settings: a job of another home is not asked', async () => {

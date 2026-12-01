@@ -113,11 +113,13 @@ function printRunning(state: DaemonState): void {
 
 /**
  * The teardown of `sync uninstall`: each client holding any of CodeMie's own entries is cleared first — a client with
- * none of them is not touched; then, in one hold of the daemon lock, the local daemon stopped, half-done moves undone,
+ * none of them is not touched; then, in one hold of the daemon lock, the local daemon stopped and its state cleared,
+ * whether it is alive or not, half-done moves undone,
  * the local spool removed, the uninstall's own removal, so no hook sees a stopped daemon while `local` is still set,
  * and the exclusion marks last, so a failed step before them leaves no excluded session to be gathered again. A
  * failure to remove the marks is logged: by then the job and the settings are gone. The analytics folder stays.
- * Answers whether it took anything away: a client's entries, a live local daemon, the local spool or the marks.
+ * Answers whether it took anything away: a client's entries, a live local daemon, the local spool or the marks; the
+ * state of a local daemon that is not alive counts for nothing.
  */
 async function teardown(removeInstall: () => Promise<void>): Promise<boolean> {
   let tookAway = false;
@@ -129,9 +131,10 @@ async function teardown(removeInstall: () => Promise<void>): Promise<boolean> {
   }
   await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
     const state = await readState();
-    if (state?.mode === 'local' && (await isDaemonAlive(state))) {
+    if (state?.mode === 'local') {
+      // A daemon that is not alive leaves only its state, which `stopDaemon` clears; it takes nothing away.
+      if (await isDaemonAlive(state)) tookAway = true;
       await stopDaemon();
-      tookAway = true;
     }
     await resolveMarkers();
     if (existsSync(localSpoolRoot())) tookAway = true;

@@ -13,7 +13,7 @@ import {
   ensureAnalyticsFolder,
   removeMadeAnalyticsFolder,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
-import { CodeMieError, ConfigurationError } from '@/utils/errors.js';
+import { ClaudeCodeSettingsConflictError, CodeMieError, ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { codemieHomeOverride } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -61,13 +61,16 @@ const CLIENT_LABELS: Record<string, string> = {
 
 /**
  * The reason a client's writer refused, as the install's note: the writer's own fix (`--overwrite`, `proxy start`)
- * is left out — neither applies to this install.
+ * is left out — neither applies to this install; a `CODEMIE_HOME` of another value found in the settings names the
+ * uninstall under that value, which clears that install's entries.
  */
 function skipNote(error: ConfigurationError): string {
-  return error.message
+  const note = error.message
     .split(' — ')[0]
     .replace('Claude Code settings already contain conflicting env values for: ', 'its settings already set ')
     .replace(/ or re-run with --overwrite[^.]*\.?$/, '');
+  const home = error instanceof ClaudeCodeSettingsConflictError ? error.foundEnv.CODEMIE_HOME : undefined;
+  return home === undefined ? note : `${note}: run \`codemie analytics sync uninstall\` with CODEMIE_HOME=${home} first`;
 }
 
 /**

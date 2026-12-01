@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { LAUNCHERS } from '../../../tests/helpers/launchers.js';
 
 const h = vi.hoisted(() => ({
   agents: new Map<string, unknown>(),
@@ -130,22 +131,6 @@ describe('refuseLaunchOnLocalMachine', () => {
 
 describe('the launcher files of bin/', () => {
   const BIN = join(__dirname, '..', '..', '..', 'bin');
-  const LAUNCHERS = [
-    ['agent-executor.js', 'codemie-code', '✗ CodeMie Native agent not found in registry'],
-    ['codemie-claude.js', 'claude', '✗ Claude agent not found in registry'],
-    ['codemie-claude-acp.js', 'claude-acp', '✗ Claude ACP agent not found in registry'],
-    ['codemie-codex.js', 'codex', '✗ Codex agent not found in registry'],
-    ['codemie-codex-acp.js', 'codex-acp', '✗ Codex ACP agent not found in registry'],
-    ['codemie-copilot.js', 'copilot-cli', '✗ GitHub Copilot CLI agent not found in registry'],
-    ['codemie-gemini.js', 'gemini', '✗ Gemini agent not found in registry'],
-    ['codemie-gemini-acp.js', 'gemini-acp', '✗ Gemini CLI ACP agent not found in registry'],
-    ['codemie-kimi.js', 'kimi', '✗ Kimi agent not found in registry'],
-    ['codemie-kimi-acp.js', 'kimi-acp', '✗ Kimi ACP agent not found in registry'],
-    ['codemie-opencode.js', 'opencode', '✗ OpenCode agent not found in registry'],
-    ['codemie-opencode-acp.js', 'opencode-acp', '✗ OpenCode ACP agent not found in registry'],
-    ['codemie-openwiki.js', 'openwiki', '✗ OpenWiki agent not found in registry'],
-    ['codemie-pi.js', 'pi', '✗ Pi agent not found in registry'],
-  ] as const;
 
   it.each(LAUNCHERS)('%s launches %s through launchAgent alone', (file, agentName, notFound) => {
     const text = readFileSync(join(BIN, file), 'utf-8');

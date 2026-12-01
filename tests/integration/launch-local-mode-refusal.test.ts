@@ -1,20 +1,21 @@
 /**
- * `codemie-claude` on a machine in the local analytics mode: the real entry, run in a child process with a private
- * CODEMIE_HOME and HOME, refuses before the agent starts — the refusal on stderr, exit 1, no proxy daemon brought up;
+ * Every launcher of `bin/` on a machine in the local analytics mode: the real entry, run in a child process with a
+ * private CODEMIE_HOME and HOME, refuses before the agent starts — the refusal on stderr, exit 1, no proxy daemon brought
+ * up; so does `codemie-claude` on a home whose sync settings do not load beside the local spool folder;
  * `codemie --task` and `codemie setup` on that home refuse the same way through the real `bin/codemie.js`, and a bare
  * `codemie-copilot --model` refuses before it asks for a model or saves one.
  * The same home without `local` goes past the check and fails later for its own reason.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { describeRun, expectExit, realDir, runIsolatedCli, type IsolatedRunResult } from '../helpers/isolated-cli.js';
+import { LAUNCHERS } from '../helpers/launchers.js';
 
 // bin/codemie-claude.js imports ../dist: like the other `cli` integration tests this suite runs against a prebuilt dist.
 const DIST_ENTRY = resolve('./dist/cli/launch-agent.js');
-const CLAUDE_ENTRY = resolve('./bin/codemie-claude.js');
 const COPILOT_ENTRY = resolve('./bin/codemie-copilot.js');
 
 const TEST_TIMEOUT_MS = 60_000;
@@ -50,9 +51,13 @@ function createClaudeShim(dir: string): string {
 }
 
 function runCodemieClaude(codemieHome: string, userHome: string, cwd: string): IsolatedRunResult {
+  return runLauncher('codemie-claude.js', codemieHome, userHome, cwd);
+}
+
+function runLauncher(file: string, codemieHome: string, userHome: string, cwd: string): IsolatedRunResult {
   return runIsolatedCli({ codemieHome, userHome }, ['hello'], {
     cwd,
-    entry: CLAUDE_ENTRY,
+    entry: resolve('./bin', file),
     pathPrefix: claudeShimDir,
     env: { CODEMIE_NO_PROMPTS: '1' },
     timeoutMs: SPAWN_TIMEOUT_MS,
@@ -67,7 +72,7 @@ function homes(name: string): { codemieHome: string; userHome: string; project: 
   };
 }
 
-describe('codemie-claude on a machine in the local analytics mode', () => {
+describe('a launch on a machine in the local analytics mode', () => {
   beforeAll(() => {
     if (!existsSync(DIST_ENTRY)) {
       throw new Error(`${DIST_ENTRY} not found: run \`npm run build\` before the cli integration tests.`);
@@ -80,13 +85,28 @@ describe('codemie-claude on a machine in the local analytics mode', () => {
     rmSync(sandbox, { recursive: true, force: true });
   });
 
-  it('refuses the launch: the refusal on stderr, exit 1, no proxy daemon', () => {
-    const { codemieHome, userHome, project } = homes('local');
+  it.each(LAUNCHERS.map(([file]) => file))('%s refuses the launch: the refusal on stderr, exit 1, no proxy daemon', (file) => {
+    const { codemieHome, userHome, project } = homes(`local-${file}`);
     writeFileSync(join(codemieHome, 'analytics-sync.json'), JSON.stringify({ ...SETTINGS, local: true }), 'utf-8');
+
+    const result = runLauncher(file, codemieHome, userHome, project);
+
+    expect(result.stderr, describeRun(result)).toContain(`✗ ${LAUNCH_REFUSAL}`);
+    expectExit(result, 1);
+    expect(existsSync(join(codemieHome, 'proxy-daemon.json'))).toBe(false);
+  }, TEST_TIMEOUT_MS);
+
+  it('settings that do not load and the local spool folder → codemie-claude refuses: the text on stderr, exit 1, no proxy daemon', () => {
+    const { codemieHome, userHome, project } = homes('unreadable-settings');
+    writeFileSync(join(codemieHome, 'analytics-sync.json'), '{not json', 'utf-8');
+    mkdirSync(join(codemieHome, 'analytics', 'spool'), { recursive: true });
 
     const result = runCodemieClaude(codemieHome, userHome, project);
 
-    expect(result.stderr, describeRun(result)).toContain(`✗ ${LAUNCH_REFUSAL}`);
+    expect(result.stderr, describeRun(result)).toContain(
+      `✗ The sync settings at ${join(codemieHome, 'analytics-sync.json')} cannot be read, and this machine runs the local ` +
+        'analytics mode of `codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.'
+    );
     expectExit(result, 1);
     expect(existsSync(join(codemieHome, 'proxy-daemon.json'))).toBe(false);
   }, TEST_TIMEOUT_MS);

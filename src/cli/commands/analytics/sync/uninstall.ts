@@ -78,7 +78,9 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     return 0;
   }
 
-  deps.print('Analytics sync uninstalled.');
+  // A job the search found and could not remove fails the uninstall: the job still runs.
+  const jobLeft = asked.some((job) => job.seen && !jobs.includes(job.name));
+  deps.print(jobLeft ? 'Analytics sync uninstalled, but an OS job could not be removed.' : 'Analytics sync uninstalled.');
   for (const line of deps.plan.summary({ asked, jobs, settings: deleted })) {
     deps.print(line);
   }
@@ -86,7 +88,7 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     deps.print('  The local git working copy was removed.');
   }
   deps.print('  The last-sent markers (webhook and git) and the run log were kept.');
-  return 0;
+  return jobLeft ? 1 : 0;
 }
 
 /** Real dependencies for `runUninstall`: the real scheduler, its search of the sync jobs and the

@@ -109,7 +109,7 @@ async function packFiles(pieces: Buffer[], cap: number): Promise<Buffer[]> {
  * is left out for this run and named in `warning`; the others are built either way. A folder that cannot be listed
  * throws. `null` when nothing was built or left out. The files are named after the email's slug and a hash of the
  * lowercased email and `installationId`, so two developers whose emails share a slug, or two machines of one developer,
- * never write one name; an id that cannot be read leaves the email alone in the hash.
+ * never write one name; an id that cannot be read throws.
  */
 export class OtlpFolderSource implements ExportSource {
   constructor(
@@ -156,15 +156,9 @@ export class OtlpFolderSource implements ExportSource {
     return reports;
   }
 
-  /** The first 8 hex digits of SHA-256 of the lowercased email, a line feed and the installation id; of the email alone when the id cannot be had. */
+  /** The first 8 hex digits of SHA-256 of the lowercased email, a line feed and the installation id; the id's error is thrown. */
   private async nameHash(email: string): Promise<string> {
-    const lowered = email.toLowerCase();
-    let input = lowered;
-    try {
-      input = `${lowered}\n${await this.installationId()}`;
-    } catch (err) {
-      logger.warn('[analytics-sync] installation id not read; the file name hashes the email alone', ...sanitizeLogArgs({ err: errorMessage(err) }));
-    }
+    const input = `${email.toLowerCase()}\n${await this.installationId()}`;
     return createHash('sha256').update(input).digest('hex').slice(0, 8);
   }
 
