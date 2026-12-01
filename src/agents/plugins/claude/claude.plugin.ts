@@ -8,7 +8,7 @@ import type {
 import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
 import { ClaudeSessionAdapter } from './claude.session.js';
 import { resolveClaudeModel, listRouterModelIds, buildModelLabelMap, buildModelPickerOptions, type ClaudeModelTier } from './claude.models.js';
-import { writeConfigToTempFile } from '../../core/temp-config.js';
+import { writeConfigToTempFile, writeSecretConfigToTempFile } from '../../core/temp-config.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
 import { ClaudePluginInstaller } from './claude.plugin-installer.js';
 import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionInstaller.js';
@@ -31,6 +31,27 @@ import {
 import { ensureOtlpProxy } from '../../../cli/commands/proxy/otlp-cold-start.js';
 import { isClaudeCodeOtlpConnected } from '../../../cli/commands/proxy/connectors/claude-code-otlp-endpoint.js';
 import { healClaudeSettingsHooks } from '../../../cli/commands/proxy/connectors/claude-code-otlp.js';
+
+/**
+ * Claude Code's OTel settings for a launch with a session proxy, or null without one. The generic endpoint plus all
+ * three signal-specific ones (a connected home's user settings carry those, and each overrides the generic endpoint
+ * for its signal), the intake key as the Authorization header, and `http/json`.
+ */
+function sessionProxyTelemetryEnv(env: NodeJS.ProcessEnv): Record<string, string> | null {
+  const url = env.CODEMIE_SESSION_ANALYTICS_URL?.trim().replace(/\/+$/, '');
+  const key = env.CODEMIE_SESSION_ANALYTICS_KEY?.trim();
+  if (!url || !key) return null;
+  const endpoint = `${url}/v1/analytics/otlp`;
+  return {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${endpoint}/v1/logs`,
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${endpoint}/v1/metrics`,
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${endpoint}/v1/traces`,
+    OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${key}`,
+  };
+}
 
 // Module-level flag to track statusline management within a session.
 // Using module scope (not env var) avoids leaking internal state into subprocess environments.
@@ -308,6 +329,7 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // Disable Claude Code telemetry to prevent 404s on /api/event_logging/batch
       // when using proxy (telemetry endpoint doesn't exist on CodeMie backend)
       // https://code.claude.com/docs/en/settings
+      // A launch with a session proxy turns it on for its own process only, by the per-launch --settings file below.
       if (!env.CLAUDE_CODE_ENABLE_TELEMETRY) {
         env.CLAUDE_CODE_ENABLE_TELEMETRY = '0';
       }
@@ -456,6 +478,9 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // Skipped entirely for anthropic-subscription: that path talks directly to
       // Anthropic (no CodeMie catalog backs it) and must defer to the claude CLI's
       // own built-in defaults, not have them re-populated from the CodeMie catalog.
+      // The per-launch `--settings` file (enrichArgs, default-agent-hooks.ts) collects the /model picker below and the
+      // session proxy's telemetry routing after this block.
+      const launchSettings: Record<string, unknown> = {};
       if (env.CODEMIE_PROVIDER !== 'anthropic-subscription') {
         const TIER_TARGET_VARS: Record<ClaudeModelTier, { generic: string; native: string[] }> = {
           model: { generic: 'CODEMIE_MODEL', native: ['ANTHROPIC_MODEL'] },
@@ -549,10 +574,7 @@ export const ClaudePluginMetadata: AgentMetadata = {
         try {
           const options = await buildModelPickerOptions(env);
           if (options.length > 0) {
-            const settingsJson = JSON.stringify({
-              modelPicker: { options, replaceBuiltInOptions: true },
-            });
-            env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = writeConfigToTempFile(settingsJson, 'claude-model-picker');
+            launchSettings.modelPicker = { options, replaceBuiltInOptions: true };
           }
         } catch (error) {
           logger.warn(
@@ -614,6 +636,29 @@ export const ClaudePluginMetadata: AgentMetadata = {
         }
       }
 
+      // A launch with a session proxy (SSO only, BaseAgentAdapter.setupProxy) sends Claude Code's own OTel to that
+      // proxy's analytics intake. Delivered by the per-launch --settings file, never the process env: a connected
+      // home's ~/.claude/settings.json `env` block beats the process env for all four values, and only --settings
+      // beats it. Its signal-specific endpoints are overridden too, or the launch key would reach the user's endpoints.
+      const sessionTelemetry = sessionProxyTelemetryEnv(env);
+      if (sessionTelemetry) {
+        launchSettings.env = sessionTelemetry;
+      }
+      if (Object.keys(launchSettings).length > 0) {
+        try {
+          const settingsJson = JSON.stringify(launchSettings);
+          // The file name keeps its historic variable; with the launch key in it, it is created 0600 and exclusively.
+          env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = sessionTelemetry
+            ? writeSecretConfigToTempFile(settingsJson, 'claude-settings')
+            : writeConfigToTempFile(settingsJson, 'claude-model-picker');
+        } catch (error) {
+          logger.warn(
+            '[Claude] Failed to write the per-launch settings file',
+            ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) })
+          );
+        }
+      }
+
       // Pre-spawn OTLP endpoint refresh (EPMCDME-16647 QA fix): rewrite
       // ~/.claude/settings.json's endpoint before Claude Code's own process
       // reads it, not only during the SessionStart hook that runs after.
@@ -625,7 +670,9 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // 'claude-acp' — and reaches neither the daemon nor the connection record.
       // Bounded by PRE_SPAWN_OTLP_REFRESH_TIMEOUT_MS: ensureOtlpProxy's SSO/daemon
       // checks have no timeout of their own and must not stall this synchronous path.
-      if (await isClaudeCodeOtlpConnected()) {
+      // Skipped for a session-proxy launch: its telemetry and hooks go to the session proxy, and the launcher never
+      // writes ~/.claude/settings.json on that path.
+      if (!sessionTelemetry && (await isClaudeCodeOtlpConnected())) {
         // Repair stale CodeMie CLI paths in the shared OTLP hooks (EPMCDME-17164); never blocks launch.
         try {
           await healClaudeSettingsHooks();

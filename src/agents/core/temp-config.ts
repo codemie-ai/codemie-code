@@ -1,6 +1,7 @@
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { writeFileSync, unlinkSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 
 // Environment variable size limit (conservative - varies by platform)
@@ -44,6 +45,19 @@ export function writeConfigToTempFile(configJson: string, agentTag: string): str
     `codemie-${agentTag}-config-${process.pid}-${Date.now()}.json`
   );
   writeFileSync(configPath, configJson, 'utf-8');
+  tempConfigFiles.push(configPath);
+  registerCleanupHandler(agentTag);
+  return configPath;
+}
+
+/**
+ * Like writeConfigToTempFile, for config that carries a credential: a per-launch unique path,
+ * created exclusively (`wx`, never through a pre-placed file) and readable by the owner only (0600).
+ * Removed on process exit like every other temp config.
+ */
+export function writeSecretConfigToTempFile(configJson: string, agentTag: string): string {
+  const configPath = join(tmpdir(), `codemie-${agentTag}-config-${process.pid}-${randomUUID()}.json`);
+  writeFileSync(configPath, configJson, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   tempConfigFiles.push(configPath);
   registerCleanupHandler(agentTag);
   return configPath;

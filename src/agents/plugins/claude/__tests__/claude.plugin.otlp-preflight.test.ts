@@ -34,6 +34,8 @@ vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', () => (
   healClaudeSettingsHooks: healMock,
 }));
 
+import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
 import { ClaudePluginMetadata } from '../claude.plugin.js';
 
 describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint refresh', () => {
@@ -124,6 +126,86 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
 
     expect(env.FOO).toBe('bar');
     expect(ensureOtlpProxyMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('session-proxy launch (CODEMIE_SESSION_ANALYTICS_URL + KEY present)', () => {
+    const SESSION_URL = 'http://127.0.0.1:47003';
+    const sessionEnv = (): Record<string, string> => ({
+      CODEMIE_SESSION_ANALYTICS_URL: SESSION_URL,
+      CODEMIE_SESSION_ANALYTICS_KEY: 'test-key',
+    });
+
+    function settingsFileWrite(path: string): [unknown, unknown, unknown] | undefined {
+      return vi.mocked(fs.writeFileSync).mock.calls.find((call) => call[0] === path) as
+        | [unknown, unknown, unknown]
+        | undefined;
+    }
+
+    it('SSO launch sets the four OTel values by the Task 1 mechanism and leaves user settings untouched', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+
+      const env = await runBeforeRun(sessionEnv());
+
+      const settingsPath = env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS;
+      expect(settingsPath).toEqual(expect.any(String));
+      const write = settingsFileWrite(settingsPath);
+      expect(write).toBeDefined();
+      const settings = JSON.parse(String(write?.[1])) as { env: Record<string, string> };
+      expect(settings.env).toEqual({
+        CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+        OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+        OTEL_EXPORTER_OTLP_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp`,
+        OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/logs`,
+        OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/metrics`,
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/traces`,
+        OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer test-key',
+      });
+      // The key reaches the per-launch file only, never the process env handed to Claude Code.
+      expect(env.OTEL_EXPORTER_OTLP_HEADERS).toBeUndefined();
+      // ~/.claude/settings.json is neither written nor healed nor refreshed.
+      const writtenPaths = [
+        ...vi.mocked(fs.writeFileSync).mock.calls.map((call) => String(call[0])),
+        ...vi.mocked(fsPromises.writeFile).mock.calls.map((call) => String(call[0])),
+      ];
+      expect(writtenPaths.some((path) => path.endsWith('settings.json'))).toBe(false);
+      expect(healMock).not.toHaveBeenCalled();
+      expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
+    });
+
+    it('settings file carrying the key is created 0600 with exclusive create', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+
+      const env = await runBeforeRun(sessionEnv());
+
+      const write = settingsFileWrite(env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS);
+      expect(write?.[2]).toMatchObject({ mode: 0o600, flag: 'wx' });
+    });
+
+    it('pre-spawn daemon block runs only for launches without a session proxy', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+      ensureOtlpProxyMock.mockResolvedValue(undefined);
+
+      await runBeforeRun({});
+      expect(healMock).toHaveBeenCalledTimes(1);
+      expect(ensureOtlpProxyMock).toHaveBeenCalledTimes(1);
+
+      vi.clearAllMocks();
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+
+      const env = await runBeforeRun(sessionEnv());
+      expect(healMock).not.toHaveBeenCalled();
+      expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
+      expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBe('test-key');
+    });
+
+    it('writes no settings file carrying a key for a launch without a session proxy', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+
+      await runBeforeRun({});
+
+      const contents = vi.mocked(fs.writeFileSync).mock.calls.map((call) => String(call[1]));
+      expect(contents.some((content) => content.includes('OTEL_EXPORTER_OTLP_HEADERS'))).toBe(false);
+    });
   });
 
   it('does not stall the launch when the refresh never settles', async () => {

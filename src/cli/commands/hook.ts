@@ -1636,6 +1636,22 @@ export async function processEvent(event: BaseHookEvent, config?: HookProcessing
   }
 }
 
+/** `--source` value of the OTLP entries in the CodeMie Claude plugin's own hooks.json. */
+const SHIPPED_PLUGIN_HOOK_SOURCE = 'plugin';
+const CLAUDE_CODE_OTLP_AGENT = 'claude-code-otlp';
+
+/**
+ * Whether this OTLP hook invocation leaves the event to the other entry, so each event is sent once. A Claude Code
+ * launch with a session proxy fires both the shipped plugin's marked entry and, on a connected home, the connector's
+ * unmarked user-settings entry: the marked one sends only with a session proxy, the connector's only without one.
+ * Decided before any destination is resolved, so a stood-down hook reads no daemon state and starts no daemon.
+ */
+function otlpHookStandsDown(opts: { agent?: string; source?: string }, env: NodeJS.ProcessEnv): boolean {
+  const sessionProxy = Boolean(env.CODEMIE_SESSION_ANALYTICS_URL?.trim());
+  if (opts.source === SHIPPED_PLUGIN_HOOK_SOURCE) return !sessionProxy;
+  return opts.agent === CLAUDE_CODE_OTLP_AGENT && sessionProxy;
+}
+
 /**
  * Create unified hook command
  * Routes to appropriate handler based on hook_event_name in JSON payload
@@ -1645,7 +1661,8 @@ export function createHookCommand(): Command {
     .description('Unified hook event handler (called by agent plugins)')
     .option('--agent <name>', 'Agent name for hook attribution')
     .option('--event <name>', 'Event name for hosts whose hook payload carries none (e.g. Copilot CLI)')
-    .action(async (opts: { agent?: string; event?: string }) => {
+    .option('--source <name>', `Which entry invoked the hook: '${SHIPPED_PLUGIN_HOOK_SOURCE}' for the CodeMie Claude plugin's own entry`)
+    .action(async (opts: { agent?: string; event?: string; source?: string }) => {
       const hookStartTime = Date.now();
       let event: BaseHookEvent | null = null;
 
@@ -1684,6 +1701,13 @@ export function createHookCommand(): Command {
           logger.debug(`[hook] Invalid JSON: ${input.substring(0, 200)}...`);
           console.error(`codemie hook: failed to parse hook input JSON: ${parseMsg}`);
           process.exit(2); // Blocking error
+        }
+
+        if (otlpHookStandsDown(opts, process.env)) {
+          logger.debug(`[hook] ${opts.agent} entry (source: ${opts.source ?? 'connector'}) stands down for this launch`);
+          await logger.close();
+          process.exitCode = 0;
+          return;
         }
 
         const analyticsAgent = AgentRegistry.getAnalyticsAgent(opts.agent!);
