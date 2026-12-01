@@ -17,16 +17,6 @@ import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
 import { BUILTIN_AGENT_NAME } from '../registry.js';
 import { resolveAgentReplacement } from '../../cli/commands/shared/agent-replacement.js';
 
-/**
- * The two ways to fix invalid analytics auth at agent launch: a browser login and a headless one.
- * Exported so the wording is tested directly.
- */
-export function analyticsReauthHintLines(codeMieUrl: string): string[] {
-  return [
-    `  Re-authenticate later with: codemie profile login --url ${codeMieUrl}`,
-    `  No browser on this machine? Run: codemie profile login --no-browser --url ${codeMieUrl}`,
-  ];
-}
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
 import { CodeMieCodePluginMetadata } from '../plugins/codemie-code.plugin.js';
 import { GeminiPluginMetadata } from '../plugins/gemini/gemini.plugin.js';
@@ -50,6 +40,17 @@ import { createSkillsSetupCommand } from '../../cli/commands/skills/setup/index.
 import { createClaudeModelsCommand } from '../../cli/commands/claude-models.js';
 import { deprecateRunningReplacement, type DeprecationEntry } from '../../cli/deprecation.js';
 import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
+
+/**
+ * The two ways to fix invalid analytics auth at agent launch: a browser login and a headless one.
+ * Exported so the wording is tested directly.
+ */
+export function analyticsReauthHintLines(codeMieUrl: string): string[] {
+  return [
+    `  Re-authenticate later with: codemie profile login --url ${codeMieUrl}`,
+    `  No browser on this machine? Run: codemie profile login --no-browser --url ${codeMieUrl}`,
+  ];
+}
 
 /**
  * Universal CLI builder for any agent
