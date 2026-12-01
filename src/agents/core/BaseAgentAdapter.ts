@@ -1371,6 +1371,15 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         env.CODEMIE_SESSION_ANALYTICS_URL = url;
         env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
         env.CODEMIE_SESSION_ANALYTICS_OWNER = config.analyticsDestination.owner;
+      } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
+        // A JWT launch has no CodeMie login to report analytics with: the marker stops every hook of this launch
+        // (the connector's included) from sending, and the user is told once. Session sync is untouched.
+        env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
+        console.log(
+          chalk.yellow(
+            'Analytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.'
+          )
+        );
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);

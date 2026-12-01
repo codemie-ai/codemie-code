@@ -411,6 +411,40 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
     });
   });
 
+  describe('JWT launch hook (the off marker)', () => {
+    it('JWT launch hook sends nothing and starts no daemon', async () => {
+      await writeGlobal({ g: sso('g-project') }, 'g');
+      daemonState.throwOnRead = true;
+      daemonState.refusedReads = 0;
+      vi.stubEnv('CODEMIE_SESSION_ANALYTICS_OFF', 'jwt');
+      vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
+      vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');
+      const [{ resolveCollection }, { forwardOtlpEventsToSpool }] = await Promise.all([
+        import('@/cli/commands/shared/analytics-collection/resolve.js'),
+        import('@/agents/plugins/utils.js'),
+      ]);
+      const collection = await resolveCollection();
+      const destination = await collection.destination();
+      expect(destination?.source).toBe('none');
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+      let started = 0;
+      const deps = {
+        policy: collection.hookPolicy(),
+        destination,
+        ensureOtlpProxy: async () => { started++; },
+        forwardOtlpEventsToSpool,
+      };
+      const raw = JSON.stringify({ sessionId: 'jwt-sid', cwd: sub, timestamp: 1700000000000, codemieEventName: 'sessionStart' });
+      await new CopilotCliOtlpPlugin().processOtlpEvent(raw, deps as never);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(started).toBe(0);
+      expect(daemonState.refusedReads).toBe(0);
+      daemonState.throwOnRead = false;
+    });
+  });
+
   describe('Copilot folder-change recheck reads .env like the stamp does', () => {
     it('resolveProjectAtCwd takes the hook cwd .env, not the walked-to config dir .env', async () => {
       await writeGlobal({ l: { provider: 'litellm', model: 'm', baseUrl: 'https://l.example.com', apiKey: 'k' } }, 'l');

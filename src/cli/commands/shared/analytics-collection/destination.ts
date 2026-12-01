@@ -18,7 +18,8 @@ export interface AnalyticsDestination {
   /** Login owner; no credentials. */
   owner: string;
   /**
-   * `'none'` — a do-not-send destination — is produced by the off marker (Task 9); nothing here returns it yet.
+   * `'none'` — a do-not-send destination — is what the off marker (`CODEMIE_SESSION_ANALYTICS_OFF=jwt`, set by a JWT
+   * launch) resolves to: no post, no daemon read, no daemon start.
    */
   source: 'session-proxy' | 'background' | 'none';
   /** The session proxy's intake: set for `source: 'session-proxy'` only. */
@@ -30,6 +31,10 @@ export interface AnalyticsDestination {
  * the environment address and the owner come from the launch's own env and stay empty when it did not set them.
  */
 export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination | null {
+  // The marker wins over any intake the environment may also hold.
+  if (env['CODEMIE_SESSION_ANALYTICS_OFF']?.trim() === 'jwt') {
+    return { project: '', environmentUrl: '', owner: '', source: 'none' };
+  }
   const url = env['CODEMIE_SESSION_ANALYTICS_URL']?.trim();
   const key = env['CODEMIE_SESSION_ANALYTICS_KEY']?.trim();
   if (!url || !key) return null;

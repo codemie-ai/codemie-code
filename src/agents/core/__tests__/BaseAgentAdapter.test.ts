@@ -514,6 +514,56 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBeUndefined();
       expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBeUndefined();
     });
+
+    it('JWT launch prints the analytics notice once, sets no session-analytics URL or key, and session sync config is unchanged', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_JWT_TOKEN: 'test-jwt',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SYNC_API_URL: 'https://codemie.example.com/api',
+        CODEMIE_PROJECT: 'proj-a',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const notices = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Analytics for this session are not reported'));
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain('Session sync is unchanged.');
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBe('jwt');
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config).toMatchObject({
+        authMethod: 'jwt',
+        jwtToken: 'test-jwt',
+        syncApiUrl: 'https://codemie.example.com/api',
+        syncCodeMieUrl: 'https://codemie.example.com',
+        project: 'proj-a',
+      });
+      log.mockRestore();
+    });
+
+    it('an SSO launch prints no analytics notice and sets no off marker', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      expect(log.mock.calls.some((c) => String(c[0]).includes('Analytics for this session'))).toBe(false);
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBeUndefined();
+      log.mockRestore();
+    });
   });
 
   describe('reasoning effort injection', () => {
