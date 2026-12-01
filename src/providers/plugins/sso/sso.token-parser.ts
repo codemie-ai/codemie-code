@@ -25,7 +25,15 @@ export interface ParseSSOTokenOptions {
   fetchTimeoutMs?: number;
   /** Browser callback only: keep the config.js fetch unbounded, as before this change */
   unboundedFetch?: boolean;
+  /**
+   * Paste flow only: a pasted redirect URL must point at the local callback host. Any other
+   * host would have its token (cookies) stored for the profile, so it is rejected.
+   */
+  requireLocalRedirect?: boolean;
 }
+
+/** Hosts the browser redirects to after sign-in (the paste flow's expected callback). */
+const LOCAL_CALLBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** Shown on the paste flow, where the user copies an address from the browser. */
 export const INVALID_TOKEN = 'Invalid login token. Copy the full address from the browser and try again.';
@@ -67,12 +75,22 @@ function looksLikeRedirect(input: string): boolean {
   return /^https?:\/\//i.test(input) || input.startsWith('?') || REDIRECT_TOKEN_PARAM.test(input);
 }
 
-function extractRawToken(input: string): string | null {
+function extractRawToken(input: string, requireLocalRedirect: boolean): string | null {
   if (looksLikeRedirect(input)) {
     let search: string;
     try {
-      // A scheme-less address (localhost:1234/?token=...) parses against a placeholder base
-      search = input.startsWith('?') ? input : new URL(input, 'http://localhost').search;
+      // A bare query has no host to check. Any other input gets a scheme if it lacks one, so its
+      // real host (localhost:1234, evil.example.org) is what the URL parser sees.
+      if (input.startsWith('?')) {
+        search = input;
+      } else {
+        const withScheme = /^https?:\/\//i.test(input) ? input : `http://${input}`;
+        const parsed = new URL(withScheme);
+        if (requireLocalRedirect && !LOCAL_CALLBACK_HOSTS.has(parsed.hostname)) {
+          return null;
+        }
+        search = parsed.search;
+      }
     } catch {
       return null;
     }
@@ -125,7 +143,7 @@ export async function parseSSOToken(input: string, opts: ParseSSOTokenOptions): 
   if (!trimmed) {
     throw new ConfigurationError(INVALID_TOKEN);
   }
-  const raw = extractRawToken(trimmed);
+  const raw = extractRawToken(trimmed, opts.requireLocalRedirect === true);
   if (!raw) {
     throw new ConfigurationError(INVALID_TOKEN);
   }

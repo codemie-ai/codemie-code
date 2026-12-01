@@ -764,9 +764,9 @@ codemie profile status               # Show active profile and authentication st
 codemie profile switch <name>        # Switch to a different profile
 codemie profile delete <name>        # Delete a profile
 codemie profile rename <old> <new>   # Rename a profile
-codemie profile login [--url <url>]  # Authenticate with AI/Run CodeMie SSO
+codemie profile login [--url <url>] [--no-browser]  # Authenticate with AI/Run CodeMie SSO (--no-browser: paste the result back, see AUTHENTICATION.md)
 codemie profile logout               # Clear SSO credentials
-codemie profile refresh              # Refresh SSO credentials
+codemie profile refresh [--no-browser]  # Refresh SSO credentials
 ```
 
 **Note:** To create or update profiles, use `codemie setup` which provides an interactive wizard.
@@ -1404,6 +1404,9 @@ Interactive configuration wizard for setting up AI providers.
 ```bash
 codemie setup [options]
 ```
+
+**Options:**
+- `--no-browser` (alias `--headless`): do not open a browser for SSO. The CLI prints the login URL and you paste the result back. See [Headless Login](./AUTHENTICATION.md#headless-login-no-browser).
 
 **Features:**
 - Multi-provider support (AI-Run SSO, OpenAI, Azure, Bedrock, LiteLLM, Ollama)
