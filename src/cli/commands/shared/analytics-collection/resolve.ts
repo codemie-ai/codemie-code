@@ -13,7 +13,9 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { getSyncSettingsPath, loadSyncSettings, readSyncSettingsRaw } from '../../analytics/sync/config-store.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
 import { isDaemonAlive, readState } from '../../proxy/daemon-manager.js';
+import { SessionProxyPolicy } from '@/agents/core/collection-policy.js';
 import { backendCollection } from './backend.js';
+import { destinationFromEnv } from './destination.js';
 import type { AnalyticsCollection } from './types.js';
 
 /** The local collection, loaded only on a machine that runs it. */
@@ -59,7 +61,11 @@ async function collectionOf(unloaded: () => Promise<AnalyticsCollection | null>)
  * state.
  */
 export async function resolveCollection(): Promise<AnalyticsCollection> {
-  return collectionOf(async () => null);
+  const collection = await collectionOf(async () => null);
+  const launch = destinationFromEnv(process.env);
+  if (launch === null) return collection;
+  // The launch's own destination answers, under the policy that always tracks it: no daemon state is read for it.
+  return { ...collection, destination: async () => launch, hookPolicy: () => new SessionProxyPolicy() };
 }
 
 /** The backend collection with every command a guard decides refused: settings that do not load on a local machine. */

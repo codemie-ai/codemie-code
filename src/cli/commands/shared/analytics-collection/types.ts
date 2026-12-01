@@ -8,6 +8,7 @@ import type { FoundSyncJob, JobCommand, Scheduler } from '../../analytics/sync/s
 import type { DoctorPlan } from '../../proxy/doctor/plan.js';
 import type { ProxyStartOptions } from '../../proxy/start.js';
 import type { ProxyRestartOptions } from '../../proxy/restart.js';
+import type { AnalyticsDestination } from './destination.js';
 
 /** What one install step did: `skipped` — it had nothing to do; `absent` — its client is not on this machine. */
 export interface StepOutcome {
@@ -76,6 +77,11 @@ export interface StatusContext {
 export interface AnalyticsCollection {
   /** The policy the hook adapters collect under. */
   hookPolicy(): CollectionPolicy;
+  /**
+   * Where this process's analytics go: the session proxy's destination when the launch carries one, else the
+   * background daemon's; `null` when there is none (the local mode, or no profile to name).
+   */
+  destination(): Promise<AnalyticsDestination | null>;
   /** Brings up the daemon a hook or a launched agent needs. */
   launcher: (agentName: string, event?: string) => Promise<void>;
   /** The files the daily sync delivers. */

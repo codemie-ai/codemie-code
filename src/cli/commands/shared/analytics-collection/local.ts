@@ -213,6 +213,8 @@ export function localCollection(settings: SyncSettings | null): AnalyticsCollect
       if (settings === null) throw new ConfigurationError('Local analytics collection is not installed.');
       return new LocalPolicy(includeExternalFor(settings.includeExternal, process.platform));
     },
+    // The local mode has no profile, so no background destination.
+    destination: async () => null,
     launcher: (agentName, event) => ensureLocalOtlpProxy(installed, agentName, event),
     exportSource: () => new LocalExportSource(),
     install: localInstallPlan,

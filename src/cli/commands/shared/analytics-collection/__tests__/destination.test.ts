@@ -1,0 +1,48 @@
+/**
+ * The destination value and its spool segment.
+ * @group unit
+ */
+import { describe, expect, it } from 'vitest';
+import { destinationFromEnv, spoolSegment } from '../destination.js';
+
+describe('destinationFromEnv', () => {
+  it('is null when the intake url or the key is absent', () => {
+    expect(destinationFromEnv({ CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1' })).toBeNull();
+    expect(destinationFromEnv({ CODEMIE_SESSION_ANALYTICS_KEY: 'k' })).toBeNull();
+    expect(destinationFromEnv({})).toBeNull();
+  });
+
+  it('leaves the project, address and owner empty when the launch did not set them', () => {
+    const d = destinationFromEnv({ CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1', CODEMIE_SESSION_ANALYTICS_KEY: 'k' });
+    expect(d).toMatchObject({ project: '', environmentUrl: '', owner: '', source: 'session-proxy' });
+  });
+});
+
+describe('spoolSegment', () => {
+  const pair = (environmentUrl: string, owner: string) => ({ environmentUrl, owner });
+  const cases: Array<[string, string]> = [
+    ['https://env.example/code-assistant-api', 'dev@example.invalid'],
+    ['https://env.example/../x', '../../etc/passwd'],
+    ['https://env.example/a\\b', 'a/b'],
+    ['', ''],
+    ['.', '..'],
+    ['https://пример.рф/апи', 'разработчик@пример.рф'],
+    ['https://env.example/' + 'a'.repeat(5000), 'o'.repeat(5000)],
+  ];
+
+  it.each(cases)('is a filename-safe segment for %s / %s', (url, owner) => {
+    const segment = spoolSegment(pair(url, owner));
+    expect(segment).toMatch(/^[A-Za-z0-9._-]+$/);
+    expect(segment).not.toMatch(/^\.+$/);
+    expect(segment.length).toBeLessThanOrEqual(120);
+  });
+
+  it('is deterministic and tells every distinct pair apart', () => {
+    const segments = cases.map(([u, o]) => spoolSegment(pair(u, o)));
+    expect(new Set(segments).size).toBe(cases.length);
+    expect(spoolSegment(pair('a', 'b'))).toBe(spoolSegment(pair('a', 'b')));
+    // Same readable text after sanitising, different exact pair.
+    expect(spoolSegment(pair('a/b', 'c'))).not.toBe(spoolSegment(pair('a-b', 'c')));
+    expect(spoolSegment(pair('a', 'bc'))).not.toBe(spoolSegment(pair('ab', 'c')));
+  });
+});

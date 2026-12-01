@@ -768,6 +768,11 @@ export interface CollectionPolicy {
   onUntracked(sessionId: string | undefined, byFilter: boolean, stopMarker: () => Promise<void>): Promise<void>;
   /** The block reason of an enforced event when the connector scope file is corrupt: what to do, in this mode's words. */
   scopeCorruptReason(): string;
+  /**
+   * True when the mode tracks every session without asking the developer's filters (excluded folder, project scope,
+   * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
+   */
+  alwaysTracked?(): boolean;
 }
 
 export interface OtlpAdapterDeps {

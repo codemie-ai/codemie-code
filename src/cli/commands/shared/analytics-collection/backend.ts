@@ -9,6 +9,7 @@ import { backendDoctorPlan } from '../../proxy/doctor/backend-plan.js';
 import { ensureOtlpProxy } from '../../proxy/otlp-cold-start.js';
 import { restartProxy } from '../../proxy/restart.js';
 import { startProxy } from '../../proxy/start.js';
+import { backgroundDestination } from './destination.js';
 import type { AnalyticsCollection } from './types.js';
 
 /**
@@ -19,6 +20,7 @@ import type { AnalyticsCollection } from './types.js';
 export function backendCollection(): AnalyticsCollection {
   return {
     hookPolicy: () => new BackendPolicy(),
+    destination: backgroundDestination,
     launcher: ensureOtlpProxy,
     exportSource: () => new ReportSource(),
     install: {
