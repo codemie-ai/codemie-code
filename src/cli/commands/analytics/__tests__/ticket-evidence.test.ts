@@ -86,6 +86,33 @@ describe('isJiraToolName', () => {
 });
 
 describe('isJiraWriteTool / isJiraReadTool', () => {
+  it('takes a create marker from the result, not the arguments', () => {
+    const evidence = buildTicketEvidence({
+      prompts: [],
+      toolCalls: [{
+        name: 'atlassian-createJiraIssue',
+        arguments: { projectKey: 'AU', parent: 'AU-23724', summary: 'x' },
+        output: '{"id":"1","key":"AU-26252","self":"https://j/rest/api/3/issue/1"}',
+      }],
+      turnBranches: [],
+    });
+    expect(evidence.cliMarkers).toEqual(['AU-26252']);
+    expect(evidence.cliMentions).toEqual(['AU-23724']);
+  });
+
+  it('takes an edit marker only from the target argument', () => {
+    const evidence = buildTicketEvidence({
+      prompts: [],
+      toolCalls: [{
+        name: 'atlassian-editJiraIssue',
+        arguments: { issueIdOrKey: 'AU-5', fields: { parent: { key: 'AU-23724' }, description: 'see AU-8' } },
+      }],
+      turnBranches: [],
+    });
+    expect(evidence.cliMarkers).toEqual(['AU-5']);
+    expect(evidence.cliMentions).toEqual(['AU-23724', 'AU-8']);
+  });
+
   it('separates write tools from read tools', () => {
     for (const name of ['atlassian-transitionJiraIssue', 'editJiraIssue', 'atlassian-addOrEditJiraIssueComment', 'createJiraIssue']) {
       expect(isJiraWriteTool(name)).toBe(true);

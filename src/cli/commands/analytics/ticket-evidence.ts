@@ -36,6 +36,7 @@ const GITLAB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/-\/merge_requests\/\d+
 const JIRA_TOOL_RE = /(^|[-_.])(get|transition|edit|addOrEdit|create)?JiraIssue(Comment)?$/i;
 const JIRA_WRITE_TOOL_RE = /(^|[-_.])(transition|edit|addOrEdit|create)Jira[A-Za-z]*$/i;
 const JIRA_READ_TOOL_RE = /(^|[-_.])(get|list|search)Jira[A-Za-z]*$/i;
+const JIRA_CREATE_TOOL_RE = /(^|[-_.])createJira[A-Za-z]*$/i;
 const BRANCH_SEGMENT_RE = /\bgit\b(?:\s+-C\s+\S+)?\s+(?:checkout\s+(?:-[bB]\b|--orphan\b)|switch\s+(?:-c\b|-C\b|--create\b)|branch\s+[^-\s])/i;
 /** Compound-command separators: `&&`, `||`, `;`, `|`, `&`, newline. */
 const SEGMENT_SPLIT_RE = /&&|\|\||[;|&\n]/;
@@ -122,6 +123,33 @@ export function isJiraReadTool(name: string): boolean {
   return JIRA_READ_TOOL_RE.test(name);
 }
 
+/** Jira tools that create an issue: the marker is the new key in the result, not anything in the arguments. */
+export function isJiraCreateTool(name: string): boolean {
+  return JIRA_CREATE_TOOL_RE.test(name);
+}
+
+/** Top-level argument names that identify the ticket a write tool acts on. */
+const TARGET_ARG_NAMES = ['issueIdOrKey', 'issueKey', 'issue_key', 'key', 'issueId'];
+
+function targetKeys(args: unknown): string[] {
+  if (typeof args !== 'object' || args === null) return [];
+  const record = args as Record<string, unknown>;
+  const keys: string[] = [];
+  for (const name of TARGET_ARG_NAMES) {
+    if (typeof record[name] === 'string') keys.push(...extractKeys(record[name] as string, CASE_INSENSITIVE_TICKET_KEY_RE));
+  }
+  return keys;
+}
+
+/** The new issue key from a create result: the JSON `key` field, else the first key in the text. */
+function createdKeys(output: string | undefined): string[] {
+  if (!output) return [];
+  const text = cap(output);
+  const field = /"key"\s*:\s*"([^"]{1,64})"/i.exec(text);
+  const fromField = field ? extractKeys(field[1], CASE_INSENSITIVE_TICKET_KEY_RE) : [];
+  return fromField.length > 0 ? fromField : extractKeys(text, CASE_INSENSITIVE_TICKET_KEY_RE).slice(0, 1);
+}
+
 function isBranchSegment(segment: string): boolean {
   return BRANCH_SEGMENT_RE.test(segment);
 }
@@ -189,7 +217,10 @@ export function buildTicketEvidence(inputs: EvidenceInputs): TicketEvidence {
   for (const call of inputs.toolCalls) {
     // Calls arrive chronologically, so first-seen order is chronological; the last marker is the strongest.
     if (isJiraWriteTool(call.name)) {
-      pushUnique(cliMarkers, seen.cm, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE));
+      const markers = isJiraCreateTool(call.name) ? createdKeys(call.output) : targetKeys(call.arguments);
+      pushUnique(cliMarkers, seen.cm, markers);
+      // Everything else in the arguments (parent, links, jql, ...) is only a mention.
+      pushUnique(cliMentions, seen.ce, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE).filter((k) => !markers.includes(k) && !seen.cm.has(k)));
     } else if (isJiraReadTool(call.name) || isJiraToolName(call.name)) {
       pushUnique(cliMentions, seen.ce, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE));
     }

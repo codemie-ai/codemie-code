@@ -8,9 +8,10 @@
 import type { CopilotEvent, CopilotToolStartData, CopilotToolCompleteData } from '../../../agents/plugins/copilot-cli/copilot-cli-event-types.js';
 import { isSubagentPrompt, normalizeUserPrompt } from '../../../agents/plugins/copilot-cli/copilot-cli.constants.js';
 import { branchCursor } from '../../../agents/plugins/copilot-cli/copilot-cli.file-operations.js';
-import { isGhCommand, type EvidenceInputs, type EvidenceToolCall } from './ticket-evidence.js';
+import { isGhCommand, isJiraCreateTool, type EvidenceInputs, type EvidenceToolCall } from './ticket-evidence.js';
 
-/** Only gh / glab output is kept (also as a segment of a compound command): it is where PR/MR URLs appear, and other output is large and irrelevant. */
+const MAX_RESULT_CHARS = 16 * 1024;
+
 function stripSystemMarkup(text: string): string {
   return text
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ')
@@ -58,8 +59,11 @@ export function collectCopilotEvidenceInputs(events: CopilotEvent[]): EvidenceIn
       case 'tool.execution_complete': {
         const data = (event.data ?? {}) as CopilotToolCompleteData;
         const call = data.toolCallId ? calls.get(data.toolCallId) : undefined;
+        // Only gh / glab output (PR/MR URLs) and Jira create results (the new issue key) are kept; other output is large and irrelevant.
         if (call?.command && isGhCommand(call.command)) {
           call.output = resultText(data.result);
+        } else if (call && isJiraCreateTool(call.name)) {
+          call.output = resultText(data.result)?.slice(0, MAX_RESULT_CHARS);
         }
         break;
       }

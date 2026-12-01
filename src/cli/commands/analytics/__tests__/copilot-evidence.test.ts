@@ -26,6 +26,16 @@ describe('collectCopilotEvidenceInputs', () => {
     ]);
   });
 
+  it('keeps the result of Jira create calls only', () => {
+    const inputs = collectCopilotEvidenceInputs([
+      toolStart('1', 'atlassian-createJiraIssue', { parent: 'AU-1' }),
+      toolDone('1', '{"key":"AU-2"}'),
+      toolStart('2', 'atlassian-getJiraIssue', { issueIdOrKey: 'AU-3' }),
+      toolDone('2', '{"key":"AU-3"}'),
+    ]);
+    expect(inputs.toolCalls.map((c) => c.output)).toEqual(['{"key":"AU-2"}', undefined]);
+  });
+
   it('skips sub-agent prompts and strips system reminders', () => {
     const inputs = collectCopilotEvidenceInputs([
       start('main'),
