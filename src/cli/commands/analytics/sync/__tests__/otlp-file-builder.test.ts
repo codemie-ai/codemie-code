@@ -24,6 +24,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 const { OtlpFolderSource } = await import('../otlp-file-builder.js');
+const { ConfigurationError } = await import('../../../../../utils/errors.js');
 
 const NOW = new Date('2026-11-25T03:00:00.000Z');
 const FROM = new Date('2026-11-24T02:00:00.000Z');
@@ -290,6 +291,12 @@ describe('OtlpFolderSource', () => {
 
     it('an installation id that cannot be read → the build rejects with the id\'s error', async () => {
       await expect(nameOf('a.b@example.com', async () => Promise.reject(new Error('EACCES')))).rejects.toThrow('EACCES');
+    });
+
+    it('edge: an empty installation id → the build rejects with a ConfigurationError, no name is built', async () => {
+      const built = nameOf('a.b@example.com', async () => '');
+      await expect(built).rejects.toBeInstanceOf(ConfigurationError);
+      await expect(built).rejects.toThrow('installation id is empty');
     });
 
     it('edge: two builds on one day with one email and id → one name', async () => {

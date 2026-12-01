@@ -543,8 +543,8 @@ with one slug, deliver under different names. The result is one file per develop
 day. A second run on the same UTC day sends a file with the same name, which replaces the earlier
 one (see [Known gaps](#known-gaps)).
 
-The id is made once, when its file does not exist; a file that exists and cannot be read is never
-written over, and the run then builds no file: it logs `fail export` with the cause, delivers
+The id is made once, when its file does not exist; a file that exists and cannot be read, or is
+empty, is never written over, and the run then builds no file: it logs `fail export` with the cause, delivers
 nothing and doesn't move the marker, and the next run that reads the id delivers the window. A run
 with no session in its window reads no id.
 

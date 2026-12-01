@@ -6,6 +6,7 @@ import type { AnalyticsSource, SourceLoadOptions, SourceResult } from '../../sou
 import type { CostSummary, SessionCost, SessionCostIndex } from '../../cost/types.js';
 import { ReportSource, buildSyncReport } from '../report-builder.js';
 import { dailyWindow } from '../window.js';
+import { ConfigurationError } from '../../../../../utils/errors.js';
 
 const EMAIL = 'Dev.User+tag@example.com';
 const ID = async () => 'install-0001';
@@ -156,6 +157,20 @@ describe('buildSyncReport', () => {
     await expect(
       buildSyncReport({ source, window: dailyWindow(now, null, 7), email: EMAIL, includeExternal: false, now, installationId })
     ).rejects.toThrow('id unreadable');
+  });
+
+  it.each([
+    ['empty', ''],
+    ['blank', '  \n'],
+  ])('fails with a ConfigurationError on an installation id that is %s', async (_label, id) => {
+    const now = new Date('2026-10-29T12:34:56.000Z');
+    const source = new StubSource({ rawSessions: [session('s1')], cost: cost('s1') });
+    const report = buildSyncReport({
+      source, window: dailyWindow(now, null, 7), email: EMAIL, includeExternal: false, now, installationId: async () => id,
+    });
+
+    await expect(report).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(report).rejects.toThrow('installation id is empty');
   });
 
   async function filesFor(result: SourceResult) {
