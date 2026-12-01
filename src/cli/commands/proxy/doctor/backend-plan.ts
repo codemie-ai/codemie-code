@@ -59,6 +59,7 @@ export const backendDoctorPlan: DoctorPlan = {
     (await import('./compose.js')).authSections(state, reply, authProbe, BACKEND_REMEDIES),
   deliverySections: (state, reply) => deliverySections(state, reply),
   extraSections: async () => analyticsProjectSections(),
+  analyticsProjectSections,
   groups: PROXY_DOCTOR_GROUPS,
   daemonLabel: (state: DaemonState) => `profile ${state.profile}`,
   nextSteps: (command) => {

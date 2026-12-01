@@ -103,9 +103,10 @@ async function resolveProjectName(
  * the project of unstamped events and the work-consent default. The first of:
  * 1. the session pin (`session-project-pin.ts`), with the origin stored in it — so a resumed session, a
  *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it;
- * 2. the analytics project of the profile the proxy runs on (`coldStartTarget` → `ConfigLoader.analyticsProjectOf`,
+ * 2. the analytics project of the profile the proxy runs on (`coldStartTarget(cwd)` → `ConfigLoader.analyticsProjectOf`,
  *    global record only), pinned with origin `proxy`;
  * 3. today's chain (`CODEMIE_PROJECT` → the hook's config, see `fallbackProject`), pinned with no origin.
+ * A failed proxy lookup is not an absent project: step 3 is used for this call but not pinned, so a later hook retries.
  * Without a `sessionId` nothing is read from or written to the pin. Never throws.
  */
 export async function resolveAnalyticsProject(
@@ -113,28 +114,64 @@ export async function resolveAnalyticsProject(
   sessionId: string | undefined,
   policy: ProjectPolicy = {}
 ): Promise<PinnedProject> {
+  return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
+}
+
+/**
+ * The same project for the legacy `/v1/metrics` gate of a managed launch (`legacy-metrics-gate.ts`), resolved at
+ * SessionStart under the agent's native session id so the gate and the OTLP stamp name one project: step 3 is the
+ * launcher's `CODEMIE_PROJECT` (`launchProject`), the value the stamp's chain takes in that launch.
+ */
+export async function resolveLaunchAnalyticsProject(
+  cwd: string,
+  sessionId: string | undefined,
+  launchProject: string | undefined
+): Promise<PinnedProject> {
+  return analyticsProjectOr(cwd, sessionId, async () => launchProject?.trim() ?? '');
+}
+
+/**
+ * The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin): for `proxy connect --profile`,
+ * whose consent is checked before the daemon moves to that profile.
+ */
+export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<PinnedProject> {
+  return analyticsProjectOr(cwd, undefined, () => fallbackProject(cwd, {}), profile);
+}
+
+async function analyticsProjectOr(
+  cwd: string,
+  sessionId: string | undefined,
+  fallback: () => Promise<string>,
+  profile?: string
+): Promise<PinnedProject> {
   const pinned = sessionId ? await readPinnedProjectName(sessionId) : undefined;
   if (pinned) {
     return pinned;
   }
 
-  const proxyProject = await proxyAnalyticsProject();
-  if (proxyProject) {
-    return sessionId ? pinProjectName(sessionId, proxyProject, 'proxy') : { project: proxyProject, origin: 'proxy' };
+  const proxy = await proxyAnalyticsProject(cwd, profile);
+  if (proxy.kind === 'found') {
+    return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy') : { project: proxy.project, origin: 'proxy' };
   }
 
-  const resolved = await fallbackProject(cwd, policy);
-  return sessionId ? pinProjectName(sessionId, resolved) : { project: resolved };
+  const resolved = await fallback();
+  // Pinning the fallback after a failed lookup would make a transient error the session's attribution for good
+  return sessionId && proxy.kind === 'none' ? pinProjectName(sessionId, resolved) : { project: resolved };
 }
 
-/** The analytics project of the proxy's target profile; undefined for a local-mode daemon, a profile without one, or on failure. */
-async function proxyAnalyticsProject(): Promise<string | undefined> {
+type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
+
+/**
+ * The analytics project of `profile`, else of the proxy's target profile for `cwd`; `none` for a local-mode daemon or a
+ * profile without one.
+ */
+async function proxyAnalyticsProject(cwd: string, profile?: string): Promise<ProxyAnalyticsProject> {
   try {
-    const target = await coldStartTarget();
-    return await ConfigLoader.analyticsProjectOf(target?.profile);
+    const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget(cwd))?.profile);
+    return project ? { kind: 'found', project } : { kind: 'none' };
   } catch (error) {
     logger.debug(`[event-fields] proxy analytics project unavailable (${errorName(error)})`);
-    return undefined;
+    return { kind: 'failed' };
   }
 }
 

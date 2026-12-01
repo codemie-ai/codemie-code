@@ -128,7 +128,8 @@ export async function sendSessionEndMetrics(
     const apiUrl = configSendPathApiUrl(config);
     const cliVersion = getConfigValue('CODEMIE_CLI_VERSION', config);
     const model = getConfigValue('CODEMIE_MODEL', config);
-    const project = getConfigValue('CODEMIE_PROJECT', config);
+    // The project the legacy gate checked (the frozen analytics project), else the launcher's
+    const project = session.analyticsProject?.trim() || getConfigValue('CODEMIE_PROJECT', config);
 
     if (!agentName || !ssoUrl) {
       logger.debug('[hook:SessionEnd] Missing required config for metrics');

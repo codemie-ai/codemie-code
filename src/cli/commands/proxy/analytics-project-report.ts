@@ -10,6 +10,7 @@ import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { coldStartTarget } from './cold-start-target.js';
+import type { ProxyDoctorSection } from './doctor/compose.js';
 
 const canon = (project: string): string => project.trim().toLowerCase();
 
@@ -64,6 +65,19 @@ export async function printAnalyticsProject(opts: { profile?: string; indent?: s
   for (const finding of await analyticsProjectFindings(opts)) {
     const line = `${opts.indent ?? ''}${lineOf(finding)}`;
     console.log(finding.level === 'warn' ? chalk.yellow(line) : line);
+  }
+}
+
+/**
+ * Prints the `analytics-project` sections of a doctor composition (or of `DoctorPlan.analyticsProjectSections`) the
+ * way {@link printAnalyticsProject} prints its findings: warnings in yellow, a fix hint on the line below.
+ */
+export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSection[], indent = ''): void {
+  for (const section of sections) {
+    if (section.id !== 'analytics-project') continue;
+    const line = `${indent}${section.message}`;
+    console.log(section.status === 'ok' ? line : chalk.yellow(line));
+    if (section.hint) console.log(chalk.dim(`${indent}  ${section.hint}`));
   }
 }
 

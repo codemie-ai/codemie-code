@@ -41,8 +41,11 @@ export async function startTargetOf(state: DaemonState | null, cwd: string): Pro
   return afterState(cwd);
 }
 
-/** The steps after the state: the connection record's profile, else the working directory's active profile. */
-async function afterState(cwd: string): Promise<Extract<ColdStartTarget, { kind: 'record' | 'cwd' }>> {
+/**
+ * The steps after the state: the connection record's profile, else the working directory's active profile. Also the
+ * whole order for a caller that has already read the state and found none.
+ */
+export async function afterState(cwd: string): Promise<Extract<ColdStartTarget, { kind: 'record' | 'cwd' }>> {
   const record = await readConnectionRecord();
   if (record) return { kind: 'record', profile: record.profile };
   return { kind: 'cwd', profile: (await ConfigLoader.getActiveProfileName(cwd)) ?? undefined };

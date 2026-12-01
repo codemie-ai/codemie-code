@@ -8,6 +8,7 @@
 import stripAnsi from 'strip-ansi';
 import type { MetricDelta } from '../../../../../../agents/core/metrics/types.js';
 import type { Session } from '../../../../../../agents/core/session/types.js';
+import { legacyMetricsProject } from '../../../../../../agents/core/session/legacy-metrics-gate.js';
 import type {ToolUsageAttributes, SessionMetric} from './metrics-types.js';
 import type {AgentMetricsConfig} from '../../../../../../agents/core/types.js';
 import {logger} from '../../../../../../utils/logger.js';
@@ -252,6 +253,7 @@ function buildSessionAttributes(
   // Calculate session duration from deltas (incremental batch duration)
   const sessionDuration = calculateDurationFromDeltas(deltas, session);
 
+  const legacyProject = legacyMetricsProject(session);
   // Build attributes — v2 schema: no errors dict, no tool_counts dict
   const attributes: ToolUsageAttributes = {
     // Identity
@@ -262,7 +264,8 @@ function buildSessionAttributes(
     repository: session.repository ?? extractRepository(session.workingDirectory),
     session_id: agentSessionId,
     branch: branch,
-    ...(session.project && { project: session.project }),
+    // The legacy gate's project (`legacyMetricsProject`): the frozen analytics project, else the launcher's
+    ...(legacyProject && { project: legacyProject }),
 
     // Interaction Metrics
     total_user_prompts: userPromptCount,

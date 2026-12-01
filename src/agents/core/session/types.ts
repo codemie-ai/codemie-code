@@ -196,6 +196,12 @@ export interface Session {
   endMetricSentAt?: number;
   /** Why no end metric applies to this session (e.g. no analytics auth configured) */
   endMetricSkipped?: string;
+  /**
+   * The analytics project frozen at SessionStart for the legacy /v1/metrics path (anthropic-subscription only): the
+   * project the session's OTLP record is stamped with (`resolveLaunchAnalyticsProject`). The legacy consent, gate and
+   * metrics use it instead of `project`; absent (an older record) → `project`. See `legacyMetricsProject`.
+   */
+  analyticsProject?: string;
   /** Work consent frozen at SessionStart for the legacy /v1/metrics gate (anthropic-subscription only). Hashes, no PII. */
   legacyMetricsConsent?: { ref: string; apiIdentity: string; ownerHash: string };
   /**

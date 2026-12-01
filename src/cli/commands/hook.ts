@@ -898,6 +898,21 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
 }
 
 /**
+ * The analytics project of a gated launch (see `Session.analyticsProject`): the one the session's OTLP record is stamped
+ * with, pinned under the agent's native session id. Never throws; undefined leaves the legacy path on the launcher's project.
+ */
+async function launchAnalyticsProject(cwd: string, nativeSessionId: string | undefined, launchProject: string | undefined): Promise<string | undefined> {
+  try {
+    const { resolveLaunchAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
+    const pinId = nativeSessionId && nativeSessionId !== 'unknown' ? nativeSessionId : undefined;
+    return (await resolveLaunchAnalyticsProject(cwd, pinId, launchProject)).project.trim() || undefined;
+  } catch (error) {
+    logger.debug('[hook:SessionStart] Analytics project could not be resolved:', error instanceof Error ? error.name : 'unknown');
+    return undefined;
+  }
+}
+
+/**
  * Helper: Create and save session record
  * Uses correlation information from hook event
  *
@@ -1021,9 +1036,10 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
     const resumeSessionId = config?.env?.[RESUME_SESSION_ENV_KEY];
     const continuesPriorSession = config?.env?.[CONTINUE_SESSION_ENV_KEY] === '1';
 
-    // Work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
-    const { freezeLegacyMetricsConsent } = await import('../../agents/core/session/legacy-metrics-gate.js');
-    const frozenConsent = await freezeLegacyMetricsConsent(provider, project, workingDirectory);
+    // Project and work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
+    const { freezeLegacyMetricsConsent, isLegacyGatedProvider } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    const analyticsProject = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(workingDirectory, event.session_id, project) : undefined;
+    const frozenConsent = await freezeLegacyMetricsConsent(provider, analyticsProject ?? project, workingDirectory);
 
     // Create session record with correlation already matched
     const startTime = event.startTime ?? Date.now();
@@ -1032,6 +1048,7 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       agentName,
       provider,
       ...(project && { project }),
+      ...(analyticsProject && { analyticsProject }),
       ...owner,
       ...(codemieUrl && { codemieUrl }),
       ...(clientType && { clientType }),
@@ -1209,7 +1226,7 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
       return;
     }
     // A missing record has no frozen consent: a gated provider withholds, the others send as before
-    const { legacyMetricsVerdict } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    const { legacyMetricsProject, legacyMetricsVerdict } = await import('../../agents/core/session/legacy-metrics-gate.js');
     const verdict = await legacyMetricsVerdict(session ?? { provider: provider ?? '', workingDirectory: event.cwd || process.cwd() });
     if (!verdict.publish) {
       logger.debug(`[hook:SessionStart] Start metric withheld: ${verdict.reason}`);
@@ -1304,7 +1321,8 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
         sessionId: agentSessionId,
         agentName,
         provider: provider || 'unknown',
-        project,
+        // The gate checked this project's acceptance: the metric names the same one
+        project: (session && legacyMetricsProject(session)) || project,
         model,
         startTime: Date.now(),
         workingDirectory,

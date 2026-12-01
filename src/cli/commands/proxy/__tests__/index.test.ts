@@ -1828,18 +1828,32 @@ describe('proxy status', () => {
       vi.mocked(coldStartTarget).mockResolvedValue(undefined);
     });
 
+    /** A running daemon: the composition (mocked) carries the analytics-project sections the real plan builds. */
+    async function arrangeRunning(target: unknown, project: string | undefined): Promise<void> {
+      await arrangeTarget(target, project);
+      const { backendDoctorPlan } = await import('../doctor/backend-plan.js');
+      await arrangeStatus(runningState, [...OK_SECTIONS, ...(await backendDoctorPlan.analyticsProjectSections!())]);
+    }
+
     it("prints the proxy profile's analytics project after the unchanged Project line", async () => {
-      await arrangeStatus(runningState);
-      await arrangeTarget({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
       const lines = (await runStatus(['status'])).map(plain);
       const at = lines.indexOf('  Project: team-project');
       expect(at).toBeGreaterThan(0);
       expect(lines[at + 1]).toBe('  Analytics project: P (profile work)');
     });
 
+    it('a running daemon prints the sections of the composition and does not compute the findings again', async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockClear();
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines).toContain('  Analytics project: P (profile work)');
+      expect(ConfigLoader.analyticsProjectOf).not.toHaveBeenCalled();
+    });
+
     it("warns when the proxy profile has no analytics project", async () => {
-      await arrangeStatus(runningState);
-      await arrangeTarget({ kind: 'state', profile: 'work', state: runningState }, undefined);
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, undefined);
       const lines = (await runStatus(['status'])).map(plain);
       expect(lines.some((line) => line.includes("Analytics project: none") && line.includes("fall back to the folder's project"))).toBe(true);
     });
@@ -1858,8 +1872,7 @@ describe('proxy status', () => {
       const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
       vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
       vi.mocked(listConsents).mockResolvedValueOnce({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
-      await arrangeStatus(runningState);
-      await arrangeTarget({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
       const lines = (await runStatus(['status'])).map(plain);
       expect(lines.some((line) => line.includes('codemie proxy analytics consent grant "/work/repo" --project P'))).toBe(true);
     });
@@ -3479,5 +3492,21 @@ describe('the proxy commands in the local mode', () => {
     expect(plan.authProbe(authProbe)).toBe(false);
     expect(plan.daemonLabel(LOCAL_STATE)).toBe('local analytics mode');
     expect(printed().filter((line) => /Profile:|Client keys:/.test(line))).toEqual([]);
+  });
+
+  it('status after stop (no state file) prints no analytics project line and no connect hint', async () => {
+    const daemon = await import('../daemon-manager.js');
+    vi.mocked(daemon.readDaemonStatus).mockResolvedValue({ running: false, state: null });
+    const { coldStartTarget } = await import('../cold-start-target.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(coldStartTarget).mockResolvedValue({ kind: 'cwd', profile: 'epm-cdme' });
+    vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValue(undefined);
+    const { createProxyCommand } = await import('../index.js');
+
+    await createProxyCommand().parseAsync(['status'], { from: 'user' });
+
+    expect(printed()).toContain('Status: stopped');
+    expect(printed().filter((line) => /Analytics project|proxy connect --profile/.test(line))).toEqual([]);
+    expect(coldStartTarget).not.toHaveBeenCalled();
   });
 });

@@ -1629,7 +1629,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(prompt).not.toHaveBeenCalled();
       expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith(recorded);
+      expect(record).toHaveBeenCalledWith(recorded, 'p');
       expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
       expect(printedLines()).not.toContain(HINT_USER);
       expect(printedLines()).not.toContain(HINT_PROJECT);
@@ -1664,7 +1664,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       const { record } = await mocks();
       expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith('user');
+      expect(record).toHaveBeenCalledWith('user', 'p');
       expect(printedLines()).not.toContain(HINT_USER);
     });
 

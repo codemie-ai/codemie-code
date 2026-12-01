@@ -33,7 +33,13 @@ vi.mock('@/agents/core/session-project-pin.js', () => ({
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: project.coldStartTarget }));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 
-const { resolveIdentityFields, resolveIdentityCandidateFields, resolveAnalyticsProject } = await import('../identity-fields.js');
+const {
+  resolveIdentityFields,
+  resolveIdentityCandidateFields,
+  resolveAnalyticsProject,
+  resolveLaunchAnalyticsProject,
+  resolveProfileAnalyticsProject,
+} = await import('../identity-fields.js');
 
 describe('identity-fields', () => {
   const originalProject = process.env.CODEMIE_PROJECT;
@@ -126,12 +132,79 @@ describe('identity-fields', () => {
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
     });
 
+    it('a failing proxy lookup does not pin the fallback, so a later hook retries and gets the proxy project', async () => {
+      project.coldStartTarget.mockRejectedValueOnce(new Error('EACCES'));
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
+      expect(project.pinProjectName).not.toHaveBeenCalled();
+
+      project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
+      project.analyticsProjectOf.mockResolvedValue('P');
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'P', origin: 'proxy' });
+      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'P', 'proxy');
+    });
+
+    it('a failing analytics-project read is a failure too, not an absent project', async () => {
+      project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'work' });
+      project.analyticsProjectOf.mockRejectedValue(new Error('read failed'));
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
+      expect(project.pinProjectName).not.toHaveBeenCalled();
+    });
+
+    it("passes the folder being resolved to the target selection, not the process's cwd", async () => {
+      await resolveAnalyticsProject('/other/folder', undefined);
+      expect(project.coldStartTarget).toHaveBeenCalledWith('/other/folder');
+    });
+
     it('without a session id nothing is read from or written to the pin', async () => {
       project.coldStartTarget.mockResolvedValue({ kind: 'cwd', profile: 'g' });
       project.analyticsProjectOf.mockResolvedValue('P');
       expect(await resolveAnalyticsProject('/repo', undefined)).toEqual({ project: 'P', origin: 'proxy' });
       expect(project.readPinnedProjectName).not.toHaveBeenCalled();
       expect(project.pinProjectName).not.toHaveBeenCalled();
+    });
+
+    describe('resolveLaunchAnalyticsProject (the legacy /v1/metrics project of a gated launch)', () => {
+      it("the proxy profile's analytics project wins over the launcher's project and is pinned as proxy", async () => {
+        project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
+        project.analyticsProjectOf.mockResolvedValue('P');
+        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'P', origin: 'proxy' });
+        expect(project.pinProjectName).toHaveBeenCalledWith('native-1', 'P', 'proxy');
+      });
+
+      it("the stamp's pin wins: the gate and the OTLP record name one project", async () => {
+        project.readPinnedProjectName.mockResolvedValue({ project: 'P', origin: 'proxy' });
+        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'P', origin: 'proxy' });
+        expect(project.coldStartTarget).not.toHaveBeenCalled();
+      });
+
+      it("with no proxy analytics project, the launcher's project, pinned with no origin (as on main)", async () => {
+        project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
+        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', ' Y ')).toEqual({ project: 'Y' });
+        expect(project.pinProjectName).toHaveBeenCalledWith('native-1', 'Y');
+        expect(project.load).not.toHaveBeenCalled();
+      });
+
+      it("a failing lookup gives the launcher's project unpinned", async () => {
+        project.coldStartTarget.mockRejectedValue(new Error('boom'));
+        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'Y' });
+        expect(project.pinProjectName).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('resolveProfileAnalyticsProject (proxy connect --profile, before the daemon moves)', () => {
+      it('takes the named profile, not the profile the proxy runs on now, and never pins', async () => {
+        project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'profile-a', state: {} });
+        project.analyticsProjectOf.mockImplementation(async (name) => (name === 'profile-b' ? 'B' : 'A'));
+        expect(await resolveProfileAnalyticsProject('/repo', 'profile-b')).toEqual({ project: 'B', origin: 'proxy' });
+        expect(project.coldStartTarget).not.toHaveBeenCalled();
+        expect(project.readPinnedProjectName).not.toHaveBeenCalled();
+        expect(project.pinProjectName).not.toHaveBeenCalled();
+      });
+
+      it('a named profile with no analytics project falls back to the env → cwd chain', async () => {
+        delete process.env.CODEMIE_PROJECT;
+        expect(await resolveProfileAnalyticsProject('/repo', 'repo-only')).toEqual({ project: 'epm-cdme' });
+      });
     });
 
     it('unstamped events carry the proxy analytics project', async () => {

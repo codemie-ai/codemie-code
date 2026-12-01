@@ -1387,7 +1387,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     memberOk.set(target.key, r.ok);
     // The consent is recorded only once Claude Code settings are written; a denied question leaves the way to grant it later.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
-      if (agreement.workConsent) results.push(await recordConnectConsent(scope));
+      if (agreement.workConsent) results.push(await recordConnectConsent(scope, profile));
       else if (agreement.deniedQuestion) printEnableLaterHint(scope);
     }
   }

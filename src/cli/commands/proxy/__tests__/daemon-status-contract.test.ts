@@ -218,7 +218,8 @@ describe('connect-orchestrator: daemonMatchesRequest matrix', () => {
 function analyticsProjectReport(lines: string[]): boolean {
   // eslint-disable-next-line no-control-regex
   const plain = lines.map((line) => line.replace(/\u001b\[[0-9;]*m/g, '').trim());
-  return plain.length > 0 && plain.every((line) => /^(Analytics project: |No proxy connection recorded)/.test(line));
+  // A finding's fix hint is printed on the line below it (`<reason> — run: <command>`)
+  return plain.length > 0 && plain.every((line) => /^(Analytics project: |No proxy connection recorded)|— run: /.test(line));
 }
 
 describe('proxy status --json: stopped shape (no live daemon)', () => {

@@ -330,6 +330,71 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
     expect(await isDeliveryDone(sessionId, config)).toBe(true);
   });
 
+  describe('the proxy profile has its own analytics project (launcher project test321, proxy project proxy-p)', () => {
+    let analyticsProjectOf: ReturnType<typeof vi.spyOn>;
+    beforeEach(async () => {
+      const { ConfigLoader } = await import('@/utils/config.js');
+      analyticsProjectOf = vi.spyOn(ConfigLoader, 'analyticsProjectOf').mockResolvedValue('proxy-p');
+    });
+    afterEach(() => analyticsProjectOf.mockRestore());
+
+    /** One session under its own native id: the pin of another test's native id must not decide it. */
+    async function runProxySession(nativeId: string, between: () => Promise<void> = async () => {}): Promise<string> {
+      idCounter += 1;
+      const sessionId = `gate-17054-proxy-${idCounter}`;
+      const transcript = join(repo, `${nativeId}.jsonl`);
+      writeFileSync(transcript, '{"type":"user"}\n');
+      const base = { session_id: nativeId, transcript_path: transcript, permission_mode: 'default', cwd: repo };
+      const config = { ...baseConfig, provider: 'anthropic-subscription', sessionId };
+      await processEvent({ ...base, hook_event_name: 'SessionStart', source: 'startup' } as never, config);
+      await between();
+      await processEvent({ ...base, hook_event_name: 'SessionEnd', reason: 'exit' } as never, config);
+      return sessionId;
+    }
+    const acceptFor = (nativeId: string, project: string): Promise<void> =>
+      writeAccepted(recordKey(IDENTITY.api_identity, IDENTITY.owner_hash, nativeId), nativeId, project);
+
+    it('freezes the analytics project, and once the OTLP side is accepted for it start and end are POSTed to it', async () => {
+      const nativeId = 'agent-17054-proxy-a';
+      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await acceptFor(nativeId, 'proxy-p');
+
+      const sessionId = await runProxySession(nativeId);
+
+      const record = await new SessionStore().loadSession(sessionId);
+      expect(record).toMatchObject({ project: 'test321', analyticsProject: 'proxy-p' });
+      expect(lifecycleStatuses()).toEqual(['started', 'completed']);
+      expect(metricCalls().every((m) => m.project === 'proxy-p')).toBe(true);
+      expect(await endMetricSkipped(sessionId)).toBeUndefined();
+    });
+
+    it("an acceptance for the launcher's project alone publishes nothing: the gate waits for the project the record is stamped with", async () => {
+      const nativeId = 'agent-17054-proxy-b';
+      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await acceptFor(nativeId, 'test321');
+
+      const sessionId = await runProxySession(nativeId);
+
+      expect(metricCalls()).toEqual([]);
+      expect(await endMetricSkipped(sessionId)).toBeUndefined();
+      await acceptFor(nativeId, 'proxy-p');
+      await deliverSession(sessionId, configFor('anthropic-subscription', sessionId));
+      expect(lifecycleStatuses()).toEqual(['started', 'completed']);
+      expect(metricCalls().every((m) => m.project === 'proxy-p')).toBe(true);
+    });
+
+    it("a folder consent only for the launcher's project is no-work-consent for the analytics project", async () => {
+      const nativeId = 'agent-17054-proxy-c';
+      await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
+      await acceptFor(nativeId, 'proxy-p');
+
+      const sessionId = await runProxySession(nativeId);
+
+      expect(metricCalls()).toEqual([]);
+      expect(await endMetricSkipped(sessionId)).toBe('no-work-consent');
+    });
+  });
+
   it('(d) ai-run-sso without consent still sends start and end', async () => {
     const sessionId = await runSession('ai-run-sso');
 

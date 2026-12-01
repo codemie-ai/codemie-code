@@ -21,7 +21,7 @@ vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
   };
 });
 
-const { freezeLegacyMetricsConsent, legacyMetricsVerdict, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
+const { freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
 const { connectFolder, consentStorePath, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
 const { recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice, writeStop, markerState } = await import('@/agents/core/evidence/stop-marker.js');
@@ -166,6 +166,73 @@ describe('legacy /v1/metrics gate', () => {
     expect(await legacyMetricsVerdict(resumed)).toEqual(UNCONFIRMED);
     await accept(NATIVE_ID, 'other-b');
     expect(await legacyMetricsVerdict(resumed)).toEqual({ publish: true });
+  });
+
+  describe('the frozen analytics project (the proxy profile\'s, not the launcher\'s)', () => {
+    /** A launch on project Y whose OTLP record is stamped with the proxy profile's analytics project P. */
+    async function launch(analyticsProject: string | undefined, launchProject = 'launch-y') {
+      const startTime = Date.now();
+      const frozen = await freezeLegacyMetricsConsent(GATED, analyticsProject ?? launchProject, folder);
+      return {
+        provider: GATED,
+        project: launchProject,
+        ...(analyticsProject && { analyticsProject }),
+        workingDirectory: folder,
+        startTime,
+        correlation: { agentSessionId: NATIVE_ID },
+        ...frozen,
+      };
+    }
+
+    it('legacyMetricsProject: the analytics project, else (an older record) the launcher\'s', () => {
+      expect(legacyMetricsProject({ project: 'Y', analyticsProject: 'P' })).toBe('P');
+      expect(legacyMetricsProject({ project: 'Y' })).toBe('Y');
+      expect(legacyMetricsProject({ project: 'Y', analyticsProject: '  ' })).toBe('Y');
+      expect(legacyMetricsProject(null)).toBeUndefined();
+    });
+
+    it('publishes once the OTLP side is accepted for the analytics project, though the launcher names another', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s = await launch('proxy-p');
+      expect(s.legacyMetricsConsent).toBeDefined();
+      expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
+      // The forwarder writes the acceptance for the project the record is stamped with: P, never Y
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it("an acceptance for the launcher's project does not publish a session frozen for the analytics project", async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s = await launch('proxy-p');
+      await accept(NATIVE_ID, 'launch-y');
+      expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
+    });
+
+    it("a folder consent only for the launcher's project is no consent for the analytics project", async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const s = await launch('proxy-p');
+      expect(s.legacyMetricsConsent).toBeUndefined();
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'no-work-consent' });
+    });
+
+    it('a consent store unreadable at start is looked up at send time for the analytics project', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const { readFileSync } = await import('node:fs');
+      const good = readFileSync(consentStorePath(), 'utf-8');
+      writeFileSync(consentStorePath(), '{not json');
+      const s = await launch('proxy-p');
+      expect(s.legacyMetricsConsentUnresolved).toBeDefined();
+      writeFileSync(consentStorePath(), good);
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it("an older record without the field keeps the launcher's project, as on main", async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const s = await launch(undefined);
+      await accept(NATIVE_ID, 'launch-y');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
   });
 
   it('the project of an acceptance is compared case-insensitively, as the echo is', async () => {

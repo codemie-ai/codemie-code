@@ -73,6 +73,8 @@ vi.mock('@/utils/config.js', () => ({
     isLocalProfile: vi.fn(async () => false),
     loadLocalConfigProfile: loadLocalConfigProfileMock,
     loadGlobalConfigProfile: loadGlobalConfigProfileMock,
+    // No proxy analytics project: a missing method would read as a failed lookup, which is never pinned
+    analyticsProjectOf: vi.fn(async () => undefined),
   },
 }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async () => ({
