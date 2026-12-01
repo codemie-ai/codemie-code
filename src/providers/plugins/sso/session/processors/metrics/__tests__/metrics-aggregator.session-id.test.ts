@@ -45,3 +45,15 @@ describe('aggregateDeltas session_id', () => {
     expect(metric.attributes.session_id).toBe('fresh-uuid');
   });
 });
+
+describe('aggregateDeltas project', () => {
+  it('names the frozen analytics project, the one the legacy gate checks, not the launcher project', () => {
+    const [metric] = aggregateDeltas([delta()], record({ provider: 'anthropic-subscription', project: 'launch-y', analyticsProject: 'proxy-p' }), '1.0.0', 'codemie-cli');
+    expect(metric.attributes.project).toBe('proxy-p');
+  });
+
+  it("an older record without the analytics project keeps the launcher's", () => {
+    const [metric] = aggregateDeltas([delta()], record({ project: 'launch-y' }), '1.0.0', 'codemie-cli');
+    expect(metric.attributes.project).toBe('launch-y');
+  });
+});

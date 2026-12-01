@@ -23,7 +23,9 @@ export type ColdStartTarget =
 /**
  * The target profile: a live daemon's state, else a dead daemon's state a start would relaunch from
  * (`isRestartableState`), else the connection record's profile, else the working directory's active profile.
- * `undefined` for a local-mode daemon, live or stopped: the local mode has no profile.
+ * `undefined` while a local-mode daemon's state is on disk (live, or left by a daemon that died): the local mode has
+ * no profile. `proxy stop` removes the state, and then the record and the cwd profile decide, as on any machine
+ * (`proxy status` prints no analytics project in the local mode either way: only the backend doctor plan has it).
  */
 export async function coldStartTarget(cwd: string = process.cwd()): Promise<ColdStartTarget | undefined> {
   const state = await readState();
@@ -52,8 +54,8 @@ export async function afterState(cwd: string): Promise<Extract<ColdStartTarget, 
 }
 
 /**
- * The state step of {@link coldStartTarget}: the state target, `undefined` for a local-mode daemon (live or
- * stopped), or `'none'` when the state decides nothing (a dead daemon a start cannot relaunch from).
+ * The state step of {@link coldStartTarget}: the state target, `undefined` for a local-mode state (live, or left by a
+ * daemon that died), or `'none'` when the state decides nothing (a dead daemon a start cannot relaunch from).
  */
 async function stateTarget(
   state: DaemonState

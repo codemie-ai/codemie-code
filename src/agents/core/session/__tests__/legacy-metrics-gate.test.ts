@@ -21,9 +21,9 @@ vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
   };
 });
 
-const { freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
+const { alignLegacyMetricsProject, freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
 const { connectFolder, consentStorePath, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
-const { recordKey } = await import('@/agents/core/evidence/record-store.js');
+const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice, writeStop, markerState } = await import('@/agents/core/evidence/stop-marker.js');
 const { acceptedFileName, endedFileName, evidenceDir, projectTag, stopFileName } = await import('@/agents/core/evidence/record-store.js');
 const { writeAccepted, acceptedState, writeDestinationMarker } = await import('@/agents/core/evidence/accepted-marker.js');
@@ -255,6 +255,56 @@ describe('legacy /v1/metrics gate', () => {
       writeFileSync(consentStorePath(), good);
       await accept(NATIVE_ID, 'proxy-p');
       expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    /** The session's OTLP evidence record, stamped with `project` (`po: 'p'` when it is the proxy profile's). */
+    const stamp = (project: string, fromProxy = false): Promise<unknown> =>
+      createOrRead(recordKey('api-x', 'owner-x', NATIVE_ID), {
+        session_id: NATIVE_ID, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
+        project, project_source: 'profile', api_identity: 'api-x', owner_hash: 'owner-x',
+        ...(fromProxy && { po: 'p' }),
+      } as never);
+    const align = <T>(s: T): Promise<T> => alignLegacyMetricsProject(s as never) as Promise<T>;
+
+    it('a resume whose evidence record names an older project publishes to that project, not the proxy one frozen now', async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      await stamp('launch-y');
+      // SessionStart of the resume froze the proxy profile's current project; the record kept the first one
+      const s = await align(await launch('proxy-p', 'launch-y', true));
+      expect(s).toMatchObject({ analyticsProject: 'launch-y' });
+      expect(s).not.toHaveProperty('analyticsProjectOrigin');
+      expect(s.legacyMetricsConsent).toBeDefined();
+      await accept(NATIVE_ID, 'launch-y');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it('a start that fell back after a failed lookup follows the proxy-origin record, and its folder consent covers it', async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      await stamp('proxy-p', true);
+      const s = await align(await launch('launch-y'));
+      expect(s).toMatchObject({ analyticsProject: 'proxy-p', analyticsProjectOrigin: 'proxy' });
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it('a consent connected after the start never counts for the aligned project', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s0 = await launch('proxy-p', 'launch-y', true);
+      await stamp('other-z');
+      await new Promise((r) => setTimeout(r, 5));
+      await connectFolder({ ...SCOPE, project: 'other-z' }, folder);
+      const s = await align(s0);
+      expect(s).toMatchObject({ analyticsProject: 'other-z' });
+      expect(s.legacyMetricsConsent).toBeUndefined();
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'no-work-consent' });
+    });
+
+    it('with no record yet, or one naming the same project, the session is returned as it is', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s = await launch('proxy-p', 'launch-y', true);
+      expect(await align(s)).toBe(s);
+      await stamp('proxy-p', true);
+      expect(await align(s)).toBe(s);
     });
 
     it("an older record without the field keeps the launcher's project, as on main", async () => {

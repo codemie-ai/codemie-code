@@ -53,7 +53,7 @@ const { getSessionMetricsPath } = await import('@/agents/core/session/session-co
 const { SessionStore } = await import('@/agents/core/session/SessionStore.js');
 const { getCodemiePath } = await import('@/utils/paths.js');
 const { consentStorePath, connectFolder, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
-const { recordKey } = await import('@/agents/core/evidence/record-store.js');
+const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice } = await import('@/agents/core/evidence/stop-marker.js');
 const { writeAccepted } = await import('@/agents/core/evidence/accepted-marker.js');
 const { advanceCursor, createStatus, writeStatus } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
@@ -115,11 +115,11 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
     return metricCalls().filter((m) => m.body.name !== 'codemie_cli_session_total');
   }
 
-  function transcriptLines(): string[] {
+  function transcriptLines(nativeId = NATIVE_ID): string[] {
     return ['2026-11-01T10:00:01Z', '2026-11-01T10:00:02Z'].map((timestamp, i) => JSON.stringify({
       type: i % 2 === 0 ? 'user' : 'assistant',
       uuid: `msg-${i}`,
-      sessionId: NATIVE_ID,
+      sessionId: nativeId,
       timestamp,
       message: i % 2 === 0
         ? { role: 'user', content: 'prompt' }
@@ -339,15 +339,18 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
     afterEach(() => analyticsProjectOf.mockRestore());
 
     /** One session under its own native id: the pin of another test's native id must not decide it. */
-    async function runProxySession(nativeId: string, between: () => Promise<void> = async () => {}): Promise<string> {
+    async function runProxySession(nativeId: string, between: () => Promise<void> = async () => {}, withUsage = false): Promise<string> {
       idCounter += 1;
       const sessionId = `gate-17054-proxy-${idCounter}`;
       const transcript = join(repo, `${nativeId}.jsonl`);
-      writeFileSync(transcript, '{"type":"user"}\n');
+      writeFileSync(transcript, withUsage ? `${transcriptLines(nativeId).join('\n')}\n` : '{"type":"user"}\n');
       const base = { session_id: nativeId, transcript_path: transcript, permission_mode: 'default', cwd: repo };
       const config = { ...baseConfig, provider: 'anthropic-subscription', sessionId };
-      await processEvent({ ...base, hook_event_name: 'SessionStart', source: 'startup' } as never, config);
+      // Usage deltas are extracted at Stop from transcript lines after the start
+      const startTime = withUsage ? { startTime: Date.parse('2026-11-01T10:00:00Z') } : {};
+      await processEvent({ ...base, hook_event_name: 'SessionStart', source: 'startup', ...startTime } as never, config);
       await between();
+      if (withUsage) await processEvent({ ...base, hook_event_name: 'Stop' } as never, config);
       await processEvent({ ...base, hook_event_name: 'SessionEnd', reason: 'exit' } as never, config);
       return sessionId;
     }
@@ -381,6 +384,37 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
       await deliverSession(sessionId, configFor('anthropic-subscription', sessionId));
       expect(lifecycleStatuses()).toEqual(['started', 'completed']);
       expect(metricCalls().every((m) => m.project === 'proxy-p')).toBe(true);
+    });
+
+    it('the usage metrics name the analytics project too, not the launcher project', async () => {
+      const nativeId = 'agent-17054-proxy-usage';
+      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await acceptFor(nativeId, 'proxy-p');
+
+      await runProxySession(nativeId, async () => {}, true);
+
+      expect(usageCalls().length).toBeGreaterThan(0);
+      expect(usageCalls().every((m) => m.project === 'proxy-p' && m.body.attributes.project === 'proxy-p')).toBe(true);
+    });
+
+    it('a resume whose evidence record keeps the first project publishes to it, though the proxy profile names another now', async () => {
+      const nativeId = 'agent-17054-proxy-resume';
+      // The session's OTLP record from before (no pin left): stamped with the launcher's project, not proxy-origin
+      await createOrRead(recordKey(IDENTITY.api_identity, IDENTITY.owner_hash, nativeId), {
+        session_id: nativeId, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
+        project: 'test321', project_source: 'profile', api_identity: IDENTITY.api_identity, owner_hash: IDENTITY.owner_hash,
+      } as never);
+      await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
+      await acceptFor(nativeId, 'test321');
+
+      const sessionId = await runProxySession(nativeId, async () => {}, true);
+
+      const record = await new SessionStore().loadSession(sessionId);
+      expect(record).toMatchObject({ analyticsProject: 'test321' });
+      expect(record?.analyticsProjectOrigin).toBeUndefined();
+      expect(lifecycleStatuses()).toEqual(['started', 'completed']);
+      expect(usageCalls().length).toBeGreaterThan(0);
+      expect(metricCalls().every((m) => m.project === 'test321')).toBe(true);
     });
 
     it("a folder consent granted for the launcher's project covers the proxy profile's analytics project", async () => {

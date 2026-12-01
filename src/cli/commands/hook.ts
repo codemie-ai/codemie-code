@@ -1229,13 +1229,15 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
     // see handleSessionStart. Never upload lifecycle metrics for a confirmed external resume.
     const { isExternalOrigin } = await import('../../agents/core/session/session-origin-audit.js');
     const { SessionStore } = await import('../../agents/core/session/SessionStore.js');
-    const session = await new SessionStore().loadSession(sessionId);
-    if (isExternalOrigin(session)) {
+    const loaded = await new SessionStore().loadSession(sessionId);
+    if (isExternalOrigin(loaded)) {
       logger.debug('[hook:SessionStart] Skipping start metrics for external-resume session');
       return;
     }
     // A missing record has no frozen consent: a gated provider withholds, the others send as before
-    const { legacyMetricsProject, legacyMetricsVerdict } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    const { alignLegacyMetricsProject, legacyMetricsProject, legacyMetricsVerdict } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    // A resumed session's evidence record already names its project: the gate and the metric follow it
+    const session = loaded && (await alignLegacyMetricsProject(loaded));
     const verdict = await legacyMetricsVerdict(session ?? { provider: provider ?? '', workingDirectory: event.cwd || process.cwd() });
     if (!verdict.publish) {
       logger.debug(`[hook:SessionStart] Start metric withheld: ${verdict.reason}`);
