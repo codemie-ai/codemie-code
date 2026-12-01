@@ -47,6 +47,17 @@ const GIT_ONLY_SETTINGS: SyncSettings = {
 
 const BOTH_SETTINGS: SyncSettings = { ...BASE_SETTINGS, git: GIT_SETTINGS };
 
+const REPORT_SESSIONS = [{
+  sessionId: 'r1',
+  startEvent: { recordId: 'r1', type: 'session_start', timestamp: 1000, codeMieSessionId: 'r1', agentName: 'claude', syncStatus: 'synced', data: { provider: 'native', workingDirectory: '/repo', startTime: 1000 } },
+  endEvent: { recordId: 'r1-end', type: 'session_end', timestamp: 2000, codeMieSessionId: 'r1', agentName: 'claude', syncStatus: 'synced', data: { endTime: 2000, duration: 1000, totalTurns: 1 } },
+  deltas: [],
+}] as unknown as RawSessionData[];
+const REPORT_SESSION_COST = {
+  index: new Map([['r1', { sessionId: 'r1', tokens: { input: 100, output: 50, cacheRead: 0, cacheCreation: 0, cacheCreation1h: 0, total: 150 }, costUSD: 0.01, perModel: [], priced: true, hadLog: true }]]),
+  summary: { totalCostUSD: 0.01, pricedSessions: 1, totalSessions: 1, unpricedModels: [], estimatedModels: [], localModels: [] },
+};
+
 interface Harness {
   deps: SyncDeps;
   printed: string[];
@@ -595,16 +606,6 @@ describe('runSync', () => {
         writeFileSync(join(folder, 's1.hooks.jsonl'), `${JSON.stringify({ resourceLogs: [] })}\n`);
         const inWindow = new Date(NOW.getTime() - DAY_MS);
         utimesSync(join(folder, 's1.hooks.jsonl'), inWindow, inWindow);
-        const rawSessions = [{
-          sessionId: 'r1',
-          startEvent: { recordId: 'r1', type: 'session_start', timestamp: 1000, codeMieSessionId: 'r1', agentName: 'claude', syncStatus: 'synced', data: { provider: 'native', workingDirectory: '/repo', startTime: 1000 } },
-          endEvent: { recordId: 'r1-end', type: 'session_end', timestamp: 2000, codeMieSessionId: 'r1', agentName: 'claude', syncStatus: 'synced', data: { endTime: 2000, duration: 1000, totalTurns: 1 } },
-          deltas: [],
-        }] as unknown as RawSessionData[];
-        const cost = {
-          index: new Map([['r1', { sessionId: 'r1', tokens: { input: 100, output: 50, cacheRead: 0, cacheCreation: 0, cacheCreation1h: 0, total: 150 }, costUSD: 0.01, perModel: [], priced: true, hadLog: true }]]),
-          summary: { totalCostUSD: 0.01, pricedSessions: 1, totalSessions: 1, unpricedModels: [], estimatedModels: [], localModels: [] },
-        };
         const events: string[] = [];
         let total = 0;
         const fetchImpl = async (_url: string, init: { body: string }) => {
@@ -614,7 +615,7 @@ describe('runSync', () => {
           return { ok: true, status: 200 };
         };
         const { deps, logged } = makeDeps({
-          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions, cost }) }, async () => 'install-0001')),
+          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions: REPORT_SESSIONS, cost: REPORT_SESSION_COST }) }, async () => 'install-0001')),
           deliver: (_target, _settings, _email, reports) => new WebhookTarget('https://example.invalid/hook', fetchImpl as never).deliver(reports),
           writeMarker: async (target) => {
             events.push(`marker ${target}`);
@@ -632,6 +633,68 @@ describe('runSync', () => {
         vi.unstubAllEnvs();
         rmSync(home, { recursive: true, force: true });
       }
+    });
+
+    it('with the local export source and a broken session record, both files go, the ok line names the record, the marker moves once', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'run-sync-local-broken-'));
+      vi.stubEnv('CODEMIE_HOME', home);
+      try {
+        const folder = join(home, 'analytics', 'sessions');
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, 's1.hooks.jsonl'), `${JSON.stringify({ resourceLogs: [] })}\n`);
+        const inWindow = new Date(NOW.getTime() - DAY_MS);
+        utimesSync(join(folder, 's1.hooks.jsonl'), inWindow, inWindow);
+        const leftOut = [{ file: '/h/.codemie/sessions/bad.json', reason: 'agent_name_not_text' as const }];
+        const events: string[] = [];
+        let total = 0;
+        const fetchImpl = async (_url: string, init: { body: string }) => {
+          const attachment = JSON.parse(init.body).attachments[0];
+          events.push(`post ${attachment.name}`);
+          total += Buffer.from(attachment.contentBytes, 'base64').length;
+          return { ok: true, status: 200 };
+        };
+        const { deps, logged } = makeDeps({
+          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions: REPORT_SESSIONS, cost: REPORT_SESSION_COST, leftOut }) }, async () => 'install-0001')),
+          deliver: (_target, _settings, _email, reports) => new WebhookTarget('https://example.invalid/hook', fetchImpl as never).deliver(reports),
+          writeMarker: async (target) => {
+            events.push(`marker ${target}`);
+          },
+        });
+
+        expect(await runSync(deps)).toBe(0);
+        expect(events).toEqual([
+          'post codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.otlp.jsonl.gz',
+          'post codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.report.json',
+          'marker webhook',
+        ]);
+        expect(logged).toEqual([
+          `${NOW.toISOString()} ok sent 2 files ${total} (warning: JSON report built without 1 broken session record, remove the file to clear this line: /h/.codemie/sessions/bad.json (agentName is not text)) target=webhook`,
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    it('two emails with one slug on one day deliver two reports under two names', async () => {
+      const posted: string[] = [];
+      const fetchImpl = async (_url: string, init: { body: string }) => {
+        posted.push(JSON.parse(init.body).attachments[0].name);
+        return { ok: true, status: 200 };
+      };
+      for (const email of ['john.doe@x.com', 'john_doe@x.com']) {
+        const { deps } = makeDeps({
+          resolveIdentity: async () => email,
+          exportSource: new ReportSource({ load: async () => ({ rawSessions: REPORT_SESSIONS, cost: REPORT_SESSION_COST }) }, async () => 'install-0001'),
+          deliver: (_target, _settings, _email, reports) => new WebhookTarget('https://example.invalid/hook', fetchImpl as never).deliver(reports),
+        });
+        expect(await runSync(deps)).toBe(0);
+      }
+
+      expect(posted).toEqual([
+        'codemie-analytics-john-doe-x-com-a8fb16a6-2026-10-29.report.json',
+        'codemie-analytics-john-doe-x-com-14040a6c-2026-10-29.report.json',
+      ]);
     });
 
     it('the local export source whose OTLP files fail to build delivers the report, warns in its ok line and leaves the marker; the next run delivers both and moves it', async () => {

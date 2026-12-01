@@ -73,7 +73,10 @@ function isTextOrAbsent(agentName: unknown): boolean {
   return agentName === null || agentName === undefined || typeof agentName === 'string';
 }
 
-/** The synthetic start event of a session record. */
+/**
+ * The synthetic start event of a session record.
+ * `sessionMetadata` is `any`: it is what `JSON.parse` answered, a JSON object whose fields are read as they are, a missing one staying `undefined`.
+ */
 function syntheticStartEvent(sessionId: string, sessionMetadata: any): SessionStartEvent {
   // Note: gitBranch is stored per-delta, not per-session
   return {
@@ -91,7 +94,10 @@ function syntheticStartEvent(sessionId: string, sessionMetadata: any): SessionSt
   };
 }
 
-/** The synthetic end event of a completed session record with an end time; undefined otherwise. */
+/**
+ * The synthetic end event of a completed session record with an end time; undefined otherwise.
+ * `sessionMetadata` is `any`: it is what `JSON.parse` answered, a JSON object whose fields are read as they are, a missing one staying `undefined`.
+ */
 function syntheticEndEvent(sessionId: string, sessionMetadata: any): SessionEndEvent | undefined {
   if (sessionMetadata.status !== 'completed' || !sessionMetadata.endTime) return undefined;
   return {
