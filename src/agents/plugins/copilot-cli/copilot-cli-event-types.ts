@@ -18,6 +18,8 @@ export interface CopilotWorkspaceManifest {
   hostType?: string;
   branch?: string;
   name?: string;
+  /** True when the user named the session (`name` is then the user's own text, not an auto-generated title). */
+  userNamed?: boolean;
   /** Host application that created the session (`github/cli`, `github/autopilot` for the desktop app, `vscode-agent-host` for VS Code Chat). */
   clientName?: string;
   /** Epoch ms. */
@@ -35,6 +37,7 @@ export interface RawWorkspaceYaml {
   host_type?: string;
   branch?: string;
   name?: string;
+  user_named?: boolean;
   client_name?: string;
   created_at?: string;
   updated_at?: string;

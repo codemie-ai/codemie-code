@@ -439,6 +439,7 @@ export class AnalyticsAggregator {
       agentInvocations: this.aggregateNamedInvocations(deltas, 'agentInvocations'),
       commandInvocations: this.aggregateNamedInvocations(deltas, 'commandInvocations'),
       agentSessionFile: raw.agentSessionFile,
+      ...(raw.evidence ? { evidence: raw.evidence } : {}),
     };
   }
 

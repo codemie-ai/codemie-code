@@ -4,7 +4,7 @@
  * `generatedAt` so this stays deterministic and unit-testable.
  */
 
-import type { RootAnalytics, NamedInvocationStats } from '../types.js';
+import type { RootAnalytics, NamedInvocationStats, TicketEvidence } from '../types.js';
 import type { SessionCostIndex, CostSummary, AgentCoverage, SessionCost, DispatchEvent, TokenUsage } from '../cost/types.js';
 import { emptyUsage } from '../cost/cost-calculator.js';
 import type { ReportPayload, ReportSessionRecord, ReportMeta } from './types.js';
@@ -22,6 +22,19 @@ export interface PayloadContext {
 /** Public projections allowlist fields so internal transcript data cannot enter either export. */
 function pickDefined<T extends object, K extends keyof T>(value: T, keys: readonly K[]): Pick<T, K> {
   return Object.fromEntries(keys.filter((key) => value[key] !== undefined).map((key) => [key, value[key]])) as Pick<T, K>;
+}
+
+function evidenceFields(e: TicketEvidence): Partial<ReportSessionRecord> {
+  return {
+    promptMarkers: e.promptMarkers,
+    promptMentions: e.promptMentions,
+    cliMarkers: e.cliMarkers,
+    cliMentions: e.cliMentions,
+    promptMrUrls: e.promptMrUrls,
+    branches: e.branches,
+    ...(e.sessionName ? { sessionName: e.sessionName } : {}),
+    ...(e.repository ? { repository: e.repository } : {}),
+  };
 }
 
 function projectTokens(tokens: TokenUsage): TokenUsage {
@@ -88,7 +101,7 @@ export function buildPayload(
   let minStartMs: number | undefined;
   let maxEndMs: number | undefined;
   let capturedAt: number | undefined;
-
+  let hasEvidence = false;
   for (const project of root.projects) {
     for (const branch of project.branches) {
       for (const s of branch.sessions) {
@@ -144,7 +157,9 @@ export function buildPayload(
           project: project.projectPath,
           // The session's dominant branch — so a session that touched several branches is
           // attributed to where it did the most work, not whichever branch iterates first.
-          branch: s.primaryBranch ?? branch.branchName,
+          branch: s.primaryBranch && s.primaryBranch !== 'Unknown'
+            ? s.primaryBranch
+            : s.evidence?.primaryBranch ?? s.primaryBranch ?? branch.branchName,
           startTime,
           durationMs,
           turns: s.totalTurns,
@@ -168,6 +183,7 @@ export function buildPayload(
           perModelCost: cost?.perModel ?? [],
           hadLog: cost?.hadLog ?? false,
           ...(agentSessionFile ? { agentSessionFile } : {}),
+          ...(s.evidence ? evidenceFields(s.evidence) : {}),
           // Optional and additive — omitted entirely for agents that record full usage,
           // so no other agent's record changes shape.
           ...(cost?.premiumRequests !== undefined ? { premiumRequests: cost.premiumRequests } : {}),
@@ -187,6 +203,7 @@ export function buildPayload(
           commandInvocations,
           sessionSource: detectSessionSource({ skillInvocations, agentInvocations, commandInvocations }),
         });
+        if (s.evidence) hasEvidence = true;
       }
     }
   }
@@ -219,6 +236,7 @@ export function buildPayload(
   const meta: ReportMeta = {
     generatedAt: ctx.generatedAt,
     ...(capturedAt !== undefined && { capturedAt }),
+    ...(hasEvidence && { evidenceVersion: 1 as const }),
     rangeLabel: ctx.rangeLabel,
     agents: [...agents],
     projectFilter: ctx.projectFilter,

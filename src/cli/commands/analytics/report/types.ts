@@ -45,6 +45,16 @@ export interface ReportSessionRecord {
   // ~/.codemie/sessions/{id}.json correlation-file fallback); absent iff hadLog is false, so
   // this and hadLog never disagree.
   agentSessionFile?: string;
+  /** Ticket/MR/branch evidence (Copilot sessions); optional so other agents' records keep their shape. */
+  promptMarkers?: string[];
+  promptMentions?: string[];
+  cliMarkers?: string[];
+  cliMentions?: string[];
+  promptMrUrls?: string[];
+  branches?: string[];
+  /** User-chosen session name; free text, blanked by --redact. */
+  sessionName?: string;
+  repository?: string;
   costSeries?: CostSeriesPoint[]; // per-turn cumulative cost/token growth; absent when no per-turn data
   modelTimeline?: ModelTimelinePoint[]; // per-turn model + routing metadata; absent when no routing data
   dispatches?: DispatchEvent[]; // timed top-level agent/skill/command invocations; absent when none
@@ -99,6 +109,8 @@ export interface ReportSessionRecord {
 
 export interface ReportMeta {
   generatedAt: string; // ISO
+  /** 1 when sessions carry ticket/MR/branch evidence fields (Copilot sessions); absent otherwise. */
+  evidenceVersion?: 1;
   /** Latest included native-family capture; individual sessions retain their own capture times. */
   capturedAt?: number;
   rangeLabel: string; // e.g. "last 30d" or "all"

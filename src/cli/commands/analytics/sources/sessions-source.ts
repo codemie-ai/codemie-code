@@ -1,6 +1,7 @@
 import { MetricsDataLoader } from '../data-loader.js';
 import { logger } from '../../../../utils/logger.js';
 import type { AnalyticsSource, SourceLoadOptions, SourceResult } from './types.js';
+import type { TicketConfigFlags } from '../ticket-config.js';
 
 /**
  * Local-session source: ~/.codemie tracked sessions merged with discovered native agent
@@ -8,6 +9,9 @@ import type { AnalyticsSource, SourceLoadOptions, SourceResult } from './types.j
  * when a report is requested, matching the original analytics behavior.
  */
 export class SessionsSource implements AnalyticsSource {
+  /** `ticketFlags`: the `--ticket-*` CLI flags; env vars and the settings file are read at load time. */
+  constructor(private readonly ticketFlags?: TicketConfigFlags) {}
+
   async load(opts: SourceLoadOptions): Promise<SourceResult> {
     const loader = new MetricsDataLoader();
     const rawSessions = loader.loadSessions(opts.filter);
@@ -26,6 +30,14 @@ export class SessionsSource implements AnalyticsSource {
       rawSessions.push(...natives);
     } catch (error) {
       logger.debug('Native session discovery failed (continuing with tracked sessions):', error);
+    }
+    try {
+      const { enrichSessionEvidence } = await import('./evidence-enricher.js');
+      const { loadTicketKeyConfig } = await import('../ticket-config.js');
+      const ticketConfig = await loadTicketKeyConfig(this.ticketFlags, (message) => logger.warn(`[analytics] ${message}`));
+      await enrichSessionEvidence(rawSessions, undefined, ticketConfig);
+    } catch (error) {
+      logger.debug('Evidence enrichment failed (continuing without evidence):', error);
     }
     return { rawSessions };
   }

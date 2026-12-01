@@ -59,6 +59,14 @@ describe('readWorkspaceManifest', () => {
     expect(m!.createdAt).toBe(Date.parse('2026-06-16T06:21:01.974Z'));
     expect(m!.updatedAt).toBe(Date.parse('2026-06-16T06:21:05.138Z'));
     expect(m!.name).toBe('example session title');
+    expect(m!.userNamed).toBe(false);
+  });
+
+  it('reads user_named: true', () => {
+    const dir = join(root, 'named');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'workspace.yaml'), ['id: named', 'name: my title', 'user_named: true'].join('\n'));
+    expect(readWorkspaceManifest(dir)!.userNamed).toBe(true);
   });
 
   it('tolerates an older manifest missing host_type and name', () => {

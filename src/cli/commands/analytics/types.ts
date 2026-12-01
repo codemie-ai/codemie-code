@@ -131,6 +131,28 @@ export interface SessionAnalytics {
   tokens?: import('./cost/types.js').TokenUsage;
   costUSD?: number;
   agentSessionFile?: string; // native log path used for cost pricing; absent when none resolved
+  /** Session->Jira->git evidence (keys, URLs, branches only — never prompt text); Copilot sessions only. */
+  evidence?: TicketEvidence;
+}
+
+/**
+ * Ticket/MR/branch evidence mined from a session. Only keys, URLs and names are carried — never prompt text.
+ */
+export interface TicketEvidence {
+  /** Keys explicitly tagged in prompts (`[ticket: X]`, `/ticket X`, `ticket: X`). */
+  promptMarkers: string[];
+  /** All distinct ticket keys mentioned in prompts. */
+  promptMentions: string[];
+  /** Keys passed to Jira tools or used in branch-creating shell commands. */
+  cliMarkers: string[];
+  /** Keys in other shell commands (commit messages, PR creation, ...). */
+  cliMentions: string[];
+  /** MR/PR URLs in prompts and in gh/glab command output. */
+  promptMrUrls: string[];
+  branches: string[];
+  primaryBranch?: string;
+  sessionName?: string;
+  repository?: string;
 }
 
 /**
@@ -256,6 +278,10 @@ export interface AnalyticsOptions {
   redact?: boolean;
   /** When true (via --include-external), also count native sessions CodeMie did not launch. */
   includeExternal?: boolean;
+  /** `--ticket-projects <AU,EPMCDME>`: only keys of these projects are reported as evidence. */
+  ticketProjects?: string;
+  /** `--ticket-key-pattern <regex>`: replaces the generic `KEY-N` shape for evidence key detection. */
+  ticketKeyPattern?: string;
 }
 
 /** Options for the `analytics otel` subcommand: the shared base plus OTEL-specific flags. */
