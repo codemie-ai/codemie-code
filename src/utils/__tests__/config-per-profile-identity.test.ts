@@ -482,6 +482,17 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
       expect(await ConfigLoader.analyticsProjectOf('  ')).toBeUndefined();
     });
 
+    it('an unparsable or unreadable global config throws instead of reading as a profile without a project; a missing one gives none', async () => {
+      await fs.mkdir(GLOBAL_CONFIG_DIR, { recursive: true });
+      await fs.writeFile(GLOBAL_CONFIG_PATH, '{ "version": 2, "profiles": {');
+      await expect(ConfigLoader.analyticsProjectOf('a')).rejects.toThrow(/does not parse/);
+      await fs.rm(GLOBAL_CONFIG_PATH);
+      await fs.mkdir(GLOBAL_CONFIG_PATH); // EISDIR: exists but cannot be read as a file
+      await expect(ConfigLoader.analyticsProjectOf('a')).rejects.toThrow(/unreadable/);
+      await fs.rm(GLOBAL_CONFIG_PATH, { recursive: true });
+      expect(await ConfigLoader.analyticsProjectOf('a')).toBeUndefined();
+    });
+
     it('ignores a repo-local profile, including one that shares the global name', async () => {
       await writeGlobal('codemie-sso', { 'codemie-sso': sso({ codeMieProject: 'own-p' }) });
       await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({

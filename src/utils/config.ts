@@ -503,11 +503,14 @@ export class ConfigLoader {
    * and `not-applicable` the shared (global workspace) project, `none` nothing.
    * A name missing from the global profiles gives nothing; the repo-local config is
    * never read, so a repo-only profile never sets an analytics project.
+   * Throws when the global config exists but cannot be read or parsed: an unreadable
+   * config is not a profile without a project, and the caller must not freeze a fallback for it.
    */
   static async analyticsProjectOf(profileName: string | undefined): Promise<string | undefined> {
     const name = profileName?.trim();
     if (!name) return undefined;
-    const globalMulti = await this.loadMultiProviderConfig();
+    const raw = await this.readGlobalConfigStrict();
+    const globalMulti = raw !== undefined && isMultiProviderConfig(raw) ? raw : await this.loadMultiProviderConfig();
     const record = globalMulti.profiles?.[name];
     if (!record) return undefined;
     const state = this.classifyGlobalProfile(record);
@@ -765,6 +768,25 @@ export class ConfigLoader {
   /**
    * Load JSON config file
    */
+  /**
+   * The global config file, parsed; undefined when it does not exist. Any other read error, or content that does not
+   * parse, throws (unlike {@link loadJsonConfig}, which reads both as an empty config).
+   */
+  private static async readGlobalConfigStrict(): Promise<unknown> {
+    let content: string;
+    try {
+      content = await fs.readFile(this.GLOBAL_CONFIG, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw new ConfigurationError(`Global config unreadable (${(error as NodeJS.ErrnoException).code ?? 'error'})`);
+    }
+    try {
+      return JSON.parse(content) as unknown;
+    } catch {
+      throw new ConfigurationError('Global config does not parse');
+    }
+  }
+
   private static async loadJsonConfig(filePath: string): Promise<Partial<CodeMieConfigOptions>> {
     try {
       const content = await fs.readFile(filePath, 'utf-8');

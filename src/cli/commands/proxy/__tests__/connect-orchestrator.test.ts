@@ -166,6 +166,8 @@ vi.mock('../analytics-connectors.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../analytics-connectors.js')>();
   return {
     ...actual,
+    // The analytics-project report needs a connected connector; nothing else in connect reads this
+    hasActiveAnalyticsConnector: vi.fn(async () => true),
     ANALYTICS_CONNECTORS: actual.ANALYTICS_CONNECTORS.map((entry) => ({
       ...entry,
       readScope: vi.fn(async () => {

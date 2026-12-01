@@ -78,6 +78,16 @@ describe('stampEvidence — project origin', () => {
     expect(env.ok && env.record.consent_ref).toBeFalsy();
   });
 
+  it('an unresolved project (failed proxy lookup) creates no record; the next hook, once the lookup works, stamps the proxy project', async () => {
+    mocks.resolveAnalyticsProject.mockResolvedValueOnce({ project: 'epm-cdme', unresolved: true });
+    const failed = await stampEvidence({ cwd: '/repo', sessionId: 's-retry' } as never, inputs);
+    expect(failed).toEqual({ ok: false, reason: 'unavailable', detail: 'project_unresolved' });
+
+    mocks.resolveAnalyticsProject.mockResolvedValueOnce({ project: 'P', origin: 'proxy' });
+    const recovered = await stampEvidence({ cwd: '/repo', sessionId: 's-retry' } as never, inputs);
+    expect(recovered.ok && recovered.record).toMatchObject({ project: 'P', po: 'p' });
+  });
+
   it('a cwd-origin project keeps projectSource() and carries no marker', async () => {
     mocks.resolveAnalyticsProject.mockResolvedValue({ project: 'epm-cdme' });
     const stamped = await stampEvidence({ cwd: '/repo', sessionId: 's-cwd' } as never, inputs);

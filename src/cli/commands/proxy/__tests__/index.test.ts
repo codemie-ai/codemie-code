@@ -1306,6 +1306,8 @@ describe('proxy start', () => {
       const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'local-key');
       const { ConfigLoader } = await import('../../../../utils/config.js');
       vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
       await command.parseAsync(['start'], { from: 'user' });
 
@@ -1404,6 +1406,8 @@ describe('proxy start', () => {
       const record = await readFile(files.record, 'utf-8');
       const { ConfigLoader } = await import('../../../../utils/config.js');
       vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
       await command.parseAsync(['start', '--profile', 'custom'], { from: 'user' });
 
@@ -1817,6 +1821,8 @@ describe('proxy status', () => {
     // eslint-disable-next-line no-control-regex -- strips chalk colours
     const plain = (line: string): string => line.replace(/\u001b\[[0-9;]*m/g, '');
     async function arrangeTarget(target: unknown, project: string | undefined): Promise<void> {
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
       const { coldStartTarget } = await import('../cold-start-target.js');
       const { ConfigLoader } = await import('../../../../utils/config.js');
       vi.mocked(coldStartTarget).mockResolvedValue(target as Awaited<ReturnType<typeof coldStartTarget>>);
@@ -2832,6 +2838,8 @@ describe('proxy restart', () => {
     const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState });
 
     vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
     await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
 

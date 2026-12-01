@@ -37,7 +37,15 @@ export type StampResult =
   | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOCredentials }
   | { ok: false; reason: string; detail?: string; pending?: { fp: string; fields: PendingFields } };
 
-/** The hook-time facts of a new record, everything but the owner. */
+/** The proxy profile's analytics project could not be looked up; nothing is stamped. */
+class ProjectUnresolvedError extends Error {
+  constructor() {
+    super('analytics project unresolved');
+    this.name = 'ProjectUnresolvedError';
+  }
+}
+
+/** The hook-time facts of a new record, everything but the owner. Throws {@link ProjectUnresolvedError}. */
 async function hookTimeFields(
   context: OtlpHookContext,
   inputs: EvidenceInputs,
@@ -48,6 +56,8 @@ async function hookTimeFields(
   const hookConfig = await loadHookConfig(context.cwd, { walk: policy.walkFromCwd });
   const configDir = hookConfig?.configDir ?? context.cwd;
   const resolved = await resolveAnalyticsProject(context.cwd, sessionId, policy);
+  // A fallback after a failed proxy lookup would become the session's project for good: refuse it, a later hook retries
+  if (resolved.unresolved) throw new ProjectUnresolvedError();
   const project = resolved.project || undefined;
   // The origin travels from the resolver (pin → record), never re-derived: a proxy profile's project is 'profile'.
   const fromProxy = resolved.origin === 'proxy' && project !== undefined;
@@ -182,6 +192,6 @@ export async function stampEvidence(
     return { ok: false, reason: created.kind, ...(detail ? { detail } : {}) };
   } catch (error) {
     logger.debug(`[evidence-stamp] failed: ${error instanceof Error ? error.name : 'error'}`);
-    return { ok: false, reason: 'unavailable' };
+    return { ok: false, reason: 'unavailable', ...(error instanceof ProjectUnresolvedError ? { detail: 'project_unresolved' } : {}) };
   }
 }

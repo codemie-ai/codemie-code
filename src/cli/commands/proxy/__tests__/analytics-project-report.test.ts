@@ -1,5 +1,6 @@
 /**
- * analyticsProjectLines(): the analytics-project line, the no-project warning, the connect hint and consent mismatches.
+ * analyticsProjectLines(): the analytics-project line, the no-project warning, the connect hint and the folders whose consent
+ * covers the analytics project; nothing without a connected analytics connector.
  * @group unit
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   analyticsProjectOf: vi.fn(),
   currentEvidenceIdentity: vi.fn(),
   listConsents: vi.fn(),
+  hasActiveAnalyticsConnector: vi.fn(),
 }));
+vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
 vi.mock('../cold-start-target.js', () => ({ coldStartTarget: mocks.coldStartTarget }));
 vi.mock('@/utils/config.js', () => ({ ConfigLoader: { analyticsProjectOf: mocks.analyticsProjectOf } }));
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: mocks.currentEvidenceIdentity }));
@@ -28,6 +31,23 @@ describe('analyticsProjectLines', () => {
     mocks.analyticsProjectOf.mockImplementation(async (name: string) => (name === 'work' ? 'P' : undefined));
     mocks.currentEvidenceIdentity.mockResolvedValue(own);
     mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
+    mocks.hasActiveAnalyticsConnector.mockResolvedValue(true);
+  });
+
+  it('with no analytics connector connected, reports nothing and reads no credentials', async () => {
+    mocks.hasActiveAnalyticsConnector.mockResolvedValue(false);
+    mocks.analyticsProjectOf.mockResolvedValue(undefined);
+    expect(await analyticsProjectLines()).toEqual([]);
+    expect(mocks.currentEvidenceIdentity).not.toHaveBeenCalled();
+  });
+
+  it('a project that is not Latin-1 text is a warning, not a list of covering folders', async () => {
+    mocks.analyticsProjectOf.mockResolvedValue('Проєкт');
+    mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('/work/repo', 'epm-cdme')] });
+    const findings = await analyticsProjectFindings();
+    expect(findings[1]).toMatchObject({ level: 'warn', message: expect.stringMatching(/not Latin-1 .* no folder consent covers it/) });
+    expect(findings).toHaveLength(2);
+    expect(mocks.listConsents).not.toHaveBeenCalled();
   });
 
   it("prints the proxy profile's analytics project", async () => {

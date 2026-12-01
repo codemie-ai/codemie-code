@@ -73,6 +73,7 @@ const copilotCollect = vi.fn();
 const claudeReadScope = vi.fn();
 const copilotReadScope = vi.fn();
 vi.mock('../analytics-connectors.js', () => ({
+  hasActiveAnalyticsConnector: async () => true,
   ANALYTICS_CONNECTORS: [
     { id: 'claude-code-otlp', collect: () => claudeCollect(), readScope: () => claudeReadScope() },
     { id: 'copilot-cli-otlp', collect: () => copilotCollect(), readScope: () => copilotReadScope() },

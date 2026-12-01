@@ -106,14 +106,15 @@ async function resolveProjectName(
  * 2. the analytics project of the profile the proxy runs on (`coldStartTarget(cwd)` → `ConfigLoader.analyticsProjectOf`,
  *    global record only), pinned with origin `proxy`;
  * 3. today's chain (`CODEMIE_PROJECT` → the hook's config, see `fallbackProject`), pinned with no origin.
- * A failed proxy lookup is not an absent project: step 3 is used for this call but not pinned, so a later hook retries.
- * Without a `sessionId` nothing is read from or written to the pin. Never throws.
+ * A failed proxy lookup (an unreadable global config included) is not an absent project: step 3 is used for this call
+ * but not pinned, and the result carries `unresolved`, so a caller that freezes the project (the evidence stamp) can
+ * refuse it and a later hook retries. Without a `sessionId` nothing is read from or written to the pin. Never throws.
  */
 export async function resolveAnalyticsProject(
   cwd: string,
   sessionId: string | undefined,
   policy: ProjectPolicy = {}
-): Promise<PinnedProject> {
+): Promise<ResolvedAnalyticsProject> {
   return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
 }
 
@@ -126,7 +127,7 @@ export async function resolveLaunchAnalyticsProject(
   cwd: string,
   sessionId: string | undefined,
   launchProject: string | undefined
-): Promise<PinnedProject> {
+): Promise<ResolvedAnalyticsProject> {
   return analyticsProjectOr(cwd, sessionId, async () => launchProject?.trim() ?? '');
 }
 
@@ -134,16 +135,19 @@ export async function resolveLaunchAnalyticsProject(
  * The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin): for `proxy connect --profile`,
  * whose consent is checked before the daemon moves to that profile.
  */
-export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<PinnedProject> {
+export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<ResolvedAnalyticsProject> {
   return analyticsProjectOr(cwd, undefined, () => fallbackProject(cwd, {}), profile);
 }
+
+/** A resolved analytics project; `unresolved`: the proxy lookup failed, so `project` is a fallback that must not be frozen. */
+export type ResolvedAnalyticsProject = PinnedProject & { unresolved?: true };
 
 async function analyticsProjectOr(
   cwd: string,
   sessionId: string | undefined,
   fallback: () => Promise<string>,
   profile?: string
-): Promise<PinnedProject> {
+): Promise<ResolvedAnalyticsProject> {
   const pinned = sessionId ? await readPinnedProjectName(sessionId) : undefined;
   if (pinned) {
     return pinned;
@@ -156,7 +160,8 @@ async function analyticsProjectOr(
 
   const resolved = await fallback();
   // Pinning the fallback after a failed lookup would make a transient error the session's attribution for good
-  return sessionId && proxy.kind === 'none' ? pinProjectName(sessionId, resolved) : { project: resolved };
+  if (proxy.kind === 'failed') return { project: resolved, unresolved: true };
+  return sessionId ? pinProjectName(sessionId, resolved) : { project: resolved };
 }
 
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };

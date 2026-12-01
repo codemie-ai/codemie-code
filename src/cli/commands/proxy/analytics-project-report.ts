@@ -2,7 +2,7 @@
  * What `proxy start|connect|restart|status` and `doctor` report about the analytics project: the CodeMie project OTLP
  * analytics sessions are attributed to (the proxy profile's, from its global record), a warning when it has none,
  * a hint when no proxy was ever connected, and the connected folders whose consent, granted for another project, now
- * covers the analytics project (`ConsentScope.proxyProject`).
+ * covers the analytics project (`ConsentScope.proxyProject`). Nothing while no analytics connector is connected.
  */
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
@@ -10,7 +10,9 @@ import { logger } from '@/utils/logger.js';
 import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
+import { rawProjectHeader } from '@/utils/header-value.js';
 import { coldStartTarget } from './cold-start-target.js';
+import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 
 const canon = (project: string): string => project.trim().toLowerCase();
@@ -25,10 +27,12 @@ export interface AnalyticsProjectFinding {
 
 /**
  * The findings for the analytics project of `opts.profile`, else of the proxy's target profile (`coldStartTarget`).
- * Empty for a local-mode daemon (no profile) or on failure. Never throws.
+ * Empty for a local-mode daemon (no profile), with no analytics connector connected (no session is attributed, so
+ * nothing to report and no credentials read) or on failure. Never throws.
  */
 export async function analyticsProjectFindings(opts: { profile?: string } = {}): Promise<AnalyticsProjectFinding[]> {
   try {
+    if (!(await hasActiveAnalyticsConnector())) return [];
     const target = opts.profile ? undefined : await coldStartTarget();
     if (!opts.profile && !target) return [];
     const profile = opts.profile ?? target?.profile;
@@ -89,9 +93,14 @@ function noProjectWarning(profile: string | undefined): string {
 
 /**
  * One `ok` finding per folder the signed-in account connected for a project other than `project`: that consent covers
- * the proxy profile's analytics project too, so the user sees where its sessions now go. None when signed out.
+ * the proxy profile's analytics project too, so the user sees where its sessions now go. None when signed out; a
+ * warning instead when the project is not a Latin-1 header value, which no consent covers.
  */
 async function carriedConsents(project: string): Promise<AnalyticsProjectFinding[]> {
+  if (rawProjectHeader(project) === undefined) {
+    // No consent covers a project the backend cannot receive (`scopeMatches`): say so instead of listing folders
+    return [{ level: 'warn', message: `Analytics project ${project} is not Latin-1 text, so it cannot be sent and no folder consent covers it` }];
+  }
   const identity = await currentEvidenceIdentity();
   if (!identity) return [];
   const listed = await listConsents(identity);

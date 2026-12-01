@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development or superpowers:executing-plans. Steps use `- [ ]`.
 
+> **Superseded in part (PR #939 review).** The record marker shipped as `po: 'p'`, not `project_origin: 'proxy'`.
+> Tasks 9 and 11: a folder consent for another project now covers proxy-project sessions (`ConsentScope.proxyProject`);
+> the CLI lists such folders as information and prints no `consent grant --project` command. The report is shown only
+> with an analytics connector connected. spec.md is the current description.
+
 **Goal:** OTLP analytics sessions take their CodeMie project from the proxy profile's global record (spec.md), frozen in the session pin and record. The cwd chain stays as the fallback.
 
 **Architecture:** One global-only rule `ConfigLoader.analyticsProjectOf(name)` plus one extracted target selector `coldStartTarget()` feed `resolveAnalyticsProject()` (pin → proxy → env/cwd). Its `origin` travels unchanged through pin → pending fields → record (`project_origin: 'proxy'`, local-only). The folder check, owner-pending replay, Cowork and the CLI read that value.

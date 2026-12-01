@@ -8,7 +8,7 @@
 import stripAnsi from 'strip-ansi';
 import type { MetricDelta } from '../../../../../../agents/core/metrics/types.js';
 import type { Session } from '../../../../../../agents/core/session/types.js';
-import { legacyMetricsProject } from '../../../../../../agents/core/session/legacy-metrics-gate.js';
+import { legacyMetricsProject } from '@/agents/core/session/legacy-metrics-gate.js';
 import type {ToolUsageAttributes, SessionMetric} from './metrics-types.js';
 import type {AgentMetricsConfig} from '../../../../../../agents/core/types.js';
 import {logger} from '../../../../../../utils/logger.js';

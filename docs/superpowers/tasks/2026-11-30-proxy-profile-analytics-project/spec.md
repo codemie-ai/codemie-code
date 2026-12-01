@@ -43,12 +43,12 @@ only.
 **Pin.** A pin entry carries an optional `origin: 'proxy'`. An absent origin means config or env, so pins
 written before this change read correctly. `readPinnedProjectName` and `pinProjectName` return
 `{project, origin}`, and a writer that loses the race takes the winner's entry. A `proxy`-origin pin refreshes
-`pinnedAt` whenever it is read, so it lasts as long as its session is active. Every adapter whose events carry
+`pinnedAt` on a read once it is an hour old, so it lasts as long as its session is active. Every adapter whose events carry
 a session id passes that id in its hook context so the pin applies: `copilot-chat-otlp` from `session_id`
 (`copilot-chat-otlp.plugin.ts:50-54,72-74`), and `copilot-cli-otlp` when it has no evidence inputs.
 
 **Record.** The stamp takes the origin from the resolver's result, never from `projectSource()` (`stamp.ts:93`).
-A `proxy`-origin record carries a local-only `project_origin: 'proxy'`. It follows the precedent of
+A `proxy`-origin record carries the local-only marker `po: 'p'` (`isProxyOrigin`). It follows the precedent of
 `session_folder` and `projectBinding` (`record-store.ts:46-56`) and is never sent. Its `project_source` is
 `'profile'`. The same single value goes on the pin, the owner-pending fields and the record, with no second
 boolean. If the backend ever wants a distinct source, it is mapped from this value at send time in
@@ -72,18 +72,23 @@ profile has no analytics project, it keeps today's `resolveProject` (`CoworkEven
 **CLI surface.** `proxy start|connect|restart` print `Analytics project: <name> (profile <p>)`. If the profile
 has no analytics project, including a repo-only profile, they print a warning that sessions fall back to the
 folder's project. `proxy status` and `doctor` show the same line. When there is no proxy state and no
-connection record, they print a hint: `codemie proxy connect --profile <yours>`. All five commands also flag a
-connected folder whose work consent is for a project other than the analytics project, and print
-`codemie proxy analytics consent grant --project <P>`.
+connection record, they print a hint: `codemie proxy connect --profile <yours>`. All five commands also list each
+connected folder whose work consent, granted for another project, covers the analytics project (see **Consent**).
+None of this is printed while no analytics connector is connected.
+
+**Consent.** When the session's project is the proxy profile's (`po: 'p'`, a `proxy`-origin pin,
+`Session.analyticsProjectOrigin`), a folder consent granted for any project covers it, as the all-folders consent
+covers every project. Folder coverage, owner, backend and the Latin-1 rule still apply. Nobody re-grants after the
+upgrade; `consent revoke <folder>` stops it.
 
 **Docs.** `docs/ARCHITECTURE-OTLP-PLUGIN.md:100,118-120,303-309` currently states the opposite rule; it is
-rewritten. `docs/COMMANDS.md` gets the consent default, plus a note that consents granted before this change for
-the cwd project do not cover proxy-project sessions.
+rewritten. `docs/COMMANDS.md` gets the consent default, plus a note that a folder consent granted for another
+project covers proxy-project sessions.
 
 ## Acceptance criteria
 
 - AC1: If the proxy profile's analytics project is P, a new session in a repo whose config says epm-cdme is
-  stamped with P, `project_source: 'profile'` and `project_origin: 'proxy'`. This holds with `CODEMIE_PROJECT`
+  stamped with P, `project_source: 'profile'` and `po: 'p'`. This holds with `CODEMIE_PROJECT`
   set, and when the first hook pinned before any owner or record existed (sign-in after the session started).
 - AC2: The repo defines a local `codemie-sso` with project epm-cdme, and the user's global `codemie-sso` owns P.
   The daemon is started on `codemie-sso`. Result: the analytics project is P, and `DaemonState.project` is
@@ -103,8 +108,9 @@ the cwd project do not cover proxy-project sessions.
 - AC8: The Cowork producer attributes a session to the daemon profile's analytics project. When the profile has
   none, it uses today's resolution.
 - AC9: Start, connect, restart, status and doctor show the analytics-project line, the no-project warning or the
-  connect hint, and flag a consent whose project differs from the analytics project, printing the grant command.
-- AC10: `project_origin` is never sent to the backend. Records carrying it still fit within `MAX_RECORD_CHARS`
+  connect hint, and list each folder whose consent for another project covers the analytics project (no grant
+  command). Nothing is printed while no analytics connector is connected.
+- AC10: `po` is never sent to the backend. Records carrying it still fit within `MAX_RECORD_CHARS`
   (`record-store.ts:134`), and `session_folder` is kept even at the maximum field lengths.
 - AC11: A cold start, or a `proxy connect` without `--profile`, on a profile defined only in the repo produces
   no analytics project and the no-project warning. Its sessions are stamped cwd-sourced, with the folder check
@@ -123,13 +129,16 @@ the cwd project do not cover proxy-project sessions.
 - Backend changes, or any new `project_source` value.
 - Re-attributing sessions that are already stamped, held or pinned.
 - Changing LLM request attribution (`DaemonState.project`, header injection, launcher `CODEMIE_PROJECT`).
-- Migrating consents granted for the cwd project. The mismatch is surfaced (AC9), not repaired.
+- Moving CLI Insights (legacy `/v1/metrics`) of managed launches: they keep the launch profile's project, the real
+  budget use, so a session can appear under two projects. Only the gated `anthropic-subscription` path, which spends
+  no CodeMie budget, follows the analytics project (PR review).
+- Migrating consent entries: a folder consent for another project covers proxy-project sessions as it is (AC9).
 
 ## Decisions
 
 - Proxy profile's project for all analytics sessions over the cwd/launch project — user
 - Fall back to env → pin → cwd when the proxy has no project over holding the session — user
-- Freeze at the first stamp with a local-only `project_from_proxy` marker over re-resolving per event — user
+- Freeze at the first stamp with a local-only `po: 'p'` marker over re-resolving per event — user
 - Cold-start profile's project when there is no daemon state over no proxy project — user
 - Consent default is the analytics project, with `--project` override, over the cwd project — user
 - One `resolveAnalyticsProject()` over per-consumer resolution — user
@@ -141,11 +150,11 @@ the cwd project do not cover proxy-project sessions.
 - A profile defined only in a repo yields no analytics project over letting the repo's workspace project set it for all sessions (AR-1)
 - An `unowned` global profile yields the shared project over no analytics project (AR-1)
 - One extracted `coldStartTarget()` shared by cold start, credentials and the resolver over a third copy of the order (AR-1)
-- A single local-only `project_origin: 'proxy'` value on pin, pending fields and record over a separate boolean marker (AR-2)
-- A `proxy`-origin pin refreshes on read over the fixed 24h TTL (AR-3)
+- A single local-only origin on pin (`origin: 'proxy'`), pending fields and record (`po: 'p'`) over a separate boolean marker (AR-2)
+- A `proxy`-origin pin refreshes on read (at most hourly) over the fixed 24h TTL (AR-3)
 - A `proxy`-origin owner-pending entry writes the record's project as `project_at_cwd` over the cwd project (AR-5)
 - Cowork applies the rule to the daemon's spawn-arg profile and falls back to today's `resolveProject` over the hook resolver (AR-8)
-- Surface consent mismatches in the CLI over migrating consents (AR-4)
+- A folder consent for another project covers the proxy profile's project over asking everyone to re-grant (PR review; supersedes AR-4's "surface the mismatch")
 
 ## Risks
 

@@ -5,6 +5,8 @@ const writeFileMock = vi.fn();
 const mkdirMock = vi.fn();
 const unlinkMock = vi.fn();
 const renameMock = vi.fn();
+const readdirMock = vi.fn();
+const statMock = vi.fn();
 
 vi.mock('node:fs/promises', () => ({
   readFile: readFileMock,
@@ -12,6 +14,8 @@ vi.mock('node:fs/promises', () => ({
   mkdir: mkdirMock,
   unlink: unlinkMock,
   rename: renameMock,
+  readdir: readdirMock,
+  stat: statMock,
 }));
 
 vi.mock('@/utils/logger.js', () => ({
@@ -26,6 +30,8 @@ describe('session-project-pin', () => {
     mkdirMock.mockReset().mockResolvedValue(undefined);
     unlinkMock.mockReset().mockResolvedValue(undefined);
     renameMock.mockReset().mockResolvedValue(undefined);
+    readdirMock.mockReset().mockResolvedValue([]);
+    statMock.mockReset().mockResolvedValue({ mtimeMs: Date.now() });
   });
 
   describe('readPinnedProjectName', () => {
@@ -139,8 +145,31 @@ describe('session-project-pin', () => {
       nowSpy.mockRestore();
     });
 
+    it('a proxy pin younger than an hour is read without a rewrite', async () => {
+      readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now() - 59 * 60 * 1000, origin: 'proxy' }));
+      const { readPinnedProjectName } = await import('../session-project-pin.js');
+      expect(await readPinnedProjectName('s1')).toEqual({ project: 'proj-p', origin: 'proxy' });
+      expect(writeFileMock).not.toHaveBeenCalled();
+      expect(renameMock).not.toHaveBeenCalled();
+    });
+
+    it("a refresh removes this pin's temp files a killed hook left (older than a minute), never a fresh one or another pin's", async () => {
+      readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now() - 2 * HOUR, origin: 'proxy' }));
+      const { readPinnedProjectName } = await import('../session-project-pin.js');
+      readdirMock.mockImplementation(async () => {
+        const pin = (readFileMock.mock.calls[0] as [string])[0].split('/').pop() as string;
+        return [`${pin}.1.aa.tmp`, `${pin}.2.bb.tmp`, `${'0'.repeat(64)}.json.3.cc.tmp`, pin];
+      });
+      statMock.mockImplementation(async (path: string) => ({ mtimeMs: path.endsWith('.2.bb.tmp') ? Date.now() : Date.now() - 5 * 60 * 1000 }));
+      await readPinnedProjectName('s1');
+      const removed = unlinkMock.mock.calls.map(([path]) => String(path));
+      expect(removed.some((path) => path.endsWith('.1.aa.tmp'))).toBe(true);
+      expect(removed.some((path) => path.endsWith('.2.bb.tmp'))).toBe(false);
+      expect(removed.some((path) => path.includes(`${'0'.repeat(64)}.json`))).toBe(false);
+    });
+
     it('a proxy pin refresh never truncates the pin: it writes a temp file and renames it over the pin', async () => {
-      readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now(), origin: 'proxy' }));
+      readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now() - 2 * HOUR, origin: 'proxy' }));
       const { readPinnedProjectName } = await import('../session-project-pin.js');
       expect(await readPinnedProjectName('s1')).toEqual({ project: 'proj-p', origin: 'proxy' });
       const [pinPath] = readFileMock.mock.calls[0] as [string];
@@ -151,7 +180,7 @@ describe('session-project-pin', () => {
     });
 
     it('a failed refresh rename removes its temp file and the pin still reads', async () => {
-      readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now(), origin: 'proxy' }));
+      readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now() - 2 * HOUR, origin: 'proxy' }));
       renameMock.mockRejectedValue(new Error('EPERM'));
       const { readPinnedProjectName } = await import('../session-project-pin.js');
       expect(await readPinnedProjectName('s1')).toEqual({ project: 'proj-p', origin: 'proxy' });

@@ -39,6 +39,7 @@ vi.mock('../../identity-resolver.js', async (orig) => ({
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: {
     getActiveProfileName: async () => 'work',
+    analyticsProjectOf: async () => undefined,
     load: async () => ({ codeMieProject: m.project }),
     hasLocalConfig: async () => false,
     resolveProfileIdentity: async () => ({ projectOrigin: 'profile' }),

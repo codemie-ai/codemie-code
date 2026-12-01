@@ -127,14 +127,14 @@ describe('identity-fields', () => {
       expect(project.analyticsProjectOf).toHaveBeenCalledWith(undefined);
     });
 
-    it('a failing proxy lookup falls back and never throws', async () => {
+    it('a failing proxy lookup falls back, marked unresolved, and never throws', async () => {
       project.coldStartTarget.mockRejectedValue(new Error('boom'));
-      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project', unresolved: true });
     });
 
     it('a failing proxy lookup does not pin the fallback, so a later hook retries and gets the proxy project', async () => {
       project.coldStartTarget.mockRejectedValueOnce(new Error('EACCES'));
-      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project', unresolved: true });
       expect(project.pinProjectName).not.toHaveBeenCalled();
 
       project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
@@ -146,7 +146,7 @@ describe('identity-fields', () => {
     it('a failing analytics-project read is a failure too, not an absent project', async () => {
       project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'work' });
       project.analyticsProjectOf.mockRejectedValue(new Error('read failed'));
-      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project', unresolved: true });
       expect(project.pinProjectName).not.toHaveBeenCalled();
     });
 
@@ -184,9 +184,9 @@ describe('identity-fields', () => {
         expect(project.load).not.toHaveBeenCalled();
       });
 
-      it("a failing lookup gives the launcher's project unpinned", async () => {
+      it("a failing lookup gives the launcher's project unpinned, marked unresolved", async () => {
         project.coldStartTarget.mockRejectedValue(new Error('boom'));
-        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'Y' });
+        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'Y', unresolved: true });
         expect(project.pinProjectName).not.toHaveBeenCalled();
       });
     });
