@@ -159,4 +159,64 @@ describe('hook.ts SessionStart transcript correlation', () => {
     expect(markerFiles(transcriptPath)).toHaveLength(0);
     cleanup(sessionId, transcriptPath);
   });
+
+  it('skips the wait on re-entry of a record already matched to a transcript file', async () => {
+    const sessionId = 'test-corr-matched';
+    const transcriptPath = join(TMP, 'claude-matched.jsonl');
+    cleanup(sessionId, transcriptPath);
+    writeFileSync(
+      getSessionPath(sessionId),
+      JSON.stringify({
+        sessionId,
+        agentName: 'claude',
+        provider: 'ai-run-sso',
+        startTime: Date.now() - 1000,
+        workingDirectory: process.cwd(),
+        status: 'active',
+        activeDurationMs: 5,
+        correlation: { status: 'matched', agentSessionId: 'claude-matched', agentSessionFile: transcriptPath, retryCount: 0 },
+      })
+    );
+
+    const { processEvent } = await import('../hook.js');
+    await processEvent(startEvent('claude-matched', transcriptPath, 'compact'), { ...baseConfig, sessionId });
+
+    const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
+    expect(mockWait).not.toHaveBeenCalled();
+    expect(saved.correlation.status).toBe('matched');
+    expect(saved.correlation.agentSessionFile).toBe(transcriptPath);
+    cleanup(sessionId, transcriptPath);
+  });
+
+  it('waits for the transcript before taking the reconcile lock of a new generation', async () => {
+    const sessionId = 'test-corr-lock-order';
+    const transcriptPath = join(TMP, 'claude-lock-order.jsonl');
+    cleanup(sessionId, transcriptPath);
+    writeFileSync(
+      getSessionPath(sessionId),
+      JSON.stringify({
+        sessionId,
+        agentName: 'claude',
+        provider: 'ai-run-sso',
+        startTime: Date.now() - 1000,
+        workingDirectory: process.cwd(),
+        status: 'active',
+        activeDurationMs: 5,
+        correlation: { status: 'matched', agentSessionId: 'claude-old-generation', retryCount: 0 },
+      })
+    );
+    const { reconcileLockPath } = await import('../../../agents/core/session/stale-session-reconciliation.js');
+    let lockHeldDuringWait: boolean | undefined;
+    mockWait.mockImplementation(async () => {
+      lockHeldDuringWait = existsSync(reconcileLockPath(sessionId));
+      return false;
+    });
+
+    const { processEvent } = await import('../hook.js');
+    await processEvent(startEvent('claude-new-generation', transcriptPath, 'clear'), { ...baseConfig, sessionId });
+
+    expect(mockWait).toHaveBeenCalledTimes(1);
+    expect(lockHeldDuringWait).toBe(false);
+    cleanup(sessionId, transcriptPath);
+  });
 });
