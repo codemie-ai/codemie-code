@@ -251,7 +251,7 @@ interface Composition {
   orgFetchSucceeded: boolean;
 }
 
-/** Steps 5-6 groundwork: the managed set (bundled defaults narrowed on a failed fetch, merged with the org catalog) and the composed profile. */
+/** Steps 5-6 groundwork: the managed set (defaults narrowed on a failed fetch, none when the stored list is unreadable, merged with the org catalog) and the composed profile. */
 function composeProfile(
   source: Candidate | null,
   accepted: Set<Category>,
@@ -261,7 +261,7 @@ function composeProfile(
   const orgFetchSucceeded = org !== null;
   const seedDefaults = orgFetchSucceeded
     ? DEFAULT_MANAGED_MCP_SERVERS
-    : selectDefaultsForFailedFetch(existingShape?.mcpServers ?? []);
+    : existingShape?.mcpUnreadable === true ? [] : selectDefaultsForFailedFetch(existingShape?.mcpServers ?? []);
   const { managed, oauthDowngrades, displacedDefaults } = mergeManagedMcpServers(seedDefaults, org ?? []);
   if (oauthDowngrades.length > 0) {
     logger.warn(

@@ -455,6 +455,47 @@ describe('connectDesktop', () => {
       expect(servers((await codemieProfile()).profile).map((s) => s.name)).toContain('heroes');
     });
 
+    it.each([
+      ['bad JSON text', '{not json'],
+      ['a JSON object', JSON.stringify({ name: 'x' })],
+    ])('a failed org fetch with an unreadable stored managed list (%s) seeds no bundled defaults', async (_label, stored) => {
+      await seed(
+        { appliedId: 'cm', entries: [{ id: 'cm', name: 'CodeMie Proxy' }] },
+        {
+          cm: {
+            inferenceProvider: 'gateway',
+            inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
+            inferenceGatewayApiKey: `${GATEWAY_KEY}.claude-desktop`,
+            managedMcpServers: stored,
+          },
+        }
+      );
+      fetchCatalog.mockResolvedValue(null);
+
+      await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(servers((await codemieProfile()).profile)).toEqual([]);
+    });
+
+    it('a failed org fetch with a stored managed list that is a number seeds no bundled defaults', async () => {
+      await seed(
+        { appliedId: 'cm', entries: [{ id: 'cm', name: 'CodeMie Proxy' }] },
+        {
+          cm: {
+            inferenceProvider: 'gateway',
+            inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
+            inferenceGatewayApiKey: `${GATEWAY_KEY}.claude-desktop`,
+            managedMcpServers: 42,
+          },
+        }
+      );
+      fetchCatalog.mockResolvedValue(null);
+
+      await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(servers((await codemieProfile()).profile)).toEqual([]);
+    });
+
     it('a successful org-catalog fetch that drops a server revokes it', async () => {
       await seed(ONE_USER_META, { 'user-1': userProfile() });
       fetchCatalog.mockResolvedValue([{ name: 'heroes', transport: 'http', url: 'https://h.example/mcp', oauth: true }]);
