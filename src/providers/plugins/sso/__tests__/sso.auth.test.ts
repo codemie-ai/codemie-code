@@ -166,11 +166,13 @@ describe('CodeMieSSO.authenticate headless', () => {
     expect(storeSSOCredentials).toHaveBeenCalledTimes(1);
   });
 
-  it('prints the login URL even when quiet', async () => {
+  it('does not print the login URL under quiet: headless is rejected before any output', async () => {
     promptForPastedToken.mockResolvedValue(validToken);
-    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true, quiet: true });
+    (console.log as unknown as ReturnType<typeof vi.fn>).mockClear();
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true, quiet: true });
+    expect(result.success).toBe(false);
     const out = (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0])).join('\n');
-    expect(out).toContain('https://codemie.example.com/code-assistant-api/v1/auth/login/');
+    expect(out).not.toContain('https://codemie.example.com/code-assistant-api/v1/auth/login/');
   });
 
   it('retries bad pastes up to 3 times, then fails with nothing stored and no input echoed', async () => {
