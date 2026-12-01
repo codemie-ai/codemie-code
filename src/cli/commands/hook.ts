@@ -1638,18 +1638,20 @@ export async function processEvent(event: BaseHookEvent, config?: HookProcessing
 
 /** `--source` value of the OTLP entries in the CodeMie Claude plugin's own hooks.json. */
 const SHIPPED_PLUGIN_HOOK_SOURCE = 'plugin';
-const CLAUDE_CODE_OTLP_AGENT = 'claude-code-otlp';
+/** Agents whose launch also installs a marked entry, so their connector's unmarked entry yields to it. */
+const SESSION_PROXY_MARKED_AGENTS: ReadonlySet<string> = new Set(['claude-code-otlp', 'copilot-cli-otlp']);
 
 /**
  * Whether this OTLP hook invocation leaves the event to the other entry, so each event is sent once. A Claude Code
- * launch with a session proxy fires both the shipped plugin's marked entry and, on a connected home, the connector's
- * unmarked user-settings entry: the marked one sends only with a session proxy, the connector's only without one.
+ * or Copilot CLI launch with a session proxy fires both the launch's marked entry (the shipped Claude plugin's, the
+ * Copilot launcher's hook file) and, on a connected home, the connector's unmarked entry: the marked one sends only
+ * with a session proxy, the connector's only without one.
  * Decided before any destination is resolved, so a stood-down hook reads no daemon state and starts no daemon.
  */
 function otlpHookStandsDown(opts: { agent?: string; source?: string }, env: NodeJS.ProcessEnv): boolean {
   const sessionProxy = Boolean(env.CODEMIE_SESSION_ANALYTICS_URL?.trim());
   if (opts.source === SHIPPED_PLUGIN_HOOK_SOURCE) return !sessionProxy;
-  return opts.agent === CLAUDE_CODE_OTLP_AGENT && sessionProxy;
+  return opts.agent !== undefined && SESSION_PROXY_MARKED_AGENTS.has(opts.agent) && sessionProxy;
 }
 
 /**

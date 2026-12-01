@@ -141,6 +141,71 @@ describe('hook command analytics wiring', () => {
     }
   });
 
+  it('connector hook stands down under the session-proxy env (copilot-cli-otlp)', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      // The connector's Copilot hook file entry carries no --source marker.
+      await createHookCommand().parseAsync(['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted'], { from: 'user' });
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+
+      // The launcher's marked entry is the one that sends (fresh stdin: the first invocation consumed it).
+      Object.defineProperty(process, 'stdin', {
+        value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+        configurable: true,
+      });
+      await createHookCommand().parseAsync(
+        ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
+      );
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the launcher\'s marked Copilot entry sends nothing and starts no daemon without the session-proxy env', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      vi.mocked(ensureLocalOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(
+        ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
+      );
+
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(ensureLocalOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('copilot-chat-otlp connector entries do not stand down under the session-proxy env', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'copilot-chat-otlp'], { from: 'user' });
+
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('shipped OTLP hook sends nothing and starts no daemon when the session-proxy env is absent', async () => {
     vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
     vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');

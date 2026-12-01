@@ -73,12 +73,15 @@ export function getCopilotCliHookFilePath(): string {
  * Absolute `node` + script path per event, so the hook runner's PATH doesn't matter; `env` only when the runtime
  * carries a variable.
  */
-function resolveHookEntry(eventName: string, runtime: HookRuntime): Record<string, unknown> {
+function resolveHookEntry(eventName: string, runtime: HookRuntime, source?: string): Record<string, unknown> {
   // dist/cli/commands/proxy/connectors/copilot-cli-otlp.js -> ../../../../../bin/codemie.js (repo root's bin/)
   const cliEntry = join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
   return {
     exec: runtime.node,
-    args: [cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName],
+    args: [
+      cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName,
+      ...(source ? ['--source', source] : []),
+    ],
     timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
     ...(Object.keys(runtime.env).length > 0 ? { env: runtime.env } : {}),
   };
@@ -117,11 +120,19 @@ export async function readCopilotCliHookInstall(): Promise<string | null> {
   return (await readCopilotCliHookCommand())?.script ?? null;
 }
 
+export interface CopilotHookFileOptions {
+  /** `--source` marker on every entry (the launcher's own file uses `plugin`); the connector's entries carry none. */
+  source?: string;
+}
+
 /** Copilot CLI hook config: `version` must be the literal 1 and events live under `hooks`. */
-export function buildHookFileContent(runtime: HookRuntime = processHookRuntime()): Record<string, unknown> {
+export function buildHookFileContent(
+  runtime: HookRuntime = processHookRuntime(),
+  opts: CopilotHookFileOptions = {}
+): Record<string, unknown> {
   const hooks: Record<string, unknown> = {};
   for (const eventName of CLI_HOOK_EVENT_NAMES) {
-    hooks[eventName] = [resolveHookEntry(eventName, runtime)];
+    hooks[eventName] = [resolveHookEntry(eventName, runtime, opts.source)];
   }
   return { version: 1, hooks };
 }
