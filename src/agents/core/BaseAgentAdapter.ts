@@ -1311,11 +1311,14 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * The login owner of an SSO launch's analytics: the signed-in email of the stored login the proxy forwards with
-   * (the sync environment's first, then the target's — the proxy's own order). Empty when there is no login or it
-   * names no owner. Never throws.
+   * The login of an SSO launch's analytics, from one lookup of the stored login the proxy forwards with (the sync
+   * environment's first, then the target's — the proxy's own order): its signed-in email (the owner) and its API base
+   * (the environment). Both empty when there is no login; the owner is empty when it names none. Never throws.
    */
-  private async sessionAnalyticsOwner(env: NodeJS.ProcessEnv, targetApiUrl: string): Promise<string> {
+  private async sessionAnalyticsLogin(
+    env: NodeJS.ProcessEnv,
+    targetApiUrl: string
+  ): Promise<{ owner: string; environmentUrl: string }> {
     try {
       const [{ CodeMieSSO }, { withVerifiedOwner }] = await Promise.all([
         import('@/providers/plugins/sso/sso.auth.js'),
@@ -1325,10 +1328,14 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       const credentials =
         (env.CODEMIE_URL ? await sso.getStoredCredentials(env.CODEMIE_URL) : null) ??
         (await sso.getStoredCredentials(targetApiUrl));
-      return credentials ? (await withVerifiedOwner(credentials)).email?.trim() ?? '' : '';
+      if (!credentials) return { owner: '', environmentUrl: '' };
+      return {
+        owner: (await withVerifiedOwner(credentials)).email?.trim() ?? '',
+        environmentUrl: credentials.apiUrl?.trim() ?? '',
+      };
     } catch (error) {
-      logger.debug(`[BaseAgentAdapter] session analytics owner lookup failed: ${error instanceof Error ? error.name : 'error'}`);
-      return '';
+      logger.debug(`[BaseAgentAdapter] session analytics login lookup failed: ${error instanceof Error ? error.name : 'error'}`);
+      return { owner: '', environmentUrl: '' };
     }
   }
 
@@ -1346,7 +1353,11 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       // Build proxy configuration
       const config = this.buildProxyConfig(env);
       if (config.analyticsDestination) {
-        config.analyticsDestination.owner = await this.sessionAnalyticsOwner(env, config.targetApiUrl);
+        // The environment of a launch is the analytics API base of the login the proxy forwards with: the sync API URL
+        // when the profile sets one, else that login's apiUrl (an ai-run-sso profile sets only CODEMIE_URL).
+        const login = await this.sessionAnalyticsLogin(env, config.targetApiUrl);
+        config.analyticsDestination.owner = login.owner;
+        config.analyticsDestination.environmentUrl ||= login.environmentUrl;
       }
 
       // Create and start the proxy
@@ -1371,6 +1382,9 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         env.CODEMIE_SESSION_ANALYTICS_URL = url;
         env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
         env.CODEMIE_SESSION_ANALYTICS_OWNER = config.analyticsDestination.owner;
+        // The hook process records the same environment; CODEMIE_SYNC_API_URL stays as the profile set it (session sync
+        // reads it).
+        env.CODEMIE_SESSION_ANALYTICS_ENV_URL = config.analyticsDestination.environmentUrl;
       } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
         // A JWT launch has no CodeMie login to report analytics with: the marker stops every hook of this launch
         // (the connector's included) from sending, and the user is told once. Session sync is untouched.

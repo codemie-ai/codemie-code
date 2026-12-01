@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const readStateMock = vi.fn();
 const getStoredCredentialsMock = vi.fn();
@@ -137,6 +137,66 @@ describe('resolveHookCredentials', () => {
     });
     expect(getStoredCredentialsMock).toHaveBeenCalledWith('https://env.example.com/code-assistant-api');
     expect(readStateMock).not.toHaveBeenCalled();
+  });
+
+  describe('SSO session-proxy destination recorded with the login apiUrl', () => {
+    const login = {
+      cookies: { session: 'test-cookie' },
+      apiUrl: 'https://codemie.example.com/code-assistant-api',
+      email: 'owner@example.com',
+    };
+    const destination = {
+      project: 'proj-a',
+      environmentUrl: 'https://codemie.example.com/code-assistant-api',
+      owner: 'owner@example.com',
+      source: 'session-proxy' as const,
+      intake: { url: 'http://127.0.0.1:1', key: 'test-key' },
+    };
+    // The store is keyed by the normalised CodeMie URL (protocol + host), as CredentialStore does.
+    const storedFor = (origin: string) => async (url: string) => (new URL(url).origin === origin ? login : null);
+    let savedCodeMieUrl: string | undefined;
+
+    beforeEach(() => {
+      readStateMock.mockRejectedValue(new Error('daemon state must not be read'));
+      savedCodeMieUrl = process.env.CODEMIE_URL;
+    });
+    afterEach(() => {
+      if (savedCodeMieUrl === undefined) delete process.env.CODEMIE_URL;
+      else process.env.CODEMIE_URL = savedCodeMieUrl;
+    });
+
+    it('resolves the stored login (CODEMIE_URL https://codemie.example.com, no CODEMIE_SYNC_API_URL)', async () => {
+      process.env.CODEMIE_URL = 'https://codemie.example.com';
+      getStoredCredentialsMock.mockImplementation(storedFor('https://codemie.example.com'));
+
+      await expect(resolveHookCredentials({ destination })).resolves.toMatchObject({
+        apiUrl: 'https://codemie.example.com/code-assistant-api',
+        email: 'owner@example.com',
+      });
+      expect(readStateMock).not.toHaveBeenCalled();
+    });
+
+    it('resolves the login through the launch CODEMIE_URL when its API base is on another host', async () => {
+      process.env.CODEMIE_URL = 'https://codemie.example.com';
+      const apiLogin = { ...login, apiUrl: 'https://api.codemie.example.com/code-assistant-api' };
+      getStoredCredentialsMock.mockImplementation(async (url: string) =>
+        new URL(url).origin === 'https://codemie.example.com' ? apiLogin : null
+      );
+
+      await expect(
+        resolveHookCredentials({ destination: { ...destination, environmentUrl: apiLogin.apiUrl } })
+      ).resolves.toMatchObject({ apiUrl: apiLogin.apiUrl, email: 'owner@example.com' });
+      expect(getStoredCredentialsMock).toHaveBeenCalledWith('https://codemie.example.com');
+    });
+
+    it('does not take the CODEMIE_URL login when it is for another environment', async () => {
+      process.env.CODEMIE_URL = 'https://codemie.example.com';
+      getStoredCredentialsMock.mockImplementation(storedFor('https://codemie.example.com'));
+
+      await expect(
+        resolveHookCredentials({ destination: { ...destination, environmentUrl: 'https://other.example.org/code-assistant-api' } })
+      ).resolves.toBeNull();
+    });
   });
 
   it('a do-not-send destination names no login and reads no daemon state', async () => {

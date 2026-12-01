@@ -130,6 +130,42 @@ describe('spool segments', () => {
     expect(await ownSpoolSegment({ syncApiUrl: SEG_DEST.environmentUrl } as never, credentials, '')).toBeUndefined();
   });
 
+  describe('SSO login without a sync API URL (CODEMIE_URL https://codemie.example.com, no CODEMIE_SYNC_API_URL)', () => {
+    const login = {
+      cookies: { session: 'test-cookie' },
+      apiUrl: 'https://codemie.example.com/code-assistant-api',
+      email: 'owner@example.com',
+      timestamp: 0,
+    } as unknown as SSOCredentials;
+    const SSO_DEST = { project: 'proj-a', environmentUrl: login.apiUrl, owner: 'owner@example.com' };
+
+    it('a background daemon without syncApiUrl takes its segment from its login apiUrl, the session proxy\'s segment', async () => {
+      const { ownSpoolSegment } = await import('../spool-walk.js');
+      const sessionProxy = await ownSpoolSegment({ analyticsDestination: SSO_DEST } as never, login, '');
+      const daemon = await ownSpoolSegment({} as never, login, 'owner@example.com');
+
+      expect(daemon).toBe(await segmentOf(SSO_DEST));
+      expect(daemon).toBe(sessionProxy);
+    });
+
+    it('a session-proxy session recorded with the login apiUrl is delivered, not held with analytics_endpoint_mismatch', async () => {
+      const { ownSpoolSegment } = await import('../spool-walk.js');
+      const segment = await ownSpoolSegment({ analyticsDestination: SSO_DEST } as never, login, '');
+      expect(segment).toBe(await segmentOf(SSO_DEST));
+      await seedSession('s-sso', segment, SSO_DEST);
+
+      await tickAs(segment, login);
+
+      const { readStatus } = await import('../session-status.js');
+      const { withSpoolSegment } = await import('../spool-paths.js');
+      const status = await withSpoolSegment(segment as string, () => readStatus('s-sso'));
+      expect(JSON.stringify(status ?? {})).not.toContain('analytics_endpoint_mismatch');
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain(
+        'https://codemie.example.com/code-assistant-api/v1/analytics/cli-analytics/event-hooks'
+      );
+    });
+  });
+
   it('root listing ignores subdirectories and sends a destination-less v0.17.5 record as before', async () => {
     await seedSession('s-root');
     // A directory whose name looks like a status file is not a session.

@@ -28,7 +28,8 @@ export interface AnalyticsDestination {
 
 /**
  * The destination of a launch that carries a session proxy: `null` when the intake URL or key is absent. The project,
- * the environment address and the owner come from the launch's own env and stay empty when it did not set them.
+ * the environment address and the owner come from the launch's own env and stay empty when it did not set them. The
+ * environment is `CODEMIE_SESSION_ANALYTICS_ENV_URL` (set by the launcher), else `CODEMIE_SYNC_API_URL`.
  */
 export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination | null {
   // The marker wins over any intake the environment may also hold.
@@ -40,7 +41,8 @@ export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination
   if (!url || !key) return null;
   return {
     project: env['CODEMIE_PROJECT']?.trim() ?? '',
-    environmentUrl: env['CODEMIE_SYNC_API_URL']?.trim() ?? '',
+    // The launcher's recorded environment first (the login's API base on an SSO launch without a sync API URL).
+    environmentUrl: env['CODEMIE_SESSION_ANALYTICS_ENV_URL']?.trim() || (env['CODEMIE_SYNC_API_URL']?.trim() ?? ''),
     owner: env['CODEMIE_SESSION_ANALYTICS_OWNER']?.trim() ?? '',
     source: 'session-proxy',
     intake: { url, key },

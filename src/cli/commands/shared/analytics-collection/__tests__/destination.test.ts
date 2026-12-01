@@ -16,6 +16,31 @@ describe('destinationFromEnv', () => {
     const d = destinationFromEnv({ CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1', CODEMIE_SESSION_ANALYTICS_KEY: 'k' });
     expect(d).toMatchObject({ project: '', environmentUrl: '', owner: '', source: 'session-proxy' });
   });
+
+  it('reads the environment from CODEMIE_SESSION_ANALYTICS_ENV_URL first, then CODEMIE_SYNC_API_URL', () => {
+    const intake = { CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1', CODEMIE_SESSION_ANALYTICS_KEY: 'k' };
+    expect(
+      destinationFromEnv({
+        ...intake,
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SESSION_ANALYTICS_ENV_URL: 'https://codemie.example.com/code-assistant-api',
+      })?.environmentUrl
+    ).toBe('https://codemie.example.com/code-assistant-api');
+    expect(
+      destinationFromEnv({
+        ...intake,
+        CODEMIE_SESSION_ANALYTICS_ENV_URL: 'https://codemie.example.com/code-assistant-api',
+        CODEMIE_SYNC_API_URL: 'https://other.example.com/api',
+      })?.environmentUrl
+    ).toBe('https://codemie.example.com/code-assistant-api');
+    expect(destinationFromEnv({ ...intake, CODEMIE_SYNC_API_URL: 'https://other.example.com/api' })?.environmentUrl).toBe(
+      'https://other.example.com/api'
+    );
+    expect(
+      destinationFromEnv({ ...intake, CODEMIE_SESSION_ANALYTICS_ENV_URL: ' ', CODEMIE_SYNC_API_URL: 'https://other.example.com/api' })
+        ?.environmentUrl
+    ).toBe('https://other.example.com/api');
+  });
 });
 
 describe('spoolSegment', () => {

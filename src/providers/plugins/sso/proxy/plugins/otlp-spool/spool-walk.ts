@@ -8,7 +8,8 @@ import { listSessionIds, withSpoolSegment } from './spool-paths.js';
 
 /**
  * The proxy's own segment: a session proxy's is its configured destination's; a background daemon's is its login's
- * `owner` on its environment (`syncApiUrl`). A JWT login, an empty owner or no environment matches no segment.
+ * `owner` on its environment (`syncApiUrl`, else the login's `apiUrl`). A JWT login, an empty owner or no environment
+ * matches no segment.
  */
 export async function ownSpoolSegment(
   config: Pick<ProxyConfig, 'analyticsDestination' | 'syncApiUrl'> | undefined,
@@ -19,7 +20,9 @@ export async function ownSpoolSegment(
   const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
   if (config?.analyticsDestination) return spoolSegment(config.analyticsDestination);
   if (!credentials || isJWTCredentials(credentials)) return undefined;
-  const environmentUrl = config?.syncApiUrl?.trim();
+  // The same derivation as a session proxy's environment: the sync API URL, else the login's own API base (an SSO
+  // daemon has no sync API URL), so a daemon of the same owner on the same environment walks the same segment.
+  const environmentUrl = config?.syncApiUrl?.trim() || credentials.apiUrl?.trim();
   return environmentUrl && owner.trim() ? spoolSegment({ environmentUrl, owner: owner.trim() }) : undefined;
 }
 

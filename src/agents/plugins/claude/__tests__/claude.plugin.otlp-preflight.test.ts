@@ -30,13 +30,18 @@ vi.mock('../../../../cli/commands/proxy/otlp-cold-start.js', () => ({
 
 const healMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', () => ({
-  healClaudeSettingsHooks: healMock,
-}));
+vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../cli/commands/proxy/connectors/claude-code-otlp.js')>();
+  return {
+    healClaudeSettingsHooks: healMock,
+    CODEMIE_ENV_FIXED_VALUES: actual.CODEMIE_ENV_FIXED_VALUES,
+  };
+});
 
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import { ClaudePluginMetadata } from '../claude.plugin.js';
+import { CODEMIE_ENV_FIXED_VALUES } from '../../../../cli/commands/proxy/connectors/claude-code-otlp.js';
 
 describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint refresh', () => {
   beforeEach(() => {
@@ -152,8 +157,7 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
       expect(write).toBeDefined();
       const settings = JSON.parse(String(write?.[1])) as { env: Record<string, string> };
       expect(settings.env).toEqual({
-        CLAUDE_CODE_ENABLE_TELEMETRY: '1',
-        OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+        ...CODEMIE_ENV_FIXED_VALUES,
         OTEL_EXPORTER_OTLP_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp`,
         OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/logs`,
         OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/metrics`,
@@ -170,6 +174,22 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
       expect(writtenPaths.some((path) => path.endsWith('settings.json'))).toBe(false);
       expect(healMock).not.toHaveBeenCalled();
       expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
+    });
+
+    it('settings file env carries every key of the connector fixed set with the connector values (exporters included)', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+
+      const env = await runBeforeRun(sessionEnv());
+
+      const settings = JSON.parse(String(settingsFileWrite(env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS)?.[1])) as {
+        env: Record<string, string>;
+      };
+      expect(Object.keys(CODEMIE_ENV_FIXED_VALUES)).toEqual(
+        expect.arrayContaining(['OTEL_LOGS_EXPORTER', 'OTEL_METRICS_EXPORTER', 'OTEL_TRACES_EXPORTER'])
+      );
+      for (const [key, value] of Object.entries(CODEMIE_ENV_FIXED_VALUES)) {
+        expect(settings.env[key]).toBe(value);
+      }
     });
 
     it('settings file carrying the key is created 0600 with exclusive create', async () => {

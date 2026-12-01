@@ -30,12 +30,16 @@ import {
 } from '../../../utils/installation-detector.js';
 import { ensureOtlpProxy } from '../../../cli/commands/proxy/otlp-cold-start.js';
 import { isClaudeCodeOtlpConnected } from '../../../cli/commands/proxy/connectors/claude-code-otlp-endpoint.js';
-import { healClaudeSettingsHooks } from '../../../cli/commands/proxy/connectors/claude-code-otlp.js';
+import {
+  CODEMIE_ENV_FIXED_VALUES,
+  healClaudeSettingsHooks,
+} from '../../../cli/commands/proxy/connectors/claude-code-otlp.js';
 
 /**
- * Claude Code's OTel settings for a launch with a session proxy, or null without one. The generic endpoint plus all
- * three signal-specific ones (a connected home's user settings carry those, and each overrides the generic endpoint
- * for its signal), the intake key as the Authorization header, and `http/json`.
+ * Claude Code's OTel settings for a launch with a session proxy, or null without one. The connector's whole fixed set
+ * (telemetry on, `http/json`, the three `otlp` exporters — a never-connected home has none of them), the generic
+ * endpoint plus all three signal-specific ones (a connected home's user settings carry those, and each overrides the
+ * generic endpoint for its signal), and the intake key as the Authorization header.
  */
 function sessionProxyTelemetryEnv(env: NodeJS.ProcessEnv): Record<string, string> | null {
   const url = env.CODEMIE_SESSION_ANALYTICS_URL?.trim().replace(/\/+$/, '');
@@ -43,8 +47,7 @@ function sessionProxyTelemetryEnv(env: NodeJS.ProcessEnv): Record<string, string
   if (!url || !key) return null;
   const endpoint = `${url}/v1/analytics/otlp`;
   return {
-    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
-    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    ...CODEMIE_ENV_FIXED_VALUES,
     OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
     OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${endpoint}/v1/logs`,
     OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${endpoint}/v1/metrics`,

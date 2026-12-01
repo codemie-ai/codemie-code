@@ -493,6 +493,60 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBe('http://127.0.0.1:0');
       expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBe(config.analyticsKey);
       expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBe('owner@example.com');
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('https://codemie.example.com/api');
+    });
+
+    it('SSO launch without CODEMIE_SYNC_API_URL takes the environment from the stored login apiUrl and exports it, sync env untouched', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      mockStoredCredentials.mockClear();
+      mockStoredCredentials.mockResolvedValueOnce({
+        email: 'owner@example.com',
+        cookies: { session: 'test-cookie' },
+        apiUrl: 'https://codemie.example.com/code-assistant-api',
+      });
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_PROJECT: 'proj-a',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      // One lookup resolves owner and environment from the same login.
+      expect(mockStoredCredentials).toHaveBeenCalledTimes(1);
+      expect(mockStoredCredentials).toHaveBeenCalledWith('https://codemie.example.com');
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsDestination).toEqual({
+        project: 'proj-a',
+        environmentUrl: 'https://codemie.example.com/code-assistant-api',
+        owner: 'owner@example.com',
+      });
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('https://codemie.example.com/code-assistant-api');
+      expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBe('owner@example.com');
+      expect(env.CODEMIE_SYNC_API_URL).toBeUndefined();
+      expect(config.syncApiUrl).toBeUndefined();
+    });
+
+    it('SSO launch with no stored login keeps environment and owner empty', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsDestination).toMatchObject({ environmentUrl: '', owner: '' });
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('');
     });
 
     it('JWT launch gets no analytics key, destination or session-analytics env', async () => {
@@ -513,6 +567,7 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
       expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBeUndefined();
       expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBeUndefined();
     });
 
     it('JWT launch prints the analytics notice once, sets no session-analytics URL or key, and session sync config is unchanged', async () => {

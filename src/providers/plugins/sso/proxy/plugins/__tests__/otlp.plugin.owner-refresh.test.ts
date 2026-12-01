@@ -23,10 +23,11 @@ vi.mock('../otlp-spool/auth-state.js', () => ({
   markCredentialsStale: vi.fn(),
   resolveFreshCredentials: m.fresh,
 }));
-vi.mock('../otlp-spool/spool-paths.js', async (orig) => ({
-  ...(await orig<object>()),
-  listSessionIds: async () => ['sess-1'],
-}));
+vi.mock('../otlp-spool/spool-paths.js', async (orig) => {
+  const actual = await orig<typeof import('../otlp-spool/spool-paths.js')>();
+  // One root session; the daemon's own login segment (its login's apiUrl, no syncApiUrl) holds none.
+  return { ...actual, listSessionIds: async () => (actual.currentSpoolSegment() ? [] : ['sess-1']) };
+});
 vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (orig) => ({
   ...(await orig<object>()),

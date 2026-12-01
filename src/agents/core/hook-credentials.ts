@@ -6,6 +6,7 @@ import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
 import { logger } from '@/utils/logger.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readsDaemonState } from './destination-source.js';
+import { apiIdentity } from './evidence/api-identity.js';
 
 /**
  * Credentials the OTLP forwarder daemon will use, resolved in the short-lived hook process
@@ -50,12 +51,32 @@ export async function resolveHookCredentials(
   }
 }
 
-/** The login of a destination that is not the daemon's: the one stored for its environment, owned by its owner. */
+/**
+ * The login of a destination that is not the daemon's: the one stored for its environment, owned by its owner. The
+ * store is keyed by the CodeMie URL's protocol and host, so an environment on the CodeMie host (`.../code-assistant-api`)
+ * finds the login directly. An API base on another host does not: then the login is looked up as the launcher looked it
+ * up, by the launch's `CODEMIE_URL` (inherited by the hook process), and taken only when its API base is that
+ * environment.
+ */
 async function credentialsOfDestination(destination: AnalyticsDestination | null | undefined): Promise<SSOCredentials | null> {
   if (destination?.source !== 'session-proxy' || !destination.environmentUrl) return null;
-  const credentials = await new CodeMieSSO().getStoredCredentials(destination.environmentUrl);
+  const sso = new CodeMieSSO();
+  const launchCodeMieUrl = process.env.CODEMIE_URL?.trim();
+  const credentials =
+    (await sso.getStoredCredentials(destination.environmentUrl)) ??
+    (launchCodeMieUrl ? loginOfEnvironment(await sso.getStoredCredentials(launchCodeMieUrl), destination.environmentUrl) : null);
   if (!credentials) return null;
   return destination.owner ? { ...credentials, email: destination.owner } : await withVerifiedOwner(credentials);
+}
+
+/** `credentials` when its API base is `environmentUrl` (compared as the forwarder does: canonical API identity). */
+function loginOfEnvironment(credentials: SSOCredentials | null, environmentUrl: string): SSOCredentials | null {
+  if (!credentials?.apiUrl) return null;
+  try {
+    return apiIdentity(credentials.apiUrl) === apiIdentity(environmentUrl) ? credentials : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
