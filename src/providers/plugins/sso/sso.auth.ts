@@ -21,17 +21,9 @@ import type { SSOLoginResult } from './auth/index.js';
 import { parseSSOToken } from './sso.token-parser.js';
 import { promptForPastedToken, ABORT_MESSAGE } from './sso.paste-prompt.js';
 import { ConfigurationError } from '../../../utils/errors.js';
+import { callbackResultPage, callbackErrorPage } from './sso.callback-pages.js';
 
 const HEADLESS_MAX_ATTEMPTS = 3;
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#x27;');
-}
 
 export { deriveExpiresAt };
 
@@ -40,67 +32,6 @@ export { deriveExpiresAt };
  *
  * Provides browser-based SSO authentication for CodeMie provider
  */
-/** Page shown in the browser after a callback, for a success or a failure result. */
-function callbackResultPage(result: SSOAuthResult): string {
-  return `
-            <!DOCTYPE html>
-            <html>
-              <head>
-                <meta charset="UTF-8">
-                <title>CodeMie Authentication</title>
-                <style>
-                  body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                  .success { color: #28a745; }
-                  .error { color: #dc3545; }
-                </style>
-              </head>
-              <body>
-                ${result.success ? `
-                <h2 class="success">✅ Authentication Successful</h2>
-                <p id="msg">Authentication complete. This window will close in <span id="countdown">3</span> seconds.</p>
-                <script>
-                  let n = 3;
-                  const el = document.getElementById('countdown');
-                  const t = setInterval(function() {
-                    n--;
-                    if (n <= 0) {
-                      clearInterval(t);
-                      window.close();
-                      setTimeout(function() {
-                        const msg = document.getElementById('msg');
-                        if (msg) msg.textContent = 'Authentication complete. You can close this tab.';
-                      }, 300);
-                      return;
-                    }
-                    if (el) el.textContent = String(n);
-                  }, 1000);
-                </script>` : `
-                <h2 class="error">❌ Authentication Failed</h2>
-                <p>You can close this window and return to your terminal.</p>
-                ${result.error ? `<p class="error">Error: ${escapeHtml(result.error)}</p>` : ''}`
-                }
-              </body>
-            </html>
-          `;
-}
-
-/** Page shown in the browser when the callback handler itself throws. */
-function callbackErrorPage(message: string): string {
-  return `
-            <!DOCTYPE html>
-            <html>
-              <head>
-                <meta charset="UTF-8">
-                <title>CodeMie Authentication Error</title>
-              </head>
-              <body>
-                <h2>❌ Authentication Failed</h2>
-                <p>Error: ${escapeHtml(message)}</p>
-                <p>You can close this window and return to your terminal.</p>
-              </body>
-            </html>
-          `;
-}
 
 export class CodeMieSSO {
   private server?: Server;
