@@ -32,6 +32,12 @@ export interface LocalSwitchDeps {
   platform: NodeJS.Platform;
 }
 
+/** What a switch that ran answers: `warn` when its plan failed or a client found could not be set up, else `ok`. */
+export interface LocalSwitchOutcome {
+  outcome: 'ok' | 'warn';
+  text: string;
+}
+
 /**
  * The job's lookup: what `sync install` finds, or the client's own folder — the job's PATH finds no client's binary.
  */
@@ -115,7 +121,7 @@ function storedKeys(raw: string | null): Record<string, unknown> {
  */
 export async function switchToLocalOnce(
   deps: LocalSwitchDeps = realDeps
-): Promise<{ outcome: 'ok' | 'warn'; text: string } | null> {
+): Promise<LocalSwitchOutcome | null> {
   const allowed = await mayTry(deps);
   if (allowed === null) return null;
   const again = await settle(deps.readSettingsRaw(), 'reading the sync settings again');

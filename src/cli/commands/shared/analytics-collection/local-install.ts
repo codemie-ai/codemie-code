@@ -185,7 +185,8 @@ const memberFound: ClientLookup = (client) => isMemberFound(client.member, { ins
  * The clients `found` finds and CodeMie has not set up, in install order: each its label and, when asking for its
  * entries throws a `ConfigurationError` (a file that cannot be read or does not parse), else its `refused` does (its
  * own config keeps the install from setting it up), the install's note of that error as the reason. Writes nothing and
- * never rejects: any other error of a client's readers leaves its entry without a reason.
+ * never throws or rejects: a `found` that rejects gives the client no entry (it is not known to be on the machine), and
+ * any other error of a found client's readers, its `setUp` too, leaves its entry without a reason.
  */
 export async function clientsNotSetUp(
   found: ClientLookup = memberFound,
@@ -195,7 +196,12 @@ export async function clientsNotSetUp(
   for (const client of clients) {
     const label = CLIENT_LABELS[client.name];
     try {
-      if (!(await found(client)) || (await client.setUp())) continue;
+      if (!(await found(client))) continue;
+    } catch {
+      continue;
+    }
+    try {
+      if (await client.setUp()) continue;
     } catch {
       entries.push({ label });
       continue;

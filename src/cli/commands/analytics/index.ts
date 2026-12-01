@@ -14,6 +14,7 @@ import type { CostSummary, SessionCostIndex } from './cost/types.js';
 import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
+import type { LocalSwitchOutcome } from '../shared/analytics-collection/local-switch.js';
 import { logger } from '../../../utils/logger.js';
 import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
@@ -258,7 +259,7 @@ function createSyncRunCommand(): Command {
     .action(async (options: { scheduled?: boolean }) => {
       const { runSync, realSyncDeps, emitRunLine } = await import('./sync/run-sync.js');
       const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
-      let switched: { outcome: 'ok' | 'warn'; text: string } | null = null;
+      let switched: LocalSwitchOutcome | null = null;
       if (options.scheduled === true) {
         try {
           const { switchToLocalOnce } = await import('../shared/analytics-collection/local-switch.js');

@@ -26,6 +26,7 @@ import { clientsNotSetUp } from './local-install.js';
 
 const INSTALL_COMMAND = 'codemie analytics sync install';
 const REINSTALL_HINT = `Run \`${INSTALL_COMMAND}\` again.`;
+const FIX_THEN_REINSTALL_HINT = `Fix that, then run \`${INSTALL_COMMAND}\` again.`;
 const RUN_HINT = 'Run `codemie analytics sync run` to try again.';
 const MARKER_HINT = 'Remove the delivery marker (`analytics-last-sent*` in the CodeMie home); the next delivery writes it again.';
 
@@ -184,13 +185,16 @@ async function folderAndJobRows(status: StatusDeps): Promise<Sections> {
   return [...(await folderRows()), ...(await jobRows(await installedSettings(status), status)), ...(await hookRows())];
 }
 
-/** One warning per client found on this machine and not set up for the local mode, with its reason when it has one. */
+/**
+ * One warning per client found on this machine and not set up for the local mode, with its reason when it has one; a
+ * reason lies in the client's own config, which the install run again does not change, so its row asks to fix it first.
+ */
 async function notSetUpRows(notSetUp: typeof clientsNotSetUp): Promise<Sections> {
   return (await notSetUp()).map(({ label, reason }) => ({
     id: 'local' as const,
     status: 'warn' as const,
     message: `${label} is on this machine and is not set up for the local mode${reason !== undefined ? `: ${reason}` : ''}`,
-    hint: REINSTALL_HINT,
+    hint: reason !== undefined ? FIX_THEN_REINSTALL_HINT : REINSTALL_HINT,
   }));
 }
 

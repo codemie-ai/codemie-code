@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, relative } from 'node:path';
 import { SyncConfigError } from '@/utils/errors.js';
 import type { SyncSettings } from '../../../analytics/sync/types.js';
-import type { LocalSwitchDeps } from '../local-switch.js';
+import type { LocalSwitchDeps, LocalSwitchOutcome } from '../local-switch.js';
 import { setUpHome, spawnedArgs, stateFile, tearDownHome, writeLiveState } from './stand.js';
 
 vi.mock('@/utils/processes.js', async (importOriginal) => {
@@ -50,7 +50,7 @@ afterEach(async () => {
   await tearDownHome(home);
 });
 
-async function switchToLocalOnce(deps?: LocalSwitchDeps): Promise<{ outcome: 'ok' | 'warn'; text: string } | null> {
+async function switchToLocalOnce(deps?: LocalSwitchDeps): Promise<LocalSwitchOutcome | null> {
   return (await import('../local-switch.js')).switchToLocalOnce(deps);
 }
 

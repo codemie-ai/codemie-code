@@ -1089,6 +1089,28 @@ describe('clientsNotSetUp', () => {
     expect(await notSetUp(true, [client])).toEqual([{ label: 'Claude Code' }]);
   });
 
+  it('a lookup that rejects: no entry', async () => {
+    const { clientsNotSetUp } = await import('../local-install.js');
+    const client = await fakeClient('claude-code', false, async () => false);
+
+    expect(
+      await clientsNotSetUp(async () => {
+        throw new Error('boom');
+      }, [client])
+    ).toEqual([]);
+  });
+
+  it('a client found whose setUp rejects: its label alone, no rejection', async () => {
+    const client = {
+      ...(await fakeClient('claude-code', false, async () => false)),
+      setUp: async () => {
+        throw new Error('boom');
+      },
+    };
+
+    expect(await notSetUp(true, [client])).toEqual([{ label: 'Claude Code' }]);
+  });
+
   it("the real Claude Code client: a per-signal endpoint in its settings is the row's reason", async () => {
     touch(claudeSettingsPath());
     writeFileSync(claudeSettingsPath(), JSON.stringify({ env: { OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 'https://logs.example.invalid/v1/logs' } }));

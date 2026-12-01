@@ -205,7 +205,7 @@ describe('localDoctorPlan — the clients found and not set up', () => {
     return localDoctorPlan(status(), notSetUp).extraSections();
   }
 
-  it('one entry with a reason: its warning after the job rows, with the reinstall hint', async () => {
+  it('one entry with a reason: its warning after the job rows, with the hint to fix it first', async () => {
     const rows = await localRows(async () => [{ label: 'Claude Code', reason: REASON }]);
 
     expect(rows.map((row) => row.message).slice(0, 3)).toEqual([
@@ -217,6 +217,17 @@ describe('localDoctorPlan — the clients found and not set up', () => {
       id: 'local',
       status: 'warn',
       message: `Claude Code is on this machine and is not set up for the local mode: ${REASON}`,
+      hint: 'Fix that, then run `codemie analytics sync install` again.',
+    });
+  });
+
+  it('one entry with no reason: its warning with the reinstall hint', async () => {
+    const rows = await localRows(async () => [{ label: 'Claude Code' }]);
+
+    expect(rows).toContainEqual({
+      id: 'local',
+      status: 'warn',
+      message: 'Claude Code is on this machine and is not set up for the local mode',
       hint: 'Run `codemie analytics sync install` again.',
     });
   });

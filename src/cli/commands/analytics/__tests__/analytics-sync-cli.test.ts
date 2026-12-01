@@ -21,6 +21,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Command } from 'commander';
+import type { LocalSwitchOutcome } from '../../shared/analytics-collection/local-switch.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,9 +60,9 @@ vi.mock('../sync/run-sync.js', async (importOriginal) => {
 });
 
 // The dispatch cases run with the real HOME: the real one-time switch never runs here.
-const switchToLocalOnceMock = vi.fn(async (): Promise<{ outcome: 'ok' | 'warn'; text: string } | null> => null);
+const switchToLocalOnceMock = vi.fn(async (): Promise<LocalSwitchOutcome | null> => null);
 const SWITCH_MODULE = '../../shared/analytics-collection/local-switch.js';
-const switchModuleMock = (): { switchToLocalOnce: () => Promise<{ outcome: 'ok' | 'warn'; text: string } | null> } => ({
+const switchModuleMock = (): { switchToLocalOnce: () => Promise<LocalSwitchOutcome | null> } => ({
   switchToLocalOnce: () => switchToLocalOnceMock(),
 });
 vi.mock('../../shared/analytics-collection/local-switch.js', () => ({
