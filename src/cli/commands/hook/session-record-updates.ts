@@ -6,6 +6,7 @@ import type { SessionStore } from '@/agents/core/session/SessionStore.js';
 import type { Session } from '@/agents/core/session/types.js';
 import { reconcileLockPath } from '@/agents/core/session/stale-session-reconciliation.js';
 import { isSharedTranscriptStore } from '@/agents/core/session/session-origin-audit.js';
+import { transcriptExists } from '@/agents/core/session/no-transcript-correlation.js';
 import { logger } from '@/utils/logger.js';
 import type { SessionEndOptions } from './session-end-options.js';
 import { isOtherGeneration } from './own-generation.js';
@@ -37,6 +38,15 @@ export async function isCompletedRecord(sessionId: string, hookName: string): Pr
   return true;
 }
 
+/** Whether the transcript is there; one that cannot be checked (EACCES, EIO) counts as there. */
+function claudeTranscriptPresent(transcriptPath: string): boolean {
+  try {
+    return transcriptExists(transcriptPath);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Store the transcript a SessionEnd names on a record that has none, before the flush: a run killed
  * before its plugin's own session end never wrote the path, and pricing and the next-record bound
@@ -45,6 +55,11 @@ export async function isCompletedRecord(sessionId: string, hookName: string): Pr
  */
 export async function recordLocatedTranscript(record: Session, transcriptPath: string | undefined): Promise<void> {
   if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return;
+  // Claude's announced path may name a file it never wrote: match only a transcript that is on disk
+  if (record.agentName === 'claude' && !claudeTranscriptPresent(transcriptPath)) {
+    logger.debug('[hook:SessionEnd] Claude transcript is absent; correlation stays pending');
+    return;
+  }
   record.correlation = { ...record.correlation, status: 'matched', agentSessionFile: transcriptPath };
   await (await sessionStore()).saveSession(record);
 }
