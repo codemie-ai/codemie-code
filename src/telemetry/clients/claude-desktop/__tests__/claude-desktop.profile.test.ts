@@ -184,6 +184,22 @@ describe('normalizeProfile', () => {
     expect(v2.unrecognisedPlugin).toEqual([]);
   });
 
+  it('reports non-object entries and an unparseable list', () => {
+    const unparseable = normalizeProfile(flatGateway({ managedMcpServers: '{nope' }));
+    expect(unparseable.mcpServers).toEqual([]);
+    expect(unparseable.mcpUnreadable).toBe(true);
+    expect(unparseable.mcpDropped).toBeUndefined();
+
+    const mixed = normalizeProfile(flatGateway({ managedMcpServers: [7, { name: 'a', url: 'https://a' }, 'text'] }));
+    expect(mixed.mcpServers).toEqual([{ name: 'a', url: 'https://a' }]);
+    expect(mixed.mcpDropped).toEqual(['7', '"text"']);
+    expect(mixed.mcpUnreadable).toBeUndefined();
+
+    const clean = normalizeProfile(flatGateway({ managedMcpServers: [{ name: 'a', url: 'https://a' }] }));
+    expect(clean.mcpDropped).toBeUndefined();
+    expect(clean.mcpUnreadable).toBeUndefined();
+  });
+
   it('reads anything that is not an object as an empty flat profile', () => {
     for (const raw of [null, 7, 'x', []]) {
       const shape = normalizeProfile(raw);

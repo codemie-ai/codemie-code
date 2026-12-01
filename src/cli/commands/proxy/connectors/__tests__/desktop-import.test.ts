@@ -131,12 +131,52 @@ describe('compose MCP servers', () => {
   });
 
   it('skips a nameless server that points at a managed URL and names it', () => {
-    const source = shape({ mcpServers: [{ url: 'https://mcp.notion.com/mcp', transport: 'http' }] });
+    const server = { url: 'https://mcp.notion.com/mcp', transport: 'http' };
+    const source = shape({ mcpServers: [server] });
 
     const result = compose(source, new Set<Category>(['mcp']), managed);
 
     expect(result.shape.mcpServers).toEqual([]);
-    expect(result.skipped).toEqual([{ item: '(no name)', reason: expect.any(String) }]);
+    expect(result.skipped).toEqual([{ item: JSON.stringify(server), reason: expect.any(String) }]);
+  });
+
+  it('skips an MCP server with a sealed value and names it', () => {
+    const sealed = { name: 'secret', url: 'https://s.example', env: { TOKEN: '__sealed__:abc' } };
+    const plain = { name: 'plain', url: 'https://p.example' };
+
+    const result = compose(shape({ mcpServers: [sealed, plain] }), new Set<Category>(['mcp']), none);
+
+    expect(result.shape.mcpServers).toEqual([plain]);
+    expect(result.imported.mcp).toEqual(['plain']);
+    expect(result.skipped).toEqual([{ item: 'secret', reason: expect.stringContaining('sealed') }]);
+  });
+
+  it('keeps two nameless servers apart', () => {
+    const one = { url: 'https://one.example', transport: 'http' };
+    const two = { url: 'https://two.example', transport: 'http' };
+
+    const result = compose(shape({ mcpServers: [one, two] }), new Set<Category>(['mcp']), none);
+
+    expect(result.shape.mcpServers).toEqual([one, two]);
+    expect(result.imported.mcp).toEqual(['(no name)', '(no name)']);
+  });
+
+  it('names a dropped nameless server by its JSON text', () => {
+    const dropped = { url: 'https://mcp.notion.com/mcp', transport: 'http' };
+    const kept = { url: 'https://other.example', transport: 'http' };
+
+    const result = compose(shape({ mcpServers: [dropped, kept] }), new Set<Category>(['mcp']), managed);
+
+    expect(result.shape.mcpServers).toEqual([kept]);
+    expect(result.skipped).toEqual([{ item: JSON.stringify(dropped), reason: expect.any(String) }]);
+  });
+
+  it('names a non-object MCP entry and an unreadable MCP list as skipped', () => {
+    const entries = compose(shape({ mcpDropped: ['7', '"text"'] }), new Set<Category>(['mcp']), none);
+    expect(entries.skipped.map((s) => s.item)).toEqual(['7', '"text"']);
+
+    const list = compose(shape({ mcpUnreadable: true }), new Set<Category>(['mcp']), none);
+    expect(list.skipped).toEqual([{ item: 'MCP servers', reason: expect.stringContaining('could not be read') }]);
   });
 
   it('imports no servers when mcp is declined', () => {
@@ -301,6 +341,14 @@ describe('compose plugins', () => {
 
   it('turns both switches on when there is no user gateway profile', () => {
     const result = compose(null, new Set<Category>(), none);
+
+    expect(result.shape.switches).toEqual({ userMarketplaces: true, userPlugins: true });
+  });
+
+  it('writes both switches true without a source even when the existing profile has false', () => {
+    const existing = shape({ switches: { userMarketplaces: false, userPlugins: false } });
+
+    const result = compose(null, new Set<Category>(), none, existing);
 
     expect(result.shape.switches).toEqual({ userMarketplaces: true, userPlugins: true });
   });

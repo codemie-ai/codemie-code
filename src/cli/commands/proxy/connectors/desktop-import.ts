@@ -29,6 +29,7 @@ export interface ComposeResult {
 const MAX_DISPLAY_LENGTH = 80;
 const NO_NAME = '(no name)';
 const SEALED_VALUE_PREFIX = '__sealed__:';
+const SEALED_VALUE_REASON = 'sealed value Desktop encrypted for the source profile; it cannot be copied';
 const NO_HOST_LIMIT = '*';
 
 // C0/C1 control characters and the bidirectional overrides that can reorder or hide what a terminal shows.
@@ -84,6 +85,10 @@ export function listSource(shape: NormalizedProfile): SourceListing {
   };
 }
 
+function hasName(server: Record<string, unknown>): boolean {
+  return typeof server.name === 'string' && server.name !== '';
+}
+
 function toManagedEntries(records: Record<string, unknown>[]): ManagedMcpServerEntry[] {
   return records
     .filter((record) => typeof record.name === 'string' && record.name !== '')
@@ -105,13 +110,30 @@ function importMcp(source: NormalizedProfile, managed: { org: Record<string, unk
   const orgLower = new Set(orgEntries.map((entry) => entry.name.toLowerCase()));
 
   const { servers, dropped } = reconcileManagedMcpServers(source.mcpServers, managedEntries, []);
-  const kept = servers.slice(managedEntries.length).filter(isRecord);
+  const reconciled = servers.slice(managedEntries.length).filter(isRecord);
+  const keptJson = new Set(reconciled.map((server) => JSON.stringify(server)));
+  const kept = reconciled.filter((server) => !containsSealedValue(server));
 
   const collisions: ComposeResult['collisions'] = [];
   const skipped: ComposeResult['skipped'] = [];
+  let namelessReason: string | undefined;
   for (const { name, reason } of dropped) {
-    if (name === '') skipped.push({ item: NO_NAME, reason });
+    if (name === '') namelessReason = reason;
     else collisions.push({ name: displayName(name), with: orgLower.has(name.toLowerCase()) ? 'org' : 'bundled' });
+  }
+  if (namelessReason !== undefined) {
+    for (const server of source.mcpServers.filter((record) => !hasName(record) && !keptJson.has(JSON.stringify(record)))) {
+      skipped.push({ item: displayName(JSON.stringify(server)), reason: namelessReason });
+    }
+  }
+  for (const server of reconciled.filter(containsSealedValue)) {
+    skipped.push({ item: hasName(server) ? serverName(server) : displayName(JSON.stringify(server)), reason: SEALED_VALUE_REASON });
+  }
+  for (const text of source.mcpDropped ?? []) {
+    skipped.push({ item: displayName(text), reason: 'MCP entry that is not a server object; not copied' });
+  }
+  if (source.mcpUnreadable === true) {
+    skipped.push({ item: 'MCP servers', reason: 'the source MCP list could not be read' });
   }
   return { servers: kept, imported: kept.map(serverName), collisions, skipped };
 }
@@ -176,7 +198,7 @@ type ManagedSet = { org: Record<string, unknown>[]; bundled: Record<string, unkn
 
 function applyMcp(source: NormalizedProfile, managed: ManagedSet, work: Working, result: ComposeResult): void {
   const outcome = importMcp(source, managed);
-  work.mcpServers = mergeByKey(work.mcpServers, outcome.servers, (server) => String(server.name));
+  work.mcpServers = mergeByKey(work.mcpServers, outcome.servers, (server) => (hasName(server) ? String(server.name) : JSON.stringify(server)));
   result.imported.mcp = outcome.imported;
   result.collisions.push(...outcome.collisions);
   result.skipped.push(...outcome.skipped);
@@ -206,7 +228,7 @@ function applySettings(source: NormalizedProfile, layout: ProfileLayout, work: W
   const carried: { path: string; value: unknown }[] = [];
   for (const setting of source.other) {
     if (containsSealedValue(setting.value)) {
-      result.skipped.push({ item: displayName(setting.path), reason: 'sealed value Desktop encrypted for the source profile; it cannot be copied' });
+      result.skipped.push({ item: displayName(setting.path), reason: SEALED_VALUE_REASON });
     } else if (source.layout !== layout) {
       result.skipped.push({
         item: displayName(setting.path),
@@ -257,10 +279,7 @@ export function compose(
     else noteLostMarketplaces(source, work, result);
     if (accepted.has('settings')) applySettings(source, layout, work, result);
   } else {
-    work.switches = {
-      userMarketplaces: work.switches.userMarketplaces ?? true,
-      userPlugins: work.switches.userPlugins ?? true,
-    };
+    work.switches = { userMarketplaces: true, userPlugins: true };
   }
 
   const { hosts, added, skipped } = composeHosts(source, accepted, existingCodemie);
