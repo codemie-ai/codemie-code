@@ -393,6 +393,14 @@ describe('reading a job text back', () => {
     expect(parseTaskSchedulerXml(taskSchedulerXml(windows, '03:00'))).toEqual(windows);
   });
 
+  // The characters the two POSIX texts escape: Task Scheduler never gets a home holding % or ".
+  it('reads back a home holding $, %, a double quote and a backslash from the plist and the systemd service', () => {
+    const posix: JobCommand = { ...POSIX_CMD, env: { CODEMIE_HOME: '/h/a$b%c"d\\e' } };
+
+    expect(parseLaunchdPlist(launchdPlist(posix, '03:00', '/tmp/log', 'job'))).toEqual(posix);
+    expect(parseSystemdService(systemdUnits(posix, '03:00').service)).toEqual(posix);
+  });
+
   it('reads the Command and Arguments of a task wherever they stand in Task Scheduler\'s own serialisation', () => {
     const xml = [
       '<?xml version="1.0" encoding="UTF-16"?>',

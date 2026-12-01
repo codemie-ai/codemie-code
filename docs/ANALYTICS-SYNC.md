@@ -311,7 +311,9 @@ tried and nothing is written on a machine with a CodeMie profile, with a CodeMie
 upstream or the trace of one (a connection record that names a profile, a stopped proxy's state with
 an upstream), with a `userEmail` in the CodeMie CLI config, or whose `--include-external` policy
 gathers nothing there (`never`; `windows` off Windows): such a machine goes on delivering the JSON
-report. See [Limitations](#limitations).
+report. An install made by this CLI on a machine that had a profile then holds no `localSwitchTried`
+either: it is taken the same way at a later scheduled run, once the profile and every trace above
+are gone. See [Limitations](#limitations).
 
 In the local mode the proxy of the earlier version keeps running after an update until the next
 hook event replaces it, or until `codemie proxy restart`. The job and the hooks of Copilot CLI and
