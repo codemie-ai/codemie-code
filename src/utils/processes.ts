@@ -11,7 +11,6 @@ import os from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { logger } from './logger.js';
-import { sanitizeLogArgs } from './security.js';
 import { exec, type ExecOptions, type ExecResult } from './exec.js';
 import { extractRepository, isSamePath, isSamePathResolved } from './paths.js';
 import { getNpmPrefixArgs } from '@/utils/npm-prefix.js';
@@ -100,9 +99,11 @@ export async function resolveRecordedNode(): Promise<string> {
       if (isSamePath(await realpath(folder), folder)) return found;
     }
   } catch (error) {
+    // The message alone: the logger sanitises what it writes, and the sanitiser's module, which reads the CodeMie
+    // home when it loads, stays out of this one's imports.
     logger.debug(
       '[processes] the PATH node not resolved; the running binary is recorded',
-      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+      error instanceof Error ? error.message : String(error)
     );
   }
   return process.execPath;
