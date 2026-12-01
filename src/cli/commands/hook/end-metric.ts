@@ -110,7 +110,7 @@ export async function sendSessionEndMetrics(
     // Load session to get start / end time
     const { SessionStore } = await import('../../../agents/core/session/SessionStore.js');
     sessionStore = new SessionStore();
-    const session = await sessionStore.loadSession(sessionId);
+    let session = await sessionStore.loadSession(sessionId);
 
     if (!session) {
       logger.warn(`[hook:SessionEnd] Session not found for metrics: ${sessionId}`);
@@ -128,7 +128,6 @@ export async function sendSessionEndMetrics(
     const apiUrl = configSendPathApiUrl(config);
     const cliVersion = getConfigValue('CODEMIE_CLI_VERSION', config);
     const model = getConfigValue('CODEMIE_MODEL', config);
-    const project = getConfigValue('CODEMIE_PROJECT', config);
 
     if (!agentName || !ssoUrl) {
       logger.debug('[hook:SessionEnd] Missing required config for metrics');
@@ -148,7 +147,10 @@ export async function sendSessionEndMetrics(
       return;
     }
 
-    const { awaitsDestination, legacyMetricsVerdict } = await import('../../../agents/core/session/legacy-metrics-gate.js');
+    const { alignLegacyMetricsProject, awaitsDestination, legacyMetricsProject, legacyMetricsVerdict } = await import('../../../agents/core/session/legacy-metrics-gate.js');
+    session = await alignLegacyMetricsProject(session);
+    // The project the legacy gate checks, else (no session project) the launcher's
+    const project = legacyMetricsProject(session) || getConfigValue('CODEMIE_PROJECT', config);
     const verdict = await legacyMetricsVerdict(session);
     if (!verdict.publish) {
       logger.debug(`[hook:SessionEnd] End metric withheld: ${verdict.reason}`);

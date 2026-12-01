@@ -26,6 +26,7 @@ vi.mock('@/utils/processes.js', async (orig) => ({
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: {
     getActiveProfileName: async () => 'work',
+    analyticsProjectOf: async () => undefined,
     load: async () => ({}),
     hasLocalConfig: async () => false,
     resolveProjectOrigin: async () => 'none',
@@ -36,6 +37,8 @@ vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: async () => '1.
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({
   readState: async () => ({ syncCodeMieUrl: 'https://sync.example.com' }),
+  isDaemonAlive: async () => true,
+  readConnectionRecord: async () => undefined,
 }));
 vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
   CodeMieSSO: class {

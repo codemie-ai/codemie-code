@@ -2,7 +2,7 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { logger } from '@/utils/logger.js';
 import { buildAttributionHeaders } from '../header-injection.plugin.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
-import { readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
+import { isProxyOrigin, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
@@ -66,7 +66,7 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
   }
 }
 
-const scopeOf = (r: EvidenceRecord) => ({ owner_hash: r.owner_hash, api_identity: r.api_identity, project: r.project ?? '' });
+const scopeOf = (r: EvidenceRecord) => ({ owner_hash: r.owner_hash, api_identity: r.api_identity, project: r.project ?? '', proxyProject: isProxyOrigin(r) });
 
 /**
  * Evidence headers (spec item 6; backend `EVIDENCE_HEADERS`), from the record's frozen values and

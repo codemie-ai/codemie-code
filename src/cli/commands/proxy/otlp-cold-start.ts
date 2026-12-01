@@ -10,7 +10,6 @@ import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identit
 import {
   isDaemonAlive,
   isOlderDaemon,
-  readConnectionRecord,
   readState,
   seedConnectionRecord,
   stopDaemon,
@@ -18,6 +17,7 @@ import {
   type DaemonState,
 } from './daemon-manager.js';
 import { spawnDaemon } from './daemon-spawn.js';
+import { startTargetOf, type RestartableState } from './cold-start-target.js';
 import { DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import {
   assertSsoCredentials,
@@ -42,12 +42,8 @@ export function adoptsOlderDaemon(agentName: string, event?: string): boolean {
   return agentName === CLAUDE_CODE_OTLP_AGENT_NAME && event !== undefined && ADOPT_OLDER_DAEMON_EVENTS.has(event);
 }
 
-/** A daemon state a start can rebuild the daemon from: one that names its upstream. */
-export type RestartableState = DaemonState & { targetUrl: string; provider: string };
-
-export function isRestartableState(state: DaemonState): state is RestartableState {
-  return Boolean(state.targetUrl && state.provider);
-}
+// Moved to cold-start-target.ts (shared with the hook's credentials and the analytics resolver); re-exported for callers.
+export { isRestartableState, type RestartableState } from './cold-start-target.js';
 
 /**
  * The model of a start from a daemon's state: the state's own; for a state without a model, the model of the
@@ -178,13 +174,16 @@ export async function loadWorkingDirectoryProfile(cwd: string = process.cwd()): 
  * record path, a blank baseUrl returns silently, missing SSO credentials are only warned (the
  * daemon holds its port until login), and nothing here writes to the console or exits.
  */
-async function coldStartOnWorkingDirectoryProfile(port: number, stopOlder: boolean): Promise<void> {
+async function coldStartOnWorkingDirectoryProfile(
+  activeProfileName: string | undefined,
+  port: number,
+  stopOlder: boolean
+): Promise<void> {
   const cwd = process.cwd();
-  let name = 'default';
+  let name = activeProfileName ?? 'default';
   try {
-    // Same two steps as loadWorkingDirectoryProfile, kept apart so a load failure still names the active profile.
-    const activeProfileName = await ConfigLoader.getActiveProfileName(cwd);
-    if (activeProfileName) name = activeProfileName;
+    // Same two steps as loadWorkingDirectoryProfile (the active profile comes from the cold-start target), kept
+    // apart so a load failure still names the active profile.
     const config = await ConfigLoader.load(cwd, activeProfileName ? { name: activeProfileName } : undefined);
     name = config.name ?? name;
 
@@ -233,28 +232,25 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
     const state = await readState();
     if (await adoptLiveDaemon(state, acceptOlder)) return;
     const port = await requestedDaemonPort();
-    if (state && isRestartableState(state)) {
-      logger.info(`[ensureOtlpProxy] starting the proxy from its last state (profile: ${state.profile})`);
-      await startFromState(state, port);
+    // The one target order (cold-start-target.ts), on the state read under the lock.
+    const target = await startTargetOf(state, process.cwd());
+    if (target.kind === 'state') {
+      logger.info(`[ensureOtlpProxy] starting the proxy from its last state (profile: ${target.profile})`);
+      await startFromState(target.state as RestartableState, port);
       return;
     }
     // Not adopted above, so a daemon still alive here is an older one this event does not accept, or the local mode's.
-    await coldStartOnRecord(port, state !== null && (await isDaemonAlive(state)));
+    const stopOlder = state !== null && (await isDaemonAlive(state));
+    if (target.kind === 'record') await coldStartOnRecord(target.profile, port, stopOlder);
+    else await coldStartOnWorkingDirectoryProfile(target.profile, port, stopOlder);
   });
 }
 
 /**
- * Today's cold start: the recorded profile, else the working directory's, on `port`; with `stopOlder` the live
- * older daemon is stopped right before the start.
+ * Cold start on the profile `proxy connect` recorded, on `port`; with `stopOlder` the live older daemon is
+ * stopped right before the start.
  */
-async function coldStartOnRecord(port: number, stopOlder: boolean): Promise<void> {
-  const record = await readConnectionRecord();
-  if (!record) {
-    await coldStartOnWorkingDirectoryProfile(port, stopOlder);
-    return;
-  }
-
-  const name = record.profile;
+async function coldStartOnRecord(name: string, port: number, stopOlder: boolean): Promise<void> {
   try {
     const { scope, config, skipReason } = await resolveColdStartProfile(name);
     if (!config) {

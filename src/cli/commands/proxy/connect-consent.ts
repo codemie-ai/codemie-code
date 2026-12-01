@@ -26,10 +26,11 @@ function grantCommand(scope: AllowlistScope): string {
 
 /**
  * Records the work consent for the scope: the all-repositories entry (`user`) or the repository root with its resolved
- * project (`project`). Needs the signed-in identity, so it runs after the daemon is up. A failure is reported in the
+ * project (`project`), resolved for the connected `profile` (the one the preflight checked). Needs the signed-in identity,
+ * so it runs after the daemon is up. A failure is reported in the
  * returned result rather than thrown, with the command that grants the consent afterwards.
  */
-export async function recordConnectConsent(scope: AllowlistScope): Promise<TargetResult> {
+export async function recordConnectConsent(scope: AllowlistScope, profile?: string): Promise<TargetResult> {
   try {
     const identity = await currentEvidenceIdentity();
     if (!identity) {
@@ -39,7 +40,7 @@ export async function recordConnectConsent(scope: AllowlistScope): Promise<Targe
       await connectAllFolders(identity);
     } else {
       const root = resolveProjectRoot();
-      await connectFolder({ ...identity, project: await resolveConsentProject(root) }, root);
+      await connectFolder({ ...identity, project: await resolveConsentProject(root, undefined, profile) }, root);
     }
     console.log(chalk.green(`✓ Analytics from personal Claude subscriptions will be sent for ${scope === 'user' ? 'any repository' : 'this repository'} (applies to new sessions only).`));
     console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));

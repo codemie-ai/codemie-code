@@ -13,7 +13,7 @@ export const PROXY_DOCTOR_GROUPS: readonly ProxyDoctorGroup[] = [
   { title: 'Daemon', ids: ['daemon'] },
   { title: 'Authentication and upstream', ids: ['auth', 'upstream'] },
   { title: 'Clients', ids: ['clients'] },
-  { title: 'Analytics connectors', ids: ['connectors', 'claude-code-otlp'] },
+  { title: 'Analytics connectors', ids: ['connectors', 'claude-code-otlp', 'analytics-project'] },
   { title: 'Analytics delivery', ids: ['delivery'] },
   { title: 'Claude Desktop collection', ids: ['desktop'] },
   { title: 'Environment', ids: ['cli-path'] },
