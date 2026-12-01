@@ -101,7 +101,7 @@ export class CodeMieSSO {
 
       // The browser cannot reach this machine over SSH or from a container, so also accept a pasted callback URL
       if (process.stdin.isTTY && !config.quiet) {
-        this.readPastedCallback(sigintHandler);
+        this.readPastedCallback(sigintHandler, port);
       }
 
       // 4. Wait for callback with timeout and abort signal
@@ -265,7 +265,7 @@ export class CodeMieSSO {
   /**
    * Read a callback URL pasted into the terminal and handle it as if the browser had delivered it
    */
-  private readPastedCallback(onInterrupt: () => void): void {
+  private readPastedCallback(onInterrupt: () => void, port: number): void {
     const reader = createInterface({ input: process.stdin, output: process.stdout });
     this.pasteReader = reader;
     // Raw-mode readline turns Ctrl-C into this event instead of a process signal
@@ -281,6 +281,13 @@ export class CodeMieSSO {
         url = new URL(pasted);
       } catch {
         console.log(chalk.yellow('  That is not a URL. Paste the full address from the browser and press Enter:'));
+        return;
+      }
+
+      // Only the callback the local server would have answered: no state value exists to bind a foreign URL to this login
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (!loopback || url.port !== String(port) || url.pathname !== '/') {
+        console.log(chalk.yellow(`  That URL is not this login's callback (http://localhost:${port}/...). Paste the URL again and press Enter:`));
         return;
       }
 
