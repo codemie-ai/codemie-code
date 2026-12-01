@@ -95,9 +95,14 @@ async function mayTry(deps: LocalSwitchDeps): Promise<{ raw: string | null; sett
  * machine has no border of `sync install`, no `userEmail` in the global CLI config, no connection record naming a
  * profile and no daemon state with an upstream; a read that fails, or settings changed since they were read, end it
  * with nothing written. Then `localSwitchTried` is written first and the standing-down local plan runs over `found`;
- * the answer is the line the run logs: the plan's summary, or why the mode was not turned on. Never throws.
+ * the answer is the line the run logs: the plan's summary, or why the mode was not turned on. Its outcome is `warn`
+ * when the plan failed (a step threw, the conclusion failed, an undo failed) or a client found on the machine could
+ * not be set up, and `ok` otherwise: the mode turned on with every found client set up, or no client on the machine.
+ * Never throws.
  */
-export async function switchToLocalOnce(deps: LocalSwitchDeps = realDeps): Promise<{ text: string } | null> {
+export async function switchToLocalOnce(
+  deps: LocalSwitchDeps = realDeps
+): Promise<{ outcome: 'ok' | 'warn'; text: string } | null> {
   const allowed = await mayTry(deps);
   if (allowed === null) return null;
   const again = await settle(deps.readSettingsRaw(), 'reading the sync settings again');
@@ -121,7 +126,10 @@ export async function switchToLocalOnce(deps: LocalSwitchDeps = realDeps): Promi
     printed.push(errorMessage(error));
     run = null;
   }
-  if (run === null) return { text: `local analytics mode not turned on: ${printed.join('; ')}` };
+  if (run === null) return { outcome: 'warn', text: `local analytics mode not turned on: ${printed.join('; ')}` };
   const summary = run.summary.map((line) => line.trim()).join('; ');
-  return { text: `local analytics mode ${run.stoodDown ? 'not turned on' : 'turned on'}: ${summary}` };
+  return {
+    outcome: run.partial ? 'warn' : 'ok',
+    text: `local analytics mode ${run.stoodDown ? 'not turned on' : 'turned on'}: ${summary}`,
+  };
 }

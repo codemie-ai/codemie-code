@@ -39,7 +39,13 @@ export interface InstallPlan {
    * `settingsExtras` answers for a stand-down, and prints the summary; `undoFailed` is what the install prints instead
    * when a step of the plan could not be undone.
    */
-  conclude(outcomes: StepOutcome[]): { summary: string[]; failure?: string; standDown?: { undoFailed: string } };
+  conclude(outcomes: StepOutcome[]): {
+    summary: string[];
+    failure?: string;
+    standDown?: { undoFailed: string };
+    /** A client found on the machine could not be set up. */
+    partial?: true;
+  };
 }
 
 export type { FoundSyncJob };

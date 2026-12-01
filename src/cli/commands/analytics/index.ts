@@ -258,7 +258,7 @@ function createSyncRunCommand(): Command {
     .action(async (options: { scheduled?: boolean }) => {
       const { runSync, realSyncDeps, emitRunLine } = await import('./sync/run-sync.js');
       const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
-      let switched: { text: string } | null = null;
+      let switched: { outcome: 'ok' | 'warn'; text: string } | null = null;
       if (options.scheduled === true) {
         try {
           const { switchToLocalOnce } = await import('../shared/analytics-collection/local-switch.js');
@@ -272,7 +272,7 @@ function createSyncRunCommand(): Command {
       }
       // Resolved after the switch, so a run that switched delivers as the local collection.
       const deps = realSyncDeps(await resolveCollection());
-      if (switched !== null) await emitRunLine(deps, deps.now(), 'ok', switched.text);
+      if (switched !== null) await emitRunLine(deps, deps.now(), switched.outcome, switched.text);
       process.exitCode = await runSync(deps);
     });
 }

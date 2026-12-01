@@ -198,7 +198,7 @@ terminal and no user to notify. A manual `codemie analytics sync run` (no `--sch
 keeps today's normal interactive startup. A `--scheduled` run of a machine whose sync settings hold
 neither `local` nor `localSwitchTried` first makes the one-time switch to the local analytics mode
 (`switchToLocalOnce()`, `src/cli/commands/shared/analytics-collection/local-switch.ts`) and logs its
-outcome as one `ok` line; a manual run never does. On a machine in the local analytics mode the same
+outcome as one line, `ok` or `warn`; a manual run never does. On a machine in the local analytics mode the same
 run delivers the `.otlp.jsonl.gz` of `~/.codemie/analytics/sessions/`, cut into files no larger
 than 70 MB when one would be larger, beside the JSON report; the invocation and its startup are the same. See
 [ANALYTICS-REPORT.md](../../../docs/ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync)

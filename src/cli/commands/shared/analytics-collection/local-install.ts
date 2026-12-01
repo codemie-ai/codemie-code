@@ -349,17 +349,19 @@ function clientLines(clients: StepOutcome[]): string[] {
 
 /**
  * The local plan's conclusion for an install where no client could be set up — `noClient` — and the summary of one
- * where some client was.
+ * where some client was; either holds `partial` when a client step was `skipped`.
  */
 function concludeWith(
   noClient: (clients: StepOutcome[]) => ReturnType<InstallPlan['conclude']>
 ): InstallPlan['conclude'] {
   return (outcomes) => {
     const clients = outcomes.filter((outcome) => outcome.name in CLIENT_LABELS);
-    if (!clients.some((outcome) => outcome.state === 'done')) return noClient(clients);
+    const partial = clients.some((outcome) => outcome.state === 'skipped') ? { partial: true as const } : {};
+    if (!clients.some((outcome) => outcome.state === 'done')) return { ...noClient(clients), ...partial };
     const written = clients.filter((outcome) => outcome.state === 'done').map((outcome) => CLIENT_LABELS[outcome.name]);
     return {
       summary: [`  Mode:             ${localModeText()}`, `  Clients set up:   ${written.join(', ')}`, ...clientLines(clients)],
+      ...partial,
     };
   };
 }

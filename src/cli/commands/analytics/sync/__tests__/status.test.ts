@@ -345,6 +345,20 @@ describe('runStatus', () => {
     expect(lineStarting(printed, 'Last run:')).toMatch(/2026-10-29T03:00:05\.000Z — sent \(report\.json 1234\)$/);
   });
 
+  it('shows the line before a scheduled run\'s "warn local analytics mode not turned on" line as the webhook\'s last run', async () => {
+    const { deps, printed } = makeDeps({
+      readLog: async () =>
+        '2026-10-29T03:00:05.000Z ok sent report.json 1234\n' +
+        '2026-10-30T03:00:01.000Z warn local analytics mode not turned on: Install failed: the local proxy did not start\n',
+      readMarker: async () => new Date('2026-10-29T03:00:05.000Z'),
+    });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(lineStarting(printed, 'Last run:')).toMatch(/2026-10-29T03:00:05\.000Z — sent \(report\.json 1234\)$/);
+  });
+
   it('shows "never" for the last run when the log is missing', async () => {
     const { deps, printed } = makeDeps({
       readLog: async () => null,

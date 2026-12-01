@@ -419,6 +419,22 @@ describe('localInstallPlan', () => {
     });
   });
 
+  it('the conclusion holds partial when a found client was skipped, and no partial when every client is absent', async () => {
+    const skipped = { name: 'claude-code', state: 'skipped' as const, note: 'its settings already set OTEL_LOGS_EXPORTER' };
+    const absent = (name: string) => ({ name, state: 'absent' as const });
+    const standingDown = await resolvedPlan();
+
+    expect((await localPlan()).conclude([{ name: 'copilot-cli', state: 'done' }, skipped, absent('copilot-chat')]).partial).toBe(true);
+
+    const allAbsent = standingDown.conclude([absent('claude-code'), absent('copilot-cli'), absent('copilot-chat')]);
+    expect(allAbsent.standDown).toBeDefined();
+    expect(allAbsent).not.toHaveProperty('partial');
+
+    const oneSkipped = standingDown.conclude([skipped, absent('copilot-cli'), absent('copilot-chat')]);
+    expect(oneSkipped.standDown).toBeDefined();
+    expect(oneSkipped.partial).toBe(true);
+  });
+
   it('a machine already local where no client is found now fails, registers nothing and keeps its settings byte for byte', async () => {
     claudeCodeInstalled();
     expect((await install(await resolvedPlan())).code).toBe(0);

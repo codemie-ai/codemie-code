@@ -59,9 +59,9 @@ vi.mock('../sync/run-sync.js', async (importOriginal) => {
 });
 
 // The dispatch cases run with the real HOME: the real one-time switch never runs here.
-const switchToLocalOnceMock = vi.fn(async (): Promise<{ text: string } | null> => null);
+const switchToLocalOnceMock = vi.fn(async (): Promise<{ outcome: 'ok' | 'warn'; text: string } | null> => null);
 const SWITCH_MODULE = '../../shared/analytics-collection/local-switch.js';
-const switchModuleMock = (): { switchToLocalOnce: () => Promise<{ text: string } | null> } => ({
+const switchModuleMock = (): { switchToLocalOnce: () => Promise<{ outcome: 'ok' | 'warn'; text: string } | null> } => ({
   switchToLocalOnce: () => switchToLocalOnceMock(),
 });
 vi.mock('../../shared/analytics-collection/local-switch.js', () => ({
@@ -409,7 +409,7 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
   it('"sync run --scheduled" after a switch: the collection resolved after it, its line printed and logged before the run\'s own', async () => {
     switchToLocalOnceMock.mockImplementationOnce(async () => {
       writeLocalSettings();
-      return { text: 'local analytics mode turned on: Clients set up:   Claude Code' };
+      return { outcome: 'ok', text: 'local analytics mode turned on: Clients set up:   Claude Code' };
     });
     const lines: string[] = [];
     const logged: string[] = [];
@@ -436,6 +436,35 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     ]);
     expect(logged).toEqual(['2026-12-01T03:00:00.000Z ok local analytics mode turned on: Clients set up:   Claude Code']);
     expect(emitRunLineMock).toHaveBeenCalledOnce();
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('"sync run --scheduled" after a switch that failed: its warn line printed and logged before the run\'s own', async () => {
+    switchToLocalOnceMock.mockImplementationOnce(async () => ({
+      outcome: 'warn',
+      text: 'local analytics mode not turned on: Install failed: x',
+    }));
+    const lines: string[] = [];
+    const logged: string[] = [];
+    realSyncDepsMock.mockImplementationOnce(() => ({
+      now: () => new Date('2026-12-01T03:00:00.000Z'),
+      print: (line: string) => lines.push(line),
+      appendLog: async (line: string) => {
+        logged.push(line);
+      },
+    }));
+    runSyncMock.mockImplementationOnce(async (deps: { print(line: string): void }) => {
+      deps.print('the run\'s own line');
+      return 0;
+    });
+
+    await parse(['sync', 'run', '--scheduled']);
+
+    expect(lines).toEqual([
+      '2026-12-01T03:00:00.000Z warn local analytics mode not turned on: Install failed: x',
+      'the run\'s own line',
+    ]);
+    expect(logged).toEqual(['2026-12-01T03:00:00.000Z warn local analytics mode not turned on: Install failed: x']);
     expect(process.exitCode).toBe(0);
   });
 

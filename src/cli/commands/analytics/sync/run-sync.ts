@@ -22,6 +22,10 @@
  * of the run not built for a reason that may pass), then its `leftOut` (sessions no run can build), then the marker's
  * own warning. A `skip` line carries the `leftOut` note alone: a build with no file and a `warning` is a `fail export`
  * line with that warning's text.
+ * Before them, the scheduled run that made the one-time switch to the local mode logs its line, with no target:
+ *   `<ISO> ok local analytics mode <turned on|not turned on>: <summary>` — every client found was set up, or none was found
+ *   `<ISO> warn local analytics mode <turned on|not turned on>: <summary or why>` — the attempt failed, or a client
+ *   found could not be set up
  * A setup failure resolved before any target is chosen (no settings file, no configured
  * target, no resolvable identity) carries no ` target=<id>` suffix and counts for every
  * target in `status`; a target whose own marker cannot be read fails `setup` with its
@@ -70,7 +74,7 @@ export interface SyncDeps {
   platform: NodeJS.Platform;
 }
 
-type Outcome = 'ok' | 'skip' | 'fail';
+type Outcome = 'ok' | 'skip' | 'fail' | 'warn';
 
 /** Format one log/print line: `<ISO> <outcome> <rest>`, with a trailing ` target=<id>` when
  * `target` is given, and any secret redacted. Line breaks in `rest` (multi-line git stderr)

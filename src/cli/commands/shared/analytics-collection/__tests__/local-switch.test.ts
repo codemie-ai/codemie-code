@@ -50,7 +50,7 @@ afterEach(async () => {
   await tearDownHome(home);
 });
 
-async function switchToLocalOnce(deps?: LocalSwitchDeps): Promise<{ text: string } | null> {
+async function switchToLocalOnce(deps?: LocalSwitchDeps): Promise<{ outcome: 'ok' | 'warn'; text: string } | null> {
   return (await import('../local-switch.js')).switchToLocalOnce(deps);
 }
 
@@ -78,7 +78,7 @@ function fakeDeps(overrides: Partial<LocalSwitchDeps> = {}, settings: unknown = 
     applyPlan: async (_planDeps, value) => {
       events.push('plan');
       planSettings.push(value);
-      return { applied: [], summary: [NOT_TURNED_ON], stoodDown: true };
+      return { applied: [], summary: [NOT_TURNED_ON], stoodDown: true, partial: false };
     },
     found: async () => false,
     platform: 'darwin',
@@ -182,40 +182,75 @@ describe('switchToLocalOnce — the attempt', () => {
     });
 
     await expect(switchToLocalOnce(deps)).resolves.toEqual({
+      outcome: 'warn',
       text: 'local analytics mode not turned on: Install failed: the local proxy did not start',
     });
     expect(written.at(-1)).toEqual({ ...SETTINGS, localSwitchTried: true });
     expect(written.at(-1)).not.toHaveProperty('local');
   });
 
-  it('a plan that stands down with one client skipped → "not turned on" with that client\'s reason', async () => {
+  it('a plan that stands down with one client skipped → warn, "not turned on" with that client\'s reason', async () => {
     const { deps } = fakeDeps({
       applyPlan: async () => ({
         applied: [],
         summary: [NOT_TURNED_ON, '  Skipped:          Claude Code — its settings already set OTEL_LOGS_EXPORTER'],
         stoodDown: true,
+        partial: true,
       }),
     });
 
     await expect(switchToLocalOnce(deps)).resolves.toEqual({
+      outcome: 'warn',
       text:
         'local analytics mode not turned on: Local mode:       not turned on — no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered; ' +
         'Skipped:          Claude Code — its settings already set OTEL_LOGS_EXPORTER',
     });
   });
 
-  it('a plan that succeeds → "turned on" with its summary', async () => {
+  it('a plan that stands down with no client skipped → ok, "not turned on"', async () => {
+    const { deps } = fakeDeps();
+
+    await expect(switchToLocalOnce(deps)).resolves.toEqual({
+      outcome: 'ok',
+      text:
+        'local analytics mode not turned on: Local mode:       not turned on — no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered',
+    });
+  });
+
+  it('a plan that succeeds → ok, "turned on" with its summary', async () => {
     const { deps } = fakeDeps({
       applyPlan: async () => ({
         applied: [],
         summary: ['  Mode:             local — delivers the OTLP files', '  Clients set up:   Claude Code'],
         stoodDown: false,
+        partial: false,
       }),
     });
 
     await expect(switchToLocalOnce(deps)).resolves.toEqual({
+      outcome: 'ok',
       text: 'local analytics mode turned on: Mode:             local — delivers the OTLP files; Clients set up:   Claude Code',
     });
+  });
+
+  it('a plan that turns the mode on with one client skipped → warn, "turned on"', async () => {
+    const { deps } = fakeDeps({
+      applyPlan: async () => ({
+        applied: [],
+        summary: [
+          '  Mode:             local — delivers the OTLP files',
+          '  Clients set up:   Copilot CLI',
+          '  Skipped:          Claude Code — its settings already set OTEL_LOGS_EXPORTER',
+        ],
+        stoodDown: false,
+        partial: true,
+      }),
+    });
+
+    const result = await switchToLocalOnce(deps);
+
+    expect(result?.outcome).toBe('warn');
+    expect(result?.text.startsWith('local analytics mode turned on: ')).toBe(true);
   });
 });
 
@@ -234,6 +269,7 @@ describe('switchToLocalOnce — the real step on a home of its own', () => {
 
     const result = await switchToLocalOnce();
 
+    expect(result?.outcome).toBe('ok');
     expect(result?.text.startsWith('local analytics mode turned on: ')).toBe(true);
     expect(result?.text).toContain('Clients set up:   Claude Code');
     const saved = JSON.parse(readFileSync(settingsPath(), 'utf-8')) as Record<string, unknown>;
@@ -244,6 +280,32 @@ describe('switchToLocalOnce — the real step on a home of its own', () => {
     const bytes = readFileSync(settingsPath(), 'utf-8');
     await expect(switchToLocalOnce()).resolves.toBeNull();
     expect(readFileSync(settingsPath(), 'utf-8')).toBe(bytes);
+  });
+
+  it('a Claude Code folder whose settings.json does not parse and no other client → warn, "not turned on" with the skip', async () => {
+    writeFileSync(settingsPath(), JSON.stringify(SETTINGS));
+    mkdirSync(join(home, '.claude'));
+    writeFileSync(join(home, '.claude', 'settings.json'), '{ not json');
+
+    const result = await switchToLocalOnce();
+
+    expect(result?.outcome).toBe('warn');
+    expect(result?.text.startsWith('local analytics mode not turned on: ')).toBe(true);
+    expect(result?.text).toContain('Skipped:');
+  });
+
+  it('Claude Code skipped for a settings.json that does not parse, Copilot CLI set up by its folder → warn, "turned on" with the skip', async () => {
+    writeFileSync(settingsPath(), JSON.stringify(SETTINGS));
+    mkdirSync(join(home, '.claude'));
+    writeFileSync(join(home, '.claude', 'settings.json'), '{ not json');
+    mkdirSync(join(home, '.copilot'));
+
+    const result = await switchToLocalOnce();
+
+    expect(result?.outcome).toBe('warn');
+    expect(result?.text.startsWith('local analytics mode turned on: ')).toBe(true);
+    expect(result?.text).toContain('Clients set up:   Copilot CLI');
+    expect(result?.text).toContain('Skipped:          Claude Code');
   });
 
   it('keeps: a JSON-report install on a machine whose global config holds a profile — the same bytes, no file made', async () => {
