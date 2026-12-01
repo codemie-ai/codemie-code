@@ -5,8 +5,23 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+
+// A path listed in `failOn` rejects instead of being written; `onWrite` sees every atomic write before it happens.
+const writes = vi.hoisted(() => ({ failOn: undefined as string | undefined, onWrite: undefined as ((path: string) => void) | undefined }));
+vi.mock('@/utils/atomic-write.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/atomic-write.js')>();
+  return {
+    ...actual,
+    writeJsonFileAtomic: async (filePath: string, data: unknown, options?: Parameters<typeof actual.writeJsonFileAtomic>[2]) => {
+      writes.onWrite?.(filePath);
+      if (writes.failOn !== undefined && filePath.endsWith(writes.failOn)) throw new Error('disk full');
+      return actual.writeJsonFileAtomic(filePath, data, options);
+    },
+  };
+});
+
 import { ConfigurationError } from '@/utils/errors.js';
 import type { DaemonState } from '../../daemon-manager.js';
 import { connectDesktop, type DesktopConnectOptions, type DesktopConnectSeams } from '../desktop-connect.js';
@@ -131,6 +146,8 @@ describe('connectDesktop', () => {
   });
 
   afterEach(async () => {
+    writes.failOn = undefined;
+    writes.onWrite = undefined;
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   });
@@ -602,6 +619,104 @@ describe('connectDesktop', () => {
 
     expect(result.warnings.join('\n')).toContain('no longer CodeMie');
     expect(await readFile(join(libDir, 'cm.json'), 'utf-8')).toBe(before);
+  });
+
+  describe('managed-MCP marker journal', () => {
+    const CODEMIE_MARKED = {
+      inferenceProvider: 'gateway',
+      inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
+      inferenceGatewayApiKey: `${GATEWAY_KEY}.claude-desktop`,
+      managedMcpServers: '[]',
+    };
+    const markerPath = (): string => join(root, '.codemie', 'proxy', 'desktop-managed-mcp-state.json');
+    const heroes = { name: 'heroes', transport: 'http', url: 'https://h.example/mcp', oauth: true };
+    const extra = { name: 'extra-org', transport: 'http', url: 'https://x.example/mcp', oauth: true };
+    type MarkerRecord = { managedNames: string[]; fingerprints: Record<string, string>; pendingFingerprints?: Record<string, string> };
+    const records = (text: string): Record<string, MarkerRecord> => (JSON.parse(text) as { configs: Record<string, MarkerRecord> }).configs;
+
+    it('a source that changed during prepare leaves the marker file untouched', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
+      await writeFile(markerPath(), JSON.stringify({ configs: { other: { managedNames: ['x'], fingerprints: {} } }, managedNames: ['x'] }), 'utf-8');
+      const before = await readFile(markerPath(), 'utf-8');
+      fetchCatalog.mockImplementation(async () => {
+        await writeFile(join(libDir, 'user-1.json'), JSON.stringify(userProfile({ someSetting: 'changed' })), 'utf-8');
+        return [heroes];
+      });
+
+      await expect(connectDesktop(options({ import: 'all' }), seams())).rejects.toThrow('changed while CodeMie was preparing');
+
+      expect(await readFile(markerPath(), 'utf-8')).toBe(before);
+    });
+
+    it('a failed _meta.json write restores the marker to its prior record', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      fetchCatalog.mockResolvedValue([heroes]);
+      await connectDesktop(options(), seams());
+      const { id } = await codemieProfile();
+      const prior = records(await readFile(markerPath(), 'utf-8'))[id];
+      fetchCatalog.mockResolvedValue([heroes, extra]);
+      writes.failOn = '_meta.json';
+
+      const attempt = connectDesktop(options({ import: 'none' }), seams());
+
+      await expect(attempt).rejects.toThrow('Already written');
+      expect(records(await readFile(markerPath(), 'utf-8'))[id]).toEqual(prior);
+    });
+
+    it('beforeWrite records the union, afterWrite the exact set', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      fetchCatalog.mockResolvedValue([heroes, extra]);
+      await connectDesktop(options(), seams());
+      const { id } = await codemieProfile();
+      fetchCatalog.mockResolvedValue([heroes]);
+      let beforeWrite: MarkerRecord | undefined;
+      writes.onWrite = (path) => {
+        if (beforeWrite === undefined && path.endsWith(`${id}.json`)) beforeWrite = records(readFileSync(markerPath(), 'utf-8'))[id];
+      };
+
+      await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(beforeWrite?.managedNames).toEqual(expect.arrayContaining(['heroes', 'extra-org']));
+      expect(beforeWrite?.pendingFingerprints).toBeDefined();
+      const after = records(await readFile(markerPath(), 'utf-8'))[id];
+      expect(after.managedNames).toContain('heroes');
+      expect(after.managedNames).not.toContain('extra-org');
+    });
+
+    it('history is read for the profile the apply writes', async () => {
+      await seed(
+        { appliedId: 'cm-b', entries: [{ id: 'cm-a', name: 'CodeMie Proxy' }, { id: 'cm-b', name: 'CodeMie Proxy' }] },
+        { 'cm-a': CODEMIE_MARKED, 'cm-b': CODEMIE_MARKED }
+      );
+      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
+      await writeFile(markerPath(), JSON.stringify({ configs: { 'cm-b': { managedNames: ['old-org'], fingerprints: {} } } }), 'utf-8');
+      let beforeWrite: MarkerRecord | undefined;
+      writes.onWrite = (path) => {
+        if (beforeWrite === undefined && path.endsWith('.json')) beforeWrite = records(readFileSync(markerPath(), 'utf-8'))['cm-b'];
+      };
+
+      const result = await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(result.profileId).toBe('cm-b');
+      expect(beforeWrite?.managedNames).toContain('old-org');
+    });
+
+    it('a record with a null codemieProfileId does not union its imported names into a profile found by name', async () => {
+      await seed(
+        { appliedId: 'user-1', entries: [{ id: 'user-1', name: 'Work gateway' }, { id: 'cm', name: 'CodeMie Proxy' }] },
+        { 'user-1': userProfile({ managedMcpServers: JSON.stringify([{ name: 'new', url: 'https://new.example/mcp' }]) }), cm: CODEMIE_MARKED }
+      );
+      await mkdir(join(root, '.codemie', 'proxy'), { recursive: true });
+      await writeFile(getDesktopStatePath(), JSON.stringify({
+        version: 1, baseDir, codemieProfileId: null, applied: false, previousAppliedId: null, sourceProfile: null,
+        imported: { mcp: ['old'], marketplaces: [], settings: [] }, legacyProfiles: [],
+      }), 'utf-8');
+
+      await connectDesktop(options({ import: ['mcp'] }), seams());
+
+      expect((await readDesktopState())?.imported.mcp).toEqual(['new']);
+    });
   });
 
   describe('merged with the upstream writer: one marker, one lock, one finder', () => {

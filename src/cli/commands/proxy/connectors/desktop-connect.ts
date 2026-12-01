@@ -45,6 +45,7 @@ import {
   applyCodemieProfile,
   classifyAll,
   readDesktopState,
+  resolveCodemieId,
   withDesktopLock,
   type DesktopState,
 } from './desktop-library.js';
@@ -193,13 +194,6 @@ async function chooseCategories(
     if (answer) accepted.add(category);
   }
   return { accepted, cancelled: false, asked: true };
-}
-
-function firstOfKind(kinds: Map<string, ProfileKind>, kind: ProfileKind): string | undefined {
-  for (const [id, current] of kinds) {
-    if (current === kind) return id;
-  }
-  return undefined;
 }
 
 /** The org catalog as Desktop entries, or null when the fetch failed (which must never revoke anything). */
@@ -482,8 +476,8 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   // 4-5. Fetch (a failure changes nothing), list, choose
   await checkModels(state, seams);
   const org = await fetchOrg(state, seams);
-  const codemieId = firstOfKind(kinds, 'codemie');
-  const existing = codemieId === undefined ? undefined : library.profiles.get(codemieId);
+  const codemieId = await resolveCodemieId({ profileId: null, targetConfigPath: options.targetConfigPath }, library, kinds, record, state.gatewayKey);
+  const existing = library.profiles.get(codemieId);
   const choice = await listAndChoose(options, seams, source, say);
   if (choice.cancelled) return { ...result, status: 'cancelled' };
 
@@ -492,7 +486,7 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   if (first.markerLossWarning.length > 0) warn(markerLossLine(first.markerLossWarning));
   const marker = getManagedMcpStatePath();
   // The history is the marker's record of this CodeMie profile (upstream's per-config record with sha256 fingerprints).
-  const history = orgFetchSucceeded && codemieId !== undefined
+  const history = orgFetchSucceeded && existing !== undefined
     ? await readManagedMcpState(marker, codemieId, true)
     : NO_MANAGED_MCP_HISTORY;
   const reconciled = reconcileManagedMcpServers(
@@ -504,7 +498,7 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   );
   const composed = withoutDroppedImports(first, reconciled.dropped, reconciled.servers);
   const profile = buildProfile(state, composed, reconciled.servers, existing?.raw);
-  const nextState = nextRecord(baseDir, source, composed, record, existing !== undefined);
+  const nextState = nextRecord(baseDir, source, composed, record, existing !== undefined && record?.codemieProfileId === codemieId);
   const applied = await applyUnderLock(options, baseDir, source, profile, nextState, { reconciled, history, orgFetchSucceeded });
 
   // 7. Report

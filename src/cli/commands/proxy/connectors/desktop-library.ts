@@ -194,10 +194,10 @@ function entriesOf(meta: ConfigMeta): ConfigMetaEntry[] {
 /**
  * The id the CodeMie profile is written under: an explicit one; else the record's profile while it still passes
  * `classify`; else upstream's resolver (the entry named "CodeMie Proxy", the applied entry when it is positively
- * CodeMie's, else a new id), honouring the pin the orchestrator took earlier.
+ * CodeMie's, else a new id), honouring the pin the orchestrator took earlier. Connect asks it too.
  */
-async function resolveCodemieId(
-  args: ApplyArgs,
+export async function resolveCodemieId(
+  args: Pick<ApplyArgs, 'profileId' | 'targetConfigPath'>,
   library: Library,
   kinds: Map<string, ProfileKind>,
   record: DesktopState | null,
