@@ -230,7 +230,7 @@ export class CodeMieSSO {
       }
       const pasted = await promptForPastedToken({ deadlineMs: remaining, signal });
       try {
-        const parsed = await parseSSOToken(pasted, { codeMieUrl: this.codeMieUrl, signal });
+        const parsed = await parseSSOToken(pasted, { codeMieUrl: this.codeMieUrl, signal, requireLocalRedirect: true });
         return { success: true, apiUrl: parsed.apiUrl, cookies: parsed.cookies };
       } catch (error) {
         lastError = error instanceof Error ? error.message : 'Authentication failed';
