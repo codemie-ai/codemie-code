@@ -37,6 +37,40 @@ export function transcriptExists(path: string): boolean {
   );
 }
 
+export interface WaitForTranscriptOptions {
+  /** Total sleep budget in ms (default 2000) */
+  timeoutMs?: number;
+  /** Pause between checks in ms (default 200) */
+  intervalMs?: number;
+  /** Injectable pause, for deterministic tests */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Wait, bounded, for a transcript an agent announced but may not have flushed yet. The budget is counted
+ * in summed intervals, not wall clock. A file that is there but cannot be checked (EACCES, EIO) counts as
+ * present: it exists, so it must not stall or abort the caller.
+ *
+ * @returns true when the transcript exists (or cannot be checked); false when it stayed absent
+ */
+export async function waitForTranscript(path: string, options: WaitForTranscriptOptions = {}): Promise<boolean> {
+  const { timeoutMs = 2000, intervalMs = 200, sleep = defaultSleep } = options;
+  try {
+    if (transcriptExists(path)) return true;
+    for (let waited = 0; waited + intervalMs <= timeoutMs; waited += intervalMs) {
+      await sleep(intervalMs);
+      if (transcriptExists(path)) return true;
+    }
+    return false;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    logger.debug(`[session] Transcript check failed; treating it as present: ${msg}`);
+    return true;
+  }
+}
+
 /**
  * Throws unless `<agentHome>/session-state` of a record with a stored `agentHome` can be listed; a record
  * without one is not checked. The launch creates the home but not `session-state`, and an unmounted
