@@ -40,6 +40,68 @@ export { deriveExpiresAt };
  *
  * Provides browser-based SSO authentication for CodeMie provider
  */
+/** Page shown in the browser after a callback, for a success or a failure result. */
+function callbackResultPage(result: SSOAuthResult): string {
+  return `
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <meta charset="UTF-8">
+                <title>CodeMie Authentication</title>
+                <style>
+                  body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
+                  .success { color: #28a745; }
+                  .error { color: #dc3545; }
+                </style>
+              </head>
+              <body>
+                ${result.success ? `
+                <h2 class="success">✅ Authentication Successful</h2>
+                <p id="msg">Authentication complete. This window will close in <span id="countdown">3</span> seconds.</p>
+                <script>
+                  let n = 3;
+                  const el = document.getElementById('countdown');
+                  const t = setInterval(function() {
+                    n--;
+                    if (n <= 0) {
+                      clearInterval(t);
+                      window.close();
+                      setTimeout(function() {
+                        const msg = document.getElementById('msg');
+                        if (msg) msg.textContent = 'Authentication complete. You can close this tab.';
+                      }, 300);
+                      return;
+                    }
+                    if (el) el.textContent = String(n);
+                  }, 1000);
+                </script>` : `
+                <h2 class="error">❌ Authentication Failed</h2>
+                <p>You can close this window and return to your terminal.</p>
+                ${result.error ? `<p class="error">Error: ${escapeHtml(result.error)}</p>` : ''}`
+                }
+              </body>
+            </html>
+          `;
+}
+
+/** Page shown in the browser when the callback handler itself throws. */
+function callbackErrorPage(message: string): string {
+  return `
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <meta charset="UTF-8">
+                <title>CodeMie Authentication Error</title>
+              </head>
+              <body>
+                <h2>❌ Authentication Failed</h2>
+                <p>Error: ${escapeHtml(message)}</p>
+                <p>You can close this window and return to your terminal.</p>
+              </body>
+            </html>
+          `;
+}
+
 export class CodeMieSSO {
   private server?: Server;
   private callbackResult?: SSOAuthResult;
@@ -65,88 +127,18 @@ export class CodeMieSSO {
     this.abortController = new AbortController();
 
     // Register signal handlers for graceful termination (following agent.ts pattern)
-    const sigintHandler = () => {
-      if (this.isAuthenticating) {
-        if (!config.quiet) {
-          console.log(chalk.yellow('\n⚠️  Authentication cancelled by user'));
-        }
-        this.abortController?.abort();
-      }
-    };
-
-    const sigtermHandler = () => {
-      if (this.isAuthenticating) {
-        if (!config.quiet) {
-          console.log(chalk.yellow('\n⚠️  Authentication terminated'));
-        }
-        this.abortController?.abort();
-      }
-    };
-
+    const { sigintHandler, sigtermHandler } = this.createSignalHandlers(config.quiet);
     process.once('SIGINT', sigintHandler);
     process.once('SIGTERM', sigtermHandler);
 
     try {
-      let result: SSOAuthResult;
-      if (config.headless) {
-        result = await this.authenticateHeadless(config);
-      } else {
-        // 1. Start local callback server
-        const port = await this.startLocalServer();
+      const result = config.headless
+        ? await this.authenticateHeadless(config)
+        : await this.authenticateViaBrowser(config);
 
-        // 2. Construct SSO URL (following plugin pattern)
-        const codeMieBase = ensureApiBase(config.codeMieUrl);
-        const ssoUrl = `${codeMieBase}/v1/auth/login/${port}`;
-
-        // 3. Launch browser
-        if (!config.quiet) {
-          console.log(chalk.white(`Opening browser for authentication...`));
-          console.log(chalk.dim(`  If browser does not open, visit: ${ssoUrl}`));
-        } else {
-          logger.info(`[SSO] Opening browser for authentication: ${ssoUrl}`);
-        }
-        if (process.platform === 'win32') {
-          // explorer.exe is Windows-native and has no PowerShell dependency,
-          // avoiding failures on machines where WDAC/AppLocker blocks Start-Process.
-          spawn('explorer.exe', [ssoUrl], { detached: true, stdio: 'ignore' }).unref();
-        } else {
-          await open(ssoUrl);
-        }
-
-        // 4. Wait for callback with timeout and abort signal
-        result = await this.waitForCallback(
-          config.timeout || 120000,
-          this.abortController.signal
-        );
-      }
-
-      // 5. Store credentials if successful. The resolver picks cookie vs JWT and clears the other type's slot.
-      const auth = result.success ? await storeSSOAuth(result, this.codeMieUrl) : null;
-      // Establish the signed-in email now (best-effort; a failed lookup is retried at most every 30 s by the hook/daemon)
-      const verified = auth ? await withVerifiedOwner(auth) : null;
-      if (verified) {
-        // Fresh credentials — analytics auth is healthy again
-        await clearAnalyticsAuthStatus();
-      }
-
-      return { ...result, ...(verified ? { auth: verified } : {}) };
-
+      return await this.storeIfSuccessful(result);
     } catch (error) {
-      // Handle abort as user cancellation: the browser path rejects with a plain AbortError,
-      // the paste prompt with ConfigurationError(ABORT_MESSAGE)
-      const isBrowserAbort = error instanceof Error && (error.name === 'AbortError' || error.message === 'AbortError');
-      const isPasteAbort = error instanceof ConfigurationError && error.message === ABORT_MESSAGE;
-      if (isBrowserAbort || isPasteAbort) {
-        return {
-          success: false,
-          error: 'Authentication cancelled by user'
-        };
-      }
-
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error)
-      };
+      return this.mapAuthError(error);
     } finally {
       this.isAuthenticating = false;
 
@@ -156,6 +148,80 @@ export class CodeMieSSO {
 
       this.cleanup();
     }
+  }
+
+  /** Signal handlers that cancel the in-flight login. Silent under quiet. */
+  private createSignalHandlers(quiet: boolean | undefined): {
+    sigintHandler: () => void;
+    sigtermHandler: () => void;
+  } {
+    const cancel = (message: string) => () => {
+      if (this.isAuthenticating) {
+        if (!quiet) {
+          console.log(chalk.yellow(message));
+        }
+        this.abortController?.abort();
+      }
+    };
+    return {
+      sigintHandler: cancel('\n⚠️  Authentication cancelled by user'),
+      sigtermHandler: cancel('\n⚠️  Authentication terminated'),
+    };
+  }
+
+  /** Browser login: local callback server, open the SSO URL, wait for the redirect. */
+  private async authenticateViaBrowser(config: SSOAuthConfig): Promise<SSOAuthResult> {
+    // 1. Start local callback server
+    const port = await this.startLocalServer();
+
+    // 2. Construct SSO URL (following plugin pattern)
+    const codeMieBase = ensureApiBase(config.codeMieUrl);
+    const ssoUrl = `${codeMieBase}/v1/auth/login/${port}`;
+
+    // 3. Launch browser
+    if (!config.quiet) {
+      console.log(chalk.white(`Opening browser for authentication...`));
+      console.log(chalk.dim(`  If browser does not open, visit: ${ssoUrl}`));
+    } else {
+      logger.info(`[SSO] Opening browser for authentication: ${ssoUrl}`);
+    }
+    if (process.platform === 'win32') {
+      // explorer.exe is Windows-native and has no PowerShell dependency,
+      // avoiding failures on machines where WDAC/AppLocker blocks Start-Process.
+      spawn('explorer.exe', [ssoUrl], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      await open(ssoUrl);
+    }
+
+    // 4. Wait for callback with timeout and abort signal
+    return this.waitForCallback(config.timeout || 120000, this.abortController!.signal);
+  }
+
+  /**
+   * Persist credentials for a successful login and refresh the owner and analytics status.
+   * The resolver picks cookie vs JWT and clears the other type's slot.
+   */
+  private async storeIfSuccessful(result: SSOAuthResult): Promise<SSOLoginResult> {
+    const auth = result.success ? await storeSSOAuth(result, this.codeMieUrl) : null;
+    // Establish the signed-in email now (best-effort; a failed lookup is retried at most every 30 s by the hook/daemon)
+    const verified = auth ? await withVerifiedOwner(auth) : null;
+    if (verified) {
+      // Fresh credentials — analytics auth is healthy again
+      await clearAnalyticsAuthStatus();
+    }
+    return { ...result, ...(verified ? { auth: verified } : {}) };
+  }
+
+  /** Map a thrown error to a result. Aborts from either login path are user cancellation. */
+  private mapAuthError(error: unknown): SSOAuthResult {
+    // Handle abort as user cancellation: the browser path rejects with a plain AbortError,
+    // the paste prompt with ConfigurationError(ABORT_MESSAGE)
+    const isBrowserAbort = error instanceof Error && (error.name === 'AbortError' || error.message === 'AbortError');
+    const isPasteAbort = error instanceof ConfigurationError && error.message === ABORT_MESSAGE;
+    if (isBrowserAbort || isPasteAbort) {
+      return { success: false, error: 'Authentication cancelled by user' };
+    }
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 
   /**
@@ -239,75 +305,14 @@ export class CodeMieSSO {
         // Handle the OAuth callback
         this.handleCallback(url).then(result => {
           this.callbackResult = result;
-
-          // Send success page
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(`
-            <!DOCTYPE html>
-            <html>
-              <head>
-                <meta charset="UTF-8">
-                <title>CodeMie Authentication</title>
-                <style>
-                  body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                  .success { color: #28a745; }
-                  .error { color: #dc3545; }
-                </style>
-              </head>
-              <body>
-                ${result.success ? `
-                <h2 class="success">✅ Authentication Successful</h2>
-                <p id="msg">Authentication complete. This window will close in <span id="countdown">3</span> seconds.</p>
-                <script>
-                  let n = 3;
-                  const el = document.getElementById('countdown');
-                  const t = setInterval(function() {
-                    n--;
-                    if (n <= 0) {
-                      clearInterval(t);
-                      window.close();
-                      setTimeout(function() {
-                        const msg = document.getElementById('msg');
-                        if (msg) msg.textContent = 'Authentication complete. You can close this tab.';
-                      }, 300);
-                      return;
-                    }
-                    if (el) el.textContent = String(n);
-                  }, 1000);
-                </script>` : `
-                <h2 class="error">❌ Authentication Failed</h2>
-                <p>You can close this window and return to your terminal.</p>
-                ${result.error ? `<p class="error">Error: ${escapeHtml(result.error)}</p>` : ''}`
-                }
-              </body>
-            </html>
-          `);
-
-          // Close server safely
-          if (this.server) {
-            this.server.close();
-          }
+          res.end(callbackResultPage(result));
+          this.closeServer();
         }).catch(error => {
           this.callbackResult = { success: false, error: error.message };
           res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(`
-            <!DOCTYPE html>
-            <html>
-              <head>
-                <meta charset="UTF-8">
-                <title>CodeMie Authentication Error</title>
-              </head>
-              <body>
-                <h2>❌ Authentication Failed</h2>
-                <p>Error: ${escapeHtml(error.message)}</p>
-                <p>You can close this window and return to your terminal.</p>
-              </body>
-            </html>
-          `);
-          // Close server safely
-          if (this.server) {
-            this.server.close();
-          }
+          res.end(callbackErrorPage(error.message));
+          this.closeServer();
         });
       });
 
@@ -319,6 +324,13 @@ export class CodeMieSSO {
 
       this.server.on('error', reject);
     });
+  }
+
+  /** Close the callback server if it is still open. */
+  private closeServer(): void {
+    if (this.server) {
+      this.server.close();
+    }
   }
 
   /**

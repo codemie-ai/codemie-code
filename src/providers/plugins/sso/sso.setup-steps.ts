@@ -19,12 +19,14 @@ import type {
   AuthValidationResult,
   AuthStatus
 } from '../../core/types.js';
+import type { SSOLoginResult } from './auth/index.js';
 import type { CodeMieConfigOptions, CodeMieIntegrationInfo } from '../../../env/types.js';
 import { ProviderRegistry } from '../../core/registry.js';
 import { CodeMieSSO } from './sso.auth.js';
 import { authMaterial, resolveSSOAuth } from './auth/index.js';
 import { SSOModelProxy } from './sso.models.js';
 import { fetchCodeMieModels, fetchCodeMieIntegrations } from './sso.http-client.js';
+import type { CodeMieIntegration } from '../../core/types.js';
 import { logger } from '../../../utils/logger.js';
 import {
   DEFAULT_CODEMIE_BASE_URL,
@@ -53,39 +55,49 @@ export class IntegrationFetchError extends CodeMieError {
  * @param options.onFetchError - `none` (setup): warn and continue without an
  *   integration; `throw`: raise IntegrationFetchError so the caller saves nothing
  */
+/**
+ * Fetch the integrations visible to the caller, filtered to the picked project. A fetch failure
+ * either throws (`onFetchError: 'throw'`) or yields an empty list and a returned message.
+ */
+async function fetchProjectIntegrations(
+  apiUrl: string,
+  auth: Record<string, string> | string,
+  project: string | undefined,
+  onFetchError: 'none' | 'throw'
+): Promise<{ integrations: CodeMieIntegration[]; fetchError: string | undefined }> {
+  const integrationsSpinner = ora('Fetching user integrations...').start();
+  try {
+    // Use the caller's auth directly (same as the userInfo fetch) instead of retrieving from storage
+    const allIntegrations = await fetchCodeMieIntegrations(apiUrl, auth);
+    integrationsSpinner.stop();
+    // Filter by project if specified
+    const integrations = project
+      ? allIntegrations.filter(integration => integration.project_name === project)
+      : allIntegrations;
+    return { integrations, fetchError: undefined };
+  } catch (error) {
+    integrationsSpinner.stop();
+    const fetchError = error instanceof Error ? error.message : String(error);
+    if (onFetchError === 'throw') {
+      throw new IntegrationFetchError(fetchError);
+    }
+    // Don't fail setup - integrations are optional. Nothing is returned, so saving the profile
+    // keeps an integration already stored for the same project (preserve existing on failure).
+    console.log(chalk.yellow(
+      `⚠️  Could not fetch integrations: ${fetchError}. An integration already saved for this project is kept.\n`
+    ));
+    return { integrations: [], fetchError };
+  }
+}
+
 export async function selectIntegrationForProject(
   apiUrl: string,
   auth: Record<string, string> | string,
   project: string | undefined,
   options: { onFetchError?: 'none' | 'throw' } = {}
 ): Promise<CodeMieIntegrationInfo | undefined> {
-  let integrations;
-  let integrationsFetchError: string | undefined;
-
-  const integrationsSpinner = ora('Fetching user integrations...').start();
-  try {
-    // Use the caller's auth directly (same as the userInfo fetch) instead of retrieving from storage.
-    const allIntegrations = await fetchCodeMieIntegrations(apiUrl, auth);
-
-    integrationsSpinner.stop();
-
-    // Filter by project if specified
-    integrations = project
-      ? allIntegrations.filter(integration => integration.project_name === project)
-      : allIntegrations;
-  } catch (error) {
-    integrationsSpinner.stop();
-    integrationsFetchError = error instanceof Error ? error.message : String(error);
-    if (options.onFetchError === 'throw') {
-      throw new IntegrationFetchError(integrationsFetchError);
-    }
-    // Don't fail setup - integrations are optional. Nothing is returned, so saving the profile
-    // keeps an integration already stored for the same project (preserve existing on failure).
-    console.log(chalk.yellow(
-      `⚠️  Could not fetch integrations: ${integrationsFetchError}. An integration already saved for this project is kept.\n`
-    ));
-    integrations = [];
-  }
+  const { integrations, fetchError: integrationsFetchError } =
+    await fetchProjectIntegrations(apiUrl, auth, project, options.onFetchError ?? 'none');
 
   const projectLabel = project ? ` for project "${project}"` : '';
 
@@ -118,6 +130,32 @@ export async function selectIntegrationForProject(
   return undefined;
 }
 
+/**
+ * Fetch the applications for a fresh login and select one. Project selection is required:
+ * any failure is re-thrown with the project-selection message.
+ */
+async function chooseProject(
+  authResult: SSOLoginResult
+): Promise<{ selectedProject: string | undefined; selectedUserEmail: string | undefined }> {
+  console.log(chalk.cyan('📂 Fetching available projects...
+'));
+  try {
+    // The login result carries the credential the resolver stored (cookie or JWT)
+    if (!authResult.apiUrl || !authResult.auth) {
+      throw new ConfigurationError('API URL or credentials not found in authentication result');
+    }
+    const { project, userEmail } = await selectCodeMieProject(authResult.auth);
+    return { selectedProject: project, selectedUserEmail: userEmail };
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    console.log(chalk.red(`✗ Project selection failed: ${errorMsg}
+`));
+
+    // Fail fast - project selection is required
+    throw new Error(`Project selection required: ${errorMsg}`);
+  }
+}
+
 export const SSOSetupSteps: ProviderSetupSteps = {
   name: 'ai-run-sso',
 
@@ -143,27 +181,11 @@ export const SSOSetupSteps: ProviderSetupSteps = {
 
     console.log(chalk.green('✓ Authentication successful!\n'));
 
-    // === NEW STEP: Fetch applications and select project ===
-    let selectedProject: string | undefined;
-    let selectedUserEmail: string | undefined;
-
-    try {
-      console.log(chalk.cyan('📂 Fetching available projects...\n'));
-
-      // The login result carries the credential the resolver stored (cookie or JWT)
-      if (!authResult.apiUrl || !authResult.auth) {
-        throw new ConfigurationError('API URL or credentials not found in authentication result');
-      }
-
-      ({ project: selectedProject, userEmail: selectedUserEmail } = await selectCodeMieProject(authResult.auth));
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      console.log(chalk.red(`✗ Project selection failed: ${errorMsg}\n`));
-
-      // Fail fast - project selection is required
-      throw new Error(`Project selection required: ${errorMsg}`);
+    const { selectedProject, selectedUserEmail } = await chooseProject(authResult);
+    // Narrow here: the later calls need the resolved credential
+    if (!authResult.auth) {
+      throw new ConfigurationError('API URL or credentials not found in authentication result');
     }
-
     const integrationInfo = await selectIntegrationForProject(
       authResult.auth.apiUrl,
       authMaterial(authResult.auth),
