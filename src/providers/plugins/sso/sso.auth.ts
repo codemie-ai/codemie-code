@@ -110,7 +110,9 @@ export class CodeMieSSO {
   private isAuthenticating = false;
 
   /**
-   * Authenticate via browser SSO
+   * Authenticate with CodeMie SSO. Browser login by default: a local callback server, then the
+   * browser redirect. With `headless`, no server or browser is used: the sign-in URL is printed
+   * and the redirect address (or raw token) is pasted back.
    *
    * On success the credential is stored through the SSO auth resolver and returned as `auth`.
    */
@@ -351,7 +353,12 @@ export class CodeMieSSO {
       if (!raw) {
         return { success: false, error: 'Missing token parameter in OAuth callback' };
       }
-      const parsed = await parseSSOToken(url.href, { codeMieUrl: this.codeMieUrl, unboundedFetch: true });
+      // On a token that does not decode, keep the parser's own error text, as the browser path did on main
+      const parsed = await parseSSOToken(url.href, {
+        codeMieUrl: this.codeMieUrl,
+        unboundedFetch: true,
+        onDecodeError: cause => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
       return {
         success: true,
         apiUrl: parsed.apiUrl,
