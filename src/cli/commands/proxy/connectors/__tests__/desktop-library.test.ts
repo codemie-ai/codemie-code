@@ -459,6 +459,28 @@ describe('desktop library', () => {
       expect(writes.order).toEqual([metaPath, getDesktopStatePath()]);
     });
 
+    it('restoreUserProfile restores when an unrelated listed profile is corrupt', async () => {
+      await seedConnected({ entries: [{ id: 'user-1', name: 'Mine', extra: 1 }, CODEMIE_ENTRY, { id: 'stray', name: 'Stray' }] });
+      await writeFile(join(libDir, 'stray.json'), '{nope', 'utf-8');
+      await writeRecord();
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ applied: 'Mine', restored: true, outcome: 'restored' });
+      expect(await readJson(metaPath)).toMatchObject({ appliedId: 'user-1' });
+    });
+
+    it('restoreUserProfile still throws when the recorded profile file is corrupt', async () => {
+      await seedConnected();
+      await writeFile(join(libDir, 'codemie-1.json'), '{nope', 'utf-8');
+      await writeRecord();
+      const metaBefore = await readFile(metaPath, 'utf-8');
+
+      await expect(restoreUserProfile(baseDir, LOCAL_KEY)).rejects.toThrow(ConfigurationError);
+
+      expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
+    });
+
     it('clears appliedId and says nothing is restorable when the previous profile is not in the index', async () => {
       await seedConnected();
       await writeRecord({ previousAppliedId: 'vanished' });

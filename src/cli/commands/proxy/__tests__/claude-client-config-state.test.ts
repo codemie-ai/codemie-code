@@ -185,6 +185,12 @@ describe('claude-client-config-state', () => {
       expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
     });
 
+    it('decideDesktopRoute gives skip-other-gateway for a corrupt applied entry', async () => {
+      await applyConfig(null);
+      await writeFile(join(desktop3pDir, 'configLibrary', 'cfg-1.json'), '{nope');
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
+    });
+
     it('skips a Desktop that uses its own Claude account', async () => {
       await mkdir(desktop1pDir, { recursive: true });
       expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-1p');

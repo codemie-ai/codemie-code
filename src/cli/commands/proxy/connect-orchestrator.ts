@@ -103,6 +103,7 @@ import {
   confirmScopeDrops,
   runIfScopeUnchanged,
   warnIgnoredAnalyticsFlags,
+  warnIgnoredDesktopImportFlags,
   type AnalyticsTargetKey,
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
@@ -1317,6 +1318,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       }
     }
     if (!routePlanPrinted) printClaudeRoutePlan(routePlan);
+    warnIgnoredDesktopImportFlags(activeTargets, opts.from, opts.import);
 
     await settingsSwitch?.apply();
 

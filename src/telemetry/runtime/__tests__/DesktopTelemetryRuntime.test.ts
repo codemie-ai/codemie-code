@@ -2460,6 +2460,19 @@ describe('DesktopTelemetryRuntime', () => {
       expect(startedSessions()).toEqual(['agent-ext-1']);
     });
 
+    it('followTracked does not follow tracked sessions when the applied entry is unreadable', async () => {
+      const corruptApplied = (): void => writeFileSync(join(getClaudeDesktopBaseDir(), 'configLibrary', 'a.json'), '{nope');
+      const { runtime, adapter } = await trackedThenDisconnected(['ext-1'], () => {
+        desktopPointsAt(`http://127.0.0.1:${PORT}`);
+        corruptApplied();
+      });
+      vi.mocked(adapter.discoverSessions).mockClear();
+
+      await pollTicks(runtime, 1);
+
+      expect(adapter.discoverSessions).not.toHaveBeenCalled();
+    });
+
     it('edge: a reader that throws counts as not connected and the poll goes on', async () => {
       openDesktopChat('ext-1', 1, T0);
       const adapter = createAdapter();

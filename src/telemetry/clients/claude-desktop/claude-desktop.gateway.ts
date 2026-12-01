@@ -63,8 +63,8 @@ export interface DesktopGatewayState {
   gateway: DesktopGateway | null;
   /**
    * The applied entry's inference provider is a gateway, whatever its URL; false with no `_meta.json`, no
-   * `appliedId`, no applied entry file, an applied entry that cannot be parsed or another provider; true when the
-   * index could not be read, an `appliedId` that is not a safe file name included (what cannot be read is not taken
+   * `appliedId`, no applied entry file or another provider; true when the index could not be read, an `appliedId`
+   * that is not a safe file name included, or the applied entry cannot be parsed (what cannot be read is not taken
    * for "no gateway"). An unreadable entry is told apart by {@link readDesktopAppliedState}.
    */
   namesGateway: boolean;
@@ -99,7 +99,8 @@ export async function readDesktopAppliedState(baseDir?: string): Promise<Desktop
       // What cannot be read is not taken for "no gateway": an index or `appliedId` that cannot be used names one
       return { gateway: null, namesGateway: true, applied: 'unreadable' };
     case 'entry-unreadable':
-      return { gateway: null, namesGateway: false, applied: 'unreadable' };
+      // What cannot be read is not taken for "no gateway" here either; the kind still tells it from an unreadable index
+      return { gateway: null, namesGateway: true, applied: 'unreadable' };
     case 'entry': {
       const gateway = desktopGatewayOfEntry(read.raw);
       const namesGateway = read.shape.provider === 'gateway';

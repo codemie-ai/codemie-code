@@ -384,10 +384,10 @@ async function writeOne(path: string, data: unknown): Promise<void> {
   }
 }
 
-/** The library for a restore; a library that cannot be read is left to the in-place remover unless a record names a profile. */
+/** The library for a restore, opening only the applied, recorded and previous profiles (an unrelated corrupt one must not block a disconnect); a library that cannot be read is left to the in-place remover unless a record names a profile. */
 async function readLibraryForRestore(baseDir: string, key: string, record: DesktopState | null): Promise<Library | null> {
   try {
-    return await readLibrary(baseDir, key);
+    return await readLibrary(baseDir, key, (id, meta) => id === appliedConfigId(meta) || id === record?.codemieProfileId || id === record?.previousAppliedId);
   } catch (error) {
     if (record === null || record.codemieProfileId === null) {
       logger.debug('[claude-desktop] Desktop library not readable for disconnect; left to the in-place remover', ...sanitizeLogArgs(error));

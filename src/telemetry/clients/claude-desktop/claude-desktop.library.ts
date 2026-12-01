@@ -65,9 +65,14 @@ async function readJsonObject(path: string, what: string): Promise<{ raw: Record
 /**
  * Desktop's profile library, read once and strictly: the index and every profile it lists. An index or a listed file
  * that is missing, unreadable, not JSON or not an object, and an id that is not a safe file name, is a
- * `ConfigurationError` naming the file; nothing is written. No index at all is an empty library.
+ * `ConfigurationError` naming the file; nothing is written. No index at all is an empty library. With `include`, a
+ * listed profile it rejects is not opened (its id is still checked); the rest are read as strictly as ever.
  */
-export async function readLibrary(baseDir: string, localKey?: string): Promise<Library> {
+export async function readLibrary(
+  baseDir: string,
+  localKey?: string,
+  include?: (id: string, meta: ConfigMeta) => boolean
+): Promise<Library> {
   const libDir = join(baseDir, 'configLibrary');
   const metaPath = join(libDir, META_FILE);
   if (!(await fileExists(metaPath))) return { baseDir, libDir, meta: {}, profiles: new Map() };
@@ -84,6 +89,7 @@ export async function readLibrary(baseDir: string, localKey?: string): Promise<L
       throw new ConfigurationError(`Claude Desktop config index at ${metaPath} lists an entry without an id. No file was changed.`);
     }
     const path = profilePath(libDir, entry.id);
+    if (include !== undefined && !include(entry.id, meta)) continue;
     const { raw, text } = await readJsonObject(path, 'Claude Desktop profile');
     profiles.set(entry.id, {
       name: typeof entry.name === 'string' ? entry.name : '',

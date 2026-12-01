@@ -149,10 +149,10 @@ describe('readDesktopAppliedState', () => {
     await expect(readDesktopAppliedState(baseDir)).resolves.toMatchObject({ applied, namesGateway: names });
   });
 
-  it('tells an applied entry that cannot be parsed from a gateway: unreadable, not naming one', async () => {
+  it('tells an applied entry that cannot be parsed: unreadable, and counted as naming a gateway', async () => {
     await writeFile(join(baseDir, 'configLibrary', '_meta.json'), JSON.stringify({ appliedId: 'a' }));
     await writeFile(join(baseDir, 'configLibrary', 'a.json'), '{nope');
-    await expect(readDesktopAppliedState(baseDir)).resolves.toEqual({ gateway: null, namesGateway: false, applied: 'unreadable' });
+    await expect(readDesktopAppliedState(baseDir)).resolves.toEqual({ gateway: null, namesGateway: true, applied: 'unreadable' });
   });
 
   it('tells no applied entry from an unreadable index', async () => {

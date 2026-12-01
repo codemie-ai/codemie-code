@@ -1966,6 +1966,48 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(0);
     });
 
+    describe('--from and --import without an active Claude Desktop route', () => {
+      const FROM_NOTE = 'Note: --from has no effect without an active Claude Desktop route.';
+      const IMPORT_NOTE = 'Note: --import has no effect without an active Claude Desktop route.';
+
+      it.each([
+        ['--vscode alone', { targets: { vscode: true } }],
+        ['a Desktop skip', { targets: CLAUDE, aggregates: ['claude-otlp' as const], yes: true, skipDesktop: true }],
+        ['a declined analytics prompt', { targets: { claudeDesktop: true, claudeCodeOtlp: true, vscode: true }, aggregates: ['claude-otlp' as const], declineAnalytics: true }],
+      ])('%s: both flags print a has-no-effect note', async (_case, { skipDesktop, declineAnalytics, ...rest }: Record<string, unknown>) => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+        vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
+        if (skipDesktop) {
+          const state = await import('../claude-client-config-state.js');
+          vi.mocked(state.decideDesktopRoute).mockResolvedValue('skip-other-gateway');
+        }
+        if (declineAnalytics) {
+          const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+          vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+        }
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ ...rest, from: 'Work', import: ['mcp'] } as Parameters<typeof connectTargets>[0]);
+
+        expect(printed()).toContain(FROM_NOTE);
+        expect(printed()).toContain(IMPORT_NOTE);
+      });
+
+      it('no note when the Desktop route is active', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop');
+        await writers();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: { claudeDesktop: true }, from: 'Work', import: ['mcp'] });
+
+        expect(printed().some((line) => line.includes('has no effect'))).toBe(false);
+      });
+    });
+
     describe('the route decision of --claude-otlp', () => {
       const EXTENSION_SKIP =
         '✓ VS Code Claude Code extension: analytics on (uses your Claude login; model routing unchanged)';
