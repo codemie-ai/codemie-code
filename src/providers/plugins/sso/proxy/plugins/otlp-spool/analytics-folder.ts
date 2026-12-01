@@ -1,7 +1,8 @@
 /**
  * The move of the local mode: a session past its grace leaves the local spool for the analytics folder, its hook
  * events as OTLP hook records and its JSON telemetry as it came, every line carrying its line id — the folder file's
- * name and a hash of the spool line, the same at every move of that line. A move is written down first
+ * name and a hash of the spool line, the same at every move of that line. The JSON telemetry of a session with analytics
+ * prompt reduction on is reduced against its keep-list first, as the forwarder does. A move is written down first
  * (`<sessionId>.moving` in the folder), so a move cut at any step repeats to the same files. The folder is only
  * appended to.
  */
@@ -19,6 +20,8 @@ import {
   type FolderStream,
 } from './analytics-folder-paths.js';
 import { isSessionExcluded } from './analytics-exclusion-mark.js';
+import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
+import { readHookReduction } from './spool-files.js';
 import { encodeHookRecord, addLineId, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
 import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
@@ -199,6 +202,28 @@ async function copyStream(
 }
 
 /**
+ * The session's reduction decision (EPMCDME-17748): bound to its status, or stamped on a hook still in its spool. It only
+ * ever turns on, so a move repeated after it did reduces at least as much as the first try.
+ */
+async function isSessionReduced(sessionId: string): Promise<boolean> {
+  return (await readStatus(sessionId))?.reduction === true || (await readHookReduction(sessionId));
+}
+
+/**
+ * One JSON telemetry line for the folder, with its line id: reduced first when the session is. A line that cannot be
+ * reduced is dropped, never copied as it came.
+ */
+function telemetryLine(line: string, lineId: string, reduced: boolean): string | null {
+  if (!reduced) return addLineId(line, lineId);
+  const reducedLine = reduceOtlpJsonRecord(line);
+  if (reducedLine === undefined) {
+    logger.debug('[analytics-folder] unreducible native record dropped');
+    return null;
+  }
+  return addLineId(reducedLine, lineId);
+}
+
+/**
  * The copy of a written-down move: the folder files cut back to their lengths, then each stream's range appended.
  * The telemetry streams are appended only when the folder's hooks file holds a hook event once the hooks range is
  * copied, so a session whose hook lines were all dropped leaves nothing in the folder.
@@ -224,8 +249,9 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
     });
   });
   if ((await fileSize(folderPath(sessionId, 'hooks'))) === 0) return;
+  const reduced = await isSessionReduced(sessionId);
   for (const stream of ['logsJson', 'metricsJson', 'tracesJson'] as const) {
-    await copyStream(sessionId, stream, marker, (line, lineId) => addLineId(line, lineId));
+    await copyStream(sessionId, stream, marker, (line, lineId) => telemetryLine(line, lineId, reduced));
   }
 }
 

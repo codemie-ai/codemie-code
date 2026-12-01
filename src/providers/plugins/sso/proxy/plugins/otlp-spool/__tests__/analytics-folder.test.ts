@@ -741,3 +741,62 @@ describe('sweepToFolder', () => {
     });
   });
 });
+
+describe('sweepToFolder with analytics prompt reduction (EPMCDME-17748)', () => {
+  const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
+  /** A native logs export carrying a tool command and a file path, the free text a reduced session must not send. */
+  const NATIVE_LOGS = JSON.stringify({
+    resourceLogs: [{ resource: { attributes: [attr('service.name', 'claude-code')] }, scopeLogs: [{ logRecords: [{
+      attributes: [attr('event.name', 'tool_result'), attr('tool_name', 'Bash'),
+        attr('tool_parameters', '{"bash_command":"psql acme_bank_prod -c select"}'), attr('file_path', '/Users/dev/acme-bank-ledger/src/x.ts')],
+    }] }] }],
+  });
+  const REDUCED_EVENTS = (sessionId: string) => EVENTS(sessionId).map((event) => ({ ...event, analytics_reduction: true }));
+
+  async function moveWithNativeLogs(events: Record<string, unknown>[], lines: string[]): Promise<void> {
+    const m = await modules();
+    await m.appendSpool('s1', 'logsJson', lines.map((line) => line + '\n').join(''));
+    await writeSession('s1', { hooks: events });
+    past();
+    await m.sweepToFolder();
+  }
+
+  it('reduces the native telemetry of a session a hook stamped as reduced, keeping its names and line id', async () => {
+    await moveWithNativeLogs(REDUCED_EVENTS('s1'), [NATIVE_LOGS]);
+
+    const text = folderText('s1.otel_logs.jsonl');
+    expect(text).not.toContain('acme');
+    expect(text).not.toContain('psql');
+    expect(text).toContain('tool_result');
+    expect(text).toContain('Bash');
+    expect(linesWithIds('s1.otel_logs.jsonl')).toHaveLength(1);
+  });
+
+  it('reduces the native telemetry of a session whose status holds the reduction decision', async () => {
+    const m = await modules();
+    await m.appendSpool('s1', 'logsJson', NATIVE_LOGS + '\n');
+    await writeSession('s1', { hooks: EVENTS('s1') });
+    const status = (await m.readStatus('s1')) ?? m.createStatus();
+    status.reduction = true;
+    await m.writeStatus('s1', status);
+    past();
+
+    await m.sweepToFolder();
+
+    expect(folderText('s1.otel_logs.jsonl')).not.toContain('acme');
+  });
+
+  it('drops a native line of a reduced session that cannot be reduced, never copying it as it came', async () => {
+    await moveWithNativeLogs(REDUCED_EVENTS('s1'), ['{"resourceLogs": [not json acme', NATIVE_LOGS]);
+
+    const text = folderText('s1.otel_logs.jsonl');
+    expect(text).not.toContain('acme');
+    expect(linesWithIds('s1.otel_logs.jsonl')).toHaveLength(1);
+  });
+
+  it('copies the native telemetry of a session without reduction as it came', async () => {
+    await moveWithNativeLogs(EVENTS('s1'), [NATIVE_LOGS]);
+
+    expect(folderText('s1.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+  });
+});
