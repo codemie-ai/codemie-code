@@ -184,6 +184,13 @@ describe('CodeMieSSO.authenticate headless', () => {
     expect(result.error).not.toContain('garbage-input');
   });
 
+  it('rejects a pasted URL on a non-local host and stores nothing', async () => {
+    promptForPastedToken.mockResolvedValue(`https://evil.example.org/?token=${encodeURIComponent(validToken)}`);
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(result.success).toBe(false);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
   it('reports cancellation when the prompt aborts', async () => {
     promptForPastedToken.mockRejectedValue(Object.assign(new Error('x'), { name: 'AbortError' }));
     const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });

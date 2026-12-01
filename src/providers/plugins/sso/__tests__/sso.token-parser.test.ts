@@ -79,6 +79,37 @@ describe('parseSSOToken', () => {
   });
 });
 
+describe('parseSSOToken requireLocalRedirect', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    'https://evil.example.org/?token=',
+    'evil.example.org/?token=',
+  ])('rejects a non-local redirect %s', async (prefix) => {
+    await expect(
+      parseSSOToken(`${prefix}${encodeURIComponent(raw)}`, { codeMieUrl: BASE, requireLocalRedirect: true })
+    ).rejects.toThrow(/Invalid login token/);
+  });
+
+  it.each(['localhost:1234', '127.0.0.1:1234', '[::1]:1234'])('accepts a local redirect on %s', async (host) => {
+    const result = await parseSSOToken(`http://${host}/?token=${encodeURIComponent(raw)}`, {
+      codeMieUrl: BASE,
+      requireLocalRedirect: true,
+    });
+    expect(result.cookies).toEqual(cookies);
+  });
+
+  it('still accepts a non-local redirect when the restriction is off', async () => {
+    const result = await parseSSOToken(`https://evil.example.org/?token=${encodeURIComponent(raw)}`, { codeMieUrl: BASE });
+    expect(result.cookies).toEqual(cookies);
+  });
+});
+
 describe('parseSSOToken hardening', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
