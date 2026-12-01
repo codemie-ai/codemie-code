@@ -15,7 +15,7 @@ import { compareVersions, parseSemanticVersion } from '../../utils/version-utils
 import { logger } from '../../utils/logger.js';
 import { spawn, type ChildProcess } from 'child_process';
 import { constants as osConstants } from 'os';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { CodeMieProxy } from '../../providers/plugins/sso/index.js';
 import type { ProxyConfig } from '../../providers/plugins/sso/index.js';
 import { ProviderRegistry } from '../../providers/index.js';
@@ -1265,7 +1265,22 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // Fixed proxy port (e.g., for stable MCP auth URLs across restarts)
     const port = env.CODEMIE_PROXY_PORT ? parseInt(env.CODEMIE_PROXY_PORT, 10) : undefined;
 
+    // An SSO launch's proxy takes that launch's analytics: a per-launch key guards its intake and the destination
+    // names where they go. Own fields, never `gatewayKey`: model routes stay open and the key reaches no log line.
+    // The owner is filled in by setupProxy(), which can wait for the stored login.
+    const sessionAnalytics = env.CODEMIE_AUTH_METHOD === 'jwt'
+      ? {}
+      : {
+          analyticsKey: randomBytes(32).toString('hex'),
+          analyticsDestination: {
+            project: env.CODEMIE_PROJECT?.trim() ?? '',
+            environmentUrl: env.CODEMIE_SYNC_API_URL?.trim() ?? '',
+            owner: '',
+          },
+        };
+
     return {
+      ...sessionAnalytics,
       targetApiUrl,
       port,
       clientType: this.metadata.ssoConfig?.clientType || 'unknown',
@@ -1296,6 +1311,28 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
+   * The login owner of an SSO launch's analytics: the signed-in email of the stored login the proxy forwards with
+   * (the sync environment's first, then the target's — the proxy's own order). Empty when there is no login or it
+   * names no owner. Never throws.
+   */
+  private async sessionAnalyticsOwner(env: NodeJS.ProcessEnv, targetApiUrl: string): Promise<string> {
+    try {
+      const [{ CodeMieSSO }, { withVerifiedOwner }] = await Promise.all([
+        import('@/providers/plugins/sso/sso.auth.js'),
+        import('@/providers/core/credential-owner.js'),
+      ]);
+      const sso = new CodeMieSSO();
+      const credentials =
+        (env.CODEMIE_URL ? await sso.getStoredCredentials(env.CODEMIE_URL) : null) ??
+        (await sso.getStoredCredentials(targetApiUrl));
+      return credentials ? (await withVerifiedOwner(credentials)).email?.trim() ?? '' : '';
+    } catch (error) {
+      logger.debug(`[BaseAgentAdapter] session analytics owner lookup failed: ${error instanceof Error ? error.name : 'error'}`);
+      return '';
+    }
+  }
+
+  /**
    * Centralized proxy setup
    * Works for ALL agents based on their metadata
    */
@@ -1308,6 +1345,9 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     try {
       // Build proxy configuration
       const config = this.buildProxyConfig(env);
+      if (config.analyticsDestination) {
+        config.analyticsDestination.owner = await this.sessionAnalyticsOwner(env, config.targetApiUrl);
+      }
 
       // Create and start the proxy
       this.proxy = new CodeMieProxy(config);
@@ -1324,6 +1364,14 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       // Update environment with proxy URL
       env.CODEMIE_BASE_URL = url;
       env.CODEMIE_API_KEY = 'proxy-handled';
+
+      // The single place a launch learns its session proxy's analytics intake (SSO launches only): the hook path and
+      // the agent-specific launchers read these, and add nothing but their own variables afterwards.
+      if (config.analyticsKey && config.analyticsDestination) {
+        env.CODEMIE_SESSION_ANALYTICS_URL = url;
+        env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
+        env.CODEMIE_SESSION_ANALYTICS_OWNER = config.analyticsDestination.owner;
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       throw new Error(`Proxy setup failed: ${errorMessage}`);

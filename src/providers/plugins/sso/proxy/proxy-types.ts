@@ -8,6 +8,13 @@ import { IncomingHttpHeaders } from 'http';
 import type { CodeMieConfigOptions } from '../../../../env/types.js';
 import type { DesktopRepositoryResolver } from '../../../../telemetry/runtime/DesktopRepositoryResolver.js';
 
+/** A session's analytics destination as the spool records it: project, environment and login owner, no credentials. */
+export interface SessionAnalyticsDestination {
+  project: string;
+  environmentUrl: string;
+  owner: string;
+}
+
 /**
  * Proxy configuration
  */
@@ -32,6 +39,13 @@ export interface ProxyConfig {
   syncApiUrl?: string;           // Optional CodeMie API URL for analytics/session sync
   syncCodeMieUrl?: string;       // Optional CodeMie org URL for credential lookup
   gatewayKey?: string;           // Static bearer key for gateway/daemon mode
+  /**
+   * A session proxy's per-launch analytics key: its analytics intake accepts only `Authorization: Bearer <key>`. Kept
+   * apart from `gatewayKey` so model routes stay open and the gateway plugin never sees it. Never logged.
+   */
+  analyticsKey?: string;
+  /** Where a session proxy's analytics go: stamped on a session that has none recorded yet. No credentials. */
+  analyticsDestination?: SessionAnalyticsDestination;
   telemetryPollIntervalMs?: number;
   telemetryInactivityTimeoutMs?: number;
   /** Shared Desktop attribution resolver; its presence enables Desktop repository lookup. */

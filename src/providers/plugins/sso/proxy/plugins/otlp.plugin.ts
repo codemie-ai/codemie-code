@@ -10,7 +10,7 @@ import { listSessionIds, proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool
 import { sweepSpool } from './otlp-spool/sweep.js';
 import { processSessionTick } from './otlp-spool/tick-processor.js';
 import { recordStampLoss } from './otlp-spool/spool-io.js';
-import { createOtlpIntake } from './otlp-intake.js';
+import { createOtlpIntake, type OtlpIntake } from './otlp-intake.js';
 import { hookEventProjectNames } from './otlp-spool/session-project.js';
 import { sendIntervalMs, sweepIntervalMs } from './otlp-spool/spool-config.js';
 import { processPendingOwner } from './otlp-spool/owner-pending-replay.js';
@@ -60,20 +60,27 @@ class OtlpInterceptor implements ProxyInterceptor {
   private ticking = false;
   private lastStoredRead = 0;
   private stopped = false;
-  private readonly intake = createOtlpIntake({
-    projectNamesOf: (events) => events.flatMap((event) => hookEventProjectNames(event)),
-    // The lifecycle's own steps around a hooks batch: what it leaves unwritten, and its follow-up once the batch is
-    // accepted (Copilot writes its token rollup only after the sessionEnd hook exits: it is read from there).
-    skipHooksWrite: (sessionId, agentName, batchEvents) => this.hookLifecycle?.skipAppend(agentName, sessionId, batchEvents),
-    afterHooksWrite: (_sessionId, agentName, batchEvents) => this.hookLifecycle?.afterBatchAccepted(agentName, batchEvents),
-    recordStampLoss: (loss) => recordStampLoss(loss.session_id, loss.reason, loss.events),
-  });
+  private readonly intake: OtlpIntake;
 
   constructor(
     private credentials: SSOCredentials | JWTCredentials | undefined,
     private readonly config: ProxyConfig | undefined,
     private readonly hookLifecycle?: OtlpHookLifecycle
-  ) {}
+  ) {
+    // A session proxy (its config carries the per-launch analytics key) guards its intake with that key and spools
+    // each session into its destination's segment; the background daemon keeps the gateway key and the spool root.
+    const analyticsKey = config?.analyticsKey;
+    const destination = config?.analyticsDestination;
+    this.intake = createOtlpIntake({
+      projectNamesOf: (events) => events.flatMap((event) => hookEventProjectNames(event)),
+      // The lifecycle's own steps around a hooks batch: what it leaves unwritten, and its follow-up once the batch is
+      // accepted (Copilot writes its token rollup only after the sessionEnd hook exits: it is read from there).
+      skipHooksWrite: (sessionId, agentName, batchEvents) => this.hookLifecycle?.skipAppend(agentName, sessionId, batchEvents),
+      afterHooksWrite: (_sessionId, agentName, batchEvents) => this.hookLifecycle?.afterBatchAccepted(agentName, batchEvents),
+      recordStampLoss: (loss) => recordStampLoss(loss.session_id, loss.reason, loss.events),
+      ...(analyticsKey && destination ? { sessionAnalytics: { key: analyticsKey, destination } } : {}),
+    });
+  }
 
   healthStatus(): AnalyticsHealthReply {
     return { credentials: areCredentialsStale() ? 'stale' : 'ok' };

@@ -140,6 +140,17 @@ vi.mock('../../../providers/plugins/sso/index.js', () => ({
   }),
 }));
 
+// The launch's analytics owner comes from the stored login: never the real credential store in a unit test.
+const { mockStoredCredentials } = vi.hoisted(() => ({ mockStoredCredentials: vi.fn(async (): Promise<unknown> => null) }));
+vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
+  CodeMieSSO: vi.fn().mockImplementation(function () {
+    return { getStoredCredentials: mockStoredCredentials };
+  }),
+}));
+vi.mock('@/providers/core/credential-owner.js', () => ({
+  withVerifiedOwner: vi.fn(async (credentials: unknown) => credentials),
+}));
+
 vi.mock('../../../utils/mcp-config.js', () => ({
   getMCPConfigSummary: vi.fn(() => Promise.resolve(null)),
 }));
@@ -453,6 +464,55 @@ describe('BaseAgentAdapter', () => {
 
       expect(env.CODEMIE_TARGET_API_URL).toBe('https://llm-gateway.example.com');
       expect(env.CODEMIE_BASE_URL).toBe('http://127.0.0.1:0');
+    });
+
+    it('SSO launch hands out the session proxy address, a 32-byte launch key and the login owner, key apart from gatewayKey', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      mockStoredCredentials.mockResolvedValueOnce({ email: 'owner@example.com', cookies: {}, apiUrl: 'https://codemie.example.com/api' });
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SYNC_API_URL: 'https://codemie.example.com/api',
+        CODEMIE_PROJECT: 'proj-a',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsKey).toMatch(/^[0-9a-f]{64}$/);
+      expect(config.gatewayKey).toBeUndefined();
+      expect(config.analyticsDestination).toEqual({
+        project: 'proj-a',
+        environmentUrl: 'https://codemie.example.com/api',
+        owner: 'owner@example.com',
+      });
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBe('http://127.0.0.1:0');
+      expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBe(config.analyticsKey);
+      expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBe('owner@example.com');
+    });
+
+    it('JWT launch gets no analytics key, destination or session-analytics env', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsKey).toBeUndefined();
+      expect(config.analyticsDestination).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBeUndefined();
     });
   });
 
