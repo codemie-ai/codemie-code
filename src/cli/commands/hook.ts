@@ -1690,9 +1690,12 @@ export function createHookCommand(): Command {
         if (analyticsAgent) {
           const otlpInput = opts.event ? injectEventName(input, opts.event) : input;
           const collection = await resolveCollection();
+          // Resolved once per hook invocation; every site below takes its part from it (daemon state only for 'background').
+          const destination = await collection.destination();
           await analyticsAgent.processOtlpEvent(otlpInput, {
             ensureOtlpProxy: collection.launcher,
             policy: collection.hookPolicy(),
+            destination,
             forwardOtlpEventsToSpool,
           });
           await logger.close();

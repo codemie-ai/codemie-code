@@ -83,7 +83,7 @@ describe('hook command analytics wiring', () => {
     vi.restoreAllMocks();
   });
 
-  it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, policy, forwardOtlpEventsToSpool }', async () => {
+  it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, policy, destination, forwardOtlpEventsToSpool }', async () => {
     const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
 
@@ -93,8 +93,33 @@ describe('hook command analytics wiring', () => {
     expect(processOtlpEvent).toHaveBeenCalledTimes(1);
     const [input, deps] = processOtlpEvent.mock.calls[0];
     expect(JSON.parse(input as string)).toMatchObject({ hook_event_name: 'UserPromptSubmit' });
-    expect(deps).toEqual({ ensureOtlpProxy, policy: expect.any(BackendPolicy), forwardOtlpEventsToSpool });
+    const { destination, ...rest } = deps as { destination?: { source: string } | null };
+    expect(rest).toEqual({ ensureOtlpProxy, policy: expect.any(BackendPolicy), forwardOtlpEventsToSpool });
+    // The destination is resolved once here and handed down: without a launch intake it is the background one (or none).
+    expect(destination === null || destination?.source === 'background').toBe(true);
     expect((deps as { ensureOtlpProxy: unknown }).ensureOtlpProxy).toBe(ensureOtlpProxy);
+  });
+
+  it('hands a session-proxy launch its own destination and the policy that always tracks it', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_PROJECT', 'launch-project');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
+
+      const deps = processOtlpEvent.mock.calls[0][1] as { destination: unknown; policy: { alwaysTracked?: () => boolean } };
+      expect(deps.destination).toMatchObject({
+        source: 'session-proxy',
+        project: 'launch-project',
+        intake: { url: 'http://127.0.0.1:47003', key: 'test-key' },
+      });
+      expect(deps.policy.alwaysTracked?.()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('in the local mode hands processOtlpEvent a LocalPolicy and the local launcher', async () => {

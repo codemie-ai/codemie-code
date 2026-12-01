@@ -120,6 +120,32 @@ describe('resolveHookCredentials', () => {
     await expect(resolveHookCredentials()).resolves.toBeNull();
   });
 
+  it("uses the destination's environment and owner", async () => {
+    readStateMock.mockRejectedValue(new Error('daemon state must not be read'));
+    getStoredCredentialsMock.mockImplementation(async (url: string) => creds(url));
+    const destination = {
+      project: 'launch-project',
+      environmentUrl: 'https://env.example.com/code-assistant-api',
+      owner: 'dev@example.com',
+      source: 'session-proxy' as const,
+      intake: { url: 'http://127.0.0.1:1', key: 'test-key' },
+    };
+
+    await expect(resolveHookCredentials({ destination })).resolves.toMatchObject({
+      apiUrl: 'https://env.example.com/code-assistant-api',
+      email: 'dev@example.com',
+    });
+    expect(getStoredCredentialsMock).toHaveBeenCalledWith('https://env.example.com/code-assistant-api');
+    expect(readStateMock).not.toHaveBeenCalled();
+  });
+
+  it('a do-not-send destination names no login and reads no daemon state', async () => {
+    readStateMock.mockRejectedValue(new Error('daemon state must not be read'));
+    const destination = { project: '', environmentUrl: '', owner: '', source: 'none' as const };
+    await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
+    expect(readStateMock).not.toHaveBeenCalled();
+  });
+
   it('never throws', async () => {
     readStateMock.mockRejectedValue(new Error('state unreadable'));
     await expect(resolveHookCredentials()).resolves.toBeNull();

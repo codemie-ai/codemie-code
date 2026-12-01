@@ -29,6 +29,19 @@ vi.mock('../session-project-pin.js', () => ({
 }));
 // These cases cover the env → cwd fallback: the proxy has no target profile (local mode), so no analytics project.
 vi.mock('../../../cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: async () => undefined }));
+// The session-proxy cases prove no daemon state is read: `readState` throws there; elsewhere it is the real one.
+const daemonState = vi.hoisted(() => ({ throwOnRead: false, refusedReads: 0 }));
+vi.mock('@/cli/commands/proxy/daemon-manager.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/cli/commands/proxy/daemon-manager.js')>();
+  return {
+    ...actual,
+    readState: async (...args: Parameters<typeof actual.readState>) => {
+      if (daemonState.throwOnRead) daemonState.refusedReads++;
+      if (daemonState.throwOnRead) throw new Error('daemon state must not be read for a session-proxy session');
+      return actual.readState(...args);
+    },
+  };
+});
 
 /** The session project as the hook resolves it (pin → proxy → env/cwd). */
 async function resolveSessionProject(cwd: string, sessionId: string, policy?: { configuredWins?: boolean; walkFromCwd?: boolean }): Promise<string> {
@@ -321,6 +334,80 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
       await fs.writeFile(path.join(sub, '.env'), 'CODEMIE_PROJECT=cwd-env-project'+String.fromCharCode(10));
       await fs.writeFile(path.join(repo, '.env'), 'CODEMIE_PROJECT=parent-env-project'+String.fromCharCode(10));
       expect(await forwardedProject(sub)).toBe('cwd-env-project');
+    });
+  });
+
+  describe('session-proxy hook (the launch destination, no daemon state)', () => {
+    const intakeA = 'http://127.0.0.1:47001';
+    const intakeB = 'http://127.0.0.1:47002';
+
+    function launchEnv(intake: string, project: string, owner: string): void {
+      vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', intake);
+      vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+      vi.stubEnv('CODEMIE_SESSION_ANALYTICS_OWNER', owner);
+      vi.stubEnv('CODEMIE_SYNC_API_URL', `https://${project}.example.com/code-assistant-api`);
+      vi.stubEnv('CODEMIE_PROJECT', project);
+    }
+
+    async function sessionProxyHook(sessionId: string): Promise<{ posts: Array<{ url: string; headers: Record<string, string>; body: { hookEvents: Record<string, unknown>[] } }>; started: number }> {
+      const [{ SessionProxyPolicy }, { destinationFromEnv }, { forwardOtlpEventsToSpool }] = await Promise.all([
+        import('@/agents/core/collection-policy.js'),
+        import('@/cli/commands/shared/analytics-collection/destination.js'),
+        import('@/agents/plugins/utils.js'),
+      ]);
+      const posts: Array<{ url: string; headers: Record<string, string>; body: { hookEvents: Record<string, unknown>[] } }> = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        posts.push({ url: String(url), headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) });
+        return new Response('{}', { status: 200 });
+      });
+      let started = 0;
+      const deps = {
+        policy: new SessionProxyPolicy(),
+        destination: destinationFromEnv(process.env),
+        ensureOtlpProxy: async () => { started++; },
+        forwardOtlpEventsToSpool,
+      };
+      const raw = JSON.stringify({ sessionId, cwd: sub, timestamp: 1700000000000, codemieEventName: 'sessionStart' });
+      await new CopilotCliOtlpPlugin().processOtlpEvent(raw, deps as never);
+      return { posts, started };
+    }
+
+    beforeEach(async () => {
+      await writeGlobal({ g: sso('g-project'), x: sso('x-project') }, 'x');
+      await writeLocal({ version: 2, activeProfile: 'g', profiles: {} });
+      daemonState.throwOnRead = true;
+      daemonState.refusedReads = 0;
+    });
+
+    afterEach(() => {
+      daemonState.throwOnRead = false;
+    });
+
+    it('session-proxy hook stamps the launch project with readState stubbed to throw and posts to the session proxy', async () => {
+      launchEnv(intakeA, 'launch-project', 'dev@example.com');
+      const { posts, started } = await sessionProxyHook('sp-sid');
+
+      expect(posts).toHaveLength(1);
+      expect(posts[0].url).toBe(`${intakeA}/v1/analytics/hooks`);
+      expect(posts[0].headers['Authorization']).toBe('Bearer test-key');
+      expect(Object.keys(posts[0].headers).map((h) => h.toLowerCase())).not.toContain('origin');
+      expect(posts[0].body.hookEvents[0]?.codemie_project_name).toBe('launch-project');
+      expect(started).toBe(0);
+      expect(daemonState.refusedReads).toBe(0);
+    });
+
+    it('resume under another profile keeps the first destination', async () => {
+      launchEnv(intakeA, 'first-project', 'dev@example.com');
+      await sessionProxyHook('sp-resumed');
+      vi.restoreAllMocks();
+
+      launchEnv(intakeB, 'second-project', 'other@example.com');
+      const { posts } = await sessionProxyHook('sp-resumed');
+
+      expect(posts).toHaveLength(1);
+      expect(posts[0].url).toBe(`${intakeB}/v1/analytics/hooks`);
+      expect(posts[0].body.hookEvents[0]?.codemie_project_name).toBe('first-project');
+      expect(daemonState.refusedReads).toBe(0);
     });
   });
 

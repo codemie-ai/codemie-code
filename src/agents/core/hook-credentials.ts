@@ -4,6 +4,8 @@ import type { SSOCredentials } from '@/providers/core/types.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
 import { logger } from '@/utils/logger.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readsDaemonState } from './destination-source.js';
 
 /**
  * Credentials the OTLP forwarder daemon will use, resolved in the short-lived hook process
@@ -25,10 +27,17 @@ import { logger } from '@/utils/logger.js';
  *
  * Carries the signed-in email (`withVerifiedOwner`) so oauth2-proxy logins have an owner.
  *
+ * A hook whose `destination` is not the background daemon's reads no daemon state: a session-proxy destination names the
+ * login by its environment (the stored login for that address) and owner (the launch's verified email), and a
+ * do-not-send destination (`none`) names none.
+ *
  * Never throws; `null` makes identity fall through to the git, codemie_cli and os tiers.
  */
-export async function resolveHookCredentials(opts: { recordedProfile?: boolean } = {}): Promise<SSOCredentials | null> {
+export async function resolveHookCredentials(
+  opts: { recordedProfile?: boolean; destination?: AnalyticsDestination | null } = {}
+): Promise<SSOCredentials | null> {
   try {
+    if (!readsDaemonState(opts.destination)) return await credentialsOfDestination(opts.destination);
     const state = (await readState()) ?? (opts.recordedProfile ? await urlsOfRecordedProfile() : null);
     const sso = new CodeMieSSO();
     const syncCredentials = state?.syncCodeMieUrl ? await sso.getStoredCredentials(state.syncCodeMieUrl) : null;
@@ -39,6 +48,14 @@ export async function resolveHookCredentials(opts: { recordedProfile?: boolean }
     logger.debug(`[hook-credentials] credential lookup failed: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
+}
+
+/** The login of a destination that is not the daemon's: the one stored for its environment, owned by its owner. */
+async function credentialsOfDestination(destination: AnalyticsDestination | null | undefined): Promise<SSOCredentials | null> {
+  if (destination?.source !== 'session-proxy' || !destination.environmentUrl) return null;
+  const credentials = await new CodeMieSSO().getStoredCredentials(destination.environmentUrl);
+  if (!credentials) return null;
+  return destination.owner ? { ...credentials, email: destination.owner } : await withVerifiedOwner(credentials);
 }
 
 /**

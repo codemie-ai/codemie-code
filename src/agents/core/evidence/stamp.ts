@@ -58,7 +58,7 @@ async function hookTimeFields(
 ): Promise<PendingFields> {
   const hookConfig = await loadHookConfig(context.cwd, { walk: policy.walkFromCwd });
   const configDir = hookConfig?.configDir ?? context.cwd;
-  const resolved = await resolveAnalyticsProject(context.cwd, sessionId, policy);
+  const resolved = await resolveAnalyticsProject(context.cwd, sessionId, policy, context.destination);
   // A fallback after a failed proxy lookup would become the session's project for good: refuse it, a later hook retries
   if (resolved.unresolved) throw new ProjectUnresolvedError();
   const project = resolved.project || undefined;
@@ -149,6 +149,9 @@ async function withSessionFolder(fields: EvidenceFields, cwd: string): Promise<E
 
 /**
  * Creates or reads the session's durable evidence record before anything is spooled.
+ * A session-proxy hook stamps with `context.destination`, which is the destination recorded at the session's first hook
+ * (`OtlpAgentAdapter` claims it per session id): its project, environment and owner name the record, so a session
+ * resumed under another profile keeps its first record; no daemon state is read for it.
  * Never throws. A failure carries a reason code only (no URL, email, org or path values).
  */
 export async function stampEvidence(
@@ -159,7 +162,10 @@ export async function stampEvidence(
   const sessionId = context.sessionId;
   if (!sessionId) return { ok: false, reason: 'session_id_absent' };
   try {
-    const credentials = await resolveHookCredentials({ recordedProfile: inputs.recoverWithoutDaemon === true });
+    const credentials = await resolveHookCredentials({
+      recordedProfile: inputs.recoverWithoutDaemon === true,
+      ...(context.destination ? { destination: context.destination } : {}),
+    });
     if (!credentials?.apiUrl) return { ok: false, reason: 'no_credentials' };
     const email = resolveEmailFromCredentials(credentials);
     if (!email) return { ok: false, reason: 'no_owner', ...(await pendingFor(credentials, context, inputs, sessionId, policy)) };

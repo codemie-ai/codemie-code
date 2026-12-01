@@ -13,6 +13,8 @@ import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 import type { SSOCredentials } from '@/providers/core/types.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readsDaemonState } from '../destination-source.js';
 import {
   resolveCodemieCliEmail,
   resolveEmailFromCredentials,
@@ -44,15 +46,15 @@ export interface IdentityCandidateFields {
  * lookup yields that field's empty value only, never a dropped event and never a wider blank-out.
  */
 export async function resolveIdentityFields(
-  { cwd, sessionId }: OtlpHookContext,
+  { cwd, sessionId, destination }: OtlpHookContext,
   record?: EvidenceRecord,
   policy: ProjectPolicy = {},
   /** The login the session was stamped with: used as is, so the events and the record name the same owner. */
   stampedCredentials?: SSOCredentials
 ): Promise<IdentityFields> {
   const [identityResult, projectName, version] = await Promise.all([
-    resolveIdentityTier(cwd, stampedCredentials),
-    resolveProjectName(cwd, sessionId, record, policy),
+    resolveIdentityTier(cwd, stampedCredentials, destination),
+    resolveProjectName(cwd, sessionId, record, policy, destination),
     getCurrentCliVersion().catch(() => null),
   ]);
   return {
@@ -64,10 +66,11 @@ export async function resolveIdentityFields(
 
 async function resolveIdentityTier(
   cwd: string,
-  stampedCredentials?: SSOCredentials
+  stampedCredentials?: SSOCredentials,
+  destination?: AnalyticsDestination | null
 ): Promise<Pick<IdentityFields, 'user_email' | 'developer_name' | 'identity_source'>> {
   try {
-    const credentials = stampedCredentials ?? (await resolveHookCredentials());
+    const credentials = stampedCredentials ?? (await (destination ? resolveHookCredentials({ destination }) : resolveHookCredentials()));
     const identity = await resolveIdentity(credentials, cwd);
     return {
       user_email: resolveEmailFromCredentials(credentials),
@@ -88,14 +91,15 @@ async function resolveProjectName(
   cwd: string,
   sessionId: string | undefined,
   record?: EvidenceRecord,
-  policy: ProjectPolicy = {}
+  policy: ProjectPolicy = {},
+  destination?: AnalyticsDestination | null
 ): Promise<string> {
   // A stamped session's durable record is the single source: event project, spool binding and
   // headers must agree, so env/pin/config are never consulted again (nor is a pin written).
   if (record) {
     return record.project ?? '';
   }
-  return (await resolveAnalyticsProject(cwd, sessionId, policy)).project;
+  return (await resolveAnalyticsProject(cwd, sessionId, policy, destination)).project;
 }
 
 /**
@@ -109,13 +113,28 @@ async function resolveProjectName(
  * A failed proxy lookup (an unreadable global config included) is not an absent project: step 3 is used for this call
  * but not pinned, and the result carries `unresolved`, so a caller that freezes the project (the evidence stamp) can
  * refuse it and a later hook retries. Without a `sessionId` nothing is read from or written to the pin. Never throws.
+ *
+ * A hook whose `destination` is not the background daemon's takes no step that reads the daemon: a session-proxy
+ * destination's project is the session's (origin `proxy`: the project the session's proxy runs with), and a
+ * do-not-send destination has none.
  */
 export async function resolveAnalyticsProject(
   cwd: string,
   sessionId: string | undefined,
-  policy: ProjectPolicy = {}
+  policy: ProjectPolicy = {},
+  destination?: AnalyticsDestination | null
 ): Promise<ResolvedAnalyticsProject> {
+  if (!readsDaemonState(destination)) return destinationProject(destination);
   return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
+}
+
+/**
+ * The project of a destination that is not the daemon's. The hook's destination is already the session's recorded one
+ * (`OtlpAgentAdapter` claims it per session id), so it is the single source and no pin is read or written.
+ */
+function destinationProject(destination: AnalyticsDestination | null | undefined): ResolvedAnalyticsProject {
+  const project = destination?.source === 'session-proxy' ? destination.project : '';
+  return project ? { project, origin: 'proxy' } : { project: '' };
 }
 
 /**

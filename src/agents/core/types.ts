@@ -4,6 +4,7 @@
 
 import type { SessionAdapter } from './session/BaseSessionAdapter.js';
 import type { ShadowVerdict } from '../../utils/path-shadow.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 
 /**
  * Post-install hint - simple text lines shown after installation
@@ -781,6 +782,11 @@ export interface OtlpAdapterDeps {
   /** The collection policy this hook runs under. */
   policy: CollectionPolicy;
   /**
+   * Where this hook's analytics go, resolved once per hook invocation. Absent or `null`, or `source: 'background'`: the
+   * background daemon, whose state each site reads as before. A session-proxy destination is read instead of daemon state.
+   */
+  destination?: AnalyticsDestination | null;
+  /**
    * Sends one hook invocation's events as a single batch; true only for a 2xx response. A batch the adapter holds in the
    * owner-pending queue instead counts as accepted for the adapter's `finalize`, not for this function's result.
    */
@@ -796,6 +802,8 @@ export interface OtlpAdapterDeps {
        * or a 401 answered before any spool. A timeout, a reset or another status leaves it false: the batch may be spooled.
        */
       undelivered?: { value: boolean };
+      /** The hook's destination: a session-proxy one is posted to its intake, `none` is never sent. */
+      destination?: AnalyticsDestination | null;
     }
   ) => Promise<boolean>;
 }
