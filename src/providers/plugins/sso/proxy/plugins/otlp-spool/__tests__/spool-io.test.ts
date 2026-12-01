@@ -306,7 +306,8 @@ describe('snapshots — project gate under the lock', () => {
     await recordStampLoss(SESSION, 'no_owner', 1);
     const epoch = (JSON.parse(await read(join(state.root, 'epoch.json'), 'utf-8')) as { created: number }).created;
     const statusBirth = (await stat(join(state.root, `${SESSION}.status`))).birthtimeMs;
-    expect(epoch).toBeLessThanOrEqual(statusBirth + 1);
+    // File birth times come from the kernel's coarse clock and can trail Date.now() by several ms.
+    expect(epoch).toBeLessThanOrEqual(statusBirth + 50);
     expect(isPreEpoch(await sessionBirthMs(SESSION), epoch)).toBe(false);
   });
 
