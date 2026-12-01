@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+## [0.17.5] - 2026-12-01
+
 ### Added
 
 - `codemie analytics view --input <export.json>` computes the report's numbers from a file written by `codemie analytics --export json`, without reading agent logs: a JSON summary (`codemie.analytics.summary/1`: totals, a day or week series, tools, skills, subagents, commands, models, projects, efficiency and the session list), one session with its step trace (`--session <id>`, `codemie.analytics.session/1`), or the HTML report of the matching sessions (`--export html -o <file>`). It takes `--from`/`--to` (a UTC day or an ISO timestamp), `--last`, `--agent`, `--project` (exact project path or folder name), `--branch` (the session's main branch), `--compare` and `--redact`; a bad file, date, range or session id prints one `✗` line and exits 1
