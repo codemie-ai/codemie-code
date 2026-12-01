@@ -73,10 +73,26 @@ const copilotCollect = vi.fn();
 const claudeReadScope = vi.fn();
 const copilotReadScope = vi.fn();
 vi.mock('../analytics-connectors.js', () => ({
+  hasActiveAnalyticsConnector: async () => true,
   ANALYTICS_CONNECTORS: [
     { id: 'claude-code-otlp', collect: () => claudeCollect(), readScope: () => claudeReadScope() },
     { id: 'copilot-cli-otlp', collect: () => copilotCollect(), readScope: () => copilotReadScope() },
   ],
+}));
+
+const coldStartTarget = vi.fn();
+vi.mock('../cold-start-target.js', () => ({ coldStartTarget: (...args: unknown[]) => coldStartTarget(...args) }));
+const analyticsProjectOf = vi.fn();
+vi.mock('@/utils/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/config.js')>();
+  return { ConfigLoader: Object.assign(Object.create(actual.ConfigLoader), { analyticsProjectOf: (...args: unknown[]) => analyticsProjectOf(...args) }) };
+});
+const currentEvidenceIdentity = vi.fn();
+vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: () => currentEvidenceIdentity() }));
+const listConsents = vi.fn();
+vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/agents/core/evidence/consent-store.js')>()),
+  listConsents: (...args: unknown[]) => listConsents(...args),
 }));
 
 const STATE = {
@@ -157,10 +173,48 @@ describe('composeProxyDoctor', () => {
     copilotCollect.mockResolvedValue(copilotStatus());
     claudeReadScope.mockResolvedValue({ scope: 'user', paths: [] });
     copilotReadScope.mockResolvedValue({ scope: 'user', paths: [] });
+    coldStartTarget.mockResolvedValue(undefined); // a local-mode daemon: no analytics-project sections unless a test names a profile
+    currentEvidenceIdentity.mockResolvedValue(null);
+    listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  describe('the analytics project', () => {
+    const projectSections = async () => (await compose()).sections.filter((section) => section.id === 'analytics-project');
+
+    it("shows the proxy profile's analytics project", async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      expect(await projectSections()).toEqual([{ id: 'analytics-project', status: 'ok', message: 'Analytics project: P (profile work)' }]);
+    });
+
+    it('warns when the profile has no analytics project', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
+      analyticsProjectOf.mockResolvedValue(undefined);
+      const [section] = await projectSections();
+      expect(section).toMatchObject({ status: 'warn', message: expect.stringContaining("fall back to the folder's project") });
+    });
+
+    it('hints at connect when there is no proxy state and no record', async () => {
+      readDaemonStatus.mockResolvedValue({ running: false, state: null });
+      coldStartTarget.mockResolvedValue({ kind: 'cwd', profile: 'work' });
+      analyticsProjectOf.mockResolvedValue('P');
+      const sections = await projectSections();
+      expect(sections.some((section) => section.hint?.includes('codemie proxy connect --profile <yours>'))).toBe(true);
+    });
+
+    it('names a consent for another project as covering the analytics project, with no warning', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
+      listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
+      const sections = await projectSections();
+      expect(sections.some((section) => section.status === 'warn')).toBe(false);
+      expect(sections.some((section) => section.message === 'Consent for /work/repo (granted for project epm-cdme) covers the analytics project P')).toBe(true);
+    });
   });
 
   it('awaiting-login daemon: auth error naming codemie profile login, and no keyed request is made', async () => {

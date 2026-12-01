@@ -17,6 +17,7 @@ import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
+import { printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
 import {
   ANALYTICS_AGGREGATES,
@@ -281,6 +282,7 @@ export function createProxyCommand(): Command {
           console.log(JSON.stringify({ status: 'stopped' }, null, 2));
         } else {
           console.log('Status: stopped');
+          printAnalyticsProjectSections((await plan.analyticsProjectSections?.()) ?? [], '  ');
         }
         printNextSteps(plan.nextSteps('status'), { json: opts.json });
         return;
@@ -322,6 +324,8 @@ export function createProxyCommand(): Command {
       if (state.project) {
         console.log(`  Project: ${state.project}`);
       }
+      // The composition above already ran the analytics-project findings (`extraSections`): printed, not computed again
+      printAnalyticsProjectSections(report.sections, '  ');
       console.log(`  Version: ${state.version ?? 'older CLI'}`);
       console.log(`  Uptime:  ${formatUptime(uptimeSec)}`);
       if (issues) {

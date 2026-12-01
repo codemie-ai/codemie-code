@@ -31,6 +31,7 @@ vi.mock('@/providers/index.js', () => ({
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: {
     getActiveProfileName: vi.fn(async () => 'active'),
+    analyticsProjectOf: vi.fn(async () => undefined),
     hasLocalConfig: vi.fn(async () => false),
     load: vi.fn(async (_dir: string, sel?: { name: string }) => ({
       name: sel?.name ?? 'active', provider: 'ai-run-sso', codeMieProject: sel?.name === 'p1' ? 'proj-a' : 'proj-active',

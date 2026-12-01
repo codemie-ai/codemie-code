@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+## [0.17.5] - 2026-12-01
+
+### Added
+
+- `codemie analytics view --input <export.json>` computes the report's numbers from a file written by `codemie analytics --export json`, without reading agent logs: a JSON summary (`codemie.analytics.summary/1`: totals, a day or week series, tools, skills, subagents, commands, models, projects, efficiency and the session list), one session with its step trace (`--session <id>`, `codemie.analytics.session/1`), or the HTML report of the matching sessions (`--export html -o <file>`). It takes `--from`/`--to` (a UTC day or an ISO timestamp), `--last`, `--agent`, `--project` (exact project path or folder name), `--branch` (the session's main branch), `--compare` and `--redact`; a bad file, date, range or session id prints one `✗` line and exits 1
+
+### Changed
+
+- Claude Code, Copilot CLI and Copilot Chat analytics sessions are attributed to the CodeMie project of the profile the proxy runs on (`codemie proxy connect --profile <name>`, from that profile's record in the global config) instead of the project of the repository's committed `.codemie` profile. A profile defined only in a repository, or a proxy profile without a project, keeps the previous behaviour, and `proxy status` warns about it. CLI Insights of managed launches keep the launch profile's project, which shows the real budget use, so one session can appear under different projects in AI Attribution and CLI Insights. Only `codemie-claude` launches on a personal Anthropic subscription, which spend no CodeMie budget, send their CLI Insights to the proxy profile's project as well. `proxy status`, `start`, `connect`, `restart` and `doctor` print the analytics project. When the global config cannot be read or parsed at a Claude Code session start, the session is not stopped: its start is held and sent with the first hook after the config is readable again, and `proxy status` / `doctor` warn that the analytics project is unknown
+- Work consents for personal Claude subscriptions keep working after the upgrade: a folder consent granted for the folder's own project also covers sessions attributed to the proxy profile's project, so nothing has to be granted again. `proxy status` and `proxy doctor` list each folder whose consent now covers the analytics project. To stop that, revoke the folder's consent with `codemie proxy analytics consent revoke <folder>`
+
+### Fixed
+
+- `codemie analytics` without `--include-external` no longer parses the Claude Code, Copilot CLI and Gemini logs of sessions CodeMie did not start before leaving them out (Codex and Pi logs are still parsed: they link sub-agents and forks), so it takes much less time and memory (`--last 7d` could run out of memory). The output is unchanged; runs with `--include-external` are unaffected
+- `codemie analytics --from/--to` drops sessions outside the range as it reads them, so windows far in the past no longer run out of memory
+
 ## [0.17.4] - 2026-11-30
 
 ### Added
@@ -81,7 +97,6 @@ All notable changes to this project are documented in this file, following [Keep
 - Copilot turns count only user prompts, `total_user_prompts` counts all of them, trailing Copilot desktop blocks are stripped from the session prompt, and tools that run no hooks are backfilled
 - IDE context is stripped from Claude OTLP prompts and task notifications are flagged
 - Hook commands no longer relaunch agent wrappers
-
 
 ## [0.17.0] - 2026-11-19
 
