@@ -281,13 +281,30 @@ function daemonStep(state: InstallState): InstallStep {
   };
 }
 
+/** Throws a `ConfigurationError` when the local mode's home holds a control character: the scheduler's files cannot carry it. */
+function assertWritableHome(): void {
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(localHomeEnv().CODEMIE_HOME ?? '')) {
+    throw new ConfigurationError(
+      'CODEMIE_HOME holds a control character and cannot be written into the scheduled job: choose another folder and run `codemie analytics sync install` again'
+    );
+  }
+}
+
+/** The plan's steps; throws for a home with a control character before it builds any, so nothing is written. */
 function steps(settings: SyncSettings, resolveNode: () => Promise<string>): InstallStep[] {
+  assertWritableHome();
   const state: InstallState = { snapshot: null, started: false, liveBefore: false };
   return [settingsStep(settings, state), daemonStep(state), ...LOCAL_CLIENTS.map((client) => clientStep(client, resolveNode))];
 }
 
-/** The local job: the install's command with the local mode's Node and environment. */
-async function jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>): Promise<JobCommand> {
+/**
+ * The local job: the install's command with the local mode's Node and environment; when the plan stood down, the
+ * install's command and Node with the local mode's environment alone, so the JSON report's job reads the same home.
+ */
+async function jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>, stoodDown: boolean): Promise<JobCommand> {
+  const env = localHomeEnv();
+  if (stoodDown) return Object.keys(env).length === 0 ? cmd : { ...cmd, env };
   const runtime = await localRuntime(resolveNode);
   return { ...cmd, node: runtime.node, env: runtime.env };
 }

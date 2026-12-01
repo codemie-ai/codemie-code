@@ -1,11 +1,11 @@
 /**
- * `codemie setup` asks the collection mode's check first: a refusal ends it before the wizard's intro; a check that
- * returns lets the wizard start as before.
+ * `codemie setup` asks the collection mode's check before the wizard, after `--verbose` turned the debug log on: a
+ * refusal ends it before the wizard's intro; a check that returns lets the wizard start as before.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ refuse: false, steps: [] as string[] }));
+const h = vi.hoisted(() => ({ refuse: false, steps: [] as string[], debug: [] as (string | undefined)[] }));
 
 class Exit extends Error {}
 class WizardStopped extends Error {}
@@ -13,6 +13,7 @@ class WizardStopped extends Error {}
 vi.mock('../shared/analytics-collection/guard.js', () => ({
   exitIfRefused: async (name: string) => {
     h.steps.push(`check ${name}`);
+    h.debug.push(process.env.CODEMIE_DEBUG);
     if (h.refuse) process.exit(1);
   },
 }));
@@ -30,9 +31,13 @@ vi.mock('../../first-time.js', async (importOriginal) => {
   };
 });
 
+let debugBefore: string | undefined;
 beforeEach(() => {
   h.refuse = false;
   h.steps.length = 0;
+  h.debug.length = 0;
+  debugBefore = process.env.CODEMIE_DEBUG;
+  delete process.env.CODEMIE_DEBUG;
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -41,11 +46,20 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  if (debugBefore === undefined) delete process.env.CODEMIE_DEBUG;
+  else process.env.CODEMIE_DEBUG = debugBefore;
 });
 
-async function setup(): Promise<void> {
+async function setup(args: string[] = []): Promise<void> {
   const { createSetupCommand } = await import('../setup.js');
-  await createSetupCommand().parseAsync([], { from: 'user' });
+  await createSetupCommand().parseAsync(args, { from: 'user' });
+}
+
+/** `setup --verbose` with no log file opened: the logger answers no path. */
+async function setupVerbose(): Promise<void> {
+  const { logger } = await import('../../../utils/logger.js');
+  vi.spyOn(logger, 'getLogFilePath').mockReturnValue(null);
+  await setup(['--verbose']);
 }
 
 describe('codemie setup', () => {
@@ -61,5 +75,22 @@ describe('codemie setup', () => {
     await expect(setup()).rejects.toThrow(Exit);
 
     expect(h.steps).toEqual(['check setup', 'intro']);
+    expect(h.debug).toEqual([undefined]);
+  });
+
+  it('setup --verbose: the check runs with the debug log on, then the wizard shows its intro', async () => {
+    await expect(setupVerbose()).rejects.toThrow(Exit);
+
+    expect(h.debug).toEqual(['true']);
+    expect(h.steps).toEqual(['check setup', 'intro']);
+  });
+
+  it('setup --verbose with a refusing check ends setup before the intro', async () => {
+    h.refuse = true;
+
+    await expect(setupVerbose()).rejects.toThrow(Exit);
+
+    expect(h.steps).toEqual(['check setup']);
+    expect(h.debug).toEqual(['true']);
   });
 });

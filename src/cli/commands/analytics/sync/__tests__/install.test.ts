@@ -745,9 +745,9 @@ describe('runInstall — install plan', () => {
   };
 
   /** A plan whose job runs the Node of the install's resolver with a home of its own. */
-  function planWithJob(conclude?: InstallPlan['conclude']): InstallPlan {
+  function planWithJob(): InstallPlan {
     return {
-      ...plan([], conclude),
+      ...plan([]),
       jobCommand: async (cmd, resolveNode) => ({ ...cmd, node: await resolveNode(), env: { CODEMIE_HOME: '/home/dev/alt' } }),
     };
   }
@@ -774,14 +774,28 @@ describe('runInstall — install plan', () => {
     }));
   });
 
-  it('registers the install\'s own command when the plan stands down', async () => {
+  it('registers the plan\'s command when the plan stands down, asking it with the stand-down', async () => {
+    const jobCommand = vi.fn<InstallPlan['jobCommand']>(async (cmd) => ({ ...cmd, env: { CODEMIE_HOME: '/home/dev/alt' } }));
     const harness = makeDeps({
-      plan: planWithJob(() => ({ summary: [], standDown: { undoFailed: 'the stub plan could not be undone' } })),
+      plan: {
+        ...plan([], () => ({ summary: [], standDown: { undoFailed: 'the stub plan could not be undone' } })),
+        jobCommand,
+      },
     });
 
     await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
 
-    expect(harness.scheduler.register).toHaveBeenCalledWith(OWN_CMD, '03:00');
+    expect(harness.scheduler.register).toHaveBeenCalledWith({ ...OWN_CMD, env: { CODEMIE_HOME: '/home/dev/alt' } }, '03:00');
+    expect(jobCommand.mock.calls[0][2]).toBe(true);
+  });
+
+  it('asks the plan for its command without the stand-down when the plan does not stand down', async () => {
+    const jobCommand = vi.fn<InstallPlan['jobCommand']>(async (cmd) => cmd);
+    const harness = makeDeps({ plan: { ...plan([]), jobCommand } });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(0);
+
+    expect(jobCommand.mock.calls[0][2]).toBe(false);
   });
 
   it('hands the install\'s Node resolver to the plan\'s steps', async () => {
@@ -841,6 +855,40 @@ describe('runInstall — install plan', () => {
 
     expect(harness.printed).toContain('Install failed: no node');
     expect(harness.scheduler.register).not.toHaveBeenCalled();
+  });
+
+  it('fails the install and undoes the applied steps when the plan\'s job command rejects', async () => {
+    const events: string[] = [];
+    const harness = makeDeps({
+      plan: {
+        ...plan([recordingStep('client', events)]),
+        jobCommand: async () => { throw new Error('no job'); },
+      },
+    });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(1);
+
+    expect(harness.printed).toContain('Install failed: no job');
+    expect(events).toEqual(['apply:client', 'undo:client']);
+    expect(harness.scheduler.register).not.toHaveBeenCalled();
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+  });
+
+  it('fails the install with nothing applied or undone when the plan\'s steps throw', async () => {
+    const events: string[] = [];
+    const harness = makeDeps({
+      plan: {
+        ...plan([recordingStep('client', events)]),
+        steps: () => { throw new Error('bad home'); },
+      },
+    });
+
+    await expect(runInstall(VALID_OPTS, harness.deps)).resolves.toBe(1);
+
+    expect(harness.printed).toContain('Install failed: bad home');
+    expect(events).toEqual([]);
+    expect(harness.scheduler.register).not.toHaveBeenCalled();
+    expect(harness.writeSettings).not.toHaveBeenCalled();
   });
 
   it('runs the steps before the job is replaced, writes the plan\'s extras and prints its summary', async () => {

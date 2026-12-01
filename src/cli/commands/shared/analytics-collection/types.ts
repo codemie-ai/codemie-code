@@ -26,8 +26,11 @@ export interface InstallStep {
 export interface InstallPlan {
   /** The steps for the settings the install is about to write; `resolveNode` gives the Node they record. */
   steps(settings: SyncSettings, resolveNode: () => Promise<string>): InstallStep[];
-  /** The command the mode's job runs, given the install's own command; `resolveNode` gives the Node it records. */
-  jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>): Promise<JobCommand>;
+  /**
+   * The command the mode's job runs, given the install's own command; `resolveNode` gives the Node it records;
+   * `stoodDown` — the plan's conclusion stood down.
+   */
+  jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>, stoodDown: boolean): Promise<JobCommand>;
   /** Settings fields the mode adds, given the job's command. */
   settingsExtras(job: { node: string; entry: string }): Partial<SyncSettings>;
   /**

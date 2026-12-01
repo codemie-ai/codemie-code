@@ -1,7 +1,8 @@
 /**
  * `codemie-claude` on a machine in the local analytics mode: the real entry, run in a child process with a private
  * CODEMIE_HOME and HOME, refuses before the agent starts — the refusal on stderr, exit 1, no proxy daemon brought up;
- * `codemie --task` and `codemie setup` on that home refuse the same way through the real `bin/codemie.js`.
+ * `codemie --task` and `codemie setup` on that home refuse the same way through the real `bin/codemie.js`, and a bare
+ * `codemie-copilot --model` refuses before it asks for a model or saves one.
  * The same home without `local` goes past the check and fails later for its own reason.
  */
 
@@ -14,6 +15,7 @@ import { describeRun, expectExit, realDir, runIsolatedCli, type IsolatedRunResul
 // bin/codemie-claude.js imports ../dist: like the other `cli` integration tests this suite runs against a prebuilt dist.
 const DIST_ENTRY = resolve('./dist/cli/launch-agent.js');
 const CLAUDE_ENTRY = resolve('./bin/codemie-claude.js');
+const COPILOT_ENTRY = resolve('./bin/codemie-copilot.js');
 
 const TEST_TIMEOUT_MS = 60_000;
 const SPAWN_TIMEOUT_MS = 25_000;
@@ -119,6 +121,24 @@ describe('codemie-claude on a machine in the local analytics mode', () => {
     expect(result.stderr, describeRun(result)).toContain(`✗ ${SETUP_REFUSAL}`);
     expectExit(result, 1);
     expect(existsSync(join(codemieHome, 'codemie-cli.config.json'))).toBe(false);
+  }, TEST_TIMEOUT_MS);
+
+  it('codemie-copilot --model refuses: the refusal on stderr, exit 1, no model saved, no proxy daemon', () => {
+    const { codemieHome, userHome, project } = homes('local-copilot-model');
+    writeFileSync(join(codemieHome, 'analytics-sync.json'), JSON.stringify({ ...SETTINGS, local: true }), 'utf-8');
+
+    const result = runIsolatedCli({ codemieHome, userHome }, ['--model'], {
+      cwd: project,
+      entry: COPILOT_ENTRY,
+      input: '',
+      env: { CODEMIE_NO_PROMPTS: '1' },
+      timeoutMs: SPAWN_TIMEOUT_MS,
+    });
+
+    expect(result.stderr, describeRun(result)).toContain(`✗ ${LAUNCH_REFUSAL}`);
+    expectExit(result, 1);
+    expect(existsSync(join(codemieHome, 'agents', 'copilot-cli', 'model.json'))).toBe(false);
+    expect(existsSync(join(codemieHome, 'proxy-daemon.json'))).toBe(false);
   }, TEST_TIMEOUT_MS);
 
   it('the same home without local goes past the check', () => {

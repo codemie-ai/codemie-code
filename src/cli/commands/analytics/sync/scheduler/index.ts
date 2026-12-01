@@ -10,10 +10,10 @@
  */
 
 import { dirname, join } from 'path';
-import { homedir as osHomedir, tmpdir, userInfo } from 'os';
+import { homedir as osHomedir, userInfo } from 'os';
 import { access, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
 
-import { exec as realExec, type ExecResult } from '@/utils/exec.js';
+import { exec as realExec } from '@/utils/exec.js';
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
@@ -27,9 +27,17 @@ import {
   parseSystemdService,
   parseTaskSchedulerXml,
   systemdUnits,
-  taskSchedulerXml,
   type JobCommand
 } from './generators.js';
+import { commandOutput, errorDetail, succeeded } from './exec.js';
+import {
+  existsWindows,
+  queryWindows,
+  registerWindows,
+  unregisterWindows,
+  windowsJobNames,
+  windowsTaskXml
+} from './windows.js';
 
 export { assertNameSupportedOnPlatform, resolveJobCommand, validateSchedulerName } from './generators.js';
 
@@ -143,29 +151,6 @@ function linuxTimerPath(deps: SchedulerDeps, name: string): string {
   return join(linuxUnitDir(deps), linuxTimerUnit(name));
 }
 
-/** Temp file schtasks reads the task XML from. Not injected: it is write-then-read within
- * a single `register()` call and the real OS tmpdir is always writable. */
-function windowsTaskXmlPath(): string {
-  return join(tmpdir(), 'codemie-analytics-sync-task.xml');
-}
-
-function errorDetail(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-function commandOutput(result: ExecResult): string {
-  return result.stderr || result.stdout;
-}
-
-/** Run an OS command and report whether it exited 0; a spawn failure counts as "no". */
-async function succeeded(deps: SchedulerDeps, command: string, args: string[]): Promise<boolean> {
-  try {
-    return (await deps.exec(command, args)).code === 0;
-  } catch {
-    return false;
-  }
-}
-
 /** Remove `path`, reporting whether it existed (no `force`, so a missing file rejects). */
 async function removeFile(deps: SchedulerDeps, path: string): Promise<boolean> {
   try {
@@ -262,50 +247,6 @@ async function registerLinux(deps: SchedulerDeps, name: string, cmd: JobCommand,
   return enableLinger(deps);
 }
 
-/**
- * The command the Windows task runs: a variable whose value holds `%` or `"` is left out (`cmd.exe` would expand
- * or end at it), and every variable is when the Node's or the entry's path holds `%`; the warning names the keys
- * left out, never a value or a path.
- */
-function windowsTaskCommand(cmd: JobCommand): { cmd: JobCommand; envWarning?: string } {
-  const keys = Object.keys(cmd.env).sort();
-  if (keys.length === 0) return { cmd };
-  if (cmd.node.includes('%') || cmd.entry.includes('%')) {
-    return {
-      cmd: { ...cmd, env: {} },
-      envWarning: `the Node or CLI path holds %: ${keys.join(', ')} is not passed to the Windows job; the job runs without it`,
-    };
-  }
-  const left = keys.filter((key) => /[%"]/.test(cmd.env[key]));
-  if (left.length === 0) return { cmd };
-  const env = Object.fromEntries(keys.filter((key) => !left.includes(key)).map((key) => [key, cmd.env[key]]));
-  return {
-    cmd: { ...cmd, env },
-    envWarning:
-      `${left.join(', ')} holds % or " and is not passed to the Windows job: the job runs without it; ` +
-      'choose a value without them and run `codemie analytics sync install` again',
-  };
-}
-
-async function registerWindows(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
-  const xmlPath = windowsTaskXmlPath();
-  const task = windowsTaskCommand(cmd);
-  const xml = taskSchedulerXml(task.cmd, at);
-  const withBom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
-  await deps.fs.writeFile(xmlPath, withBom);
-
-  // Tolerates the task not existing yet.
-  await deps.exec('schtasks', ['/Delete', '/F', '/TN', name]).catch(() => undefined);
-
-  const create = await deps.exec('schtasks', ['/Create', '/XML', xmlPath, '/TN', name, '/F']);
-  if (create.code !== 0) {
-    const output = commandOutput(create);
-    throw new SyncSchedulerRegisterError(`schtasks /Create failed: ${output}`, output);
-  }
-
-  return task.envWarning === undefined ? {} : { envWarning: task.envWarning };
-}
-
 async function register(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
   switch (deps.platform) {
     case 'darwin':
@@ -327,18 +268,6 @@ async function queryLinux(deps: SchedulerDeps, name: string): Promise<JobState> 
   try {
     const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)]);
     return result.stdout.trim() === 'enabled' ? 'enabled' : 'disabled';
-  } catch {
-    return 'disabled';
-  }
-}
-
-async function queryWindows(deps: SchedulerDeps, name: string): Promise<JobState> {
-  try {
-    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V']);
-    if (result.code !== 0) {
-      return 'disabled';
-    }
-    return /Status:\s*Disabled/i.test(result.stdout) ? 'disabled' : 'enabled';
   } catch {
     return 'disabled';
   }
@@ -389,27 +318,6 @@ async function existsLinux(deps: SchedulerDeps, name: string): Promise<TaskPrese
   }
 }
 
-/** Matches the first CSV field (`"\\Task Name"`) of each `schtasks /Query /FO CSV /NH` line. */
-const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
-
-async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
-  try {
-    // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
-    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
-    if (result.code !== 0) {
-      return 'unknown';
-    }
-    const wanted = `\\${name}`.toLowerCase();
-    const found = result.stdout.split(/\r?\n/).some((line) => {
-      const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');
-      return field !== undefined && field.toLowerCase() === wanted;
-    });
-    return found ? 'present' : 'absent';
-  } catch {
-    return 'unknown';
-  }
-}
-
 async function exists(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
   switch (deps.platform) {
     case 'darwin':
@@ -438,11 +346,6 @@ async function unregisterLinux(deps: SchedulerDeps, name: string): Promise<boole
     await succeeded(deps, 'systemctl', ['--user', 'daemon-reload']);
   }
   return disabled || serviceRemoved || timerRemoved;
-}
-
-async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<boolean> {
-  // Deletes the task whether it is enabled or was disabled outside the CLI.
-  return succeeded(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
 }
 
 /** Remove the job regardless of its enabled state; `true` when anything was actually present
@@ -474,8 +377,8 @@ async function commandOf(deps: SchedulerDeps, name: string): Promise<JobCommand 
       case 'linux':
         return parsedCommand(await deps.fs.readFile(linuxServicePath(deps, name)), parseSystemdService);
       case 'win32': {
-        const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML']);
-        return result.code === 0 ? parsedCommand(result.stdout, parseTaskSchedulerXml) : null;
+        const xml = await windowsTaskXml(deps, name);
+        return xml === null ? null : parsedCommand(xml, parseTaskSchedulerXml);
       }
       default:
         return null;
@@ -497,16 +400,8 @@ async function jobNames(deps: SchedulerDeps): Promise<string[]> {
       return (await deps.fs.readdir(linuxUnitDir(deps)))
         .filter((file) => file.endsWith('.service'))
         .map((file) => file.slice(0, -'.service'.length));
-    case 'win32': {
-      const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
-      if (result.code !== 0) return [];
-      return result.stdout.split(/\r?\n/).flatMap((line) => {
-        const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');
-        if (field === undefined || !field.startsWith('\\')) return [];
-        const taskName = field.slice(1);
-        return taskName.includes('\\') ? [] : [taskName];
-      });
-    }
+    case 'win32':
+      return windowsJobNames(deps);
     default:
       return [];
   }

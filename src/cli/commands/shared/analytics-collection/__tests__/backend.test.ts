@@ -36,7 +36,8 @@ describe('backendCollection', () => {
   it('registers the install\'s own command, resolving no Node', async () => {
     const cmd: JobCommand = { node: '/usr/bin/node', entry: '/opt/bin/codemie.js', args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
     const resolveNode = vi.fn(async () => '/other/node');
-    await expect(collection.install.jobCommand(cmd, resolveNode)).resolves.toEqual(cmd);
+    await expect(collection.install.jobCommand(cmd, resolveNode, false)).resolves.toEqual(cmd);
+    await expect(collection.install.jobCommand(cmd, resolveNode, true)).resolves.toEqual(cmd);
     expect(resolveNode).not.toHaveBeenCalled();
   });
 

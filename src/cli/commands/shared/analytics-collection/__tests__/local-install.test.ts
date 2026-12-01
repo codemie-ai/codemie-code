@@ -900,6 +900,65 @@ describe('localInstallPlan — the Node and the home the job and the hooks recor
     for (const entry of [...result.cliEntries, ...result.chatEntries]) expect(entry.env).toEqual({ CODEMIE_HOME: alt });
   });
 
+  /** The install's own command, as `resolveJobCommand` answers it. */
+  const OWN_CMD = { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js', args: JOB_ARGS, env: {} };
+
+  it('stood down, CODEMIE_HOME set: the install\'s command and Node with that home', async () => {
+    const job = await (await localPlan()).jobCommand(OWN_CMD, resolveNode, true);
+
+    expect(job).toEqual({ ...OWN_CMD, env: { CODEMIE_HOME: home } });
+  });
+
+  it('stood down, a relative CODEMIE_HOME: its absolute folder', async () => {
+    const alt = join(home, 'alt');
+    vi.stubEnv('CODEMIE_HOME', relative(process.cwd(), alt));
+
+    const job = await (await localPlan()).jobCommand(OWN_CMD, resolveNode, true);
+
+    expect(job).toEqual({ ...OWN_CMD, env: { CODEMIE_HOME: alt } });
+  });
+
+  it('stood down, CODEMIE_HOME unset: the install\'s command as it is', async () => {
+    vi.stubEnv('CODEMIE_HOME', '');
+
+    const job = await (await localPlan()).jobCommand(OWN_CMD, resolveNode, true);
+
+    expect(job).toEqual(OWN_CMD);
+  });
+
+  it('a CODEMIE_HOME holding a line feed is refused before any step is built', async () => {
+    claudeCodeInstalled();
+    vi.stubEnv('CODEMIE_HOME', join(home, 'a\nb'));
+    const plan = await localPlan();
+    const { spawnDetached } = await import('@/utils/processes.js');
+
+    const refusal =
+      'CODEMIE_HOME holds a control character and cannot be written into the scheduled job: choose another folder and run `codemie analytics sync install` again';
+    expect(() => plan.steps(SETTINGS, resolveNode)).toThrow(refusal);
+
+    const job = scheduler();
+    const { code, printed } = await install(plan, job);
+
+    expect(code).toBe(1);
+    expect(printed).toContain(`Install failed: ${refusal}`);
+    expect(job.register).not.toHaveBeenCalled();
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(existsSync(settingsPath())).toBe(false);
+    expect(existsSync(join(home, 'a\nb', 'analytics-sync.json'))).toBe(false);
+    expect(existsSync(claudeSettingsPath())).toBe(false);
+  });
+
+  it.each([' ', '&', '^', '$'])('a CODEMIE_HOME holding %j is written as it is', async (character) => {
+    const alt = join(home, `a${character}b`);
+    vi.stubEnv('CODEMIE_HOME', alt);
+
+    const plan = await localPlan();
+    const job = await plan.jobCommand(OWN_CMD, resolveNode, false);
+
+    expect(job).toEqual({ ...OWN_CMD, node: RECORDED_NODE, env: { CODEMIE_HOME: alt } });
+    expect(() => plan.steps(SETTINGS, resolveNode)).not.toThrow();
+  });
+
   it('a CODEMIE_HOME outside the home folder skips Copilot Chat with its note; the other clients are set up', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'codemie-home-outside-'));
     vi.stubEnv('CODEMIE_HOME', outside);

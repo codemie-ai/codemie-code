@@ -369,7 +369,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
 
   let job: JobCommand;
   try {
-    job = planRun.stoodDown ? cmd : await deps.plan.jobCommand(cmd, resolveNodeOnce);
+    job = await deps.plan.jobCommand(cmd, resolveNodeOnce, planRun.stoodDown);
   } catch (err) {
     printFailure(deps, err);
     await undoSteps(deps, planRun.applied);
