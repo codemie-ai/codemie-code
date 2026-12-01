@@ -27,6 +27,11 @@ export interface ParseSSOTokenOptions {
    * host would have its token (cookies) stored for the profile, so it is rejected.
    */
   requireLocalRedirect?: boolean;
+  /**
+   * Browser callback only: the error to throw when the token does not decode. The browser path
+   * keeps the parser's own error here (as on main); the paste flow uses INVALID_TOKEN.
+   */
+  onDecodeError?: (cause: unknown) => Error;
 }
 
 /** Hosts the browser redirects to after sign-in (the paste flow's expected callback). */
@@ -99,14 +104,17 @@ function extractRawToken(input: string, requireLocalRedirect: boolean): string |
   return input;
 }
 
-function decodeToken(raw: string): { cookies: Record<string, string> } {
+function decodeToken(
+  raw: string,
+  onDecodeError?: (cause: unknown) => Error
+): { cookies: Record<string, string> } {
   // URLSearchParams turns '+' into ' ' and pasted tokens may stay percent-encoded
   const normalized = safeDecodeURIComponent(raw).replace(/ /g, '+');
   let token: unknown;
   try {
     token = JSON.parse(Buffer.from(normalized, 'base64').toString('ascii'));
-  } catch {
-    throw new ConfigurationError(INVALID_TOKEN);
+  } catch (cause) {
+    throw onDecodeError ? onDecodeError(cause) : new ConfigurationError(INVALID_TOKEN);
   }
   const cookies = (token as { cookies?: unknown } | null)?.cookies;
   if (!cookies || typeof cookies !== 'object' || Array.isArray(cookies)) {
@@ -136,7 +144,7 @@ export async function parseSSOToken(input: string, opts: ParseSSOTokenOptions): 
   if (!raw) {
     throw new ConfigurationError(INVALID_TOKEN);
   }
-  const { cookies } = decodeToken(raw);
+  const { cookies } = decodeToken(raw, opts.onDecodeError);
 
   // Resolve the real API URL from config.js (optional; bounded by a timeout)
   let apiUrl = ensureApiBase(opts.codeMieUrl);
