@@ -10,7 +10,7 @@ import type { AnalyticsSource, SourceLoadOptions, SourceResult } from './types.j
 export class SessionsSource implements AnalyticsSource {
   async load(opts: SourceLoadOptions): Promise<SourceResult> {
     const loader = new MetricsDataLoader();
-    const rawSessions = loader.loadSessions(opts.filter);
+    const { sessions: rawSessions, leftOut } = loader.readSessions(opts.filter);
 
     // Discover native agent logs (not tracked by CodeMie) and merge so analytics reflect
     // ALL usage. Deduped against tracked logs inside the loader.
@@ -27,6 +27,6 @@ export class SessionsSource implements AnalyticsSource {
     } catch (error) {
       logger.debug('Native session discovery failed (continuing with tracked sessions):', error);
     }
-    return { rawSessions };
+    return { rawSessions, leftOut };
   }
 }

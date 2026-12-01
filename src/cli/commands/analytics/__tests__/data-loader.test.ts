@@ -3,13 +3,24 @@
  * the bug where `--session <id>` silently matched every session.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { MetricsDataLoader, type RawSessionData } from '../data-loader.js';
 import { AnalyticsAggregator } from '../aggregator.js';
 import { parseDateOnly } from '../../../../utils/date-filter.js';
+
+// A hook run before each read of a file, so a test can remove a record between the folder's listing and its read.
+const fsHooks = vi.hoisted(() => ({ beforeRead: null as ((path: string) => void) | null }));
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const readFileSync = ((path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
+    fsHooks.beforeRead?.(String(path));
+    return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest);
+  }) as typeof actual.readFileSync;
+  return { ...actual, readFileSync, default: { ...actual, readFileSync } };
+});
 
 function rawSession(sessionId: string): RawSessionData {
   return {
@@ -357,6 +368,103 @@ describe('MetricsDataLoader.loadSessions — marker sidecars and malformed recor
     writeFileSync(join(dir, 'num.json'), JSON.stringify({ startTime: 1000, agentName: 123 }));
 
     expect(new MetricsDataLoader(dir).loadSessions()).toEqual([]);
+  });
+});
+
+describe('MetricsDataLoader.readSessions — broken records left out', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'data-loader-left-out-'));
+  });
+
+  afterEach(() => {
+    fsHooks.beforeRead = null;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function writeRecord(id: string, body: Record<string, unknown>): void {
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ startTime: 1000, provider: 'ai-run-sso', workingDirectory: '/tmp/p', ...body }));
+  }
+
+  it('lists the records whose agentName is not text or that do not parse, sorted by path, and answers the other sessions', () => {
+    writeRecord('valid', { agentName: 'claude' });
+    writeRecord('z-num', { agentName: 123 });
+    writeFileSync(join(dir, 'a-broken.json'), '{not json');
+    writeRecord('resumed', { agentName: 'claude', origin: 'external-resume' });
+
+    const loader = new MetricsDataLoader(dir);
+    const { sessions, leftOut } = loader.readSessions();
+
+    expect(sessions.map(s => s.sessionId)).toEqual(['valid']);
+    expect(leftOut).toEqual([
+      { file: join(dir, 'a-broken.json'), reason: 'unparsable' },
+      { file: join(dir, 'z-num.json'), reason: 'agent_name_not_text' },
+    ]);
+    expect(loader.loadSessions().map(s => s.sessionId)).toEqual(['valid']);
+  });
+
+  it('answers a record whose agentName is null as a session and does not list it', () => {
+    writeRecord('nullagent', { agentName: null });
+
+    const { sessions, leftOut } = new MetricsDataLoader(dir).readSessions();
+
+    expect(sessions.map(s => s.sessionId)).toEqual(['nullagent']);
+    expect(leftOut).toEqual([]);
+  });
+
+  it('lists a broken record only when it was written at or after fromDate, and every one with no fromDate', () => {
+    writeFileSync(join(dir, 'old.json'), '{not json');
+    writeFileSync(join(dir, 'new.json'), '{not json');
+    utimesSync(join(dir, 'old.json'), new Date('2026-09-01T00:00:00Z'), new Date('2026-09-01T00:00:00Z'));
+    utimesSync(join(dir, 'new.json'), new Date('2026-10-15T00:00:00Z'), new Date('2026-10-15T00:00:00Z'));
+    const loader = new MetricsDataLoader(dir);
+
+    expect(loader.readSessions({ fromDate: new Date('2026-10-01T00:00:00Z') }).leftOut).toEqual([
+      { file: join(dir, 'new.json'), reason: 'unparsable' },
+    ]);
+    expect(loader.readSessions().leftOut).toEqual([
+      { file: join(dir, 'new.json'), reason: 'unparsable' },
+      { file: join(dir, 'old.json'), reason: 'unparsable' },
+    ]);
+  });
+
+  it('does not list a record removed after the folder was listed and answers the other sessions', () => {
+    writeRecord('valid', { agentName: 'claude' });
+    writeRecord('gone', { agentName: 'claude' });
+    fsHooks.beforeRead = (path) => {
+      if (path === join(dir, 'gone.json')) unlinkSync(path);
+    };
+
+    const { sessions, leftOut } = new MetricsDataLoader(dir).readSessions();
+
+    expect(sessions.map(s => s.sessionId)).toEqual(['valid']);
+    expect(leftOut).toEqual([]);
+  });
+
+  it('edge: does not list a record whose read is held by another process and answers the other sessions', () => {
+    writeRecord('valid', { agentName: 'claude' });
+    writeRecord('busy', { agentName: 'claude' });
+    fsHooks.beforeRead = (path) => {
+      if (path === join(dir, 'busy.json')) {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      }
+    };
+
+    const { sessions, leftOut } = new MetricsDataLoader(dir).readSessions();
+
+    expect(sessions.map(s => s.sessionId)).toEqual(['valid']);
+    expect(leftOut).toEqual([]);
+  });
+
+  it('edge: lists a record whose content is the JSON null as unparsable and answers the other sessions', () => {
+    writeRecord('valid', { agentName: 'claude' });
+    writeFileSync(join(dir, 'nullrecord.json'), 'null');
+
+    const { sessions, leftOut } = new MetricsDataLoader(dir).readSessions();
+
+    expect(sessions.map(s => s.sessionId)).toEqual(['valid']);
+    expect(leftOut).toEqual([{ file: join(dir, 'nullrecord.json'), reason: 'unparsable' }]);
   });
 });
 

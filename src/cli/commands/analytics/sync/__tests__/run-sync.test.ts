@@ -614,7 +614,7 @@ describe('runSync', () => {
           return { ok: true, status: 200 };
         };
         const { deps, logged } = makeDeps({
-          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions, cost }) })),
+          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions, cost }) }, async () => 'install-0001')),
           deliver: (_target, _settings, _email, reports) => new WebhookTarget('https://example.invalid/hook', fetchImpl as never).deliver(reports),
           writeMarker: async (target) => {
             events.push(`marker ${target}`);
@@ -624,7 +624,7 @@ describe('runSync', () => {
         expect(await runSync(deps)).toBe(0);
         expect(events).toEqual([
           'post codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.otlp.jsonl.gz',
-          'post codemie-analytics-jane-doe-x-com-2026-10-29.report.json',
+          'post codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.report.json',
           'marker webhook',
         ]);
         expect(logged).toEqual([`${NOW.toISOString()} ok sent 2 files ${total} target=webhook`]);

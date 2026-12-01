@@ -325,8 +325,9 @@ it is the binary that runs the install and its folder is a real folder (so an up
 that path, Homebrew's for one, keeps them working), else the running binary's own path. When either
 is gone (another Node, the CLI installed elsewhere), `codemie analytics sync status` and
 `codemie proxy doctor` say so — `The scheduled job points at a missing Node or CLI (<path>) — Run
-`codemie analytics sync install` again.`, and the doctor has the same row for a Copilot hook — and a
-re-install points them at the new place. Under a version manager that keeps each Node in a folder of
+`codemie analytics sync install` again.`, and the doctor has the same row for a hook of Copilot CLI,
+Copilot Chat or Claude Code whose recorded Node or `codemie` is gone (a Claude Code hook that runs a
+bare `codemie` through `PATH` has no row) — and a re-install points them at the new place. Under a version manager that keeps each Node in a folder of
 its own (nvm), the recorded path holds the version: a version switch needs `sync install` again.
 
 ### Uninstall
@@ -412,7 +413,8 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | `ok sent … (warning: JSON report not built, the marker stays and the next run tries it again: …) target=…` | Local mode: the JSON report could not be built, and the target accepted the OTLP files alone. The last-sent marker stays. | The detail names the cause; run `codemie analytics --last 1d` by hand to see it. The next run sends the OTLP files again — a reader keeps one copy of a line by its id — and tries the report again. |
 | `ok sent … (warning: OTLP files built without <n> session(s), the marker stays and the next run tries them again: <session> (<error>), …) target=…` | Local mode: the files of the named sessions could not be read; the other sessions were delivered. The last-sent marker stays. | The detail names the first three sessions and why. The next run tries them again; a file that can never be read holds the marker until it is removed from the analytics folder. |
 | `ok sent … (warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …) target=…` | Local mode: each named session holds a single line whose gzip alone is above 70 MB, which no run can deliver; the other sessions were delivered and the marker moved. | Nothing delivers those sessions. See [Export size limit](#export-size-limit). |
-| `skip no sessions in window … target=…` | There were no CodeMie sessions in the window. In the local mode: neither the JSON report nor `~/.codemie/analytics/sessions/` has a session in the window. In the local mode the line can carry the note `(warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …)` of the row above, when the only sessions of the window were ones no run can deliver. | Nothing. Nothing was sent, a `skip` moves no marker, and the next run covers this period too. In the local mode, see [Limitations](#limitations) for why a session may be missing. |
+| `ok sent … (warning: JSON report built without <n> broken session record[s], remove the file[s] to clear this line: <file> (<reason>), …) target=…` | A session record in `~/.codemie/sessions/` was read and its content is broken: it cannot be parsed, or its `agentName` is not text. The report was built from the other records and delivered, and the marker moved. In the local mode the note follows the OTLP note, after `; `. | The detail names the first three files and why. Remove a named file to clear the line; the line also goes once the file's last write is older than the run's window. A record whose file does not open — held by another process, or its permissions — is left out of that run with no line. |
+| `skip no sessions in window … target=…` | There were no CodeMie sessions in the window. In the local mode: neither the JSON report nor `~/.codemie/analytics/sessions/` has a session in the window. In the local mode the line can carry the note `(warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …)` of the row above, when the only sessions of the window were ones no run can deliver, and — on any machine — the note `(warning: JSON report built without …)` of the row above, when every record of the window was broken. | Nothing. Nothing was sent, a `skip` moves no marker, and the next run covers this period too. In the local mode, see [Limitations](#limitations) for why a session may be missing. |
 | `ok local analytics mode turned on: …`, `ok local analytics mode not turned on: …` | A scheduled run made the one-time switch of an install that had no local mode ([Updates](#updates)): the text holds the install summary's lines; `not turned on` — the machine has none of the clients. The run's own line follows it. | Nothing. `sync status` and `proxy doctor` do not count this line as a delivery. After a `not turned on`, the install command turns the mode on once a client is installed. |
 | `warn local analytics mode turned on: …`, `warn local analytics mode not turned on: …` | The same switch, with something left undone: a client that was found could not be set up (its `Skipped:` line names the reason), or a step of the switch failed. The run's own line follows it. | Fix what the line names and run the install command again (the command your team lead shared): the switch itself is not tried again. `sync status` and `proxy doctor` do not count this line as a delivery; on a machine the switch turned local, `proxy doctor` warns of each client that is on the machine and still not set up. |
 | `fail setup No sync identity configured …` | No email in the CodeMie CLI config or in git. | Run `codemie profile login`, or `git config --global user.email you@example.com`, then run install again. |
@@ -513,7 +515,7 @@ The body is a Teams webhook message with the report as its only attachment:
   "attachments": [
     {
       "contentType": "application/json",
-      "name": "codemie-analytics-<email-slug>-<date>.report.json",
+      "name": "codemie-analytics-<email-slug>-<hash>-<date>.report.json",
       "contentBytes": "<base64 of the report>"
     }
   ]
@@ -531,22 +533,24 @@ existing flows keep working.
 ### The file name
 
 ```text
-codemie-analytics-<lowercased email slug>-<UTC date>.report.json
+codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.report.json
 ```
 
-Every developer's file lands in the same folder, so the email slug keeps them apart. The
-result is one file per developer per day. A second run on the same UTC day sends a file with
-the same name, which replaces the earlier one (see [Known gaps](#known-gaps)).
-
-In the local mode the run delivers, beside the report under that name,
-`codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.otlp.jsonl.gz`: one gzip stream, no archive.
+Every developer's file lands in the same folder, so the email slug and the hash keep them apart.
 `<hash>` is the first 8 hex digits of the SHA-256 of the lowercased email and the machine's
 installation id (`~/.codemie/installation-id`), so two machines of one developer, and two emails
-with one slug, deliver under different names. The id is made once, when its file does not exist; a
-file that exists and cannot be read is never written over, and the run then builds no OTLP file: the
-JSON report is still delivered with the warning `OTLP files not built, the marker stays and the next
-run tries them again: …`, and the next run that reads the id delivers them. The JSON report's name
-carries no hash.
+with one slug, deliver under different names. The result is one file per developer and machine per
+day. A second run on the same UTC day sends a file with the same name, which replaces the earlier
+one (see [Known gaps](#known-gaps)).
+
+The id is made once, when its file does not exist; a file that exists and cannot be read is never
+written over, and the run then builds no file: it logs `fail export` with the cause, delivers
+nothing and doesn't move the marker, and the next run that reads the id delivers the window. A run
+with no session in its window reads no id.
+
+In the local mode the run delivers, beside the report,
+`codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.otlp.jsonl.gz` with the same hash: one
+gzip stream, no archive.
 When the run's lines do not fit in 70 MB they are cut at a line into
 `codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.part-<k>-of-<n>.otlp.jsonl.gz`
 (`part-01-of-03`), each a gzip stream of whole lines by itself, read in any order. After a repeated
@@ -566,9 +570,8 @@ same bytes twice.
 
 In a git repository the file goes to `<git-path>/<email slug>/<file name>`; in the local mode the
 OTLP files of a run and the JSON report go there together, in one commit. Each developer
-writes only inside their own folder, so pushes from different developers never conflict on
-content — while one email has one machine: the OTLP files of two machines differ by their hash,
-the JSON report of both is one path (see [Known gaps](#known-gaps)).
+writes only inside their own folder, and the files of two machines of one email differ by their
+hash, so pushes never conflict on content.
 
 ### Export size limit
 
@@ -824,6 +827,9 @@ A file is no larger than 70 MB: a larger run is cut into several (see [Export si
   `codemie analytics sync install` is run again; `sync status` and `proxy doctor` say when that
   happened. A machine with a CodeMie profile records the running binary's own path, and its
   `sync status` gives no such line.
+- **Claude Code's hook** runs the `codemie` its command records. When that file is gone — under nvm
+  it goes with the Node version the CLI was installed in — the hook stops, and `proxy doctor` says
+  so with the same hint; `sync status` has no line for a hook.
 - **`CODEMIE_HOME` on Windows.** A value holding `%` or `"` is not passed to the job (the install
   warns); the hooks carry it.
 - **`CODEMIE_HOME` outside your user folder.** Copilot Chat is not set up there.
@@ -907,16 +913,18 @@ one copy of a line by its `codemie.line_id`. A local-mode run that fails at a la
 target already accepted; the marker stays, and the next run sends the window again under its own date and count — the
 reader keeps one copy of a line by its id.
 
-**One report name for two writers.** The JSON report of two machines with one email, and of two
-emails with one slug (`john.doe@x.com`, `john_doe@x.com`), has one name: the later delivery replaces
-the earlier. The OTLP files do not share a name (their hash differs).
+**The day of the update, two names.** A file delivered by a CLI whose names hold no hash keeps its
+name; the first run after the update delivers the same window under the name with the hash, and
+both stay in the folder — no run removes a delivered file. A reader keeps one copy of an OTLP line
+by its `codemie.line_id` and one copy of a report's session by its id, as it already does for the
+week or more that every daily report repeats.
 
-**The day of the update, two OTLP names.** A file delivered before the update keeps its name without
-the hash; the first run after it delivers the same window under the new name. A reader keeps one
-copy of a line by its `codemie.line_id`.
+**A long email makes a long file name.** The name holds the whole email slug; nothing shortens it.
 
-**A session record that cannot be read is left out of the JSON report.** A record whose agent name
-is not text is skipped like a file that does not parse, with no line in the run's log.
+**A session record that does not open is left out of the JSON report with no line.** A record whose
+content is broken is named on the run's line (see [Troubleshooting](#troubleshooting)); a record
+whose file cannot be opened — held by another process, or its permissions — is left out of that run
+and nothing says so.
 
 **A late end of a Copilot CLI session after its folder file was deleted.** An end that arrives after
 the session moved into the folder is recognised by the session's file there; with that file removed

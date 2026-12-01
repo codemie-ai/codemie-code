@@ -3,7 +3,7 @@
  * Uses core MetricDelta type from src/metrics/types.ts
  */
 
-import { readFileSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import type { MetricDelta } from '../../../agents/core/metrics/types.js';
 import type { AnalyticsFilter } from './types.js';
@@ -135,6 +135,12 @@ export interface RawSessionData {
   [INTERNAL_PARSED_FAMILY]?: InternalParsedFamilyCapture;
 }
 
+/** A session record the loader read and left out because its content is broken: its absolute path and why. */
+export interface LeftOutRecord {
+  file: string;
+  reason: 'agent_name_not_text' | 'unparsable';
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -156,6 +162,16 @@ export function recordTranscriptPath(record: {
 /** `--session <id>` matches the whole id, and a full UUID also matches its generations `<uuid>-<gen>`. */
 export function matchesSessionIdFilter(sessionId: string, filterId: string): boolean {
   return sessionId === filterId || (UUID_PATTERN.test(filterId) && sessionId.startsWith(`${filterId}-`));
+}
+
+/** Whether the file was last written at or after `from` (any time when unset); false when its mtime cannot be read. */
+function writtenSince(file: string, from: Date | undefined): boolean {
+  try {
+    const mtime = statSync(file).mtimeMs;
+    return from === undefined || mtime >= from.getTime();
+  } catch {
+    return false;
+  }
 }
 
 /** Suffix of the ownership sidecars written by `writeOwnershipMarker` (session-origin-audit.ts). */
@@ -188,7 +204,18 @@ export class MetricsDataLoader {
    * Load all sessions with optional filtering
    */
   loadSessions(filter?: AnalyticsFilter): RawSessionData[] {
+    return this.readSessions(filter).sessions;
+  }
+
+  /**
+   * The sessions `filter` selects, and the session records left out because their content was read and is broken,
+   * sorted by path. A broken record is listed only when its file still exists and was last written at or after
+   * `filter.fromDate` (when set); a record whose file does not open, skipped before its read, rejected by the filter, or
+   * resumed outside CodeMie is not listed.
+   */
+  readSessions(filter?: AnalyticsFilter): { sessions: RawSessionData[]; leftOut: LeftOutRecord[] } {
     const sessions: RawSessionData[] = [];
+    const leftOut: LeftOutRecord[] = [];
 
     try {
       const files = readdirSync(this.sessionsDir);
@@ -224,6 +251,10 @@ export class MetricsDataLoader {
         seenSessionIds.add(sessionId);
 
         const sessionData = this.loadSession(sessionId);
+        if (sessionData !== null && 'reason' in sessionData) {
+          if (writtenSince(sessionData.file, filter?.fromDate)) leftOut.push(sessionData);
+          continue;
+        }
         if (!sessionData || !this.matchesFilter(sessionData, rekeyed ? { ...filter, sessionId: undefined } : filter)) {
           continue;
         }
@@ -231,22 +262,31 @@ export class MetricsDataLoader {
       }
     } catch {
       // Sessions directory doesn't exist or can't be read
-      return [];
+      return { sessions: [], leftOut: [] };
     }
 
-    return sessions;
+    return { sessions, leftOut: leftOut.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)) };
   }
 
   /**
-   * Load a single session's records
+   * Load a single session's records: the session; a {@link LeftOutRecord} for a record that was read and whose content
+   * cannot be parsed or whose `agentName` is not text; null for a session resumed outside CodeMie or a record whose file
+   * does not open (gone since the listing, held by another process, denied).
    */
-  private loadSession(sessionId: string): RawSessionData | null {
+  private loadSession(sessionId: string): RawSessionData | LeftOutRecord | null {
     const sessionFile = this.resolveSessionPath(sessionId, '.json');
     const metricsFile = this.resolveSessionPath(sessionId, '_metrics.jsonl');
 
+    let raw: string;
     try {
-      // Read session metadata
-      const sessionMetadata = JSON.parse(readFileSync(sessionFile, 'utf-8'));
+      raw = readFileSync(sessionFile, 'utf-8');
+    } catch {
+      // A record that does not open is not known to be broken: a session's end renames it, another process can hold it.
+      return null;
+    }
+
+    try {
+      const sessionMetadata = JSON.parse(raw);
 
       // A confirmed external-resume session must never surface in analytics. Its own
       // metrics upload is already skipped (hook.ts / SessionSyncer), but cost-enrichment
@@ -260,7 +300,7 @@ export class MetricsDataLoader {
       // A record whose agentName is present and not a string is left out, as an unparsable one is.
       const { agentName } = sessionMetadata;
       if (agentName !== null && agentName !== undefined && typeof agentName !== 'string') {
-        return null;
+        return { file: sessionFile, reason: 'agent_name_not_text' };
       }
 
       // Create synthetic start event from session metadata
@@ -324,7 +364,7 @@ export class MetricsDataLoader {
 
       return { sessionId, startEvent, endEvent, deltas, agentSessionFile: recordTranscriptPath(sessionMetadata) };
     } catch {
-      return null;
+      return { file: sessionFile, reason: 'unparsable' };
     }
   }
 

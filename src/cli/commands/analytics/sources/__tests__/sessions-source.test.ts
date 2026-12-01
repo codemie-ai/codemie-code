@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { RawSessionData } from '../../data-loader.js';
+import type { LeftOutRecord, RawSessionData } from '../../data-loader.js';
 
 const mockLoadSessions = vi.fn();
 const mockSessionMatchesFilter = vi.fn();
+let loaderLeftOut: LeftOutRecord[] = [];
 
 vi.mock('../../data-loader.js', () => ({
   MetricsDataLoader: vi.fn().mockImplementation(function MockMetricsDataLoader() {
     this.loadSessions = mockLoadSessions;
+    this.readSessions = (filter: unknown) => ({ sessions: mockLoadSessions(filter), leftOut: loaderLeftOut });
     this.sessionMatchesFilter = mockSessionMatchesFilter;
   })
 }));
@@ -48,6 +50,7 @@ describe('SessionsSource', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    loaderLeftOut = [];
   });
 
   it('excludes native-external sessions by default', async () => {
@@ -150,5 +153,21 @@ describe('SessionsSource', () => {
     const result = await source.load({ filter: {} });
 
     expect(result.rawSessions.map((s) => s.sessionId)).toEqual(['tracked-1']);
+  });
+
+  it('answers the broken records the loader left out', async () => {
+    loaderLeftOut = [{ file: '/h/.codemie/sessions/bad.json', reason: 'unparsable' }];
+
+    const { SessionsSource } = await import('../sessions-source.js');
+    const result = await new SessionsSource().load({ filter: {} });
+
+    expect(result.leftOut).toEqual([{ file: '/h/.codemie/sessions/bad.json', reason: 'unparsable' }]);
+  });
+
+  it('answers no broken record when the loader left none out', async () => {
+    const { SessionsSource } = await import('../sessions-source.js');
+    const result = await new SessionsSource().load({ filter: {} });
+
+    expect(result.leftOut ?? []).toEqual([]);
   });
 });

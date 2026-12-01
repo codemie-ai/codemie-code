@@ -1,7 +1,7 @@
 /**
  * The proxy diagnosis of a machine in the local mode: no sign-in, upstream or delivery section — there is no CodeMie
- * backend — and one `local` section: the analytics folder, the scheduled job, the Copilot hooks' Node and CLI, the
- * clients found and not set up, and the last delivery per target. No
+ * backend — and one `local` section: the analytics folder, the scheduled job, the Claude Code and Copilot hooks' Node
+ * and CLI, the clients found and not set up, and the last delivery per target. No
  * hint names `proxy connect` or `proxy disconnect`, which the local mode refuses.
  */
 import { existsSync } from 'node:fs';
@@ -17,6 +17,7 @@ import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
 import { endedWithWarning, lastRunText, parseLastRun, readMarkerState, type StatusDeps } from '../../analytics/sync/status.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
+import { readClaudeCodeHookCommand } from '../../proxy/connectors/claude-code-otlp.js';
 import { readCopilotChatHookCommand } from '../../proxy/connectors/copilot-chat-otlp.js';
 import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-otlp.js';
 import { PROXY_DOCTOR_GROUPS, type ProxyDoctorGroup } from '../../proxy/doctor/groups.js';
@@ -118,9 +119,13 @@ async function jobRows(settings: SyncSettings, status: StatusDeps): Promise<Sect
   return rows;
 }
 
-/** One row per missing Node or CLI of the Copilot CLI and Copilot Chat hooks; none for a client with no hook file. */
+/**
+ * One row per missing Node or CLI of the Claude Code, Copilot CLI and Copilot Chat hooks; none for a client with no
+ * codemie hook, or a Claude Code hook that runs a bare `codemie` through `PATH`.
+ */
 async function hookRows(): Promise<Sections> {
   const hooks = [
+    { label: 'Claude Code', command: await readClaudeCodeHookCommand() },
     { label: 'Copilot CLI', command: await readCopilotCliHookCommand() },
     { label: 'Copilot Chat', command: await readCopilotChatHookCommand() },
   ];

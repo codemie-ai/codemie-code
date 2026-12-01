@@ -20,7 +20,7 @@ import { ReportSource } from '../../analytics/sync/report-builder.js';
 import { defaultSchedulerName, resolveSchedulerName, sameSchedulerName } from '../../analytics/sync/scheduler/index.js';
 import { createRealStatusDeps } from '../../analytics/sync/status.js';
 import { errorMessage } from '../../analytics/sync/redact.js';
-import type { ExportSource, SyncFiles, SyncReport, SyncSettings } from '../../analytics/sync/types.js';
+import type { ExportSource, SyncFiles, SyncSettings } from '../../analytics/sync/types.js';
 import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
 import { isDaemonAlive, readState, stopDaemon, type DaemonState } from '../../proxy/daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
@@ -160,9 +160,10 @@ async function teardown(removeInstall: () => Promise<void>): Promise<boolean> {
  * - the report throws, the folder built some file — the folder's files alone, the folder's `warning` and then the
  *   same kind of warning; the folder built nothing, or threw too — the report's error is the run's;
  * - neither throws — the folder's files and the report.
- * Every answer carries the folder's `warning` and `leftOut`; with nothing to deliver and either of them set the answer
- * is an empty list that carries them, not `null`. The one run where they are not seen: the folder built no file and
- * the report throws — the report's error is the run's.
+ * Every answer carries the folder's `warning` and the `leftOut` of both, the folder's then the report's joined by `; `;
+ * with nothing to deliver and any of them set the answer is an empty list that carries them, not `null`. The runs where
+ * they are not seen: the folder built no file and the report throws — the report's error is the run's; the folder
+ * throws and the report built no file — the folder's error is the run's.
  */
 export class LocalExportSource implements ExportSource {
   constructor(
@@ -178,9 +179,8 @@ export class LocalExportSource implements ExportSource {
     } catch (err) {
       folderError = err;
     }
-    const leftOut = folderFiles.leftOut === undefined ? {} : { leftOut: folderFiles.leftOut };
     const folderWarning = folderFiles.warning === undefined ? {} : { warning: folderFiles.warning };
-    let reportFiles: SyncReport[] = [];
+    let reportFiles: SyncFiles = [];
     try {
       reportFiles = (await this.report.build(input)) ?? [];
     } catch (err) {
@@ -188,19 +188,27 @@ export class LocalExportSource implements ExportSource {
       const reportWarning = `JSON report not built, the marker stays and the next run tries it again: ${errorMessage(err)}`;
       return Object.assign([...folderFiles], {
         warning: [folderFiles.warning, reportWarning].filter((part) => part !== undefined).join('; '),
-        ...leftOut,
+        ...joinedLeftOut(folderFiles, []),
       });
     }
+    const leftOut = joinedLeftOut(folderFiles, reportFiles);
     if (folderError !== undefined) {
       if (reportFiles.length === 0) throw folderError;
       return Object.assign([...reportFiles], {
         warning: `OTLP files not built, the marker stays and the next run tries them again: ${errorMessage(folderError)}`,
+        ...leftOut,
       });
     }
     const files = [...folderFiles, ...reportFiles];
-    if (files.length === 0 && folderFiles.leftOut === undefined && folderFiles.warning === undefined) return null;
+    if (files.length === 0 && leftOut.leftOut === undefined && folderFiles.warning === undefined) return null;
     return Object.assign(files, folderWarning, leftOut);
   }
+}
+
+/** The `leftOut` of the folder's and the report's files, joined by `; `; none when neither set one. */
+function joinedLeftOut(folderFiles: SyncFiles, reportFiles: SyncFiles): { leftOut?: string } {
+  const parts = [folderFiles.leftOut, reportFiles.leftOut].filter((part): part is string => part !== undefined);
+  return parts.length === 0 ? {} : { leftOut: parts.join('; ') };
 }
 
 /**
