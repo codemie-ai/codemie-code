@@ -7,7 +7,9 @@ import {
   extractMrUrls,
   extractPromptMarkers,
   isGhCommand,
+  isJiraReadTool,
   isJiraToolName,
+  isJiraWriteTool,
 } from '../ticket-evidence.js';
 
 describe('extractKeys', () => {
@@ -83,6 +85,35 @@ describe('isJiraToolName', () => {
   });
 });
 
+describe('isJiraWriteTool / isJiraReadTool', () => {
+  it('separates write tools from read tools', () => {
+    for (const name of ['atlassian-transitionJiraIssue', 'editJiraIssue', 'atlassian-addOrEditJiraIssueComment', 'createJiraIssue']) {
+      expect(isJiraWriteTool(name)).toBe(true);
+      expect(isJiraReadTool(name)).toBe(false);
+    }
+    for (const name of ['atlassian-getJiraIssue', 'atlassian-listJiraIssueComments', 'atlassian-searchJiraIssuesUsingJql']) {
+      expect(isJiraReadTool(name)).toBe(true);
+      expect(isJiraWriteTool(name)).toBe(false);
+    }
+  });
+
+  it('puts read-tool keys in cliMentions and keeps chronological marker order', () => {
+    const evidence = buildTicketEvidence({
+      prompts: [],
+      toolCalls: [
+        { name: 'atlassian-getJiraIssue', arguments: { issueIdOrKey: 'AU-1' } },
+        { name: 'atlassian-listJiraIssueComments', arguments: { issueIdOrKey: 'AU-2' } },
+        { name: 'atlassian-editJiraIssue', arguments: { issueIdOrKey: 'AU-9' } },
+        { name: 'bash', command: 'git switch -c feature/AU-3' },
+        { name: 'atlassian-transitionJiraIssue', arguments: { issueIdOrKey: 'AU-9' } },
+      ],
+      turnBranches: [],
+    });
+    expect(evidence.cliMarkers).toEqual(['AU-9', 'AU-3']);
+    expect(evidence.cliMentions).toEqual(['AU-1', 'AU-2']);
+  });
+});
+
 describe('classifyShellCommand', () => {
   it('detects branch-creating commands only', () => {
     expect(classifyShellCommand('git checkout -b feature/AU-1')).toBe('branch');
@@ -125,6 +156,7 @@ describe('buildTicketEvidence', () => {
       prompts: ['[ticket: AU-1] start, also AU-2'],
       toolCalls: [
         { name: 'atlassian-getJiraIssue', arguments: { issueIdOrKey: 'au-3', jql: 'project = AU' } },
+        { name: 'atlassian-transitionJiraIssue', arguments: { issueIdOrKey: 'au-7' } },
         { name: 'powershell', command: 'git checkout -b feature/AU-4' },
         { name: 'powershell', command: 'git commit -m "AU-5 fix"' },
         { name: 'powershell', command: 'gh pr create --title AU-6', output: 'https://github.com/o/r/pull/9\n' },
@@ -135,8 +167,8 @@ describe('buildTicketEvidence', () => {
 
     expect(evidence.promptMarkers).toEqual(['AU-1']);
     expect(evidence.promptMentions).toEqual(['AU-1', 'AU-2']);
-    expect(evidence.cliMarkers).toEqual(['AU-3', 'AU-4']);
-    expect(evidence.cliMentions).toEqual(['AU-5', 'AU-6']);
+    expect(evidence.cliMarkers).toEqual(['AU-7', 'AU-4']);
+    expect(evidence.cliMentions).toEqual(['AU-3', 'AU-5', 'AU-6']);
     expect(evidence.promptMrUrls).toEqual(['https://github.com/o/r/pull/9']);
     expect(evidence.branches).toEqual(['main', 'feature/AU-4']);
     expect(evidence.primaryBranch).toBe('feature/AU-4');

@@ -34,6 +34,8 @@ const COLON_MARKER_RE = new RegExp(`\\bticket\\s*:\\s*(${KEY_SOURCE})`, 'gi');
 const GITHUB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/pull\/\d+(?!\d)/gi;
 const GITLAB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/-\/merge_requests\/\d+(?!\d)/gi;
 const JIRA_TOOL_RE = /(^|[-_.])(get|transition|edit|addOrEdit|create)?JiraIssue(Comment)?$/i;
+const JIRA_WRITE_TOOL_RE = /(^|[-_.])(transition|edit|addOrEdit|create)Jira[A-Za-z]*$/i;
+const JIRA_READ_TOOL_RE = /(^|[-_.])(get|list|search)Jira[A-Za-z]*$/i;
 const BRANCH_SEGMENT_RE = /\bgit\b(?:\s+-C\s+\S+)?\s+(?:checkout\s+(?:-[bB]\b|--orphan\b)|switch\s+(?:-c\b|-C\b|--create\b)|branch\s+[^-\s])/i;
 /** Compound-command separators: `&&`, `||`, `;`, `|`, `&`, newline. */
 const SEGMENT_SPLIT_RE = /&&|\|\||[;|&\n]/;
@@ -110,6 +112,16 @@ export function isJiraToolName(name: string): boolean {
   return JIRA_TOOL_RE.test(name);
 }
 
+/** Jira tools that change a ticket (transition, edit, comment, create): the work is about that ticket. */
+export function isJiraWriteTool(name: string): boolean {
+  return JIRA_WRITE_TOOL_RE.test(name);
+}
+
+/** Jira tools that only read (get, list, search): the ticket is merely looked at. */
+export function isJiraReadTool(name: string): boolean {
+  return JIRA_READ_TOOL_RE.test(name);
+}
+
 function isBranchSegment(segment: string): boolean {
   return BRANCH_SEGMENT_RE.test(segment);
 }
@@ -175,8 +187,11 @@ export function buildTicketEvidence(inputs: EvidenceInputs): TicketEvidence {
   }
 
   for (const call of inputs.toolCalls) {
-    if (isJiraToolName(call.name)) {
+    // Calls arrive chronologically, so first-seen order is chronological; the last marker is the strongest.
+    if (isJiraWriteTool(call.name)) {
       pushUnique(cliMarkers, seen.cm, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE));
+    } else if (isJiraReadTool(call.name) || isJiraToolName(call.name)) {
+      pushUnique(cliMentions, seen.ce, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE));
     }
     if (typeof call.command === 'string') {
       // Only the branch-creating segment of a compound command marks a ticket; the rest merely mentions it.
