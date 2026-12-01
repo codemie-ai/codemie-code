@@ -12,6 +12,7 @@ const {
   withVerifiedOwner,
   forwarderIdentity,
   getPolicyState,
+  readRecordsForSessions,
 } = vi.hoisted(() => ({
   getAnalyticsAuthStatus: vi.fn(),
   clearAnalyticsAuthStatus: vi.fn(),
@@ -21,6 +22,12 @@ const {
   withVerifiedOwner: vi.fn(),
   forwarderIdentity: vi.fn(),
   getPolicyState: vi.fn(),
+  readRecordsForSessions: vi.fn(),
+}));
+
+vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readRecordsForSessions,
 }));
 
 vi.mock('@/utils/analytics-auth-status.js', () => ({
@@ -94,6 +101,7 @@ describe('collectDeliveryHealth', () => {
     withVerifiedOwner.mockImplementation(async (creds: unknown) => creds);
     forwarderIdentity.mockReturnValue({ api_identity: 'id', owner_hash: 'hash' });
     getPolicyState.mockResolvedValue({ policy: null, capability: 'evidence', usable: false, refreshDue: true });
+    readRecordsForSessions.mockResolvedValue(new Map());
   });
 
   it('is healthy when the reply is ok and nothing else applies', async () => {
@@ -197,6 +205,124 @@ describe('collectDeliveryHealth', () => {
     expect((await collectDeliveryHealth(state, ok)).reason).toBe('send_failed');
   });
 
+  it('reports session_unmatched for a stale stamp_pending hold, below send_failed', async () => {
+    summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 5, mismatchHeld: false, stampPendingStale: true });
+    expect(await collectDeliveryHealth(state, ok)).toEqual({ status: 'unhealthy', reason: 'session_unmatched', pendingBytes: 5 });
+    summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 5, mismatchHeld: false, stampPendingStale: true, sendFailure: FAILURE });
+    expect((await collectDeliveryHealth(state, ok)).reason).toBe('send_failed');
+  });
+
+  it('derives nextDropByReason from the earliest since plus the held retention', async () => {
+    summarizeSpoolDelivery.mockResolvedValue({
+      pendingBytes: 5, heldBytes: 5, heldByReason: { stamp_pending: 5 }, heldSinceByReason: { stamp_pending: 1000 }, mismatchHeld: false,
+    });
+    const { heldRetentionMs } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js');
+    const health = await collectDeliveryHealth(state, ok);
+    expect(health.nextDropByReason).toEqual({ stamp_pending: 1000 + heldRetentionMs() });
+  });
+
+  describe('fixCommand', () => {
+    const held = [
+      { sessionId: 's1', reason: 'analytics_endpoint_mismatch', bytes: 10 },
+      { sessionId: 's2', reason: 'analytics_endpoint_mismatch', bytes: 30 },
+    ];
+
+    it('names the profile with the most held bytes whose record has another api_identity', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 40, mismatchHeld: true, heldSessions: held });
+      readRecordsForSessions.mockResolvedValue(new Map([
+        ['s1', [{ apiIdentity: 'other', profile: 'a' }]],
+        ['s2', [{ apiIdentity: 'other', profile: 'b' }]],
+      ]));
+      expect((await collectDeliveryHealth(state, ok)).fixCommand).toBe('codemie proxy restart --profile b');
+      expect(readRecordsForSessions).toHaveBeenCalledTimes(1);
+    });
+
+    it('breaks a tie by profile name', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({
+        pendingBytes: 20, mismatchHeld: true,
+        heldSessions: [{ ...held[0], bytes: 10 }, { ...held[1], bytes: 10 }],
+      });
+      readRecordsForSessions.mockResolvedValue(new Map([
+        ['s1', [{ apiIdentity: 'other', profile: 'z' }]],
+        ['s2', [{ apiIdentity: 'other', profile: 'm' }]],
+      ]));
+      expect((await collectDeliveryHealth(state, ok)).fixCommand).toBe('codemie proxy restart --profile m');
+    });
+
+    it('leaves the generic fix when the record has the daemon identity, no profile, or the lookup throws', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 40, mismatchHeld: true, heldSessions: held });
+      readRecordsForSessions.mockResolvedValue(new Map([
+        ['s1', [{ apiIdentity: 'id', ownerHash: 'hash', profile: 'a' }]],
+        ['s2', [{ apiIdentity: 'other', ownerHash: 'hash' }]],
+      ]));
+      expect(await collectDeliveryHealth(state, ok)).not.toHaveProperty('fixCommand');
+      readRecordsForSessions.mockRejectedValue(new Error('boom'));
+      expect(await collectDeliveryHealth(state, ok)).toMatchObject({ reason: 'identity_mismatch' });
+    });
+
+    it('names the profile of a record that differs from the daemon only by owner_hash', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, mismatchHeld: true, heldSessions: [held[0]] });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'id', ownerHash: 'someone-else', profile: 'other-account' }]]]));
+      expect((await collectDeliveryHealth(state, ok)).fixCommand).toBe('codemie proxy restart --profile other-account');
+    });
+
+    it('quotes a profile name that is not a plain word', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, mismatchHeld: true, heldSessions: [held[0]] });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', ownerHash: 'hash', profile: 'my work $1' }]]]));
+      expect((await collectDeliveryHealth(state, ok)).fixCommand).toBe('codemie proxy restart --profile "my work \\$1"');
+    });
+
+    it('keeps the restart fix for stale stamp_pending holds while a send is failing', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({
+        pendingBytes: 10, mismatchHeld: false, stampPendingStale: true, sendFailure: FAILURE,
+        heldSessions: [{ sessionId: 's1', reason: 'stamp_pending', bytes: 10 }],
+      });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', ownerHash: 'hash', profile: 'work' }]]]));
+      expect(await collectDeliveryHealth(state, ok)).toMatchObject({
+        reason: 'send_failed', fixCommand: 'codemie proxy restart --profile work',
+      });
+    });
+
+    it('takes the profile only from sessions held for the verdict\'s own reason', async () => {
+      const mixed = [
+        { sessionId: 's1', reason: 'stamp_pending', bytes: 500 },
+        { sessionId: 's2', reason: 'analytics_endpoint_mismatch', bytes: 10 },
+      ];
+      readRecordsForSessions.mockResolvedValue(new Map([
+        ['s1', [{ apiIdentity: 'other', profile: 'stale' }]],
+        ['s2', [{ apiIdentity: 'other', profile: 'mismatched' }]],
+      ]));
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 510, mismatchHeld: true, heldSessions: mixed });
+      const mismatch = await collectDeliveryHealth(state, ok);
+      expect(mismatch.reason).toBe('identity_mismatch');
+      expect(mismatch.fixCommand).toBe('codemie proxy restart --profile mismatched');
+      expect(readRecordsForSessions).toHaveBeenLastCalledWith(new Set(['s2']));
+
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 510, mismatchHeld: false, stampPendingStale: true, heldSessions: mixed });
+      const unmatched = await collectDeliveryHealth(state, ok);
+      expect(unmatched.reason).toBe('session_unmatched');
+      expect(unmatched.fixCommand).toBe('codemie proxy restart --profile stale');
+      expect(readRecordsForSessions).toHaveBeenLastCalledWith(new Set(['s1']));
+    });
+
+    it('offers no profile fix, and reads no records, when no held session matches the verdict\'s reason', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({
+        pendingBytes: 10, mismatchHeld: true, heldSessions: [{ sessionId: 's1', reason: 'stamp_pending', bytes: 10 }],
+      });
+      readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', profile: 'stale' }]]]));
+      const health = await collectDeliveryHealth(state, ok);
+      expect(health.reason).toBe('identity_mismatch');
+      expect(health).not.toHaveProperty('fixCommand');
+      expect(readRecordsForSessions).not.toHaveBeenCalled();
+    });
+
+    it('does not read records for other reasons', async () => {
+      summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 5, mismatchHeld: false, sendFailure: FAILURE, heldSessions: held });
+      await collectDeliveryHealth(state, ok);
+      expect(readRecordsForSessions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('a session that is held as a whole and no longer retried', () => {
     let home: string;
     let prevHome: string | undefined;
@@ -237,7 +363,8 @@ describe('collectDeliveryHealth', () => {
 
       const health = await collectDeliveryHealth(state, ok);
 
-      expect(health).toEqual({ status: 'healthy', pendingBytes: 4096, heldBytes: 4096, heldByReason: { publication_stopped: 4096 } });
+      expect(health).toMatchObject({ status: 'healthy', pendingBytes: 4096, heldBytes: 4096, heldByReason: { publication_stopped: 4096 } });
+      expect(health.nextDropByReason?.publication_stopped).toBeGreaterThan(Date.now());
     });
 
     it('does not hide a failing send of another session', async () => {
@@ -477,6 +604,18 @@ describe('collectDeliveryHealth', () => {
     expect(await collectDeliveryHealth(state, ok)).toEqual({ status: 'healthy', pendingBytes: 0 });
   });
 
+  it('still offers the profile fix when the policy read throws after the identity was resolved', async () => {
+    getPolicyState.mockRejectedValue(new Error('policy boom'));
+    summarizeSpoolDelivery.mockResolvedValue({
+      pendingBytes: 10, mismatchHeld: true,
+      heldSessions: [{ sessionId: 's1', reason: 'analytics_endpoint_mismatch', bytes: 10 }],
+    });
+    readRecordsForSessions.mockResolvedValue(new Map([['s1', [{ apiIdentity: 'other', profile: 'work' }]]]));
+    expect(await collectDeliveryHealth(state, ok)).toMatchObject({
+      status: 'unhealthy', reason: 'identity_mismatch', fixCommand: 'codemie proxy restart --profile work',
+    });
+  });
+
   it('falls back to an unresolved policy state, instead of going unknown, when the credential lookup throws', async () => {
     getStoredAnalyticsCredentials.mockRejectedValue(new Error('boom'));
     summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, mismatchHeld: true, classificationStalled: false });
@@ -495,6 +634,7 @@ describe('DELIVERY_REASONS', () => {
       'auth_rejected',
       'identity_mismatch',
       'send_failed',
+      'session_unmatched',
       'classification_unreachable',
       'classification_unsupported',
     ];
@@ -506,6 +646,7 @@ describe('DELIVERY_REASONS', () => {
     expect(DELIVERY_REASONS.auth_rejected.command).toBe('codemie profile login');
     expect(DELIVERY_REASONS.identity_mismatch.command).toBe('codemie proxy restart');
     expect(DELIVERY_REASONS.send_failed.command).toBeUndefined();
+    expect(DELIVERY_REASONS.session_unmatched.command).toBeUndefined();
     expect(DELIVERY_REASONS.classification_unreachable.command).toBeUndefined();
     expect(DELIVERY_REASONS.classification_unsupported.command).toBeUndefined();
   });

@@ -290,6 +290,7 @@ describe('createProxyAnalyticsCommand', () => {
       expect(lines.some((l) => l.includes('Excluded:'))).toBe(true);
       expect(lines).toContain('Consented folders: none');
       expect(lines[lines.length - 1]).toBe('Delivery health — run: codemie proxy doctor');
+      expect(lines[lines.length - 2]).toBe('');
       expect(plainOutput()).not.toContain('Delivery:');
       expect(plainOutput()).not.toContain('Unsent data');
     });

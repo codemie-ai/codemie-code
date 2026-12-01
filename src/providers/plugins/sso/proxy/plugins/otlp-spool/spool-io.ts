@@ -5,6 +5,7 @@ import { OTEL_STREAMS, OTEL_JSON_STREAMS, SPOOL_STREAMS, spoolRoot, streamFile, 
 import { withSessionLock } from './session-lock.js';
 import { MAX_AGE_SEGMENTS, createStatus, pendingIsCarriedOnly, readStatus, stampReasonToken, writeStatus, type HoldScope, type SessionStatus } from './session-status.js';
 import { heldRetentionMs, hooksOnlyForwardAllowed } from './spool-config.js';
+import { recordDrop } from './drop-ledger.js';
 import {
   applyProjectDecision,
   decideProject,
@@ -78,6 +79,7 @@ export async function recordLossLocked(
 ): Promise<number> {
   const { bytes } = await discardBacklogLocked(sessionId, status, streams);
   status.lastLoss = { reason, at: now, bytes };
+  await recordDrop(now);
   logger.warn('[otlp-spool] held analytics dropped at the retention bound', ...sanitizeLogArgs({ sessionId, reason, bytes }));
   return bytes;
 }

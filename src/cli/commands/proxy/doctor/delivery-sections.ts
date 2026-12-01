@@ -35,11 +35,20 @@ function formatTime(ms: number): string {
 /** A session hold reason a user can act on: what is held and the command that releases it. */
 export interface HoldReasonEntry {
   text: string;
-  fix: string;
+  /** The command that releases the hold; absent when nothing the user can run on this machine releases it. */
+  fix?: string;
 }
 
-/** Hold reasons with a remedy, keyed by the session hold reason; a held reason missing here is listed as `On hold` with its size and no `Fix`. */
+/**
+ * Hold reasons the user is told about in plain words, keyed by the session hold reason; a held reason missing here is
+ * listed as `On hold` with its raw name and size. An entry without `fix` prints no `Fix` line.
+ */
 export const HOLD_REASONS: Record<string, HoldReasonEntry> = {
+  // Held on this computer until the session's project record appears; deleted at the retention bound. No generic command
+  // releases it: a record stamped under another profile is released by the `--profile` restart in the verdict hint.
+  stamp_pending: {
+    text: 'sessions not yet linked to a CodeMie project; they are deleted at the next drop time',
+  },
   work_consent_required: {
     text: 'personal Claude subscription sessions need work consent',
     fix: 'codemie proxy analytics consent grant, then codemie proxy analytics resend (run in this repository, or add --all to grant for every repository)',
@@ -49,21 +58,41 @@ export const HOLD_REASONS: Record<string, HoldReasonEntry> = {
 /** The indent of a hint under its line in `HealthCheckFormatter.printDetail`; the hint mechanism carries one line only. */
 const HOLD_LINE_INDENT = '      ';
 
+/** A future time in the user's time zone; `due now` once it has come, because the daemon acts on its next tick and a past date would mislead. */
+function formatDue(at: number): string {
+  return at <= Date.now() ? 'due now' : formatTime(at);
+}
+
 /**
  * An amount that could not be read is `unknown`, never `none`. The part held in sessions not sent for now is named after
  * it, followed by an `On hold` / `Fix` pair for each held reason that has a remedy, indented like a hint.
  */
-function unsentDataMessage(pendingBytes: number | undefined, heldBytes?: number, heldByReason?: Record<string, number>): string {
+function unsentDataMessage(
+  pendingBytes: number | undefined,
+  heldBytes?: number,
+  heldByReason?: Record<string, number>,
+  nextDropByReason?: Record<string, number>
+): string {
   if (pendingBytes === undefined) return 'Unsent data: unknown';
   if (pendingBytes <= 0) return 'Unsent data: none';
   const held = heldBytes ? `, ${formatBytes(heldBytes)} of it on hold` : '';
   const heldReasons = Object.entries(heldByReason ?? {}).filter(([, bytes]) => bytes > 0);
   const remedied = Object.entries(HOLD_REASONS)
     .filter(([reason]) => heldReasons.some(([held]) => held === reason))
-    .flatMap(([, entry]) => [`${HOLD_LINE_INDENT}On hold: ${entry.text}`, `${HOLD_LINE_INDENT}Fix: ${entry.fix}`]);
+    .flatMap(([reason, entry]) => {
+      const at = nextDropByReason?.[reason];
+      return [
+        `${HOLD_LINE_INDENT}On hold: ${entry.text}${at === undefined ? '' : ` (next drop ${formatDue(at)})`}`,
+        ...(entry.fix ? [`${HOLD_LINE_INDENT}Fix: ${entry.fix}`] : []),
+      ];
+    });
   const unexplained = heldReasons
     .filter(([reason]) => !(reason in HOLD_REASONS))
-    .map(([reason, bytes]) => `${HOLD_LINE_INDENT}On hold: ${reason.replace(/_/g, ' ')} (${formatBytes(bytes)})`);
+    .map(([reason, bytes]) => {
+      const at = nextDropByReason?.[reason];
+      const detail = [formatBytes(bytes), ...(at === undefined ? [] : [`next drop ${formatDue(at)}`])].join(', ');
+      return `${HOLD_LINE_INDENT}On hold: ${reason.replace(/_/g, ' ')} (${detail})`;
+    });
   const blocks = [...remedied, ...unexplained];
   return [`Unsent data: ${formatBytes(pendingBytes)} (all sessions on this machine)${held}`, ...blocks].join('\n');
 }
@@ -98,13 +127,11 @@ function dropSection(drop: LatestDrop): Sections[number] {
 function deliveryDetails(health: DeliveryHealth): Sections {
   const details: Sections = [];
   if (!health.incomplete) {
-    details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason) });
+    details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason, health.nextDropByReason) });
   }
   if (health.sendFailure) {
-    // The daemon retries on its next tick, so a time that has come reads as due, never as a past date.
     const { nextAt, detail } = health.sendFailure;
-    const when = nextAt <= Date.now() ? 'due now' : formatTime(nextAt);
-    details.push({ id: 'delivery', status: 'info', message: `Next retry: ${when}${detail ? ` (${describeError(detail)})` : ''}` });
+    details.push({ id: 'delivery', status: 'info', message: `Next retry: ${formatDue(nextAt)}${detail ? ` (${describeError(detail)})` : ''}` });
   }
   if (health.latestDrop) details.push(dropSection(health.latestDrop));
   return details;
@@ -116,14 +143,22 @@ function verdict(health: DeliveryHealth): Sections[number] {
   }
   if (health.status === 'unhealthy') {
     const entry = health.reason ? DELIVERY_REASONS[health.reason] : undefined;
+    const command = health.fixCommand ?? entry?.command;
     return {
       id: 'delivery',
+      // Severity follows the reason, not whether a profile-specific fix was found: a reason with a static command
+      // (`identity_mismatch`, sign-in problems) blocks all delivery until the user acts, so it is an error. One
+      // without (`session_unmatched`, `send_failed`, classification stalls) is a wait that may still resolve and is
+      // a warning even when `fixCommand` names a restart.
       status: entry?.command ? 'error' : 'warn',
       message: `Analytics delivery: unhealthy${entry ? ` (${entry.label})` : ''}`,
-      // Without a local fix the state clears on CodeMie's side: the hint is to check again.
-      hint: entry?.command
-        ? renderHint({ reason: entry.label, command: entry.command })
-        : renderHint({ reason: 'it clears once CodeMie accepts the data; check again later', command: DOCTOR_COMMAND }),
+      // Without a local fix the state usually clears on CodeMie's side: the hint is to check again. Unmatched sessions
+      // are the exception: they wait on this computer and are deleted at the retention bound, so waiting does not help.
+      hint: command
+        ? renderHint({ reason: entry?.label ?? '', command })
+        : health.reason === 'session_unmatched'
+          ? renderHint({ reason: 'these sessions are held on this computer, not by CodeMie, and are deleted at the next drop time if they are not linked to a project; waiting does not release them' })
+          : renderHint({ reason: 'it clears once CodeMie accepts the data; check again later', command: DOCTOR_COMMAND }),
     };
   }
   return { id: 'delivery', status: 'info', message: `Analytics delivery: unknown (${unknownHint(health)})` };

@@ -5,6 +5,7 @@ import { streamFile, type SpoolStream } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus, writeStatus, type DeliveryFailure, type SessionStatus } from './session-status.js';
 import { deliveryBackoffMs, heldRetentionMs } from './spool-config.js';
+import { recordDrop } from './drop-ledger.js';
 import type { DeliveryLossReason, LossReason } from './session-project.js';
 import type { SendOutcome } from './response.js';
 
@@ -31,10 +32,11 @@ export async function liveDelivery(sessionId: string, status: SessionStatus, str
  * anything appended after `end` are untouched (the latter is new pending data with its own clock).
  * Mutates `status` only; caller holds the lock and writes.
  */
-function expireDeliveryLocked(sessionId: string, status: SessionStatus, stream: SpoolStream, rec: DeliveryFailure, now: number): void {
+async function expireDeliveryLocked(sessionId: string, status: SessionStatus, stream: SpoolStream, rec: DeliveryFailure, now: number): Promise<void> {
   const bytes = rec.end - rec.cursor;
   status.cursors[stream] = rec.end;
   status.lastLoss = { reason: rec.reason, at: now, bytes, ...(rec.detail ? { detail: rec.detail } : {}) };
+  await recordDrop(now);
   delete status.delivery![stream];
   if (Object.keys(status.delivery!).length === 0) delete status.delivery;
   logger.warn(
@@ -84,6 +86,7 @@ export async function expireCarriedAgeLocked(sessionId: string, status: SessionS
     if (Object.keys(status.delivery!).length === 0) delete status.delivery;
   }
   status.lastLoss = { reason, at: now, bytes };
+  await recordDrop(now);
   logger.warn('[otlp-spool] handed-over analytics dropped at the retention bound', ...sanitizeLogArgs({ sessionId, stream: 'hooks', reason, bytes }));
   return true;
 }
@@ -132,7 +135,7 @@ export async function deliveryGate(
     if (now - rec.since >= heldRetentionMs()) {
       // The stop comes first: if it cannot be recorded the range stays, nothing is sent, and the next gate retries.
       if (!(await expiryStopped(rec, onHoldExpired))) return 'wait';
-      expireDeliveryLocked(sessionId, status, stream, rec, now);
+      await expireDeliveryLocked(sessionId, status, stream, rec, now);
       await writeStatus(sessionId, status);
       return 'go';
     }
@@ -178,7 +181,7 @@ export async function noteDeliveryFailure(
     };
     status.delivery = { ...status.delivery, [stream]: rec };
     const lost = now - rec.since >= heldRetentionMs() && (await expiryStopped(rec, onHoldExpired));
-    if (lost) expireDeliveryLocked(sessionId, status, stream, rec, now);
+    if (lost) await expireDeliveryLocked(sessionId, status, stream, rec, now);
     await writeStatus(sessionId, status);
     return lost ? 'lost' : 'noted';
   });

@@ -294,7 +294,7 @@ On a machine in the local mode the doctor has no `Authentication and upstream` a
 | `Claude Desktop: collecting` | Claude Desktop's applied config points at this daemon. |
 | `Claude Desktop: not collecting — Claude Desktop points at port <a>, the proxy listens on <b>` | The port Claude Desktop points at was taken; the hint's command (`codemie proxy connect --claude-desktop`) re-writes Claude Desktop's config, then restart Claude Desktop. |
 
-`codemie proxy doctor` shows, in its analytics delivery section, a `Last dropped: <reason> (<stream>, <time>)` line (the time in the local time zone, `YYYY-MM-DD HH:mm:ss +HH:MM`) naming the latest analytics data that was not stored: a backend refusal (`cli_analytics_disabled`, `project_context_required`, `project_context_conflict`) or a local one (`no_project`, with a hint to set a project, or `project_conflict_discard`, when a session's folders belong to different CodeMie projects).
+`codemie proxy doctor` shows, in its analytics delivery section, a `Last dropped: <reason> (<stream>, <time>)` line (the time in the local time zone, `YYYY-MM-DD HH:mm:ss +HH:MM`) naming the latest analytics data that was not stored: a backend refusal (`cli_analytics_disabled`, `project_context_required`, `project_context_conflict`) or a local one (`no_project`, with a hint to set a project, or `project_conflict_discard`, when a session's folders belong to different CodeMie projects). The time of the last drop at the retention bound (data held or failing for longer than 24 hours) is also kept in `~/.codemie/analytics/state/last-drop.json`, a single timestamp with no reason and no analytics content. Once the session's own files are gone, `Last dropped: retention_limit (<time>)` stays visible for 7 days from that file. It is information only: it never changes the delivery verdict.
 
 #### `codemie proxy status`
 
@@ -2003,7 +2003,7 @@ The same consent is managed with `codemie proxy analytics consent grant [path] [
 
 `codemie proxy analytics resend` releases sessions held locally once what held them is resolved. Today that means sessions held for lack of consent that a consent granted since covers. The proxy sends their queued data on its next pass. A folder consent covers a held session that started in that folder or below it. Only the start folder is checked, so data from other folders of the same project the session worked in before `resend` is sent too. `--all` covers every held session, including those recorded by an earlier version. Sessions recorded before the publication contract, stopped sessions, and data past the 24-hour hold retention are not sent.
 
-`codemie proxy doctor` adds an `On hold:` / `Fix:` pair under `Unsent data` for sessions held back for lack of consent; the fix is `consent grant`, then `resend`.
+`codemie proxy doctor` adds an `On hold:` / `Fix:` pair under `Unsent data` for sessions held back for lack of consent; the fix is `consent grant`, then `resend`. Every `On hold:` line ends with `next drop <time>`. Sessions held on an endpoint mismatch or waiting 15 minutes or more for a stamp are listed too; the latter makes the delivery verdict `unhealthy` (a warning), and the fix is `codemie proxy restart --profile <profile>` when the session's record names one. A record counts as stamped under another sign-in when its backend or its account differs from the daemon's. The restart command also shows when the last send failed, because a failing send must not hide the restart that saves held data. A profile name with spaces or shell characters is quoted so the command can be copied as printed.
 
 None of this applies on a machine in the local mode: nothing is held for consent there, `consent` and `resend` need a sign-in and end at `Sign in to CodeMie first`, and the doctor has no `Unsent data`.
 
@@ -2071,6 +2071,7 @@ Claude:
   These settings do not affect the daily analytics collector and the session sync that `codemie claude` runs itself.
 
 Consented folders: none
+
 Delivery health — run: codemie proxy doctor
 ```
 

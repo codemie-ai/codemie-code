@@ -244,6 +244,51 @@ export async function frozenProfileOf(sessionId: string, apiIdentity: string): P
   return r ? { profile: typeof r.profile === 'string' ? r.profile : undefined } : 'not-recorded';
 }
 
+/** What a record says about who stamped a session: the backend, the account on it, and the profile that froze it. */
+export interface SessionRecordIdentity {
+  apiIdentity: string;
+  ownerHash: string;
+  profile?: string;
+}
+
+/** Record files read at once: enough to overlap disk latency, few enough to stay clear of file-descriptor limits. */
+const RECORD_READ_BATCH = 32;
+
+/**
+ * The identity (api identity and owner hash) and profile of every readable record of the given sessions, in one
+ * directory listing and one read per file (a bulk `recordForSession`), read in bounded parallel batches. Unreadable
+ * files are skipped. Never throws; an empty set lists nothing.
+ */
+export async function readRecordsForSessions(
+  sessionIds: ReadonlySet<string>
+): Promise<Map<string, SessionRecordIdentity[]>> {
+  const bySession = new Map<string, SessionRecordIdentity[]>();
+  if (sessionIds.size === 0) return bySession;
+  const readOne = async (name: string): Promise<(SessionRecordIdentity & { sessionId: string }) | undefined> => {
+    try {
+      const r = JSON.parse(await readFile(join(evidenceDir(), name), 'utf-8')) as { session_id?: unknown; api_identity?: unknown; owner_hash?: unknown; profile?: unknown };
+      if (typeof r.session_id !== 'string' || !sessionIds.has(r.session_id) || typeof r.api_identity !== 'string' || typeof r.owner_hash !== 'string') return undefined;
+      return { sessionId: r.session_id, apiIdentity: r.api_identity, ownerHash: r.owner_hash, ...(typeof r.profile === 'string' && r.profile ? { profile: r.profile } : {}) };
+    } catch {
+      return undefined; // unreadable: not proof
+    }
+  };
+  try {
+    const names = await listRecordFiles();
+    for (let i = 0; i < names.length; i += RECORD_READ_BATCH) {
+      // Promise.all keeps the listing order, so the result matches a sequential read.
+      for (const found of await Promise.all(names.slice(i, i + RECORD_READ_BATCH).map(readOne))) {
+        if (!found) continue;
+        const { sessionId, ...entry } = found;
+        bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), entry]);
+      }
+    }
+  } catch (err) {
+    logger.debug('[evidence] could not read records for sessions:', err);
+  }
+  return bySession;
+}
+
 async function recordForSession(sessionId: string, apiIdentity?: string): Promise<{ profile?: unknown } | undefined> {
   for (const name of await listRecordFiles()) {
     try {

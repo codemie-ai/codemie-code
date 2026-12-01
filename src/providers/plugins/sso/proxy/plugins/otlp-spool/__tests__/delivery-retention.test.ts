@@ -127,6 +127,7 @@ describe('delivery retention', () => {
     expect(after?.lastLoss).toMatchObject({ reason: 'destination_unavailable', detail: 'default_project_unavailable', bytes: first, at: T0 + DAY + MIN });
     expect(after?.cursors.hooks).toBe(first); // the second line was NOT dropped
     expect(after?.delivery?.hooks).toMatchObject({ since: T0 + DAY + MIN, cursor: first, attempts: 1 }); // new data, new clock
+    expect(await (await import('../drop-ledger.js')).readLastDrop(T0 + DAY + MIN)).toBe(T0 + DAY + MIN); // kept outside the status
 
     fetchMock.mockImplementation(async (url: string) => ok(url));
     at(DAY + 10 * MIN);

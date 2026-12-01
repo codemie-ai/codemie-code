@@ -62,7 +62,7 @@ describe('backendCollection', () => {
       '  Profile: work',
     ]);
     await expect(doctor.deliveryHealth({ json: false })).resolves.toEqual({
-      lines: ['Delivery health — run: codemie proxy doctor'],
+      lines: ['', 'Delivery health — run: codemie proxy doctor'],
     });
   });
 });
