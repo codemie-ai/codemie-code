@@ -89,12 +89,25 @@ async function mayTry(deps: LocalSwitchDeps): Promise<{ raw: string | null; sett
   return { raw: raw.value, settings };
 }
 
+/** The keys of the stored text when it is a JSON object, else none; never throws. */
+function storedKeys(raw: string | null): Record<string, unknown> {
+  if (raw === null) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * The one-time switch to the local mode of a scheduled run, `null` when it did not run. It runs only when the sync
  * settings load with no `local` and no `localSwitchTried`, their policy gathers sessions on this platform, and the
  * machine has no border of `sync install`, no `userEmail` in the global CLI config, no connection record naming a
  * profile and no daemon state with an upstream; a read that fails, or settings changed since they were read, end it
  * with nothing written. Then `localSwitchTried` is written first and the standing-down local plan runs over `found`;
+ * what is written, and handed to the plan, keeps every key the file held, the ones the loader does not model too
+ * (another program keeps its own keys in this file, and nobody watches the run), with the loaded settings over them;
  * the answer is the line the run logs: the plan's summary, or why the mode was not turned on. Its outcome is `warn`
  * when the plan failed (a step threw, the conclusion failed, an undo failed) or a client found on the machine could
  * not be set up, and `ok` otherwise: the mode turned on with every found client set up, or no client on the machine.
@@ -107,7 +120,7 @@ export async function switchToLocalOnce(
   if (allowed === null) return null;
   const again = await settle(deps.readSettingsRaw(), 'reading the sync settings again');
   if (again === 'failed' || again.value !== allowed.raw) return null;
-  const tried: SyncSettings = { ...allowed.settings, localSwitchTried: true };
+  const tried: SyncSettings = { ...storedKeys(allowed.raw), ...allowed.settings, localSwitchTried: true };
   if ((await settle(deps.writeSettings(tried), 'writing the sync settings')) === 'failed') return null;
 
   const printed: string[] = [];

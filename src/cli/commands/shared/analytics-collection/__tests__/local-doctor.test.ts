@@ -196,3 +196,59 @@ describe('localDoctorPlan — the rows of a missing Node or CLI', () => {
     expect(found.filter((row) => row.message.includes('hook points at'))).toEqual([]);
   });
 });
+
+describe('localDoctorPlan — the clients found and not set up', () => {
+  const REASON = 'Claude Code settings at /x/settings.json is not valid JSON and was not changed.';
+
+  async function localRows(notSetUp: () => Promise<{ label: string; reason?: string }[]>) {
+    const { localDoctorPlan } = await import('../local-doctor.js');
+    return localDoctorPlan(status(), notSetUp).extraSections();
+  }
+
+  it('one entry with a reason: its warning after the job rows, with the reinstall hint', async () => {
+    const rows = await localRows(async () => [{ label: 'Claude Code', reason: REASON }]);
+
+    expect(rows.map((row) => row.message).slice(0, 3)).toEqual([
+      'Local analytics folder: 2 sessions, newest 2026-11-20T10:00:00.000Z',
+      `Scheduled job ${JOB}: enabled`,
+      `Claude Code is on this machine and is not set up for the local mode: ${REASON}`,
+    ]);
+    expect(rows[2]).toEqual({
+      id: 'local',
+      status: 'warn',
+      message: `Claude Code is on this machine and is not set up for the local mode: ${REASON}`,
+      hint: 'Run `codemie analytics sync install` again.',
+    });
+  });
+
+  it('no entry: no such row', async () => {
+    const rows = await localRows(async () => []);
+
+    expect(rows.filter((row) => row.message.includes('is not set up for the local mode'))).toEqual([]);
+  });
+
+  describe('the real lookup', () => {
+    // A `claude` on this machine's PATH may add a Claude Code row of its own: only the Copilot CLI row is asserted.
+    async function realRows() {
+      const { localDoctorPlan } = await import('../local-doctor.js');
+      return localDoctorPlan(status()).extraSections();
+    }
+
+    it('Copilot CLI found and not set up: its warning with the reinstall hint', async () => {
+      writeFileSync(join(home, 'no-copilot'), '');
+
+      expect(await realRows()).toContainEqual({
+        id: 'local',
+        status: 'warn',
+        message: 'Copilot CLI is on this machine and is not set up for the local mode',
+        hint: 'Run `codemie analytics sync install` again.',
+      });
+    });
+
+    it('Copilot CLI not on the machine: no row of it', async () => {
+      const rows = await realRows();
+
+      expect(rows.filter((row) => row.message.startsWith('Copilot CLI is on this machine'))).toEqual([]);
+    });
+  });
+});

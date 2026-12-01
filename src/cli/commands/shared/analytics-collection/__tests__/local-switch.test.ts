@@ -173,6 +173,22 @@ describe('switchToLocalOnce — the attempt', () => {
     expect(planSettings).toEqual([{ ...SETTINGS, localSwitchTried: true }]);
   });
 
+  it('a stored key the loader does not model → the settings written first keep it beside the flag', async () => {
+    const { deps, written } = fakeDeps({ readSettingsRaw: async () => JSON.stringify({ ...SETTINGS, window: '7d' }) });
+
+    await switchToLocalOnce(deps);
+
+    expect(written[0]).toMatchObject({ window: '7d', localSwitchTried: true });
+  });
+
+  it('a stored key the loader normalises → the settings written first hold the loaded value beside the other stored keys', async () => {
+    const { deps, written } = fakeDeps({ readSettingsRaw: async () => JSON.stringify({ ...SETTINGS, format: 'csv', window: '7d' }) });
+
+    await switchToLocalOnce(deps);
+
+    expect(written[0]).toMatchObject({ format: 'json', window: '7d' });
+  });
+
   it('a plan that fails → "not turned on" with the failure\'s line; the settings written hold the flag and no local', async () => {
     const { deps, written } = fakeDeps({
       applyPlan: async (planDeps) => {
@@ -306,6 +322,30 @@ describe('switchToLocalOnce — the real step on a home of its own', () => {
     expect(result?.text.startsWith('local analytics mode turned on: ')).toBe(true);
     expect(result?.text).toContain('Clients set up:   Copilot CLI');
     expect(result?.text).toContain('Skipped:          Claude Code');
+  });
+
+  const COLLECTOR_KEYS = { window: '7d', codemieBin: '/opt/tools/codemie', staleDays: 3 };
+
+  it("the collector's own keys in the settings and a Claude Code folder → turned on; the saved file keeps them with local and the flag", async () => {
+    writeFileSync(settingsPath(), JSON.stringify({ ...SETTINGS, ...COLLECTOR_KEYS }));
+    mkdirSync(join(home, '.claude'));
+
+    const result = await switchToLocalOnce();
+
+    expect(result?.text.startsWith('local analytics mode turned on: ')).toBe(true);
+    const saved = JSON.parse(readFileSync(settingsPath(), 'utf-8')) as Record<string, unknown>;
+    expect(saved).toMatchObject({ ...COLLECTOR_KEYS, local: true, localSwitchTried: true });
+  });
+
+  it("the collector's own keys in the settings and no client → not turned on; the saved file keeps them with the flag, no local", async () => {
+    writeFileSync(settingsPath(), JSON.stringify({ ...SETTINGS, ...COLLECTOR_KEYS }));
+
+    const result = await switchToLocalOnce();
+
+    expect(result?.text.startsWith('local analytics mode not turned on: ')).toBe(true);
+    const saved = JSON.parse(readFileSync(settingsPath(), 'utf-8')) as Record<string, unknown>;
+    expect(saved).toMatchObject({ ...COLLECTOR_KEYS, localSwitchTried: true });
+    expect(saved).not.toHaveProperty('local');
   });
 
   it('keeps: a JSON-report install on a machine whose global config holds a profile — the same bytes, no file made', async () => {

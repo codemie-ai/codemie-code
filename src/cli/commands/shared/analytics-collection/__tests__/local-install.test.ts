@@ -1016,3 +1016,103 @@ describe('localInstallPlan — the Node and the home the job and the hooks recor
     expect(readFileSync(claudeSettingsPath(), 'utf-8')).toBe(before);
   });
 });
+
+describe('clientsNotSetUp', () => {
+  const INVALID = 'Claude Code settings at /x/settings.json is not valid JSON and was not changed.';
+
+  async function fakeClient(name: string, setUp: boolean, hasEntries: () => Promise<boolean>, refused?: () => Promise<void>) {
+    const { LOCAL_CLIENTS } = await import('../local-install.js');
+    const real = LOCAL_CLIENTS.find((client) => client.name === name)!;
+    return { ...real, setUp: async () => setUp, hasEntries, refused };
+  }
+
+  async function notSetUp(found: boolean, clients: Awaited<ReturnType<typeof fakeClient>>[]) {
+    const { clientsNotSetUp } = await import('../local-install.js');
+    return clientsNotSetUp(async () => found, clients);
+  }
+
+  it('a client not found: no entry', async () => {
+    expect(await notSetUp(false, [await fakeClient('claude-code', false, async () => false)])).toEqual([]);
+  });
+
+  it('a client found and set up: no entry', async () => {
+    expect(await notSetUp(true, [await fakeClient('claude-code', true, async () => true)])).toEqual([]);
+  });
+
+  it('a client found and not set up whose entries answer: its label alone', async () => {
+    expect(await notSetUp(true, [await fakeClient('claude-code', false, async () => false)])).toEqual([{ label: 'Claude Code' }]);
+  });
+
+  it('a client found and not set up whose settings do not parse: its label and the reason', async () => {
+    const { ConfigurationError } = await import('@/utils/errors.js');
+    const client = await fakeClient('claude-code', false, async () => {
+      throw new ConfigurationError(INVALID);
+    });
+
+    expect(await notSetUp(true, [client])).toEqual([{ label: 'Claude Code', reason: INVALID }]);
+  });
+
+  it('a client whose entries throw a plain error: its label alone, no rejection', async () => {
+    const client = await fakeClient('claude-code', false, async () => {
+      throw new Error('boom');
+    });
+
+    expect(await notSetUp(true, [client])).toEqual([{ label: 'Claude Code' }]);
+  });
+
+  it('two clients not set up: two entries in the clients\' order', async () => {
+    const clients = [await fakeClient('copilot-cli', false, async () => false), await fakeClient('copilot-chat', false, async () => false)];
+
+    expect(await notSetUp(true, clients)).toEqual([{ label: 'Copilot CLI' }, { label: 'Copilot Chat' }]);
+  });
+
+  it('a client whose entries answer and whose own config refuses the install: its label and that reason', async () => {
+    const { ConfigurationError } = await import('@/utils/errors.js');
+    const client = await fakeClient('copilot-chat', false, async () => false, async () => {
+      throw new ConfigurationError('its hook file is outside the home folder');
+    });
+
+    expect(await notSetUp(true, [client])).toEqual([{ label: 'Copilot Chat', reason: 'its hook file is outside the home folder' }]);
+  });
+
+  it('a client whose refusal check resolves: its label alone', async () => {
+    const client = await fakeClient('copilot-chat', false, async () => false, async () => undefined);
+
+    expect(await notSetUp(true, [client])).toEqual([{ label: 'Copilot Chat' }]);
+  });
+
+  it('a client whose refusal check throws a plain error: its label alone, no rejection', async () => {
+    const client = await fakeClient('claude-code', false, async () => false, async () => {
+      throw new Error('boom');
+    });
+
+    expect(await notSetUp(true, [client])).toEqual([{ label: 'Claude Code' }]);
+  });
+
+  it("the real Claude Code client: a per-signal endpoint in its settings is the row's reason", async () => {
+    touch(claudeSettingsPath());
+    writeFileSync(claudeSettingsPath(), JSON.stringify({ env: { OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 'https://logs.example.invalid/v1/logs' } }));
+    const { LOCAL_CLIENTS, clientsNotSetUp } = await import('../local-install.js');
+    const claudeCode = LOCAL_CLIENTS.filter((client) => client.name === 'claude-code');
+
+    expect(await clientsNotSetUp(async () => true, claudeCode)).toEqual([
+      { label: 'Claude Code', reason: 'its settings already set OTEL_EXPORTER_OTLP_LOGS_ENDPOINT' },
+    ]);
+  });
+
+  it("the real Copilot Chat client: a hook file outside the home folder is the row's reason", async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'codemie-home-outside-'));
+    vi.stubEnv('CODEMIE_HOME', outside);
+    try {
+      const { LOCAL_CLIENTS, clientsNotSetUp } = await import('../local-install.js');
+      const copilotChat = LOCAL_CLIENTS.filter((client) => client.name === 'copilot-chat');
+
+      expect(await clientsNotSetUp(async () => true, copilotChat)).toEqual([
+        { label: 'Copilot Chat', reason: 'its hook file is outside the home folder' },
+      ]);
+    } finally {
+      await (await import('@/utils/logger.js')).logger.close();
+      rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});

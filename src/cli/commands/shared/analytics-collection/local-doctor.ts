@@ -1,7 +1,7 @@
 /**
  * The proxy diagnosis of a machine in the local mode: no sign-in, upstream or delivery section — there is no CodeMie
- * backend — and one `local` section: the analytics folder, the scheduled job, the Copilot hooks' Node and CLI and the
- * last delivery per target. No
+ * backend — and one `local` section: the analytics folder, the scheduled job, the Copilot hooks' Node and CLI, the
+ * clients found and not set up, and the last delivery per target. No
  * hint names `proxy connect` or `proxy disconnect`, which the local mode refuses.
  */
 import { existsSync } from 'node:fs';
@@ -22,6 +22,7 @@ import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-ot
 import { PROXY_DOCTOR_GROUPS, type ProxyDoctorGroup } from '../../proxy/doctor/groups.js';
 import type { DoctorPlan, DoctorRemedies } from '../../proxy/doctor/plan.js';
 import { guarded, type Sections } from '../../proxy/doctor/sections.js';
+import { clientsNotSetUp } from './local-install.js';
 
 const INSTALL_COMMAND = 'codemie analytics sync install';
 const REINSTALL_HINT = `Run \`${INSTALL_COMMAND}\` again.`;
@@ -183,8 +184,21 @@ async function folderAndJobRows(status: StatusDeps): Promise<Sections> {
   return [...(await folderRows()), ...(await jobRows(await installedSettings(status), status)), ...(await hookRows())];
 }
 
-/** The local mode's `DoctorPlan`; `status` gives the settings, the scheduler, the run log and the markers. */
-export function localDoctorPlan(status: StatusDeps): DoctorPlan {
+/** One warning per client found on this machine and not set up for the local mode, with its reason when it has one. */
+async function notSetUpRows(notSetUp: typeof clientsNotSetUp): Promise<Sections> {
+  return (await notSetUp()).map(({ label, reason }) => ({
+    id: 'local' as const,
+    status: 'warn' as const,
+    message: `${label} is on this machine and is not set up for the local mode${reason !== undefined ? `: ${reason}` : ''}`,
+    hint: REINSTALL_HINT,
+  }));
+}
+
+/**
+ * The local mode's `DoctorPlan`; `status` gives the settings, the scheduler, the run log and the markers, `notSetUp`
+ * the clients found and not set up.
+ */
+export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotSetUp = clientsNotSetUp): DoctorPlan {
   return {
     remedies: LOCAL_REMEDIES,
     authSections: async () => [],
@@ -192,6 +206,7 @@ export function localDoctorPlan(status: StatusDeps): DoctorPlan {
     extraSections: () =>
       guarded('local', 'Local analytics', async () => [
         ...(await folderAndJobRows(status)),
+        ...(await notSetUpRows(notSetUp)),
         ...(await deliveryRows(await installedSettings(status), status)),
       ]),
     groups: LOCAL_GROUPS,

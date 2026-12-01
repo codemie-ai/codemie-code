@@ -307,7 +307,8 @@ the machine has none of the clients. The line starts with `warn` in place of `ok
 was found could not be set up — its config could not be read or written — or when a step failed. The
 attempt is made once, whatever it finds:
 `localSwitchTried: true` is saved before it starts, and after it only `codemie analytics sync install`
-turns the mode on. The switch does not register the job again: the job keeps the Node and the CLI
+turns the mode on. The switch keeps every key the settings file held, a key the CLI does not know too:
+the standalone collector keeps its own in the same file. The switch does not register the job again: the job keeps the Node and the CLI
 entry the earlier install recorded, and the hooks it writes record the Node the job runs. A run started by hand (`codemie analytics sync run`) never switches. Nothing is
 tried and nothing is written on a machine with a CodeMie profile, with a CodeMie proxy that has an
 upstream or the trace of one (a connection record that names a profile, a stopped proxy's state with
@@ -408,7 +409,7 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | `ok sent … (warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …) target=…` | Local mode: each named session holds a single line whose gzip alone is above 70 MB, which no run can deliver; the other sessions were delivered and the marker moved. | Nothing delivers those sessions. See [Export size limit](#export-size-limit). |
 | `skip no sessions in window … target=…` | There were no CodeMie sessions in the window. In the local mode: neither the JSON report nor `~/.codemie/analytics/sessions/` has a session in the window. In the local mode the line can carry the note `(warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …)` of the row above, when the only sessions of the window were ones no run can deliver. | Nothing. Nothing was sent, a `skip` moves no marker, and the next run covers this period too. In the local mode, see [Limitations](#limitations) for why a session may be missing. |
 | `ok local analytics mode turned on: …`, `ok local analytics mode not turned on: …` | A scheduled run made the one-time switch of an install that had no local mode ([Updates](#updates)): the text holds the install summary's lines; `not turned on` — the machine has none of the clients. The run's own line follows it. | Nothing. `sync status` and `proxy doctor` do not count this line as a delivery. After a `not turned on`, the install command turns the mode on once a client is installed. |
-| `warn local analytics mode turned on: …`, `warn local analytics mode not turned on: …` | The same switch, with something left undone: a client that was found could not be set up (its `Skipped:` line names the reason), or a step of the switch failed. The run's own line follows it. | Fix what the line names and run the install command again (the command your team lead shared): the switch itself is not tried again. `sync status` and `proxy doctor` do not count this line as a delivery. |
+| `warn local analytics mode turned on: …`, `warn local analytics mode not turned on: …` | The same switch, with something left undone: a client that was found could not be set up (its `Skipped:` line names the reason), or a step of the switch failed. The run's own line follows it. | Fix what the line names and run the install command again (the command your team lead shared): the switch itself is not tried again. `sync status` and `proxy doctor` do not count this line as a delivery; on a machine the switch turned local, `proxy doctor` warns of each client that is on the machine and still not set up. |
 | `fail setup No sync identity configured …` | No email in the CodeMie CLI config or in git. | Run `codemie profile login`, or `git config --global user.email you@example.com`, then run install again. |
 | `fail setup No sync target configured …` | This machine has nowhere to send to. | Run the install command again. |
 | `fail export …` | The report could not be built, or it is above the 70 MB limit. In the local mode a report that cannot be built fails the run only when the analytics folder has no OTLP file to deliver, and an analytics folder that cannot be read fails it only when the window has no JSON report. A run that built no file at all while a session's files could not be read is a `fail export` too, and its line carries that warning. | For the JSON report, run `codemie analytics --last 1d` by hand to see why. In the local mode the line's detail names the cause. See [Export size limit](#export-size-limit). |
@@ -433,7 +434,8 @@ flow _starts_, not when it has saved anything. A failure after that shows only i
 run history, which the flow owner can see.
 
 **Local mode: nothing in the folder?** Run `codemie proxy doctor`; its `Local analytics` group
-shows the folder, the job and the last delivery per target. With `--include-external never` the
+shows the folder, the job, a warning for each client that is on the machine and not set up for the
+mode, and the last delivery per target. With `--include-external never` the
 local mode gathers nothing (see
 [Reference](#reference-settings-and-files)). A session moves into the folder only 15 minutes
 after it ends (60 minutes after its last event when no end came).
@@ -668,7 +670,7 @@ be read or does not parse.
 | `codemie analytics sync status` | adds the line `Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report`, the folder named by its real path (`~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it); then `Sync email: <email>` — the email the delivered files are named after — and a line for a Node or CLI of the job that is gone |
 | `codemie analytics sync run` | delivers the OTLP files of the window and the JSON report, as the job does |
 | `codemie analytics sync uninstall` | removes the local mode as well (see [Uninstall](#uninstall)) |
-| `codemie proxy doctor` | no sign-in, upstream or delivery section; a `Local analytics` group with the folder, the job, the Node and CLI the job and the Copilot hooks point at, and the last delivery per target |
+| `codemie proxy doctor` | no sign-in, upstream or delivery section; a `Local analytics` group with the folder, the job, the Node and CLI the job and the Copilot hooks point at, a warning for each client that is on the machine and not set up for the mode, and the last delivery per target |
 | `codemie doctor` | in place of `No configuration found`, the row `No CLI profile: this machine is in the local analytics mode`, which fails nothing |
 | `codemie proxy start` / `restart` | start or restart the local proxy; `--profile` is refused |
 | `codemie proxy stop` | stops it; the next hook event starts it again |

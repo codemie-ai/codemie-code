@@ -100,9 +100,24 @@ export interface LocalClient {
    * `remove` would take away; `sync uninstall` runs `remove` only then.
    */
   hasEntries(): Promise<boolean>;
+  /** Throws a `ConfigurationError` when the client's own config keeps the install from setting it up; only reads. */
+  refused?(): Promise<void>;
   /** Sets the client up, its hooks run with `runtime`. */
   write(runtime: HookRuntime): Promise<void>;
   remove(): Promise<void>;
+}
+
+async function claudeCodeRefused(): Promise<void> {
+  // A per-signal endpoint of the user's would keep that signal away from the local proxy.
+  const signalEndpoints = await readClaudeCodeSignalEndpoints();
+  if (signalEndpoints.length > 0) throw new ConfigurationError(`its settings already set ${signalEndpoints.join(', ')}`);
+}
+
+async function copilotChatRefused(): Promise<void> {
+  // VS Code loads a hook file only by a workspace-relative or `~/` path.
+  if (!getCopilotChatHookFileLocationKey().startsWith('~/')) {
+    throw new ConfigurationError('its hook file is outside the home folder');
+  }
 }
 
 /** The clients of the local mode, in install order: what the install writes and `sync uninstall` removes. */
@@ -113,10 +128,9 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     home: claudeCodeHome,
     setUp: hasClaudeCodeOtlpHooks,
     hasEntries: () => hasClaudeCodeOtlpEntries(localHomeEnv()),
+    refused: claudeCodeRefused,
     async write(runtime) {
-      // A per-signal endpoint of the user's would keep that signal away from the local proxy.
-      const signalEndpoints = await readClaudeCodeSignalEndpoints();
-      if (signalEndpoints.length > 0) throw new ConfigurationError(`its settings already set ${signalEndpoints.join(', ')}`);
+      await claudeCodeRefused();
       if (!(await isLiveLocal(await readState(), false))) throw new CodeMieError('The local proxy stopped during the install.');
       await writeClaudeCodeOtlpConfig({ keepProjectList: true, promptStatus: null, runtime });
     },
@@ -143,11 +157,9 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     home: () => undefined,
     setUp: () => isCopilotConnectorEnabled(COPILOT_CHAT_OTLP_AGENT_NAME),
     hasEntries: hasCopilotChatOtlpHooks,
+    refused: copilotChatRefused,
     write: async (runtime) => {
-      // VS Code loads a hook file only by a workspace-relative or `~/` path.
-      if (!getCopilotChatHookFileLocationKey().startsWith('~/')) {
-        throw new ConfigurationError('its hook file is outside the home folder');
-      }
+      await copilotChatRefused();
       await writeCopilotChatOtlpConfig({ keepProjectList: true, runtime });
     },
     remove: async () => {
@@ -168,6 +180,36 @@ export type ClientLookup = (client: LocalClient) => Promise<boolean>;
 
 /** The lookup of `sync install`: the client's binary or its editor folder. */
 const memberFound: ClientLookup = (client) => isMemberFound(client.member, { insiders: false });
+
+/**
+ * The clients `found` finds and CodeMie has not set up, in install order: each its label and, when asking for its
+ * entries throws a `ConfigurationError` (a file that cannot be read or does not parse), else its `refused` does (its
+ * own config keeps the install from setting it up), the install's note of that error as the reason. Writes nothing and
+ * never rejects: any other error of a client's readers leaves its entry without a reason.
+ */
+export async function clientsNotSetUp(
+  found: ClientLookup = memberFound,
+  clients: readonly LocalClient[] = LOCAL_CLIENTS
+): Promise<{ label: string; reason?: string }[]> {
+  const entries: { label: string; reason?: string }[] = [];
+  for (const client of clients) {
+    const label = CLIENT_LABELS[client.name];
+    try {
+      if (!(await found(client)) || (await client.setUp())) continue;
+    } catch {
+      entries.push({ label });
+      continue;
+    }
+    try {
+      await client.hasEntries();
+      await client.refused?.();
+      entries.push({ label });
+    } catch (error) {
+      entries.push(error instanceof ConfigurationError ? { label, reason: skipNote(error) } : { label });
+    }
+  }
+  return entries;
+}
 
 /**
  * A client's step: `absent` when `found` does not find the client; `skipped`, with no write attempted, when asking
