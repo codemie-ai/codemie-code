@@ -312,12 +312,19 @@ describe('CodeMieSSO.authenticate — pasted callback URL', () => {
     pasteReaders.length = 0;
 
     try {
-      const login = new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', timeout: 5000 });
+      const sso = new CodeMieSSO();
+      vi.spyOn(sso as never, 'startLocalServer').mockResolvedValue(1234 as never);
+      const login = sso.authenticate({ codeMieUrl: 'https://codemie.example.com', timeout: 5000 });
       await vi.waitFor(() => expect(pasteReaders).toHaveLength(1));
       const [reader] = pasteReaders;
 
       reader.emit('line', 'not a url');
+      // Another port or host is not this login's callback server
       reader.emit('line', `http://localhost:1/?token=${token}`);
+      reader.emit('line', `http://evil.example.com:1234/?token=${token}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reader.close).not.toHaveBeenCalled();
+      reader.emit('line', `http://localhost:1234/?token=${token}`);
 
       await expect(login).resolves.toMatchObject({ success: true, cookies });
       expect(reader.close).toHaveBeenCalled();
