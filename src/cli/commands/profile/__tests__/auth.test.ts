@@ -95,7 +95,7 @@ describe('profile auth commands', () => {
     it.each([['--no-browser'], ['--headless']])('%s authenticates headless without a spinner', async (flag) => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
       await run(createLoginCommand(), [flag]);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, headless: true });
       expect(mockOra).not.toHaveBeenCalled();
     });
 
@@ -116,7 +116,7 @@ describe('profile auth commands', () => {
       mockGetStoredCredentials.mockResolvedValue({ cookies: {}, apiUrl: P });
       mockAuthenticate.mockResolvedValue({ success: false, error: 'bad paste' });
       await run(createRefreshCommand(), ['--no-browser']);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, headless: true });
       expect(mockClearStoredCredentials).not.toHaveBeenCalled();
     });
 

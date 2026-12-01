@@ -824,7 +824,6 @@ describe('describeLogin headless hint', () => {
 
   it.each([
     ['started', describeLogin('started')],
-    ['started (auto resume)', describeLogin('started', { resume: 'auto' })],
     ['in-progress', describeLogin('in-progress')],
     ['cooldown', describeLogin('cooldown')],
     ['failed (open failed)', describeLogin('failed')],
@@ -833,5 +832,9 @@ describe('describeLogin headless hint', () => {
     ['wait timeout', describeLogin('started', { wait: { status: 'timeout' } })],
   ])('%s mentions the --no-browser route', (_label, text) => {
     expect(text).toContain(HINT);
+  });
+
+  it('omits the hint when the browser just opened and the prompt resumes automatically', () => {
+    expect(describeLogin('started', { resume: 'auto' })).not.toContain(HINT);
   });
 });

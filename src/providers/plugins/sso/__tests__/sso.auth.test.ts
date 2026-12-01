@@ -48,7 +48,7 @@ const { promptForPastedToken, openMock } = vi.hoisted(() => ({
   promptForPastedToken: vi.fn(),
   openMock: vi.fn(),
 }));
-vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken }));
+vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken, ABORT_MESSAGE: 'Authentication cancelled by user' }));
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
 import { resolveSSOAuthForUrl } from '../auth/index.js';
@@ -431,5 +431,33 @@ describe('CodeMieSSO headless hardening', () => {
     expect(result.error).toContain('quiet');
     expect(promptForPastedToken).not.toHaveBeenCalled();
     expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('ends the login at once when the user cancels during the token parse, without prompting again', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    const sso = new CodeMieSSO();
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      (sso as unknown as { abortController: AbortController }).abortController.abort();
+      throw new Error('network down');
+    }));
+
+    const result = await sso.authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(result.success).toBe(false);
+    expect(promptForPastedToken).toHaveBeenCalledTimes(1);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('gives a headless paste more than the 2-minute browser deadline by default, and honors an explicit timeout', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+
+    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(promptForPastedToken.mock.calls[0][0].deadlineMs).toBeGreaterThan(120000);
+    expect(promptForPastedToken.mock.calls[0][0].deadlineMs).toBeLessThanOrEqual(300000);
+
+    promptForPastedToken.mockClear();
+    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true, timeout: 60000 });
+    expect(promptForPastedToken.mock.calls[0][0].deadlineMs).toBeLessThanOrEqual(60000);
   });
 });

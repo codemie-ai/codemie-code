@@ -53,7 +53,8 @@ async function runHeadlessClaudeLogin(): Promise<void> {
   console.log(HEADLESS_INSTRUCTIONS);
   try {
     await runClaudeBrowserLogin();
-  } catch {
+  } catch (error) {
+    logger.debug('Headless claude auth login failed:', error);
     throw new ConfigurationError(LOGIN_NOT_COMPLETED_MESSAGE);
   }
 }

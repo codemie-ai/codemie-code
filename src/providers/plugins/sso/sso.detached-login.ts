@@ -426,7 +426,7 @@ export function describeLogin(
           : 'A browser sign-in is already in progress.';
       const next =
         resume === 'auto'
-          ? `Finish signing in and your prompt will continue automatically.\n${HEADLESS_HINT}`
+          ? `Finish signing in and your prompt will continue automatically.`
           : `Complete the sign-in. ${MANUAL_RESUME}\nIf you closed the browser window, run \`codemie profile login\`.\n${HEADLESS_HINT}`;
       return `${EXPIRED_LEAD}\n${opened}\n${next}`;
     }

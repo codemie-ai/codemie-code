@@ -89,7 +89,7 @@ async function handleLogin(url?: string, headless = false): Promise<void> {
 
   try {
     const sso = new CodeMieSSO();
-    const result = await sso.authenticate({ codeMieUrl, timeout: 120000, ...(headless ? { headless: true } : {}) });
+    const result = await sso.authenticate({ codeMieUrl, ...(headless ? { headless: true } : { timeout: 120000 }) });
 
     if (result.success) {
       if (spinner) spinner.succeed(chalk.green('SSO authentication successful'));

@@ -50,18 +50,25 @@ const ABORT_MESSAGE = 'Authentication cancelled by user';
  * A signal that aborts when any input aborts. AbortSignal.any exists only from Node 20.3, and
  * engines allows 20.0, so fall back to a manual listener on older runtimes.
  */
-function anySignal(signals: AbortSignal[]): AbortSignal {
+function anySignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
   const anyFn = (AbortSignal as { any?: (s: AbortSignal[]) => AbortSignal }).any;
-  if (typeof anyFn === 'function') return anyFn(signals);
+  if (typeof anyFn === 'function') return { signal: anyFn(signals), dispose: () => undefined };
   const controller = new AbortController();
+  const listeners: Array<[AbortSignal, () => void]> = [];
   for (const s of signals) {
     if (s.aborted) {
       controller.abort(s.reason);
       break;
     }
-    s.addEventListener('abort', () => controller.abort(s.reason), { once: true });
+    const onAbort = (): void => controller.abort(s.reason);
+    s.addEventListener('abort', onAbort, { once: true });
+    listeners.push([s, onAbort]);
   }
-  return controller.signal;
+  // Listeners on a longer-lived input signal must not outlive the parse
+  const dispose = (): void => {
+    for (const [s, fn] of listeners) s.removeEventListener('abort', fn);
+  };
+  return { signal: controller.signal, dispose };
 }
 
 function safeDecodeURIComponent(value: string): string {
@@ -160,7 +167,8 @@ export async function parseSSOToken(input: string, opts: ParseSSOTokenOptions): 
   // Resolve the real API URL from config.js (optional; bounded by a timeout)
   let apiUrl = ensureApiBase(opts.codeMieUrl);
   const timeout = opts.unboundedFetch ? undefined : AbortSignal.timeout(opts.fetchTimeoutMs ?? 5000);
-  const signal = timeout && opts.signal ? anySignal([timeout, opts.signal]) : (timeout ?? opts.signal);
+  const combined = timeout && opts.signal ? anySignal([timeout, opts.signal]) : undefined;
+  const signal = combined ? combined.signal : (timeout ?? opts.signal);
   try {
     const response = await fetch(`${apiUrl}/config.js`, {
       headers: cookies
@@ -179,6 +187,8 @@ export async function parseSSOToken(input: string, opts: ParseSSOTokenOptions): 
     if (opts.signal?.aborted) {
       throw new ConfigurationError(ABORT_MESSAGE);
     }
+  } finally {
+    combined?.dispose();
   }
 
   return { apiUrl, ...(cookies ? { cookies } : {}), ...(jwt ? { jwt } : {}) };

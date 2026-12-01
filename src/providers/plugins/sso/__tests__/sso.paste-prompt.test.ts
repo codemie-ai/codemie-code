@@ -156,4 +156,25 @@ describe('promptForPastedToken hardening', () => {
     expect(setRaw).toHaveBeenLastCalledWith(false);
     Object.defineProperty(process.stdin, 'readableFlowing', { value: null, configurable: true });
   });
+
+  it.each(['end', 'close', 'error'])('rejects with a fixed message and restores raw mode when stdin emits %s', async (event) => {
+    const { setRaw } = stubStdin();
+    const before = process.stdin.listenerCount(event);
+    const p = promptForPastedToken({ deadlineMs: 1000 });
+    expect(process.stdin.listenerCount(event)).toBe(before + 1);
+    process.stdin.emit(event, ...(event === 'error' ? [new Error('boom')] : []));
+    await expect(p).rejects.toThrow('Input closed before a login token was pasted.');
+    expect(setRaw).toHaveBeenLastCalledWith(false);
+    // The prompt removes only its own listener; the runtime's own listeners stay
+    expect(process.stdin.listenerCount(event)).toBe(before);
+  });
+
+  it('keeps a multibyte character that is split across two stdin chunks', async () => {
+    stubStdin();
+    const bytes = Buffer.from('a€b\r');
+    const p = promptForPastedToken({ deadlineMs: 1000 });
+    process.stdin.emit('data', bytes.subarray(0, 2));
+    process.stdin.emit('data', bytes.subarray(2));
+    await expect(p).resolves.toBe('a€b');
+  });
 });

@@ -6,6 +6,7 @@
  * Error messages are fixed strings; pasted input is never included.
  */
 
+import { StringDecoder } from 'node:string_decoder';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { hasInteractiveTerminal, NO_TTY_MESSAGE } from '../../../utils/interactive.js';
 
@@ -23,6 +24,7 @@ export const ABORT_MESSAGE = 'Authentication cancelled by user';
 
 /** Largest pasted line accepted. A real token or redirect URL is a few KB at most. */
 const MAX_PASTE_LENGTH = 16 * 1024;
+const INPUT_CLOSED_MESSAGE = 'Input closed before a login token was pasted.';
 const PASTE_TOO_LONG_MESSAGE = 'Pasted input is too long. Copy only the login address and try again.';
 
 /** Fail before touching the terminal: no TTY, or the signal already aborted. */
@@ -112,11 +114,15 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
   return new Promise<string>((resolve, reject) => {
     let state: PasteState = { buffer: '', pendingEscape: '' };
     let timer: NodeJS.Timeout | undefined;
+    const decoder = new StringDecoder('utf8');
 
     const finish = (done: () => void): void => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
       stdin.off('data', onData);
+      stdin.off('end', onEnd);
+      stdin.off('close', onEnd);
+      stdin.off('error', onEnd);
       restore();
       // Pause only when this prompt started the stream; a caller already reading keeps it flowing
       if (!wasStarted) stdin.pause();
@@ -126,8 +132,11 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
 
     const onAbort = (): void => finish(() => reject(new ConfigurationError(ABORT_MESSAGE)));
 
+    // Closed or failed stdin would otherwise leave the user waiting until the deadline
+    const onEnd = (): void => finish(() => reject(new ConfigurationError(INPUT_CLOSED_MESSAGE)));
+
     const onData = (chunk: Buffer | string): void => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
       const step = applyChunk(state, text);
       state = { buffer: step.buffer, pendingEscape: step.pendingEscape };
       if (step.outcome === 'abort') return finish(() => reject(new ConfigurationError(ABORT_MESSAGE)));
@@ -144,5 +153,8 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
     process.stdout.write(opts.message ?? 'Paste the address from your browser (input is hidden): ');
     stdin.resume();
     stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    stdin.on('close', onEnd);
+    stdin.on('error', onEnd);
   });
 }
