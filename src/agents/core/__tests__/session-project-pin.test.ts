@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { basename } from 'node:path';
 
 const readFileMock = vi.fn();
 const writeFileMock = vi.fn();
@@ -157,7 +158,7 @@ describe('session-project-pin', () => {
       readFileMock.mockResolvedValue(JSON.stringify({ project: 'proj-p', pinnedAt: Date.now() - 2 * HOUR, origin: 'proxy' }));
       const { readPinnedProjectName } = await import('../session-project-pin.js');
       readdirMock.mockImplementation(async () => {
-        const pin = (readFileMock.mock.calls[0] as [string])[0].split('/').pop() as string;
+        const pin = basename((readFileMock.mock.calls[0] as [string])[0]);
         return [`${pin}.1.aa.tmp`, `${pin}.2.bb.tmp`, `${'0'.repeat(64)}.json.3.cc.tmp`, pin];
       });
       statMock.mockImplementation(async (path: string) => ({ mtimeMs: path.endsWith('.2.bb.tmp') ? Date.now() : Date.now() - 5 * 60 * 1000 }));

@@ -11,10 +11,16 @@
  *
  * @group unit
  */
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// The analytics-project report prints only with an analytics connector connected: pinned here, never read from the machine.
+vi.mock('../analytics-connectors.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../analytics-connectors.js')>()),
+  hasActiveAnalyticsConnector: async () => true,
+}));
 
 import {
   readState,
