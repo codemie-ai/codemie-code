@@ -38,13 +38,12 @@ import type { AnalyticsCollection, FoundSyncJob, StatusContext, UninstallPlan } 
  */
 async function statusLines({ job, settings, resolveIdentity }: StatusContext): Promise<string[]> {
   const mode = `Mode: ${localModeText()}`;
-  const email = await resolveIdentity().then(
-    (identity) => [`  Sync email:            ${identity}`],
-    (error: unknown) => {
-      logger.debug('[local] no sync email for the status', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
-      return [];
-    }
-  );
+  let email: string[] = [];
+  try {
+    email = [`  Sync email:            ${await resolveIdentity()}`];
+  } catch (error) {
+    logger.debug('[local] no sync email for the status', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
+  }
   try {
     const missing = missingJobPaths(await jobPaths(job, settings)).map(missingJobPathRow);
     return [mode, ...email, ...missing.map((row) => `  ${row.message} — ${row.hint}`)];

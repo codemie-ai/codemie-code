@@ -28,6 +28,7 @@ import type { JobCommand } from '../../analytics/sync/scheduler/index.js';
 import { isMemberFound, type AnalyticsMember } from '../../proxy/analytics-clients.js';
 import { requestedDaemonPort } from '../../proxy/connect-orchestrator.js';
 import {
+  claudeCodeHome,
   hasClaudeCodeOtlpEntries,
   hasClaudeCodeOtlpHooks,
   readClaudeCodeSignalEndpoints,
@@ -41,6 +42,7 @@ import {
   writeCopilotChatOtlpConfig,
 } from '../../proxy/connectors/copilot-chat-otlp.js';
 import {
+  copilotCliHome,
   hasCopilotCliOtlpHooks,
   removeCopilotCliOtlpConfig,
   writeCopilotCliOtlpConfig,
@@ -82,9 +84,11 @@ export async function localRuntime(resolveNode: () => Promise<string>): Promise<
   return { node: await resolveNode(), env: localHomeEnv() };
 }
 
-interface LocalClient {
+export interface LocalClient {
   name: string;
   member: AnalyticsMember;
+  /** The folder the client keeps on this machine, `undefined` for a client with none of its own. */
+  home(): string | undefined;
   /**
    * The install's question: whether CodeMie had set the client up before this install — the hooks of Claude Code, the
    * enabled scope record of a Copilot client (what its writer writes last and the gate collects by). A client step
@@ -106,6 +110,7 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
   {
     name: 'claude-code',
     member: 'claudeCodeOtlp',
+    home: claudeCodeHome,
     setUp: hasClaudeCodeOtlpHooks,
     hasEntries: () => hasClaudeCodeOtlpEntries(localHomeEnv()),
     async write(runtime) {
@@ -122,6 +127,7 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
   {
     name: 'copilot-cli',
     member: 'copilotCliOtlp',
+    home: copilotCliHome,
     setUp: () => isCopilotConnectorEnabled(COPILOT_CLI_OTLP_AGENT_NAME),
     hasEntries: hasCopilotCliOtlpHooks,
     write: async (runtime) => {
@@ -134,6 +140,7 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
   {
     name: 'copilot-chat',
     member: 'copilotChatOtlp',
+    home: () => undefined,
     setUp: () => isCopilotConnectorEnabled(COPILOT_CHAT_OTLP_AGENT_NAME),
     hasEntries: hasCopilotChatOtlpHooks,
     write: async (runtime) => {
@@ -156,8 +163,14 @@ function systemErrorCode(error: unknown): string | null {
   return typeof code === 'string' && typeof errno === 'number' && typeof syscall === 'string' ? code : null;
 }
 
+/** The lookup of a client the local plans ask before a client's step writes anything. */
+export type ClientLookup = (client: LocalClient) => Promise<boolean>;
+
+/** The lookup of `sync install`: the client's binary or its editor folder. */
+const memberFound: ClientLookup = (client) => isMemberFound(client.member, { insiders: false });
+
 /**
- * A client's step: `absent` when the client is not on this machine; `skipped`, with no write attempted, when asking
+ * A client's step: `absent` when `found` does not find the client; `skipped`, with no write attempted, when asking
  * for the client's entries before the write throws a `ConfigurationError` (a file that cannot be read or does not
  * parse). When the writer throws, its remover takes back what this write left: only when none of CodeMie's own
  * entries of the client was in place before the write and some is in place after it (a failed removal is logged and
@@ -167,12 +180,12 @@ function systemErrorCode(error: unknown): string | null {
  * the client's entries only when CodeMie had not set the client up before this step. The client's hooks record the Node
  * of `resolveNode` and the local mode's environment.
  */
-function clientStep(spec: LocalClient, resolveNode: () => Promise<string>): InstallStep {
+function clientStep(spec: LocalClient, resolveNode: () => Promise<string>, found: ClientLookup): InstallStep {
   let added = false;
   return {
     name: spec.name,
     async apply(): Promise<StepOutcome> {
-      if (!(await isMemberFound(spec.member, { insiders: false }))) return { name: spec.name, state: 'absent' };
+      if (!(await found(spec))) return { name: spec.name, state: 'absent' };
       const before = await spec.setUp();
       let entriesBefore: boolean;
       try {
@@ -291,11 +304,20 @@ function assertWritableHome(): void {
   }
 }
 
-/** The plan's steps; throws for a home with a control character before it builds any, so nothing is written. */
-function steps(settings: SyncSettings, resolveNode: () => Promise<string>): InstallStep[] {
-  assertWritableHome();
-  const state: InstallState = { snapshot: null, started: false, liveBefore: false };
-  return [settingsStep(settings, state), daemonStep(state), ...LOCAL_CLIENTS.map((client) => clientStep(client, resolveNode))];
+/**
+ * The plan's steps, each client looked for by `found`; throws for a home with a control character before it builds
+ * any, so nothing is written.
+ */
+function stepsWith(found: ClientLookup): InstallPlan['steps'] {
+  return (settings, resolveNode) => {
+    assertWritableHome();
+    const state: InstallState = { snapshot: null, started: false, liveBefore: false };
+    return [
+      settingsStep(settings, state),
+      daemonStep(state),
+      ...LOCAL_CLIENTS.map((client) => clientStep(client, resolveNode, found)),
+    ];
+  };
 }
 
 /**
@@ -342,25 +364,40 @@ function concludeWith(
   };
 }
 
-/** The local plan of a machine that may be local already: an install where no client could be set up fails. */
-export const localInstallPlan: InstallPlan = {
-  steps,
-  jobCommand,
-  settingsExtras: (job) => ({ local: true, localJob: { node: job.node, entry: job.entry } }),
-  conclude: concludeWith(() => ({ summary: [], failure: 'No supported client could be set up (Claude Code, Copilot CLI, Copilot Chat).' })),
-};
+/**
+ * The local plan over the lookup `found`, of a machine that may be local already: an install where no client could be
+ * set up fails. The settings it adds: the local mode and its job; after a stand-down, the mark that clients were
+ * looked for.
+ */
+function localInstallPlanWith(found: ClientLookup): InstallPlan {
+  return {
+    steps: stepsWith(found),
+    jobCommand,
+    settingsExtras: (job, stoodDown) =>
+      stoodDown ? { localSwitchTried: true } : { local: true, localJob: { node: job.node, entry: job.entry } },
+    conclude: concludeWith(() => ({ summary: [], failure: 'No supported client could be set up (Claude Code, Copilot CLI, Copilot Chat).' })),
+  };
+}
+
+/** The local plan of a machine that may be local already, with the lookup of `sync install`. */
+export const localInstallPlan: InstallPlan = localInstallPlanWith(memberFound);
 
 /**
- * The local plan of a machine that is not local yet: an install where no client could be set up stands down and goes
- * on without the local mode, delivering the JSON report.
+ * The local plan over the lookup `found`, of a machine that is not local yet: an install where no client could be
+ * set up stands down and goes on without the local mode, delivering the JSON report.
  */
-export const standingDownLocalInstallPlan: InstallPlan = {
-  ...localInstallPlan,
-  conclude: concludeWith((clients) => ({
-    standDown: { undoFailed: 'The local mode was not turned on, and a step of the attempt could not be undone.' },
-    summary: [
-      '  Local mode:       not turned on — no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered',
-      ...clientLines(clients),
-    ],
-  })),
-};
+export function standingDownLocalInstallPlanWith(found: ClientLookup): InstallPlan {
+  return {
+    ...localInstallPlanWith(found),
+    conclude: concludeWith((clients) => ({
+      standDown: { undoFailed: 'The local mode was not turned on, and a step of the attempt could not be undone.' },
+      summary: [
+        '  Local mode:       not turned on — no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered',
+        ...clientLines(clients),
+      ],
+    })),
+  };
+}
+
+/** The standing-down local plan with the lookup of `sync install`. */
+export const standingDownLocalInstallPlan: InstallPlan = standingDownLocalInstallPlanWith(memberFound);

@@ -40,6 +40,11 @@ function windowsTaskCommand(cmd: JobCommand): { cmd: JobCommand; envWarning?: st
   };
 }
 
+/**
+ * Registers the task `name` running `cmd` daily at `at` from a Task Scheduler XML, replacing a task of that name;
+ * answers the warning of the environment left out of the job, if any. Throws `SyncSchedulerRegisterError` when
+ * `schtasks /Create` exits non-zero; a failure to write the XML file or to spawn `schtasks /Create` throws as it is.
+ */
 export async function registerWindows(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
   const xmlPath = windowsTaskXmlPath();
   const task = windowsTaskCommand(cmd);
@@ -59,6 +64,7 @@ export async function registerWindows(deps: SchedulerDeps, name: string, cmd: Jo
   return task.envWarning === undefined ? {} : { envWarning: task.envWarning };
 }
 
+/** Whether the task `name` is enabled; a task that is missing or a query that fails answers `disabled`. Never throws. */
 export async function queryWindows(deps: SchedulerDeps, name: string): Promise<JobState> {
   try {
     const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V']);
@@ -74,6 +80,7 @@ export async function queryWindows(deps: SchedulerDeps, name: string): Promise<J
 /** Matches the first CSV field (`"\\Task Name"`) of each `schtasks /Query /FO CSV /NH` line. */
 const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
 
+/** Whether the top-level task `name` is in the user's task listing; a listing that fails answers `unknown`. Never throws. */
 export async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
   try {
     // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
@@ -92,6 +99,7 @@ export async function existsWindows(deps: SchedulerDeps, name: string): Promise<
   }
 }
 
+/** Deletes the task `name`; answers whether `schtasks /Delete` exited 0 (a missing task answers `false`). Never throws. */
 export async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<boolean> {
   // Deletes the task whether it is enabled or was disabled outside the CLI.
   return succeeded(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);

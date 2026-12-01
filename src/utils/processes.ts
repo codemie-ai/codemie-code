@@ -11,6 +11,7 @@ import os from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { logger } from './logger.js';
+import { sanitizeLogArgs } from './security.js';
 import { exec, type ExecOptions, type ExecResult } from './exec.js';
 import { extractRepository, isSamePath, isSamePathResolved } from './paths.js';
 import { getNpmPrefixArgs } from '@/utils/npm-prefix.js';
@@ -99,7 +100,10 @@ export async function resolveRecordedNode(): Promise<string> {
       if (isSamePath(await realpath(folder), folder)) return found;
     }
   } catch (error) {
-    logger.debug('[processes] the PATH node not resolved; the running binary is recorded', error);
+    logger.debug(
+      '[processes] the PATH node not resolved; the running binary is recorded',
+      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+    );
   }
   return process.execPath;
 }

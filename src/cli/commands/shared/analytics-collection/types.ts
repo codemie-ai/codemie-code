@@ -4,7 +4,7 @@
  */
 import type { CollectionPolicy } from '@/agents/core/types.js';
 import type { ExportSource, SyncSettings } from '../../analytics/sync/types.js';
-import type { JobCommand, Scheduler } from '../../analytics/sync/scheduler/index.js';
+import type { FoundSyncJob, JobCommand, Scheduler } from '../../analytics/sync/scheduler/index.js';
 import type { DoctorPlan } from '../../proxy/doctor/plan.js';
 import type { ProxyStartOptions } from '../../proxy/start.js';
 import type { ProxyRestartOptions } from '../../proxy/restart.js';
@@ -31,21 +31,18 @@ export interface InstallPlan {
    * `stoodDown` — the plan's conclusion stood down.
    */
   jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>, stoodDown: boolean): Promise<JobCommand>;
-  /** Settings fields the mode adds, given the job's command. */
-  settingsExtras(job: { node: string; entry: string }): Partial<SyncSettings>;
+  /** Settings fields the mode adds, given the job's command; `stoodDown` — the plan's conclusion stood down. */
+  settingsExtras(job: { node: string; entry: string }, stoodDown: boolean): Partial<SyncSettings>;
   /**
    * The summary lines of the steps' outcomes, or the failure that ends the install. `standDown` — the plan asks for
-   * none of its changes: the install undoes the plan's steps and saves none of the plan's settings, and prints the
-   * summary; `undoFailed` is what the install prints instead when a step of the plan could not be undone.
+   * none of its changes: the install undoes the plan's steps, saves of the plan's settings only what its
+   * `settingsExtras` answers for a stand-down, and prints the summary; `undoFailed` is what the install prints instead
+   * when a step of the plan could not be undone.
    */
   conclude(outcomes: StepOutcome[]): { summary: string[]; failure?: string; standDown?: { undoFailed: string } };
 }
 
-/** A job of analytics sync the search found by its command. */
-export interface FoundSyncJob {
-  name: string;
-  command: JobCommand;
-}
+export type { FoundSyncJob };
 
 /** A job name the uninstall asks to remove; `seen` — the search found a job of that name. */
 export interface AskedJob {

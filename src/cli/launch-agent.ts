@@ -4,25 +4,14 @@
  */
 import { AgentCLI } from '../agents/core/AgentCLI.js';
 import { AgentRegistry } from '../agents/registry.js';
-import { logger } from '../utils/logger.js';
-import { sanitizeLogArgs } from '../utils/security.js';
+import { refuseOnLocalMachine } from './commands/shared/analytics-collection/refuse.js';
 
 /**
  * Ends the process with the refusal when this machine's collection mode does not allow a launch; returns otherwise.
  * Never throws: a guard that cannot be loaded refuses nothing.
  */
 export async function refuseLaunchOnLocalMachine(): Promise<void> {
-  let guard: typeof import('./commands/shared/analytics-collection/guard.js');
-  try {
-    guard = await import('./commands/shared/analytics-collection/guard.js');
-  } catch (error) {
-    logger.debug(
-      '[launch] the launch check not loaded; nothing refused',
-      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
-    );
-    return;
-  }
-  await guard.exitIfRefused('launch');
+  await refuseOnLocalMachine('launch');
 }
 
 /** Runs the agent `agentName` with `argv`; an agent the registry does not hold → `notFound` on stderr, exit 1. */

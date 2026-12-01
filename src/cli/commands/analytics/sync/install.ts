@@ -375,7 +375,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     await undoSteps(deps, planRun.applied);
     return 1;
   }
-  const extras = planRun.stoodDown ? {} : deps.plan.settingsExtras(job);
+  const extras = deps.plan.settingsExtras(job, planRun.stoodDown);
   const registerResult = await replaceJob(deps, { ...settings, ...extras }, job, previous);
   if (registerResult === null) {
     await undoSteps(deps, planRun.applied);

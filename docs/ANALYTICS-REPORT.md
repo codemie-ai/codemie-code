@@ -424,7 +424,10 @@ Code, Copilot CLI and Copilot Chat, and the job delivers an OTLP file,
 `codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
 `~/.codemie/analytics/sessions/` — or several, each no larger than 70 MB, when one would be
 larger — beside the JSON report, which it goes on delivering as on any other machine, the Codex,
-Gemini and Pi sessions in it.
+Gemini and Pi sessions in it. An install made by a CLI that had no local mode is switched to it
+once, at its first scheduled run after the update — never at a run started by hand, and not on a
+machine with a profile, a `userEmail` in the CLI config, the trace of a CodeMie proxy with an
+upstream, or a policy that gathers nothing there.
 
 ### Commands
 
@@ -620,7 +623,7 @@ All paths resolve via `getCodemiePath()` under `~/.codemie`:
 
 | What | Path |
 |---|---|
-| Settings (webhook, git target, run time, lookback, policy; `local` and `localJob` in the local mode) | `analytics-sync.json` (mode `600`, re-applied on every write; written to a temporary file and renamed over it) |
+| Settings (webhook, git target, run time, lookback, policy; `local` and `localJob` in the local mode, `localSwitchTried` once the clients were looked for) | `analytics-sync.json` (mode `600`, re-applied on every write; written to a temporary file and renamed over it) |
 | Local mode: the analytics folder | `analytics/sessions/` (one `.jsonl` per session and stream, never cleaned) |
 | Local mode: the local proxy's spool and the exclusion marks | `analytics/spool/`, `analytics/excluded/` (removed by `uninstall`) |
 | Last-sent marker (webhook) | `analytics-last-sent` (ISO timestamp; a collector-written marker is honoured as-is) |

@@ -166,7 +166,7 @@ gather on Windows alone.
 ## Data shapes
 
 ```
-~/.codemie/analytics-sync.json   + "local": true, "localJob": {"node": "<path>", "entry": "<path>"}
+~/.codemie/analytics-sync.json   + "local": true, "localJob": {"node": "<path>", "entry": "<path>"}, "localSwitchTried": true
 ~/.codemie/analytics/sessions/   <sessionId>.hooks.jsonl, <sessionId>.otel_{logs,metrics,traces}.jsonl, <sessionId>.moving
 ~/.codemie/analytics/spool/      the local proxy's own spool
 ~/.codemie/analytics/excluded/   <sessionId> — an empty file: the session entered an excluded folder
@@ -217,13 +217,16 @@ hook event line                  one OTLP LogsData: resource service.name=codemi
 - AC14: Given `codemie analytics --export json`, then the file is written as before and one deprecation line goes to stderr;
   none from a hook or the scheduled run. (story AC14)
 - AC15: Given a machine not in the local mode, then its hooks, proxy, `sync` and `doctor` write, send and print what they
-  did before this change, the line of AC2 and the notice of AC14 apart. (story AC12, NG1)
+  did before this change, the line of AC2, the notice of AC14 and the one-time switch of AC18 apart. (story AC12, NG1)
 - AC16: Given the docs, then `docs/ANALYTICS-SYNC.md` says what the delivered file holds and does not hold, which clients it
   covers, and what `never` means in the local mode. (story AC19)
 - AC17: Given the lead's `sync bootstrap`, then its questions, its flags and the line it prints are what they were before
   this change. (story AC9)
-- AC18: Given a machine where `sync install` ran before this change, when the CLI is upgraded, then its job delivers the
-  JSON report alone until `sync install` runs again. (story AC13)
+- AC18: Given a machine where `sync install` ran before this change, when the CLI is upgraded, then its first scheduled
+  run turns the local mode on as `sync install` does, with nothing asked, and delivers as a local machine; the attempt is
+  made once (`localSwitchTried` in the sync settings) and a run started by hand never makes it. A machine with a profile,
+  with a CodeMie proxy that has an upstream or the trace of one, with a `userEmail` in the CLI config, or with a policy
+  that gathers nothing there goes on delivering the JSON report alone, and nothing is written there. (story AC13)
 - AC19: Given a machine in the local mode and a hook of a CLI of an earlier version, when it fires, then nothing of a
   Claude Code hook is stored and the local proxy goes on running, and a Copilot hook's events are stored without
   `--include-external`; when that CLI's `sync install` runs, then the settings hold no `local` and
@@ -261,7 +264,8 @@ hook event line                  one OTLP LogsData: resource service.name=codemi
 - A session stopped at its first hook in an excluded folder over gathered whole: the filters are the developer's only
   protection in the local mode, and a `cd` would undo them.
 - No project rule in the local mode over a project name from the folder or git: every event carries the remote.
-- D10: No classification or consent in the local mode over a consent asked at install: the lead's command runs with no question.
+- D10: No classification or consent in the local mode over a consent asked at install: the lead's command runs with no
+  question, and so does the one-time switch of AC18 — the lead's `--include-external` already reached that machine.
 - D11: A notice on stderr over a deprecation-table entry for `--export json`: no replacement and no date are set.
 - D13: `proxy start` and `restart` acting on the local proxy over a refusal that names `sync uninstall`: a developer whose
   proxy is down is not told to remove the analytics.
@@ -306,7 +310,11 @@ hook event line                  one OTLP LogsData: resource service.name=codemi
 - **Clients.** The OTLP files hold Claude Code, Copilot CLI and Copilot Chat. Codex, Gemini and Pi are not in them; they
   reach the lead in the JSON report, which a machine in the local mode delivers beside the OTLP files.
 - **The default gathers nothing.** With `--include-external never` the local mode gathers nothing. No command warns of it.
-- **From the install on.** Sessions that ended before `sync install` are not gathered; the JSON report holds them, from the logs.
+- **From the install on.** Sessions that ended before `sync install` — or before the one-time switch of AC18 — are not
+  gathered; the JSON report holds them, from the logs.
+- **Clients are looked for once.** At `sync install` or at the one-time switch; a client installed later is set up by
+  running the install command again. In the scheduled job a client is found by its command on the job's `PATH` or by its
+  own folder (`~/.claude`, `~/.copilot`).
 - **A session is delivered late.** It reaches the folder 15 minutes after its end, or 60 after its last write — always 60
   for Copilot Chat — at the next 15-minute sweep, and the file at the next daily run. A session open for days is absent
   until then.

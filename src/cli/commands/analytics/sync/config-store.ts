@@ -341,8 +341,9 @@ function readStoredGit(storedGit: unknown, path: string): GitSettings | undefine
  * A missing file returns `null`. Malformed JSON, or JSON that is not an object, throws
  * `SyncConfigError`. JSON with neither a usable `webhookUrl` nor a usable `git.repoUrl`
  * returns `null` (no delivery target configured). A legacy webhook-only file written before
- * `format`/`git` existed loads unchanged, with `format` defaulted to `'json'`. Never reads
- * any `ANALYTICS_*` environment variable.
+ * `format`/`git` existed loads unchanged, with `format` defaulted to `'json'`. A
+ * `localSwitchTried` other than `true` is dropped, never an error. Never reads any
+ * `ANALYTICS_*` environment variable.
  */
 export async function loadSyncSettings(path: string = getSyncSettingsPath()): Promise<SyncSettings | null> {
   let raw: string;
@@ -411,6 +412,10 @@ export async function loadSyncSettings(path: string = getSyncSettingsPath()): Pr
       throw new SyncConfigError(`Sync settings at ${path} has an invalid localJob: expected non-empty node and entry.`);
     }
     settings.localJob = { node: job.node, entry: job.entry };
+  }
+
+  if (stored.localSwitchTried === true) {
+    settings.localSwitchTried = true;
   }
 
   return settings;

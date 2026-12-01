@@ -4,10 +4,12 @@ import type { ExecResult } from '@/utils/exec.js';
 
 import type { SchedulerDeps } from './index.js';
 
+/** The message of an error, or the thrown value as a string when it is not an `Error`. */
 export function errorDetail(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** What an OS command printed: its stderr, or its stdout when stderr is empty. Never throws. */
 export function commandOutput(result: ExecResult): string {
   return result.stderr || result.stdout;
 }

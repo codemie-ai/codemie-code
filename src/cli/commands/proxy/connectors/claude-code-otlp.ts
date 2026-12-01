@@ -6,6 +6,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { HookEvent } from '@anthropic-ai/claude-agent-sdk';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { writeFileAtomic } from '@/utils/atomic-write.js';
@@ -141,6 +142,11 @@ const CODEMIE_ENV_FIXED_VALUES: Record<FixedCodemieEnvKey, string> = {
 const CODEMIE_ENV_HISTORICAL_VALUES: Partial<Record<FixedCodemieEnvKey, readonly string[]>> = {
   OTEL_EXPORTER_OTLP_PROTOCOL: ['http/protobuf'],
 };
+
+/** The folder of the Claude Code settings this connector writes. */
+export function claudeCodeHome(): string {
+  return dirname(getClaudeSettingsPath());
+}
 
 function isHistoricalCodemieValue(key: string, value: string): boolean {
   return (

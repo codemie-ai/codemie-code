@@ -82,8 +82,9 @@ export function formatLogLine(at: Date, outcome: Outcome, rest: string, target?:
   return redactSecrets(`${at.toISOString()} ${outcome} ${singleLine}${suffix}`);
 }
 
-async function emit(
-  deps: SyncDeps,
+/** Prints the run's line `formatLogLine` makes and appends it to the run log; a failed append is ignored. */
+export async function emitRunLine(
+  deps: Pick<SyncDeps, 'print' | 'appendLog'>,
   now: Date,
   outcome: Outcome,
   rest: string,
@@ -122,7 +123,7 @@ function configuredTargets(settings: SyncSettings): TargetId[] {
 }
 
 /** Run one target end to end: its own window, report build, delivery and marker move, each
- * resulting in exactly one `emit`. Returns whether the target failed. */
+ * resulting in exactly one `emitRunLine`. Returns whether the target failed. */
 async function runTarget(
   deps: SyncDeps,
   now: Date,
@@ -139,7 +140,7 @@ async function runTarget(
     const lastSent = await deps.readMarker(target, now);
     window = dailyWindow(now, lastSent, lookbackDays);
   } catch (err) {
-    await emit(deps, now, 'fail', `setup ${errorMessage(err)}`, target);
+    await emitRunLine(deps, now, 'fail', `setup ${errorMessage(err)}`, target);
     return true;
   }
 
@@ -147,7 +148,7 @@ async function runTarget(
   try {
     reports = await deps.exportSource.build({ window, email, includeExternal, now });
   } catch (err) {
-    await emit(deps, now, 'fail', `export ${errorMessage(err)}`, target);
+    await emitRunLine(deps, now, 'fail', `export ${errorMessage(err)}`, target);
     return true;
   }
 
@@ -156,18 +157,18 @@ async function runTarget(
   const leftOutWarning = reports?.leftOut === undefined ? '' : ` (warning: ${reports.leftOut})`;
   // No file and a `warning`: the build failed to make what it had to send.
   if (reports !== null && reports.length === 0 && reports.warning !== undefined) {
-    await emit(deps, now, 'fail', `export ${reports.warning}${leftOutWarning}`, target);
+    await emitRunLine(deps, now, 'fail', `export ${reports.warning}${leftOutWarning}`, target);
     return true;
   }
   if (reports === null || reports.length === 0) {
-    await emit(deps, now, 'skip', `no sessions in window ${window.label}${leftOutWarning}`, target);
+    await emitRunLine(deps, now, 'skip', `no sessions in window ${window.label}${leftOutWarning}`, target);
     return false;
   }
 
   try {
     await deps.deliver(target, settings, email, reports);
   } catch (err) {
-    await emit(deps, now, 'fail', deliveryFailureDetail(target, err), target);
+    await emitRunLine(deps, now, 'fail', deliveryFailureDetail(target, err), target);
     return true;
   }
 
@@ -175,7 +176,7 @@ async function runTarget(
   const markerWarning = reports.warning === undefined ? await moveMarker(deps, target, now) : '';
   const total = reports.reduce((sum, report) => sum + report.bytes.length, 0);
   const sent = reports.length === 1 ? `${reports[0].fileName} ${total}` : `${reports.length} files ${total}`;
-  await emit(deps, now, 'ok', `sent ${sent}${buildWarning}${leftOutWarning}${markerWarning}`, target);
+  await emitRunLine(deps, now, 'ok', `sent ${sent}${buildWarning}${leftOutWarning}${markerWarning}`, target);
   return false;
 }
 
@@ -196,13 +197,13 @@ async function run(deps: SyncDeps, now: Date): Promise<number> {
   const settings = await deps.loadSettings();
 
   if (settings === null) {
-    await emit(deps, now, 'fail', `setup ${errorMessage(new SyncTargetMissingError())}`);
+    await emitRunLine(deps, now, 'fail', `setup ${errorMessage(new SyncTargetMissingError())}`);
     return 1;
   }
 
   const targets = configuredTargets(settings);
   if (targets.length === 0) {
-    await emit(deps, now, 'fail', `setup ${errorMessage(new SyncTargetMissingError())}`);
+    await emitRunLine(deps, now, 'fail', `setup ${errorMessage(new SyncTargetMissingError())}`);
     return 1;
   }
 
@@ -229,7 +230,7 @@ export async function runSync(deps: SyncDeps): Promise<number> {
   try {
     return await run(deps, now);
   } catch (err) {
-    await emit(deps, now, 'fail', `setup ${errorMessage(err)}`);
+    await emitRunLine(deps, now, 'fail', `setup ${errorMessage(err)}`);
     return 1;
   }
 }

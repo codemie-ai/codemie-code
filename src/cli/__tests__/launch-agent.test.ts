@@ -11,7 +11,6 @@ const h = vi.hoisted(() => ({
   agents: new Map<string, unknown>(),
   built: [] as { agent: unknown; beforeLaunch: unknown; argv?: string[] }[],
   guardLoaded: false,
-  guardFails: false,
   refused: [] as string[],
 }));
 
@@ -30,15 +29,16 @@ vi.mock('../../agents/core/AgentCLI.js', () => ({
     }
   },
 }));
-vi.mock('../commands/shared/analytics-collection/guard.js', () => {
+const GUARD_MODULE = '../commands/shared/analytics-collection/guard.js';
+const guardModuleMock = (): { exitIfRefused: (name: string) => Promise<void> } => {
   h.guardLoaded = true;
-  if (h.guardFails) throw new Error('guard module broken');
   return {
     exitIfRefused: async (name: string) => {
       h.refused.push(name);
     },
   };
-});
+};
+vi.mock('../commands/shared/analytics-collection/guard.js', () => guardModuleMock());
 
 class Exit extends Error {}
 
@@ -50,7 +50,6 @@ beforeEach(() => {
   h.agents.clear();
   h.built.length = 0;
   h.guardLoaded = false;
-  h.guardFails = false;
   h.refused.length = 0;
   errors = [];
   logs = [];
@@ -111,11 +110,18 @@ describe('refuseLaunchOnLocalMachine', () => {
   });
 
   it('a guard module that cannot be loaded → returns, nothing printed, the launch goes on', async () => {
-    h.guardFails = true;
-    const { refuseLaunchOnLocalMachine } = await launchModule();
+    // A mock registered anew is the one way to make the module's next load throw: a factory's answer is kept.
+    vi.doMock(GUARD_MODULE, () => {
+      throw new Error('guard module broken');
+    });
+    try {
+      const { refuseLaunchOnLocalMachine } = await launchModule();
+      await expect(refuseLaunchOnLocalMachine()).resolves.toBeUndefined();
+    } finally {
+      vi.doMock(GUARD_MODULE, guardModuleMock);
+    }
 
-    await expect(refuseLaunchOnLocalMachine()).resolves.toBeUndefined();
-
+    expect(h.refused).toEqual([]);
     expect(errors).toEqual([]);
     expect(logs).toEqual([]);
     expect(exitCodes).toEqual([]);

@@ -26,6 +26,7 @@ import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
 import { ConfigurationError, SyncConfigError } from '@/utils/errors.js';
 import { getInvocationContext } from '@/utils/invocation-context.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import {
   DEPRECATION_REMOVE_ON,
   deprecate,
@@ -245,8 +246,8 @@ function createSyncStatusCommand(): Command {
 
 /** `codemie analytics sync run` — sends the pending analytics window to the webhook now.
  * `--scheduled` is passed by the OS job itself (see `bin/codemie.js`/`scheduled-run.ts`) to
- * skip the interactive startup checks; it is hidden from `--help` since developers invoke
- * `run` without it. */
+ * skip the interactive startup checks and to make the one-time switch to the local mode
+ * before the run; it is hidden from `--help` since developers invoke `run` without it. */
 function createSyncRunCommand(): Command {
   return new Command('run')
     .allowExcessArguments(false)
@@ -254,10 +255,25 @@ function createSyncRunCommand(): Command {
       'Developer or the daily scheduled job: send the pending analytics report (in the local analytics mode, the OTLP files and the report) to the configured webhook and/or team git repository now'
     )
     .addOption(new Option('--scheduled').hideHelp())
-    .action(async () => {
-      const { runSync, realSyncDeps } = await import('./sync/run-sync.js');
+    .action(async (options: { scheduled?: boolean }) => {
+      const { runSync, realSyncDeps, emitRunLine } = await import('./sync/run-sync.js');
       const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
-      process.exitCode = await runSync(realSyncDeps(await resolveCollection()));
+      let switched: { text: string } | null = null;
+      if (options.scheduled === true) {
+        try {
+          const { switchToLocalOnce } = await import('../shared/analytics-collection/local-switch.js');
+          switched = await switchToLocalOnce();
+        } catch (error) {
+          logger.debug(
+            '[analytics] the one-time switch to the local mode failed',
+            ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+          );
+        }
+      }
+      // Resolved after the switch, so a run that switched delivers as the local collection.
+      const deps = realSyncDeps(await resolveCollection());
+      if (switched !== null) await emitRunLine(deps, deps.now(), 'ok', switched.text);
+      process.exitCode = await runSync(deps);
     });
 }
 

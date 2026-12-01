@@ -10,13 +10,16 @@ const h = vi.hoisted(() => ({ refuse: false, steps: [] as string[], debug: [] as
 class Exit extends Error {}
 class WizardStopped extends Error {}
 
-vi.mock('../shared/analytics-collection/guard.js', () => ({
+const GUARD_MODULE = '../shared/analytics-collection/guard.js';
+const guardModuleMock = () => ({
   exitIfRefused: async (name: string) => {
     h.steps.push(`check ${name}`);
     h.debug.push(process.env.CODEMIE_DEBUG);
     if (h.refuse) process.exit(1);
   },
-}));
+});
+
+vi.mock('../shared/analytics-collection/guard.js', () => guardModuleMock());
 vi.mock('../../first-time.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../first-time.js')>();
   return {
@@ -92,5 +95,19 @@ describe('codemie setup', () => {
 
     expect(h.steps).toEqual(['check setup']);
     expect(h.debug).toEqual(['true']);
+  });
+
+  it('a check module that cannot be loaded → the wizard shows its intro', async () => {
+    // A mock registered anew is the one way to make the module's next load throw: a factory's answer is kept.
+    vi.doMock(GUARD_MODULE, () => {
+      throw new Error('guard module broken');
+    });
+    try {
+      await expect(setup()).rejects.toThrow(Exit);
+    } finally {
+      vi.doMock(GUARD_MODULE, guardModuleMock);
+    }
+
+    expect(h.steps).toEqual(['intro']);
   });
 });

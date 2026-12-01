@@ -27,7 +27,8 @@ gathers the analytics of Claude Code, Copilot CLI and Copilot Chat into
 `codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` — or several, each no larger than 70 MB,
 when one would be larger — beside the JSON report, which it goes on delivering as on any other
 machine. Nothing is sent anywhere else. A machine where `install` finds none of the three clients
-gets the job without the mode and delivers the JSON report alone.
+gets the job without the mode and delivers the JSON report alone. An install made by a CLI that had
+no local mode is switched to it once, at a scheduled run after the update ([Updates](#updates)).
 
 Command groups and worked use cases: [Proxy and Analytics Commands](PROXY-AND-ANALYTICS.md).
 
@@ -165,8 +166,9 @@ runs on the next wake. It updates along with the CLI, so you don't need to come 
   Copilot CLI and Copilot Chat (their hook files and `~/.codemie/copilot-connectors.json`). The
   summary lists the clients set up, skipped (with the reason) and not installed. When no client
   could be set up, the install undoes these steps, registers the job without the local mode and
-  says so in its summary: the machine delivers the JSON report alone, and a later install turns the
-  mode on once a supported client is there. On a machine that is local already such an install
+  says so in its summary: the machine delivers the JSON report alone, its settings record that the
+  clients were looked for (`localSwitchTried`), and only a later install turns the mode on, once a
+  supported client is there. On a machine that is local already such an install
   fails, and leaves the mode, the job and the settings as they were. No sign-in is asked for.
 
 The check for a profile and for a proxy with an upstream comes first on every install. A machine
@@ -294,6 +296,23 @@ They come with the CLI: `codemie self-update`, or your usual npm update. The sch
 always runs the installed CLI, so there is nothing to re-install after an update. A fixed
 `--lookback-days` stays as you set it; the default follows the CLI.
 
+**An install made by a CLI that had no local mode switches to it once.** The first scheduled run of
+a machine whose settings hold neither `local` nor `localSwitchTried` does what `install` does on a
+machine with no profile: it starts the local proxy and writes the hooks of each client it finds — by
+the client's command on the job's `PATH`, or by the client's own folder (`~/.claude` for Claude Code,
+`~/.copilot` for Copilot CLI) — with nothing asked, and the same run then delivers as a local
+machine. The run log gets one line before the run's own: `<ISO time> ok local analytics mode turned
+on: <the install summary's lines>`, or `<ISO time> ok local analytics mode not turned on: <why>` when
+no client could be set up or a step failed. The attempt is made once, whatever it finds:
+`localSwitchTried: true` is saved before it starts, and after it only `codemie analytics sync install`
+turns the mode on. The switch does not register the job again: the job keeps the Node and the CLI
+entry the earlier install recorded, and the hooks it writes record the Node the job runs. A run started by hand (`codemie analytics sync run`) never switches. Nothing is
+tried and nothing is written on a machine with a CodeMie profile, with a CodeMie proxy that has an
+upstream or the trace of one (a connection record that names a profile, a stopped proxy's state with
+an upstream), with a `userEmail` in the CodeMie CLI config, or whose `--include-external` policy
+gathers nothing there (`never`; `windows` off Windows): such a machine goes on delivering the JSON
+report. See [Limitations](#limitations).
+
 In the local mode the proxy of the earlier version keeps running after an update until the next
 hook event replaces it, or until `codemie proxy restart`. The job and the hooks of Copilot CLI and
 Copilot Chat run the Node and the CLI entry the install recorded: the `node` that `PATH` resolves when
@@ -348,6 +367,10 @@ job and the settings are gone by then.
   uninstall finds the sync jobs of its own home by their command (`codemie.js … analytics sync run
   --scheduled`), whatever their name, and removes them; its summary has a line for each job —
   removed, could not be removed, not found — and names the settings only when the file was removed.
+  A job that records no `CODEMIE_HOME` counts for the default home; under a `CODEMIE_HOME` of your
+  own such a job counts only by the platform's default job name — so an uninstall run under that
+  home with lost settings also removes the default-name job of an install made under the default
+  home, when the machine has both: run `sync install` there again.
   A job that cannot be read back (a hand-edited plist or unit, on Windows a path the console cannot
   print) is not found this way, and neither is a job under a name of its own on a machine with
   nothing of the local mode left: run `codemie analytics sync install --task-name <name> --force`,
@@ -380,6 +403,7 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | `ok sent … (warning: OTLP files built without <n> session(s), the marker stays and the next run tries them again: <session> (<error>), …) target=…` | Local mode: the files of the named sessions could not be read; the other sessions were delivered. The last-sent marker stays. | The detail names the first three sessions and why. The next run tries them again; a file that can never be read holds the marker until it is removed from the analytics folder. |
 | `ok sent … (warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …) target=…` | Local mode: each named session holds a single line whose gzip alone is above 70 MB, which no run can deliver; the other sessions were delivered and the marker moved. | Nothing delivers those sessions. See [Export size limit](#export-size-limit). |
 | `skip no sessions in window … target=…` | There were no CodeMie sessions in the window. In the local mode: neither the JSON report nor `~/.codemie/analytics/sessions/` has a session in the window. In the local mode the line can carry the note `(warning: OTLP files built without <n> session(s): <session> (Export size … exceeds limit …), …)` of the row above, when the only sessions of the window were ones no run can deliver. | Nothing. Nothing was sent, a `skip` moves no marker, and the next run covers this period too. In the local mode, see [Limitations](#limitations) for why a session may be missing. |
+| `ok local analytics mode turned on: …`, `ok local analytics mode not turned on: …` | A scheduled run made the one-time switch of an install that had no local mode ([Updates](#updates)): the text holds the install summary's lines, or why no client was set up. The run's own line follows it. | Nothing. `sync status` and `proxy doctor` do not count this line as a delivery. After a `not turned on`, the install command turns the mode on. |
 | `fail setup No sync identity configured …` | No email in the CodeMie CLI config or in git. | Run `codemie profile login`, or `git config --global user.email you@example.com`, then run install again. |
 | `fail setup No sync target configured …` | This machine has nowhere to send to. | Run the install command again. |
 | `fail export …` | The report could not be built, or it is above the 70 MB limit. In the local mode a report that cannot be built fails the run only when the analytics folder has no OTLP file to deliver, and an analytics folder that cannot be read fails it only when the window has no JSON report. A run that built no file at all while a session's files could not be read is a `fail export` too, and its line carries that warning. | For the JSON report, run `codemie analytics --last 1d` by hand to see why. In the local mode the line's detail names the cause. See [Export size limit](#export-size-limit). |
@@ -558,7 +582,8 @@ a run whose log line carries no `the marker stays` warning. The OTLP lines compr
 ## Local analytics mode
 
 The mode of a machine whose CodeMie CLI config holds no profile: `sync install` turns it on when it
-sets up at least one supported client, and keeps it in the settings (`local: true`) until
+sets up at least one supported client — and so does, once, a scheduled run of an install made by a
+CLI that had no local mode ([Updates](#updates)) — and it stays in the settings (`local: true`) until
 `sync uninstall`. It gathers Claude Code (its hook
 events and its own OTLP logs, metrics and traces), Copilot CLI and Copilot Chat (their hook
 events), and its daily job delivers their OTLP files beside the JSON report, which it goes on
@@ -594,7 +619,10 @@ With `CODEMIE_HOME` set, its absolute path goes into everything steps 4 and 5 wr
 client started outside your shell use the same home: the job's environment (launchd
 `EnvironmentVariables`, systemd `Environment=`, the Task Scheduler command), the `env` of Claude
 Code's settings and the `env` of each Copilot CLI and Copilot Chat hook entry. Unset, nothing is
-added. On Windows a home holding `%` or `"` is not passed to the job: the install prints a warning
+added. An install that could set up no client still writes the home into its job. A home whose path
+holds a control character (a line feed, for one) is refused before anything is written:
+``Install failed: CODEMIE_HOME holds a control character and cannot be written into the scheduled job: choose another folder and run `codemie analytics sync install` again``.
+On Windows a home holding `%` or `"` is not passed to the job: the install prints a warning
 and the job runs under the default home — choose a value without them and run `sync install` again.
 Copilot Chat is skipped with a note when the home lies outside your user folder, where VS Code loads
 no hooks file. A Claude Code settings file that already holds another `CODEMIE_HOME` is a conflict:
@@ -603,8 +631,8 @@ that client is skipped with a note naming the key — run `sync uninstall` with 
 When step 4 could set up no client, the install undoes steps 2–4, registers the job as on a machine
 that is not local and says so in its summary (`Local mode: not turned on — no supported client could
 be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered`): the machine
-delivers the JSON report alone, and a later install turns the mode on once a supported client is
-there. On a machine that is local already such an install fails instead and leaves the mode, the
+delivers the JSON report alone, with `localSwitchTried: true` in its settings, and a later install
+turns the mode on once a supported client is there. On a machine that is local already such an install fails instead and leaves the mode, the
 job and the settings as they were.
 
 A step that fails undoes the steps before it, last first. A client whose settings already send
@@ -711,8 +739,27 @@ A file is no larger than 70 MB: a larger run is cut into several (see [Export si
   in `bootstrap`, or `windows` to gather on Windows alone.
 - **A changed `--include-external`.** The answer applies when a session is gathered: a session
   stored under an earlier answer stays in the folder and is delivered while it is in a run's window.
-- **Nothing before the install.** Only events from the install on are gathered. A session already
+- **Nothing before the install.** Only events from the install on — or from the one-time switch of
+  an earlier install — are gathered. A session already
   running is gathered from its next event, its transcript read from the start.
+- **Clients are looked for once.** At `sync install`, or at the one-time switch of an earlier install
+  ([Updates](#updates)); no later run looks again, and a client installed afterwards is set up by
+  running the install command again. The switch runs inside the scheduled job, which has none of
+  your shell's environment: there a client is found by its command on the job's `PATH` or by its own
+  folder — `~/.claude` for Claude Code, `~/.copilot` for Copilot CLI, not a `COPILOT_HOME` set
+  elsewhere — and a folder left behind by an uninstalled client counts as the client. A switch cut
+  off after it saved the settings and before it set a client up leaves the mode on with no client
+  until `sync install` runs.
+- **An update can turn the mode on, once, with no notice.** After it `codemie setup` and every
+  `codemie-<agent>` launcher are refused on that machine as on any local machine, and the way out
+  they name, `codemie analytics sync uninstall`, removes the job too. The switch leaves a machine
+  alone when its CodeMie CLI config holds a `userEmail`: `codemie setup` saves one for an SSO
+  profile, and so do the email prompt of `sync install` and the email prompt of `codemie analytics`
+  on a terminal — a machine whose email was typed at one of those prompts is not switched, and the
+  install command turns the mode on there. Two uses of CodeMie leave no trace the switch can see,
+  and such a machine is switched: a project's own setup with a provider that saves no email, whose
+  proxy was never started, and launches made with `--jwt-token --base-url` and no setup — those
+  launches are then refused until `codemie analytics sync uninstall`.
 - **The delays.** A session reaches the folder 15 minutes after it ends, or 60 minutes after its
   last event; a run delivers it the next day.
 - **Lost telemetry.** Claude Code's telemetry sent while the proxy is down is lost: nothing
@@ -877,7 +924,7 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 
 | Path | Written by | Holds |
 | --- | --- | --- |
-| `analytics-sync.json` | `sync install` | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only), and in the local mode `local: true` and `localJob` (the `node` and CLI `entry` the job was registered with) (mode 600, written to a temporary file and renamed over it) |
+| `analytics-sync.json` | `sync install` | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only), in the local mode `local: true` and `localJob` (the `node` and CLI `entry` the job was registered with), and `localSwitchTried: true` once the clients were looked for with none set up or the one-time switch was attempted (mode 600, written to a temporary file and renamed over it) |
 | `analytics/sessions/` | `sync install` (created empty) and the local proxy, in the local mode | every finished session: `<sessionId>.hooks.jsonl` and `<sessionId>.otel_{logs,metrics,traces}.jsonl`, only appended to, never cleaned |
 | `analytics/spool/` | the local proxy (local mode) | sessions not yet moved into the folder |
 | `analytics/excluded/` | the hooks (local mode) | one empty file per session that fired a hook in a folder your filters leave out |

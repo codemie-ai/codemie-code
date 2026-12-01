@@ -48,9 +48,24 @@ vi.mock('../sync/status.js', () => ({
 
 const runSyncMock = vi.fn();
 const realSyncDepsMock = vi.fn();
-vi.mock('../sync/run-sync.js', () => ({
-  runSync: (...a: unknown[]) => runSyncMock(...a),
-  realSyncDeps: (...a: unknown[]) => realSyncDepsMock(...a),
+const emitRunLineMock = vi.hoisted(() => vi.fn());
+vi.mock('../sync/run-sync.js', async (importOriginal) => {
+  emitRunLineMock.mockImplementation((await importOriginal<typeof import('../sync/run-sync.js')>()).emitRunLine);
+  return {
+    runSync: (...a: unknown[]) => runSyncMock(...a),
+    realSyncDeps: (...a: unknown[]) => realSyncDepsMock(...a),
+    emitRunLine: (...a: unknown[]) => emitRunLineMock(...a),
+  };
+});
+
+// The dispatch cases run with the real HOME: the real one-time switch never runs here.
+const switchToLocalOnceMock = vi.fn(async (): Promise<{ text: string } | null> => null);
+const SWITCH_MODULE = '../../shared/analytics-collection/local-switch.js';
+const switchModuleMock = (): { switchToLocalOnce: () => Promise<{ text: string } | null> } => ({
+  switchToLocalOnce: () => switchToLocalOnceMock(),
+});
+vi.mock('../../shared/analytics-collection/local-switch.js', () => ({
+  switchToLocalOnce: () => switchToLocalOnceMock(),
 }));
 
 const runUninstallMock = vi.fn();
@@ -292,14 +307,48 @@ describe('analytics sync CLI wiring — subcommand dispatch', () => {
 
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
     expect(process.exitCode).toBe(0);
+    expect(switchToLocalOnceMock).not.toHaveBeenCalled();
+    expect(emitRunLineMock).not.toHaveBeenCalled();
   });
 
   it('"sync run --scheduled" is accepted (no "unexpected argument") and still reaches runSync', async () => {
     runSyncMock.mockResolvedValue(0);
     await parse(['sync', 'run', '--scheduled']);
 
+    expect(switchToLocalOnceMock).toHaveBeenCalled();
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
     expect(process.exitCode).toBe(0);
+    expect(emitRunLineMock).not.toHaveBeenCalled();
+  });
+
+  it('"sync run --scheduled" with a switch that rejects still reaches runSync and logs no line of the switch', async () => {
+    runSyncMock.mockResolvedValue(0);
+    switchToLocalOnceMock.mockRejectedValueOnce(new Error('the switch broke'));
+    await parse(['sync', 'run', '--scheduled']);
+
+    expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
+    expect(process.exitCode).toBe(0);
+    expect(emitRunLineMock).not.toHaveBeenCalled();
+  });
+
+  it('"sync run --scheduled" with a switch module that cannot be loaded still reaches runSync', async () => {
+    runSyncMock.mockResolvedValue(0);
+    // A mock registered anew is the one way to make the module's next load throw: a factory's answer is kept.
+    vi.doMock(SWITCH_MODULE, () => {
+      throw new Error('the switch module cannot be loaded');
+    });
+    vi.resetModules();
+    try {
+      await parse(['sync', 'run', '--scheduled']);
+    } finally {
+      vi.doMock(SWITCH_MODULE, switchModuleMock);
+      vi.resetModules();
+    }
+
+    expect(switchToLocalOnceMock).not.toHaveBeenCalled();
+    expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
+    expect(process.exitCode).toBe(0);
+    expect(emitRunLineMock).not.toHaveBeenCalled();
   });
 
   it('sets a non-zero exitCode when runSync fails', async () => {
@@ -355,6 +404,39 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     const { LocalExportSource } = await import('../../shared/analytics-collection/local.js');
     const collection = realSyncDepsMock.mock.calls[0][0] as { exportSource(): unknown };
     expect(collection.exportSource()).toBeInstanceOf(LocalExportSource);
+  });
+
+  it('"sync run --scheduled" after a switch: the collection resolved after it, its line printed and logged before the run\'s own', async () => {
+    switchToLocalOnceMock.mockImplementationOnce(async () => {
+      writeLocalSettings();
+      return { text: 'local analytics mode turned on: Clients set up:   Claude Code' };
+    });
+    const lines: string[] = [];
+    const logged: string[] = [];
+    realSyncDepsMock.mockImplementationOnce(() => ({
+      now: () => new Date('2026-12-01T03:00:00.000Z'),
+      print: (line: string) => lines.push(line),
+      appendLog: async (line: string) => {
+        logged.push(line);
+      },
+    }));
+    runSyncMock.mockImplementationOnce(async (deps: { print(line: string): void }) => {
+      deps.print('the run\'s own line');
+      return 0;
+    });
+
+    await parse(['sync', 'run', '--scheduled']);
+
+    const { LocalExportSource } = await import('../../shared/analytics-collection/local.js');
+    const collection = realSyncDepsMock.mock.calls[0][0] as { exportSource(): unknown };
+    expect(collection.exportSource()).toBeInstanceOf(LocalExportSource);
+    expect(lines).toEqual([
+      '2026-12-01T03:00:00.000Z ok local analytics mode turned on: Clients set up:   Claude Code',
+      'the run\'s own line',
+    ]);
+    expect(logged).toEqual(['2026-12-01T03:00:00.000Z ok local analytics mode turned on: Clients set up:   Claude Code']);
+    expect(emitRunLineMock).toHaveBeenCalledOnce();
+    expect(process.exitCode).toBe(0);
   });
 
   it('"sync uninstall" runs the local teardown: the local spool is removed before the install', async () => {

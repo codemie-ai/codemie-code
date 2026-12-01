@@ -60,6 +60,11 @@ export interface RemoveCopilotCliOtlpResult {
   allowlist?: string[];
 }
 
+/** The Copilot CLI home this connector's hooks file is built from. */
+export function copilotCliHome(): string {
+  return getCopilotHome();
+}
+
 export function getCopilotCliHookFilePath(): string {
   return join(getCopilotHome(), 'hooks', CLI_HOOK_FILE_NAME);
 }

@@ -407,12 +407,18 @@ async function jobNames(deps: SchedulerDeps): Promise<string[]> {
   }
 }
 
+/** A job of analytics sync the search found by its command. */
+export interface FoundSyncJob {
+  name: string;
+  command: JobCommand;
+}
+
 /**
  * The user's jobs of analytics sync, found by their command ({@link isSyncJobCommand}): every
  * LaunchAgents plist, every systemd user service, every top-level task. A folder that does not
  * exist or a listing that fails answers `[]`; a job that cannot be read is skipped. Never throws.
  */
-export async function findSyncJobs(deps: SchedulerDeps): Promise<{ name: string; command: JobCommand }[]> {
+export async function findSyncJobs(deps: SchedulerDeps): Promise<FoundSyncJob[]> {
   let names: string[];
   try {
     names = [...new Set(await jobNames(deps))];
@@ -420,7 +426,7 @@ export async function findSyncJobs(deps: SchedulerDeps): Promise<{ name: string;
     // No folder or no listing: no job is found.
     return [];
   }
-  const jobs: { name: string; command: JobCommand }[] = [];
+  const jobs: FoundSyncJob[] = [];
   for (const name of names) {
     const command = await commandOf(deps, name);
     if (command !== null && isSyncJobCommand(command)) jobs.push({ name, command });
@@ -458,7 +464,14 @@ export function createRealSchedulerDeps(): SchedulerDeps {
       mkdir,
       writeFile,
       rm,
-      exists: (path: string) => access(path).then(() => true, () => false),
+      exists: async (path: string) => {
+        try {
+          await access(path);
+          return true;
+        } catch {
+          return false;
+        }
+      },
       readFile: (path: string) => readFile(path, 'utf-8'),
       readdir: (path: string) => readdir(path)
     }

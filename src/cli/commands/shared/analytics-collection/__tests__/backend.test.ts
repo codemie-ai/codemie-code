@@ -29,7 +29,8 @@ describe('backendCollection', () => {
       throw new Error('the backend plan resolves no Node');
     };
     expect(collection.install.steps({ webhookUrl: 'https://x', format: 'json', includeExternal: 'never', at: '03:00' }, resolveNode)).toEqual([]);
-    expect(collection.install.settingsExtras({ node: '/usr/bin/node', entry: '/opt/codemie.js' })).toEqual({});
+    expect(collection.install.settingsExtras({ node: '/usr/bin/node', entry: '/opt/codemie.js' }, false)).toEqual({});
+    expect(collection.install.settingsExtras({ node: '/usr/bin/node', entry: '/opt/codemie.js' }, true)).toEqual({});
     expect(collection.install.conclude([])).toEqual({ summary: [] });
   });
 

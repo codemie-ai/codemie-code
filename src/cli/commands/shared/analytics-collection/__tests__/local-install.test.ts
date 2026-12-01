@@ -163,6 +163,19 @@ describe('localInstallPlan', () => {
     expect(CodeMieSSO).not.toHaveBeenCalled();
   });
 
+  it('a standing-down plan built over a lookup that finds Copilot CLI alone sets up that client alone', async () => {
+    claudeCodeInstalled();
+    const { standingDownLocalInstallPlanWith } = await import('../local-install.js');
+    const plan = standingDownLocalInstallPlanWith(async (client) => client.name === 'copilot-cli');
+
+    const { code, printed } = await install(plan);
+
+    expect(code).toBe(0);
+    expect(printed).toContain('  Clients set up:   Copilot CLI');
+    expect(printed).toContain('  Not installed:    Claude Code, Copilot Chat');
+    expect(existsSync(claudeSettingsPath())).toBe(false);
+  });
+
   it('the settings step writes the settings of this install with local: true, as the loader reads them back', async () => {
     const [settingsStep] = (await localPlan()).steps({ ...SETTINGS, includeExternal: 'always', lookbackDays: 30 }, resolveNode);
     await settingsStep.apply();
@@ -395,6 +408,7 @@ describe('localInstallPlan', () => {
     const saved = JSON.parse(readFileSync(settingsPath(), 'utf-8')) as Record<string, unknown>;
     expect(saved).not.toHaveProperty('local');
     expect(saved).not.toHaveProperty('localJob');
+    expect(saved.localSwitchTried).toBe(true);
     expect(existsSync(stateFile(home))).toBe(false);
     expect(existsSync(join(home, 'analytics'))).toBe(false);
   });
@@ -779,6 +793,7 @@ describe('localInstallPlan', () => {
     expect(vi.mocked(second.register).mock.calls[0]).toEqual(vi.mocked(first.register).mock.calls[0]);
     const { loadSyncSettings } = await import('../../../analytics/sync/config-store.js');
     expect(await loadSyncSettings()).toMatchObject({ local: true, localJob: { node: RECORDED_NODE, entry: '/opt/codemie/bin/codemie.js' } });
+    expect(await loadSyncSettings()).not.toHaveProperty('localSwitchTried');
   });
 
   it('on a first install, a hook between the settings step and the job replace gets the local collection', async () => {

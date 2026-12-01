@@ -1,13 +1,15 @@
 /**
  * The resolvers of the collection mode: the only places that decide which `AnalyticsCollection` a process runs.
  * A machine is in the local mode when its sync settings hold `local: true`; `sync install` turns it on for a machine
- * whose global CLI config holds no profile and where no CodeMie proxy runs against a backend.
+ * whose global CLI config holds no profile and where no CodeMie proxy runs against a backend, and a scheduled run
+ * turns it on once for an install made before the local mode (`local-switch.ts`).
  */
 import { readFile } from 'node:fs/promises';
 import { ConfigLoader } from '@/utils/config.js';
 import { SyncConfigError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { getCodemiePath } from '@/utils/paths.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { loadSyncSettings, readSyncSettingsRaw } from '../../analytics/sync/config-store.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
 import { isDaemonAlive, readState } from '../../proxy/daemon-manager.js';
@@ -41,7 +43,10 @@ export async function resolveCollection(): Promise<AnalyticsCollection> {
   try {
     settings = await loadSyncSettings();
   } catch (error) {
-    logger.debug('[analytics-collection] sync settings not loaded; the backend collection runs', error);
+    logger.debug(
+      '[analytics-collection] sync settings not loaded; the backend collection runs',
+      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+    );
     return backendCollection();
   }
   return settings?.local === true ? local(settings) : backendCollection();
@@ -137,7 +142,10 @@ export async function resolveUninstallCollection(): Promise<AnalyticsCollection>
   try {
     settings = await loadSyncSettings();
   } catch (error) {
-    logger.debug('[analytics-collection] sync settings not loaded; the backend collection runs', error);
+    logger.debug(
+      '[analytics-collection] sync settings not loaded; the backend collection runs',
+      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+    );
     return backendCollection();
   }
   if (settings?.local === true) return local(settings);
@@ -146,7 +154,10 @@ export async function resolveUninstallCollection(): Promise<AnalyticsCollection>
     border = await backendBorder();
   } catch (error) {
     if (!(error instanceof SyncConfigError)) throw error;
-    logger.debug('[analytics-collection] the CLI config not read; the backend collection runs', error);
+    logger.debug(
+      '[analytics-collection] the CLI config not read; the backend collection runs',
+      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
+    );
     return backendCollection();
   }
   if (border !== null) return backendCollection();
