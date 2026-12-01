@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // processes.ts stays REAL here: only the exec primitive and fs realpath are mocked.
 vi.mock('../../../utils/exec.js', async (importOriginal) => {
@@ -30,6 +30,13 @@ import { logger } from '../../../utils/logger.js';
 import { BaseAgentAdapter } from '../BaseAgentAdapter.js';
 import type { AgentMetadata } from '../types.js';
 
+// These fixtures use POSIX paths (/usr/local/lib/node_modules), so pin the platform:
+// the code under test picks win32/posix branches from process.platform (CI runs on Windows too).
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+function pinPlatform(value: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { value, configurable: true });
+}
+
 class TestAdapter extends BaseAgentAdapter {
   constructor(metadata: AgentMetadata) {
     super(metadata);
@@ -54,7 +61,12 @@ function metadata(): AgentMetadata {
 }
 
 describe('BaseAgentAdapter.uninstall', () => {
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+  });
+
   beforeEach(() => {
+    pinPlatform('linux');
     vi.clearAllMocks();
     vi.mocked(exec).mockReset();
     vi.mocked(realpath).mockReset();

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../../../../utils/exec.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../utils/exec.js')>();
@@ -14,6 +14,13 @@ import { exec } from '../../../../utils/exec.js';
 import { OpenCodeAcpPlugin, OpenCodeAcpPluginMetadata } from '../opencode-acp.plugin.js';
 import { OpenCodePluginMetadata } from '../opencode.plugin.js';
 import type { AgentConfig } from '../../../core/types.js';
+
+// These fixtures use POSIX paths (/usr/local/lib/node_modules), so pin the platform:
+// the code under test picks win32/posix branches from process.platform (CI runs on Windows too).
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+function pinPlatform(value: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { value, configurable: true });
+}
 
 describe('OpenCodeAcpPluginMetadata', () => {
   it('has ACP-specific identity, reusing the same opencode binary', () => {
@@ -53,6 +60,14 @@ describe('OpenCodeAcpPluginMetadata', () => {
 });
 
 describe('OpenCodeAcpPlugin', () => {
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+  });
+
+  beforeEach(() => {
+    pinPlatform('linux');
+  });
+
   it('uses ACP metadata', () => {
     const plugin = new OpenCodeAcpPlugin();
     expect(plugin.name).toBe('opencode-acp');

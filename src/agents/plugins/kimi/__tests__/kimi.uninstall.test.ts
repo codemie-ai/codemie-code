@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const FAKE_HOME = '/fake-home-for-tests';
 
@@ -25,6 +25,13 @@ import { exec } from '../../../../utils/exec.js';
 import { KimiPlugin } from '../kimi.plugin.js';
 import { KimiAcpPlugin } from '../kimi-acp.plugin.js';
 
+// These fixtures use POSIX paths (/usr/local/lib/node_modules), so pin the platform:
+// the code under test picks win32/posix branches from process.platform (CI runs on Windows too).
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+function pinPlatform(value: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { value, configurable: true });
+}
+
 function mockEnv(whichPath: string, realTarget: string): void {
   vi.mocked(exec).mockImplementation(async (cmd: string, args: string[] = []) => {
     if (cmd === 'npm' && args[0] === 'uninstall') return { code: 0, stdout: '', stderr: '' };
@@ -46,7 +53,12 @@ describe.each([
   ['kimi', KimiPlugin],
   ['kimi-acp', KimiAcpPlugin],
 ])('%s uninstall', (_name, Plugin) => {
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+  });
+
   beforeEach(() => {
+    pinPlatform('linux');
     vi.clearAllMocks();
     vi.mocked(existsSync).mockReturnValue(false);
     vi.mocked(rm).mockResolvedValue(undefined);
