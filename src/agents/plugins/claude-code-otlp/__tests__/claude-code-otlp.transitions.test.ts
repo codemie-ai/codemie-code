@@ -1,7 +1,7 @@
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const backendPolicy = new BackendPolicy();
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -389,6 +389,72 @@ describe('hook-side transitions', () => {
       const rs = await import('@/agents/core/evidence/record-store.js');
       const sm = await import('@/agents/core/evidence/stop-marker.js');
       expect(await sm.isStopped(rs.recordKey(id.api_identity, id.owner_hash, 's1'))).toBe(false);
+    });
+
+    describe('analytics project lookup failed at the session start', () => {
+      const configPath = () => join(home, 'codemie-cli.config.json');
+      const validConfig = JSON.stringify({
+        version: 2, activeProfile: 'px', profiles: { px: { provider: 'ai-run-sso', baseUrl: api, model: 'm', codeMieProject: 'P' } },
+      });
+      const heldStarts = () => {
+        try { return readdirSync(join(home, 'analytics', 'state', 'unresolved-starts')); } catch { return []; }
+      };
+      // Own session ids: the pin module outlives vi.resetModules (it is loaded through a mocked module), so `s1` may carry an earlier test's pin.
+      const forwardedEvents = (deps: Awaited<ReturnType<typeof runHook>>) =>
+        deps.forwardOtlpEventsToSpool.mock.calls.flatMap((c) => c[0] as Record<string, unknown>[]);
+
+      it.each([
+        ['unparsable', () => writeFileSync(configPath(), `${validConfig.slice(0, -1)},}`)],
+        ['unreadable', () => mkdirSync(configPath())], // EISDIR: a read error other than ENOENT, on every platform
+      ])('an %s global config holds the start; once it is readable the next prompt makes the record and sends the start', async (kind, breakConfig) => {
+        const session = `unresolved-${kind}`;
+        breakConfig();
+        targetMock.mockResolvedValue({ kind: 'record', profile: 'px' });
+        const id = await signInAs('dev@example.com');
+
+        const start = await runHook({ hook_event_name: 'SessionStart', source: 'startup', session_id: session });
+        expect(forwardedEvents(start)).toEqual([]); // no record from a fallback project
+        expect(await recordOf(id, session)).toBeUndefined();
+        expect(heldStarts()).toHaveLength(1);
+        expect(ownerlessMarkers()).toHaveLength(1);
+
+        rmSync(configPath(), { recursive: true, force: true });
+        writeFileSync(configPath(), validConfig);
+        const prompt = await runHook({ session_id: session });
+
+        const sent = forwardedEvents(prompt);
+        expect(sent.some((e) => e['hook_event_name'] === 'SessionStart')).toBe(true);
+        expect(sent.some((e) => e['hook_event_name'] === 'UserPromptSubmit')).toBe(true);
+        expect(sent.every((e) => e['codemie_project_name'] === 'P')).toBe(true);
+        const made = await recordOf(id, session);
+        expect(made && 'record' in made && made.record).toMatchObject({ project: 'P', project_source: 'profile', po: 'p' });
+        const rs = await import('@/agents/core/evidence/record-store.js');
+        const sm = await import('@/agents/core/evidence/stop-marker.js');
+        expect(await sm.isStopped(rs.recordKey(id.api_identity, id.owner_hash, session))).toBe(false);
+        expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('paused for this session'));
+        expect(heldStarts()).toHaveLength(0);
+        expect(ownerlessMarkers()).toHaveLength(0);
+
+        const next = await runHook({ session_id: session });
+        expect(forwardedEvents(next).some((e) => e['hook_event_name'] === 'SessionStart')).toBe(false); // sent once
+      });
+
+      it('a prompt while the config is still broken is not sent, and the session is still admitted afterwards', async () => {
+        writeFileSync(configPath(), '{');
+        targetMock.mockResolvedValue({ kind: 'record', profile: 'px' });
+        const id = await signInAs('dev@example.com');
+        const session = 'unresolved-still-broken';
+        await runHook({ hook_event_name: 'SessionStart', source: 'startup', session_id: session });
+
+        const early = await runHook({ session_id: session });
+        expect(forwardedEvents(early).filter((e) => e['session_id'] === session)).toEqual([]);
+        expect(await recordOf(id, session)).toBeUndefined();
+
+        writeFileSync(configPath(), validConfig);
+        const later = await runHook({ session_id: session });
+        expect(forwardedEvents(later).some((e) => e['hook_event_name'] === 'SessionStart')).toBe(true);
+        expect(await recordOf(id, session)).toBeDefined();
+      });
     });
 
     it("the new session's prompt is forwarded while a resumed session's is not and leaves no record", async () => {

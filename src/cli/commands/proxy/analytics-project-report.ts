@@ -11,6 +11,8 @@ import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { rawProjectHeader } from '@/utils/header-value.js';
+import { ConfigurationError } from '@/utils/errors.js';
+import { countUnresolvedStarts } from '@/agents/core/evidence/unresolved-start.js';
 import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
@@ -36,7 +38,9 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
     const target = opts.profile ? undefined : await coldStartTarget();
     if (!opts.profile && !target) return [];
     const profile = opts.profile ?? target?.profile;
-    const project = await ConfigLoader.analyticsProjectOf(profile);
+    const lookup = await lookUpProject(profile);
+    if (lookup.kind === 'failed') return [{ level: 'warn', message: unresolvedWarning(lookup.reason, await countUnresolvedStarts()) }];
+    const project = lookup.project;
     const findings: AnalyticsProjectFinding[] = [
       project
         ? { level: 'ok', message: `Analytics project: ${project} (profile ${profile})` }
@@ -84,6 +88,21 @@ export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSect
     console.log(section.status === 'ok' ? line : chalk.yellow(line));
     if (section.hint) console.log(chalk.dim(`${indent}  ${section.hint}`));
   }
+}
+
+/** The profile's analytics project, or `failed` with the reason when the global config cannot be read or parsed. */
+async function lookUpProject(profile: string | undefined): Promise<{ kind: 'ok'; project?: string } | { kind: 'failed'; reason: string }> {
+  try {
+    return { kind: 'ok', project: await ConfigLoader.analyticsProjectOf(profile) };
+  } catch (error) {
+    if (error instanceof ConfigurationError) return { kind: 'failed', reason: error.message };
+    throw error;
+  }
+}
+
+function unresolvedWarning(reason: string, held: number): string {
+  const waiting = held > 0 ? `; ${held} session start(s) held until it can be read` : '';
+  return `Analytics project: unknown (${reason}); new sessions are not recorded until the global config can be read${waiting}`;
 }
 
 function noProjectWarning(profile: string | undefined): string {

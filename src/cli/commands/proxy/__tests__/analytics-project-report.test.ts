@@ -11,7 +11,9 @@ const mocks = vi.hoisted(() => ({
   currentEvidenceIdentity: vi.fn(),
   listConsents: vi.fn(),
   hasActiveAnalyticsConnector: vi.fn(),
+  countUnresolvedStarts: vi.fn(),
 }));
+vi.mock('@/agents/core/evidence/unresolved-start.js', () => ({ countUnresolvedStarts: mocks.countUnresolvedStarts }));
 vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
 vi.mock('../cold-start-target.js', () => ({ coldStartTarget: mocks.coldStartTarget }));
 vi.mock('@/utils/config.js', () => ({ ConfigLoader: { analyticsProjectOf: mocks.analyticsProjectOf } }));
@@ -20,6 +22,7 @@ vi.mock('@/agents/core/evidence/consent-store.js', () => ({ listConsents: mocks.
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 
 const { analyticsProjectFindings, analyticsProjectLines } = await import('../analytics-project-report.js');
+const { ConfigurationError } = await import('@/utils/errors.js');
 
 const own = { owner_hash: 'o', api_identity: 'a' };
 const entry = (folder: string, project: string, extra: Record<string, unknown> = {}) => ({ ...own, folder, project, id: 'x', ...extra });
@@ -32,6 +35,18 @@ describe('analyticsProjectLines', () => {
     mocks.currentEvidenceIdentity.mockResolvedValue(own);
     mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
     mocks.hasActiveAnalyticsConnector.mockResolvedValue(true);
+    mocks.countUnresolvedStarts.mockResolvedValue(0);
+  });
+
+  it('an unreadable or unparsable global config is reported as an unknown project, with the session starts held for it', async () => {
+    mocks.analyticsProjectOf.mockRejectedValue(new ConfigurationError('Global config does not parse'));
+    mocks.countUnresolvedStarts.mockResolvedValue(2);
+    const findings = await analyticsProjectFindings();
+    expect(findings).toEqual([{ level: 'warn', message: expect.stringMatching(/^Analytics project: unknown \(Global config does not parse\).*2 session start\(s\) held/) }]);
+    expect(mocks.listConsents).not.toHaveBeenCalled();
+
+    mocks.countUnresolvedStarts.mockResolvedValue(0);
+    expect((await analyticsProjectLines())[0]).not.toMatch(/held/);
   });
 
   it('with no analytics connector connected, reports nothing and reads no credentials', async () => {

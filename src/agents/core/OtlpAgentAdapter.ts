@@ -6,9 +6,11 @@ import { AgentAdapterType, type CollectionPolicy, type OtlpAdapterDeps } from '.
 import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.js';
 import { resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
-import { stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
+import { PROJECT_UNRESOLVED, stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
 import { frozenProfileOf, isProxyOrigin, type EvidenceRecord } from './evidence/record-store.js';
 import { enqueuePendingOwner, type PendingFields } from './evidence/owner-pending.js';
+import { markOwnerlessSessionStart } from './evidence/ownerless-session.js';
+import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from './evidence/unresolved-start.js';
 import type { SSOCredentials } from '@/providers/core/types.js';
 
 export type ForwardDecision<TBlockOutput = Record<string, unknown>> =
@@ -44,6 +46,8 @@ interface PreparedForward {
   pendingStored?: true;
   /** The stamped record and its login, from which an undelivered batch can be held (see `holdsUntilDelivered`). */
   stamped?: { record: EvidenceRecord; fp: string };
+  /** The batch carries this session's held start (`unresolved-start.ts`): released once the batch is accepted. */
+  releasesHeldStart?: string;
 }
 
 /** Common fields an event may bring itself: its own non-empty value wins. All others are stamped. */
@@ -165,6 +169,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
           if (batch.options?.evidenceLoss) await forwardOtlpEventsToSpool(batch.events, this.name, batch.options).catch(() => false);
         } else {
           accepted = await this.deliver(forwardOtlpEventsToSpool, context, batch, decision.retryOnce === true, hookInput);
+          if (accepted && batch.releasesHeldStart) await clearUnresolvedStart(batch.releasesHeldStart);
         }
         if (!accepted && this.requiresSpoolAcceptance(hookInput)) {
           throw new AnalyticsSourceError(batch.failure ?? 'Local analytics spool did not accept the hook event batch');
@@ -226,6 +231,15 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
           logger.warn(`[${this.name}] owner not resolved yet; ${decision.payload.length} event(s) held for this login`);
           return { events: [], pendingStored: true };
         }
+        if (stamp.detail === PROJECT_UNRESOLVED && context.sessionId && this.holdsUntilDelivered(hookInput)) {
+          // A fresh start with no record would leave every later hook a session of unknown scope: let the session make its
+          // first record once the lookup works, and keep the start's events for that hook.
+          await markOwnerlessSessionStart(context.sessionId);
+          if (await this.holdUnresolvedStart(context, decision.payload, hookInput)) {
+            logger.warn(`[${this.name}] analytics project not resolved yet; ${decision.payload.length} session-start event(s) held until it is`);
+            return { events: [], pendingStored: true };
+          }
+        }
         logger.warn(`[${this.name}] evidence record unavailable (${stamp.reason}${stamp.detail ? `: ${stamp.detail}` : ''}); event not enqueued`);
         return {
           events: [],
@@ -247,11 +261,48 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       this.resolveAgentFields(hookInput),
     ]);
     const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(), commonFields, agentFields };
+    const events = decision.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
+    const heldStart = record ? await this.heldStartEvents(context, record, stampedCredentials) : [];
     return {
-      events: decision.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),
+      events: [...heldStart, ...events],
       options: record ? { evidenceV: 1 } : undefined,
       stamped,
+      ...(heldStart.length > 0 && record ? { releasesHeldStart: record.session_id } : {}),
     };
+  }
+
+  /** Keeps a fresh start's events, masked and bounded, until the session's analytics project resolves. `true` when on disk. */
+  private async holdUnresolvedStart(context: OtlpHookContext, payload: Record<string, unknown>[], hookInput: TInput): Promise<boolean> {
+    try {
+      return await holdUnresolvedStart(context.sessionId ?? '', {
+        agent: this.name,
+        cwd: context.cwd,
+        hookTime: new Date().toISOString(),
+        agentFields: await this.resolveAgentFields(hookInput),
+        payload: payload.map((hookEvent) => this.limitPayload(hookEvent)),
+      });
+    } catch (error) {
+      logger.debug(`[${this.name}] holding the session start failed: ${error instanceof Error ? error.name : 'error'}`);
+      return false;
+    }
+  }
+
+  /**
+   * The held start of the session that just got its record, built as at its own hook (folder, hook time, agent fields) with
+   * the record's identity: sent ahead of this hook's events. None when nothing is held.
+   */
+  private async heldStartEvents(context: OtlpHookContext, record: EvidenceRecord, stampedCredentials?: SSOCredentials): Promise<Record<string, unknown>[]> {
+    const held = await readUnresolvedStart(record.session_id, this.name);
+    if (!held) return [];
+    const hookTime = new Date(held.hookTime);
+    const commonFields = await this.resolveCommonFields({ cwd: held.cwd, sessionId: context.sessionId }, record, stampedCredentials);
+    const invocation: InvocationContext = {
+      cwd: held.cwd,
+      hookTime: Number.isNaN(hookTime.getTime()) ? new Date() : hookTime,
+      commonFields,
+      agentFields: held.agentFields,
+    };
+    return held.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
   }
 
   /**

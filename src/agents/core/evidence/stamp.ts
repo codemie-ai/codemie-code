@@ -37,6 +37,9 @@ export type StampResult =
   | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOCredentials }
   | { ok: false; reason: string; detail?: string; pending?: { fp: string; fields: PendingFields } };
 
+/** `detail` of a stamp refused because the proxy profile's analytics project could not be looked up (no record is made). */
+export const PROJECT_UNRESOLVED = 'project_unresolved';
+
 /** The proxy profile's analytics project could not be looked up; nothing is stamped. */
 class ProjectUnresolvedError extends Error {
   constructor() {
@@ -192,6 +195,6 @@ export async function stampEvidence(
     return { ok: false, reason: created.kind, ...(detail ? { detail } : {}) };
   } catch (error) {
     logger.debug(`[evidence-stamp] failed: ${error instanceof Error ? error.name : 'error'}`);
-    return { ok: false, reason: 'unavailable', ...(error instanceof ProjectUnresolvedError ? { detail: 'project_unresolved' } : {}) };
+    return { ok: false, reason: 'unavailable', ...(error instanceof ProjectUnresolvedError ? { detail: PROJECT_UNRESOLVED } : {}) };
   }
 }
