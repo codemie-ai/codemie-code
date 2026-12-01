@@ -10,7 +10,7 @@ import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { startCallbackServer } from '../auth/callback-server.js';
 import { clearPendingLogin, listPendingLogins, writePendingLogin } from '../auth/pending-login.js';
-import { deliverCallback, LoginGoneError } from '../../cli/commands/mcp-auth.js';
+import { deliverCallback, LoginFailedError, LoginGoneError } from '../../cli/commands/mcp-auth.js';
 
 let home: string;
 
@@ -67,6 +67,17 @@ describe('deliverCallback', () => {
     await expect(deliverCallback('http://localhost:1/callback?code=abc', pending)).rejects.toThrow('No MCP server is waiting');
     close();
     await expect(waitForCallback).rejects.toThrow('Callback server closed');
+  });
+});
+
+describe('deliverCallback — OAuth error', () => {
+  it('reports a callback carrying an OAuth error as a failed login, after delivering it', async () => {
+    const { redirectUrl, waitForCallback } = await startCallbackServer({ timeoutMs: 5000 });
+    const settled = waitForCallback.catch((error: Error) => error);
+
+    await expect(deliverCallback(`${redirectUrl}?error=access_denied&state=s`, [{ pid: process.pid, ...login(redirectUrl) }]))
+      .rejects.toThrow(LoginFailedError);
+    expect(await settled).toBeInstanceOf(Error);
   });
 });
 
