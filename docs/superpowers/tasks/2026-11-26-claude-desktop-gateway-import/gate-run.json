@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17807_claude-desktop-gateway-import",
+  "head": "1b5f6b626b4ddaca5e4d2b7b4fd5ab2834c304be",
+  "runner": "npm",
+  "started_at": "2026-12-01T06:30:51Z",
+  "completed_at": "2026-12-01T06:41:51Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5595,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 71733,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 28282,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 25729,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 351116,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "673 files passed, 13002 tests passed, 7 skipped; spool-io CR001c passed on 1b5f6b62"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 166644,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "47 files passed, 2 skipped; 390 tests passed, 12 skipped"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 430,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Verifies HEAD~1..HEAD only"
+    },
+    {
+      "id": "secrets",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 434,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output 'No staged changes to scan' (exit 0, nothing scanned). To run locally, stage changes with Docker/Gitleaks available; CI secrets-detection (reusable workflow) re-runs the scan unconditionally."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable workflow; cannot be run locally."
+    }
+  ],
+  "failures": {}
+}
