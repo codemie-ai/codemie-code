@@ -29,8 +29,6 @@ const MAX_URL_CHARS = 512;
 
 const KEY_SOURCE = CASE_INSENSITIVE_TICKET_KEY_RE.source;
 const BRACKET_MARKER_RE = /\[\s*ticket\s*:\s*([^\]\n]*)\]/gi;
-const SLASH_MARKER_RE = new RegExp(`(?:^|\\s)/ticket\\s+(${KEY_SOURCE})`, 'gi');
-const COLON_MARKER_RE = new RegExp(`\\bticket\\s*:\\s*(${KEY_SOURCE})`, 'gi');
 const GITHUB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/pull\/\d+(?!\d)/gi;
 const GITLAB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/-\/merge_requests\/\d+(?!\d)/gi;
 const JIRA_TOOL_RE = /(^|[-_.])(get|transition|edit|addOrEdit|create)?JiraIssue(Comment)?$/i;
@@ -55,28 +53,80 @@ function pushUnique(target: string[], seen: Set<string>, values: Iterable<string
   }
 }
 
+/**
+ * User-configurable key detection (see `ticket-config.ts`). With nothing configured the defaults apply unchanged.
+ * Every set holds UPPER-CASE project prefixes.
+ */
+export interface TicketKeyConfig {
+  /** Regex source that replaces the generic `KEY-N` shape for prompts, commands and branches. */
+  keyPattern?: string;
+  /** Extra prefixes ignored on top of the built-in denylist. */
+  ignorePrefixes?: ReadonlySet<string>;
+  /** Allowlist: when set, only keys with one of these prefixes are emitted. */
+  projects?: ReadonlySet<string>;
+}
+
+const customRegexCache = new Map<string, RegExp>();
+
+function customRegex(source: string, ignoreCase: boolean): RegExp {
+  const cacheKey = `${ignoreCase ? 'i' : 's'}:${source}`;
+  let re = customRegexCache.get(cacheKey);
+  if (!re) {
+    re = new RegExp(source, ignoreCase ? 'gi' : 'g');
+    customRegexCache.set(cacheKey, re);
+  }
+  return re;
+}
+
+/** The project prefix of a key: what precedes the last `-`, else its leading alphanumerics. */
+function prefixOf(key: string): string {
+  const dash = key.lastIndexOf('-');
+  return dash >= 0 ? key.slice(0, dash) : /^[A-Z0-9]*/.exec(key)?.[0] ?? key;
+}
+
 /** Distinct upper-cased keys in first-seen order; a key whose number is 0 is noise (`X-0`). */
-export function extractKeys(text: string, re: RegExp = DEFAULT_TICKET_KEY_RE): string[] {
+export function extractKeys(text: string, re: RegExp = DEFAULT_TICKET_KEY_RE, config?: TicketKeyConfig): string[] {
   const keys: string[] = [];
   const seen = new Set<string>();
-  const global = re.global ? re : new RegExp(re.source, `${re.flags}g`);
+  const base = config?.keyPattern ? customRegex(config.keyPattern, re.ignoreCase) : re;
+  const global = base.global ? base : new RegExp(base.source, `${base.flags}g`);
   for (const match of cap(text).matchAll(global)) {
     const key = match[0].toUpperCase();
     const dash = key.lastIndexOf('-');
-    if (Number(key.slice(dash + 1)) === 0 || NON_JIRA_PREFIXES.has(key.slice(0, dash))) continue;
+    if (dash >= 0 && Number(key.slice(dash + 1)) === 0) continue;
+    const prefix = prefixOf(key);
+    if (config?.projects && !config.projects.has(prefix)) continue;
+    // An explicitly allowlisted project is never treated as noise.
+    if (!config?.projects?.has(prefix) && (NON_JIRA_PREFIXES.has(prefix) || config?.ignorePrefixes?.has(prefix))) continue;
     pushUnique(keys, seen, [key]);
   }
   return keys;
 }
 
+const markerRegexCache = new Map<string, { slash: RegExp; colon: RegExp }>();
+
+function markerRegexes(keySource: string): { slash: RegExp; colon: RegExp } {
+  let res = markerRegexCache.get(keySource);
+  if (!res) {
+    res = {
+      slash: new RegExp(`(?:^|\\s)/ticket\\s+(${keySource})`, 'gi'),
+      colon: new RegExp(`\\bticket\\s*:\\s*(${keySource})`, 'gi'),
+    };
+    markerRegexCache.set(keySource, res);
+  }
+  return res;
+}
+
 /** Keys the prompt tags explicitly: `[ticket: X]`, `/ticket X`, `ticket: X`. */
-export function extractPromptMarkers(text: string): string[] {
+export function extractPromptMarkers(text: string, config?: TicketKeyConfig): string[] {
   const capped = cap(text);
   const keys: string[] = [];
   const seen = new Set<string>();
-  for (const match of capped.matchAll(BRACKET_MARKER_RE)) pushUnique(keys, seen, extractKeys(match[1], CASE_INSENSITIVE_TICKET_KEY_RE));
-  for (const match of capped.matchAll(SLASH_MARKER_RE)) pushUnique(keys, seen, extractKeys(match[1], CASE_INSENSITIVE_TICKET_KEY_RE));
-  for (const match of capped.matchAll(COLON_MARKER_RE)) pushUnique(keys, seen, extractKeys(match[1], CASE_INSENSITIVE_TICKET_KEY_RE));
+  const { slash, colon } = markerRegexes(config?.keyPattern ?? KEY_SOURCE);
+  const ci = (value: string): string[] => extractKeys(value, CASE_INSENSITIVE_TICKET_KEY_RE, config);
+  for (const match of capped.matchAll(BRACKET_MARKER_RE)) pushUnique(keys, seen, ci(match[1]));
+  for (const match of capped.matchAll(slash)) pushUnique(keys, seen, ci(match[1]));
+  for (const match of capped.matchAll(colon)) pushUnique(keys, seen, ci(match[1]));
   return keys;
 }
 
@@ -131,23 +181,23 @@ export function isJiraCreateTool(name: string): boolean {
 /** Top-level argument names that identify the ticket a write tool acts on. */
 const TARGET_ARG_NAMES = ['issueIdOrKey', 'issueKey', 'issue_key', 'key', 'issueId'];
 
-function targetKeys(args: unknown): string[] {
+function targetKeys(args: unknown, config?: TicketKeyConfig): string[] {
   if (typeof args !== 'object' || args === null) return [];
   const record = args as Record<string, unknown>;
   const keys: string[] = [];
   for (const name of TARGET_ARG_NAMES) {
-    if (typeof record[name] === 'string') keys.push(...extractKeys(record[name] as string, CASE_INSENSITIVE_TICKET_KEY_RE));
+    if (typeof record[name] === 'string') keys.push(...extractKeys(record[name] as string, CASE_INSENSITIVE_TICKET_KEY_RE, config));
   }
   return keys;
 }
 
 /** The new issue key from a create result: the JSON `key` field, else the first key in the text. */
-function createdKeys(output: string | undefined): string[] {
+function createdKeys(output: string | undefined, config?: TicketKeyConfig): string[] {
   if (!output) return [];
   const text = cap(output);
   const field = /"key"\s*:\s*"([^"]{1,64})"/i.exec(text);
-  const fromField = field ? extractKeys(field[1], CASE_INSENSITIVE_TICKET_KEY_RE) : [];
-  return fromField.length > 0 ? fromField : extractKeys(text, CASE_INSENSITIVE_TICKET_KEY_RE).slice(0, 1);
+  const fromField = field ? extractKeys(field[1], CASE_INSENSITIVE_TICKET_KEY_RE, config) : [];
+  return fromField.length > 0 ? fromField : extractKeys(text, CASE_INSENSITIVE_TICKET_KEY_RE, config).slice(0, 1);
 }
 
 function isBranchSegment(segment: string): boolean {
@@ -200,7 +250,9 @@ function modalBranch(branches: string[]): string | undefined {
   return best;
 }
 
-export function buildTicketEvidence(inputs: EvidenceInputs): TicketEvidence {
+export function buildTicketEvidence(inputs: EvidenceInputs, config?: TicketKeyConfig): TicketEvidence {
+  const keys = (text: string, caseInsensitive = false): string[] =>
+    extractKeys(text, caseInsensitive ? CASE_INSENSITIVE_TICKET_KEY_RE : DEFAULT_TICKET_KEY_RE, config);
   const promptMarkers: string[] = [];
   const promptMentions: string[] = [];
   const cliMarkers: string[] = [];
@@ -209,26 +261,26 @@ export function buildTicketEvidence(inputs: EvidenceInputs): TicketEvidence {
   const seen = { pm: new Set<string>(), pe: new Set<string>(), cm: new Set<string>(), ce: new Set<string>(), mr: new Set<string>() };
 
   for (const prompt of inputs.prompts) {
-    pushUnique(promptMarkers, seen.pm, extractPromptMarkers(prompt));
-    pushUnique(promptMentions, seen.pe, extractKeys(prompt));
+    pushUnique(promptMarkers, seen.pm, extractPromptMarkers(prompt, config));
+    pushUnique(promptMentions, seen.pe, keys(prompt));
     pushUnique(promptMrUrls, seen.mr, extractMrUrls(prompt));
   }
 
   for (const call of inputs.toolCalls) {
     // Calls arrive chronologically, so first-seen order is chronological; the last marker is the strongest.
     if (isJiraWriteTool(call.name)) {
-      const markers = isJiraCreateTool(call.name) ? createdKeys(call.output) : targetKeys(call.arguments);
+      const markers = isJiraCreateTool(call.name) ? createdKeys(call.output, config) : targetKeys(call.arguments, config);
       pushUnique(cliMarkers, seen.cm, markers);
       // Everything else in the arguments (parent, links, jql, ...) is only a mention.
-      pushUnique(cliMentions, seen.ce, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE).filter((k) => !markers.includes(k) && !seen.cm.has(k)));
+      pushUnique(cliMentions, seen.ce, keys(argumentText(call.arguments), true).filter((k) => !markers.includes(k) && !seen.cm.has(k)));
     } else if (isJiraReadTool(call.name) || isJiraToolName(call.name)) {
-      pushUnique(cliMentions, seen.ce, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE));
+      pushUnique(cliMentions, seen.ce, keys(argumentText(call.arguments), true));
     }
     if (typeof call.command === 'string') {
       // Only the branch-creating segment of a compound command marks a ticket; the rest merely mentions it.
       for (const segment of cap(call.command).split(SEGMENT_SPLIT_RE)) {
-        if (isBranchSegment(segment)) pushUnique(cliMarkers, seen.cm, extractKeys(segment, CASE_INSENSITIVE_TICKET_KEY_RE));
-        else pushUnique(cliMentions, seen.ce, extractKeys(segment));
+        if (isBranchSegment(segment)) pushUnique(cliMarkers, seen.cm, keys(segment, true));
+        else pushUnique(cliMentions, seen.ce, keys(segment));
       }
       if (isGhCommand(call.command)) {
         pushUnique(promptMrUrls, seen.mr, extractMrUrls(call.command));

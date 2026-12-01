@@ -377,6 +377,8 @@ Filter flags:
 Source flags:
   --include-external [policy]  Also count local sessions CodeMie did not launch: windows, always, or never
                             (see "Session provenance")
+  --ticket-projects <list>  Evidence: only ticket keys of these projects, e.g. AU,EPMCDME
+  --ticket-key-pattern <re> Evidence: regex replacing the generic KEY-N ticket shape (see "Session ticket evidence")
 
 Other flags:
   -v, --verbose             Session-level breakdown in the terminal output
@@ -400,6 +402,41 @@ codemie analytics otel --file <path> [options]
 ```
 
 All filter, report, and export flags from the base command also apply to `analytics otel`. The source flag does not: an OTEL events file is not gated on CodeMie ownership, so `--include-external` has no meaning here. Cost is read from each event's native `cost_usd`.
+
+---
+
+## Session ticket evidence
+
+For sessions of local GitHub Copilot (CLI and desktop), the JSON report links a session to Jira tickets and git without ever carrying prompt text. Each session record gains these optional fields (other agents' records are unchanged), and `meta.evidenceVersion` is `1` when any session has them:
+
+| Field | Meaning |
+|-------|---------|
+| `promptMarkers` | Ticket keys the user tagged explicitly in a prompt: `[ticket: AU-1]`, `/ticket AU-1`, `ticket: AU-1` |
+| `promptMentions` | Every distinct ticket key written in the user's prompts |
+| `cliMarkers` | Keys the session acted on: the target of a Jira write tool (`transition*`, `edit*`, `addOrEdit*Comment`; for `create*` the new issue's key from the result) and keys in branch-creating git commands (`git checkout -b`, `git switch -c`, `git branch <name>`). Chronological, so the last one is the strongest |
+| `cliMentions` | Keys that only appeared: Jira read tools (`get*`, `list*`, `search*`), other arguments of write tools (`parent`, links, ...), and other shell commands (`git commit -m`, `gh pr create`, ...) |
+| `promptMrUrls` | GitHub pull-request and GitLab merge-request URLs in prompts and in the output of `gh` / `glab` commands (credentials, query and fragment removed) |
+| `branches` | The git branches the session ran on, in order; the report's branch falls back to the main one instead of `Unknown` (from the session log, then `workspace.yaml`, then the working directory's git) |
+| `repository` | `owner/repo` of the session's repository |
+| `sessionName` | The name the user gave the session; blank with `--redact` |
+
+Keys are `PROJECT-123`, upper-cased, de-duplicated and in first-seen order. Common non-Jira tokens (`GPT-4`, `UTF-8`, `SHA-256`, `CVE-…`, …) are ignored.
+
+### Configuring key detection
+
+Optional, in order of priority per setting: the flags of `codemie analytics`, environment variables, then the `tickets` section of `~/.codemie/analytics-sync.json` (which `codemie analytics sync run` also reads). Configuration values are never written to the report.
+
+| Setting | Flag | Environment variable | `tickets` field |
+|---------|------|----------------------|-----------------|
+| Only keys of these projects | `--ticket-projects AU,EPMCDME` | `CODEMIE_ANALYTICS_TICKET_PROJECTS` | `projects` (array) |
+| Regex replacing the generic `KEY-N` shape | `--ticket-key-pattern "(AU\|EPMCDME)-\d+"` | `CODEMIE_ANALYTICS_TICKET_KEY_PATTERN` | `keyPattern` (string) |
+| Extra prefixes to ignore | — | — | `ignorePrefixes` (array) |
+
+```json
+{ "tickets": { "projects": ["AU", "EPMCDME"], "ignorePrefixes": ["ABC"] } }
+```
+
+A pattern longer than 200 characters, one that does not compile, matches the empty string or nests quantifiers (`(a+)+`) is ignored with a warning, and the default detection applies. `sync install` rewrites the settings file but keeps an existing `tickets` section. `sync run` has no flags of its own: it uses the environment and the settings file.
 
 ---
 

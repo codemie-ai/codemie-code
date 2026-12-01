@@ -278,6 +278,10 @@ export interface AnalyticsOptions {
   redact?: boolean;
   /** When true (via --include-external), also count native sessions CodeMie did not launch. */
   includeExternal?: boolean;
+  /** `--ticket-projects <AU,EPMCDME>`: only keys of these projects are reported as evidence. */
+  ticketProjects?: string;
+  /** `--ticket-key-pattern <regex>`: replaces the generic `KEY-N` shape for evidence key detection. */
+  ticketKeyPattern?: string;
 }
 
 /** Options for the `analytics otel` subcommand: the shared base plus OTEL-specific flags. */

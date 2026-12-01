@@ -16,7 +16,7 @@ import { readWorkspaceManifest } from '../../../../agents/plugins/copilot-cli/co
 import { detectGitBranch, detectGitRemoteRepo } from '../../../../utils/processes.js';
 import { logger } from '../../../../utils/logger.js';
 import { collectCopilotEvidenceInputs } from '../copilot-evidence.js';
-import { buildTicketEvidence } from '../ticket-evidence.js';
+import { buildTicketEvidence, type TicketKeyConfig } from '../ticket-evidence.js';
 
 /** Upper bound on one git probe; the underlying helper's own timeout is 5s. */
 const GIT_PROBE_TIMEOUT_MS = 2000;
@@ -75,13 +75,13 @@ function isCopilotEventsSession(raw: RawSessionData): boolean {
     && basename(raw.agentSessionFile).toLowerCase() === 'events.jsonl';
 }
 
-async function evidenceFor(raw: RawSessionData, file: string, deps: EvidenceDeps): Promise<TicketEvidence | undefined> {
+async function evidenceFor(raw: RawSessionData, file: string, deps: EvidenceDeps, config?: TicketKeyConfig): Promise<TicketEvidence | undefined> {
   const size = deps.fileSize(file);
   if (size !== undefined && size > MAX_EVENTS_BYTES) {
     logger.debug(`[analytics] skipping evidence for ${raw.sessionId}: transcript is ${size} bytes`);
     return undefined;
   }
-  const evidence = buildTicketEvidence(collectCopilotEvidenceInputs(deps.readEvents(file)));
+  const evidence = buildTicketEvidence(collectCopilotEvidenceInputs(deps.readEvents(file)), config);
   const manifest = deps.readManifest(dirname(file));
 
   let branch = evidence.primaryBranch ?? manifest?.branch;
@@ -117,7 +117,8 @@ function memoizeByDir(probe: (cwd: string) => Promise<string | undefined>): (cwd
 /** Attach evidence to every Copilot session that has an `events.jsonl`; mutates and returns `raws`. */
 export async function enrichSessionEvidence(
   raws: RawSessionData[],
-  baseDeps: EvidenceDeps = realEvidenceDeps
+  baseDeps: EvidenceDeps = realEvidenceDeps,
+  ticketConfig?: TicketKeyConfig
 ): Promise<RawSessionData[]> {
   const deps: EvidenceDeps = {
     ...baseDeps,
@@ -128,7 +129,7 @@ export async function enrichSessionEvidence(
   for (let i = 0; i < targets.length; i += CONCURRENCY) {
     await Promise.all(targets.slice(i, i + CONCURRENCY).map(async (raw) => {
       try {
-        const evidence = await evidenceFor(raw, raw.agentSessionFile as string, deps);
+        const evidence = await evidenceFor(raw, raw.agentSessionFile as string, deps, ticketConfig);
         if (evidence) raw.evidence = evidence;
       } catch (error) {
         logger.debug(`[analytics] evidence enrichment failed for ${raw.sessionId}:`, error);

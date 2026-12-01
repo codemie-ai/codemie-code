@@ -88,10 +88,13 @@ export function createAnalyticsCommand(): Command {
       '--include-external [policy]',
       `Also count native agent sessions CodeMie did not launch (e.g. plain \`claude\`): ${INCLUDE_EXTERNAL_ACCEPTED}`
     )
+    .option('--ticket-projects <list>', 'Evidence: report only ticket keys of these comma-separated projects (e.g. AU,EPMCDME); env CODEMIE_ANALYTICS_TICKET_PROJECTS')
+    .option('--ticket-key-pattern <regex>', 'Evidence: regex (max 200 chars) replacing the generic KEY-N ticket shape; env CODEMIE_ANALYTICS_TICKET_KEY_PATTERN')
     .action((options: AnalyticsOptions & { includeExternal?: string | true }) => {
       const includeExternal = resolveIncludeExternal(options.includeExternal, false);
       if (includeExternal === null) return;
-      return runAnalytics({ ...options, includeExternal }, new SessionsSource());
+      const { ticketProjects, ticketKeyPattern } = options;
+      return runAnalytics({ ...options, includeExternal }, new SessionsSource({ ticketProjects, ticketKeyPattern }));
     });
   registerDeprecation(BARE_INCLUDE_EXTERNAL);
 

@@ -5,7 +5,8 @@
  * `~/.codemie/analytics-sync.json`. The webhook URL is a secret-bearing value, so the file
  * is always written mode `0o600` and re-chmod'd after every write. `install` always
  * overwrites the file wholesale (even a pre-existing collector settings file with a
- * different shape), so there is no merge-with-existing-file path here.
+ * different shape), so there is no merge-with-existing-file path here — except that the
+ * user-authored `tickets` section survives a rewrite.
  */
 
 import { readFile, unlink } from 'fs/promises';
@@ -18,7 +19,8 @@ import { writePrivateJson, writePrivateText } from './private-file.js';
 import { decodeWebhook } from './webhook-encoding.js';
 import { redactSecrets } from './redact.js';
 import { validateSchedulerName } from './scheduler/generators.js';
-import type { GitSettings, IncludeExternalPolicy, InstallOptions, SyncSettings } from './types.js';
+import type { GitSettings, IncludeExternalPolicy, InstallOptions, SyncSettings, TicketSettings } from './types.js';
+import { readTicketSettings } from '../ticket-config.js';
 
 export const DEFAULT_LOOKBACK_DAYS = 7;
 export const DEFAULT_AT = '03:00';
@@ -413,7 +415,25 @@ export async function loadSyncSettings(path: string = getSyncSettingsPath()): Pr
     settings.localJob = { node: job.node, entry: job.entry };
   }
 
+  const tickets = readTicketSettings(stored.tickets);
+  if (tickets !== undefined) settings.tickets = tickets;
+
   return settings;
+}
+
+/**
+ * The `tickets` section of the settings file at `path`, whatever else the file holds (it need not
+ * configure a delivery target). Never throws: a missing, unreadable or malformed file, or a bad
+ * section, yields `undefined`.
+ */
+export async function loadTicketSettings(path: string = getSyncSettingsPath()): Promise<TicketSettings | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf-8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    return readTicketSettings((parsed as { tickets?: unknown }).tickets);
+  } catch {
+    return undefined;
+  }
 }
 
 function isLocalJob(value: unknown): value is { node: string; entry: string } {
@@ -427,10 +447,12 @@ function isLocalJob(value: unknown): value is { node: string; entry: string } {
  * temporary file renamed over it.
  *
  * Always a whole-file overwrite: a pre-existing file at `path` — including one written by
- * the standalone collector, with a different shape — is replaced entirely.
+ * the standalone collector, with a different shape — is replaced entirely. The one exception is
+ * the user-authored `tickets` section, which is carried over when `settings` has none.
  */
 export async function writeSyncSettings(settings: SyncSettings, path: string = getSyncSettingsPath()): Promise<void> {
-  await writePrivateJson(path, settings);
+  const tickets = settings.tickets ?? (await loadTicketSettings(path));
+  await writePrivateJson(path, tickets ? { ...settings, tickets } : settings);
 }
 
 /**

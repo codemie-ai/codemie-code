@@ -53,6 +53,18 @@ export interface SyncSettings {
   local?: true;
   /** The node binary and CLI entry the local mode's job was installed with. */
   localJob?: { node: string; entry: string };
+  /** Ticket-key detection for analytics evidence; `install` keeps an existing section. */
+  tickets?: TicketSettings;
+}
+
+/** The `tickets` section of the settings file: how analytics evidence recognizes ticket keys. */
+export interface TicketSettings {
+  /** Regex source replacing the generic `KEY-N` shape, e.g. `(AU|EPMCDME)-\d+`. */
+  keyPattern?: string;
+  /** Extra upper-case prefixes ignored on top of the built-in non-Jira list. */
+  ignorePrefixes?: string[];
+  /** Allowlist of project prefixes; when set, only their keys are reported. */
+  projects?: string[];
 }
 
 /** Raw flags accepted by `codemie analytics sync install`. */
