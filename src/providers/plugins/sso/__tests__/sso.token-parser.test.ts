@@ -147,14 +147,35 @@ describe('parseSSOToken hardening', () => {
     const original = AbortSignal.any;
     (AbortSignal as { any?: unknown }).any = undefined;
     try {
-      const fetchMock = vi.fn().mockResolvedValue({ ok: false });
-      vi.stubGlobal('fetch', fetchMock);
       const controller = new AbortController();
+      let during: boolean | undefined;
+      let before: boolean | undefined;
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_u: string, init: { signal: AbortSignal }) => {
+        before = init.signal.aborted;
+        controller.abort();
+        during = init.signal.aborted;
+        return { ok: false };
+      }));
       await parseSSOToken(raw, { codeMieUrl: BASE, signal: controller.signal });
-      const used = fetchMock.mock.calls[0][1].signal as AbortSignal;
-      expect(used.aborted).toBe(false);
-      controller.abort();
-      expect(used.aborted).toBe(true);
+      expect(before).toBe(false);
+      expect(during).toBe(true);
+    } finally {
+      (AbortSignal as { any?: unknown }).any = original;
+    }
+  });
+
+  it('removes its abort listener from the caller signal once the parse settles', async () => {
+    const original = AbortSignal.any;
+    (AbortSignal as { any?: unknown }).any = undefined;
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      await parseSSOToken(raw, { codeMieUrl: BASE, signal: controller.signal });
+      expect(add).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(remove.mock.calls[0][1]).toBe(add.mock.calls[0][1]);
     } finally {
       (AbortSignal as { any?: unknown }).any = original;
     }

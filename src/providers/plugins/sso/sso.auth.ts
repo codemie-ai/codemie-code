@@ -23,6 +23,7 @@ import { ConfigurationError } from '../../../utils/errors.js';
 import { callbackResultPage, callbackErrorPage } from './sso.callback-pages.js';
 
 const HEADLESS_MAX_ATTEMPTS = 3;
+const HEADLESS_DEFAULT_TIMEOUT_MS = 300000;
 
 /**
  * Normalize URL to base (protocol + host)
@@ -202,7 +203,8 @@ export class CodeMieSSO {
    */
   private async authenticateHeadless(config: SSOAuthConfig): Promise<SSOAuthResult> {
     const signal = this.abortController!.signal;
-    const deadline = Date.now() + (config.timeout || 120000);
+    // Cross-device sign-in (open URL elsewhere, sign in, paste) takes longer than a local redirect
+    const deadline = Date.now() + (config.timeout || HEADLESS_DEFAULT_TIMEOUT_MS);
     // Never bound: the backend only needs a plausible callback port to build the redirect
     const fakePort = 49152 + Math.floor(Math.random() * 16000);
     const ssoUrl = `${ensureApiBase(config.codeMieUrl)}/v1/auth/login/${fakePort}`;
@@ -228,6 +230,8 @@ export class CodeMieSSO {
         const parsed = await parseSSOToken(pasted, { codeMieUrl: this.codeMieUrl, signal, requireLocalRedirect: true });
         return { success: true, apiUrl: parsed.apiUrl, cookies: parsed.cookies };
       } catch (error) {
+        // A cancel during the parse (config.js fetch) ends the login now, not one loop turn later
+        if (signal.aborted) throw new ConfigurationError(ABORT_MESSAGE);
         lastError = error instanceof Error ? error.message : 'Authentication failed';
         if (attempt < HEADLESS_MAX_ATTEMPTS) {
           console.log(chalk.yellow(`${lastError} (attempt ${attempt}/${HEADLESS_MAX_ATTEMPTS})`));

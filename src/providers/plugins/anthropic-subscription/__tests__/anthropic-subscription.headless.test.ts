@@ -18,6 +18,7 @@ vi.mock('../../../../utils/logger.js', () => ({
 }));
 
 import { AnthropicSubscriptionSetupSteps } from '../anthropic-subscription.setup-steps.js';
+import { logger } from '../../../../utils/logger.js';
 
 function setTTY(value: boolean): void {
   Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
@@ -99,6 +100,17 @@ describe('AnthropicSubscriptionSetupSteps headless login', () => {
     expect((err as Error).message).toContain('claude setup-token');
     expect((err as Error).message).toContain('CLAUDE_CODE_OAUTH_TOKEN');
     expect((err as Error).message).not.toContain('timed out');
+  });
+
+  it('logs the original login error at debug level while the user sees the fixed message', async () => {
+    mockStatus.mockResolvedValue({ loggedIn: false });
+    const cause = new Error('spawn claude ENOENT');
+    mockLogin.mockRejectedValueOnce(cause);
+
+    const err = await AnthropicSubscriptionSetupSteps.getCredentials(false, { headless: true }).catch((e: Error) => e);
+
+    expect(logger.debug).toHaveBeenCalledWith(expect.any(String), cause);
+    expect((err as Error).message).not.toContain('ENOENT');
   });
 
   it('keeps the browser path unchanged without the flag', async () => {
