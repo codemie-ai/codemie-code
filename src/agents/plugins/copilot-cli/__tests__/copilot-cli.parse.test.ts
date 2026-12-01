@@ -138,6 +138,25 @@ describe('CopilotCliSessionAdapter.parseSessionFile', () => {
     expect(turns[0].cwd).toBe('/repo/app');
   });
 
+  it('follows the branch through session.resume and session.context_changed per turn', async () => {
+    const events = [
+      LINES[0],
+      { type: 'user.message', timestamp: '2026-06-16T06:21:02Z', data: { text: 'one' } },
+      { type: 'session.resume', timestamp: '2026-06-16T06:22:00Z', data: { context: { cwd: '/repo/app', branch: 'feature/AU-1' } } },
+      { type: 'user.message', timestamp: '2026-06-16T06:22:01Z', data: { text: 'two' } },
+      { type: 'session.context_changed', timestamp: '2026-06-16T06:23:00Z', data: { branch: 'feature/AU-2', cwd: '/repo/app' } },
+      { type: 'assistant.message', timestamp: '2026-06-16T06:23:01Z', data: { model: 'gpt-5.4' } },
+    ];
+    writeFileSync(file, events.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+    const parsed = await newAdapter().parseSessionFile(file, 'sess-1');
+    const branches = (parsed.messages as Array<{ type?: string; gitBranch?: string }>)
+      .filter((m) => m.type === 'user' || m.type === 'assistant')
+      .map((m) => m.gitBranch);
+
+    expect(branches).toEqual(['main', 'feature/AU-1', 'feature/AU-2']);
+  });
+
   it('pairs tool.execution_start with _complete by toolCallId for names and outcomes', async () => {
     const parsed = await newAdapter().parseSessionFile(file, 'sess-1');
 

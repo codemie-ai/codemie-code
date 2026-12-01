@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import type { MetricDelta } from '../../../agents/core/metrics/types.js';
-import type { AnalyticsFilter } from './types.js';
+import type { AnalyticsFilter, TicketEvidence } from './types.js';
 import { getCodemiePath } from '../../../utils/paths.js';
 import { agentMatchesAnalyticsFilter } from './cost/codex-agent.js';
 import { SESSION_ORIGIN } from '../../../agents/core/session/types.js';
@@ -131,6 +131,8 @@ export interface RawSessionData {
    * `completed_`-prefixed metadata).
    */
   agentSessionFile?: string;
+  /** Session->Jira->git evidence, set by the evidence enricher for Copilot sessions. */
+  evidence?: TicketEvidence;
   /** Internal native-log snapshot; never serialized into report data. */
   [INTERNAL_PARSED_FAMILY]?: InternalParsedFamilyCapture;
 }

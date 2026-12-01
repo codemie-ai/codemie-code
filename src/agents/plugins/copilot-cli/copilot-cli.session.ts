@@ -43,7 +43,7 @@ import {
   inRun,
   runShutdownShare,
 } from './copilot-cli.usage.js';
-import { applyShutdownShare, callFileOperations, directoryCursor, type ToolCall } from './copilot-cli.file-operations.js';
+import { applyShutdownShare, branchCursor, callFileOperations, directoryCursor, type ToolCall } from './copilot-cli.file-operations.js';
 import type {
   CopilotSessionStartData,
   CopilotShutdownData,
@@ -231,6 +231,7 @@ export class CopilotCliSessionAdapter implements SessionAdapter {
     // tool.execution_complete carries just toolCallId + a boolean success. Pair by id.
     const toolCallById = new Map<string, ToolCall>();
     const callDirectory = directoryCursor(events);
+    const turnBranch = branchCursor(events);
 
     // Only the newest CLI builds put `model` on each assistant.message; 1.0.17 and every
     // 0.0.x omit it. Track the model in effect from session.model_change so those turns
@@ -302,7 +303,7 @@ export class CopilotCliSessionAdapter implements SessionAdapter {
             type: 'user',
             timestamp: event.timestamp,
             cwd,
-            gitBranch: branch,
+            gitBranch: turnBranch(event),
             message: { role: 'user', content: typeof text === 'string' ? text : '' },
           });
           break;
@@ -320,7 +321,7 @@ export class CopilotCliSessionAdapter implements SessionAdapter {
             type: 'assistant',
             timestamp: event.timestamp,
             cwd,
-            gitBranch: branch,
+            gitBranch: turnBranch(event),
             message: {
               role: 'assistant',
               model: data.model ?? currentModel,

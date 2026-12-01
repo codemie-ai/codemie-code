@@ -39,6 +39,29 @@ export function directoryCursor(events: CopilotEvent[]): (at: CopilotEvent) => s
   };
 }
 
+/**
+ * The git branch in effect at an event: the `branch` of the latest `session.start` / `session.resume` /
+ * `session.context_changed` at or before it; one without a branch keeps the one before.
+ * Asked in event order, it walks the events once.
+ */
+export function branchCursor(events: CopilotEvent[]): (at: CopilotEvent) => string | undefined {
+  let next = 0;
+  let branch: string | undefined;
+  return (at) => {
+    while (next < events.length) {
+      const event = events[next++];
+      if (event.type === 'session.start' || event.type === 'session.resume') {
+        branch = (event.data as CopilotSessionStartData | undefined)?.context?.branch ?? branch;
+      } else if (event.type === 'session.context_changed') {
+        const changed = (event.data as { branch?: unknown } | undefined)?.branch;
+        if (typeof changed === 'string' && changed) branch = changed;
+      }
+      if (event === at) break;
+    }
+    return branch;
+  };
+}
+
 /** A file-writing tool call as its start event names it. */
 export interface ToolCall {
   name: string;

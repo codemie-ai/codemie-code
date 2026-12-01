@@ -9,8 +9,10 @@
  *
  * Redaction is an allowlist-by-omission over the three leaking fields only; every metric
  * (tokens, cost, turns, tools, models, timings) is left untouched so analytics stay intact.
- * Kept: `userEmail` (attribution) and `branch` (branch names may still hint at a ticket or
- * topic — callers that need stricter handling should filter before exporting).
+ * Kept: `userEmail` (attribution), `branch` (branch names may still hint at a ticket or
+ * topic — callers that need stricter handling should filter before exporting) and the ticket
+ * evidence (keys, MR/PR URLs, branches, repository — identifiers, not free text). The one
+ * free-text evidence field, the user-chosen `sessionName`, is blanked like `title`.
  *
  * Pure: returns a new payload and never mutates its input.
  */
@@ -32,6 +34,7 @@ function redactSession(session: ReportSessionRecord): ReportSessionRecord {
   return {
     ...rest,
     title: '',
+    ...(session.sessionName !== undefined ? { sessionName: '' } : {}),
     project: projectBasename(session.project),
   };
 }

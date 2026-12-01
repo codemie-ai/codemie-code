@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { buildPayload } from '../payload-builder.js';
+import { redactPayload } from '../redact.js';
 import type { RootAnalytics } from '../../types.js';
 import type { SessionCostIndex, CostSummary, SessionCost, DispatchEvent } from '../../cost/types.js';
 
@@ -647,5 +648,71 @@ describe('buildPayload — copilot-cli specific fields', () => {
     const cov = payload.meta.coverage.find((c) => c.agentName === 'copilot-cli')!;
 
     expect(cov).toEqual({ agentName: 'copilot-cli', total: 3, priced: 2, withLog: 3 });
+  });
+});
+
+describe('buildPayload — ticket evidence', () => {
+  const evidence = {
+    promptMarkers: ['AU-1'],
+    promptMentions: ['AU-1', 'AU-2'],
+    cliMarkers: ['AU-1'],
+    cliMentions: [],
+    promptMrUrls: ['https://github.com/o/r/pull/7'],
+    branches: ['feature/AU-1'],
+    primaryBranch: 'feature/AU-1',
+    sessionName: 'my session',
+    repository: 'o/r',
+  };
+
+  it('emits evidence fields and meta.evidenceVersion only when evidence is present', () => {
+    const payload = buildPayload(
+      singleBranchRoot([session({ sessionId: 'e1', agentName: 'copilot-cli', evidence }), session({ sessionId: 'c1' })]),
+      pricedIndex('e1', 'c1'), summary, ctxAll
+    );
+    const withEvidence = payload.sessions.find((s) => s.sessionId === 'e1')!;
+    const without = payload.sessions.find((s) => s.sessionId === 'c1')!;
+
+    expect(withEvidence.promptMarkers).toEqual(['AU-1']);
+    expect(withEvidence.promptMentions).toEqual(['AU-1', 'AU-2']);
+    expect(withEvidence.cliMarkers).toEqual(['AU-1']);
+    expect(withEvidence.cliMentions).toEqual([]);
+    expect(withEvidence.promptMrUrls).toEqual(['https://github.com/o/r/pull/7']);
+    expect(withEvidence.branches).toEqual(['feature/AU-1']);
+    expect(withEvidence.sessionName).toBe('my session');
+    expect(withEvidence.repository).toBe('o/r');
+    expect(payload.meta.evidenceVersion).toBe(1);
+    expect(Object.keys(without)).not.toContain('promptMarkers');
+    expect(Object.keys(without)).not.toContain('repository');
+  });
+
+  it('omits meta.evidenceVersion when no session has evidence', () => {
+    const payload = buildPayload(singleBranchRoot([session({ sessionId: 'c1' })]), pricedIndex('c1'), summary, ctxAll);
+    expect(payload.meta.evidenceVersion).toBeUndefined();
+  });
+
+  it("falls back to evidence.primaryBranch when the branch is 'Unknown'", () => {
+    const payload = buildPayload(
+      singleBranchRoot([session({ sessionId: 'e1', primaryBranch: 'Unknown', evidence })]),
+      pricedIndex('e1'), summary, ctxAll
+    );
+    expect(payload.sessions[0].branch).toBe('feature/AU-1');
+  });
+});
+
+describe('redactPayload — evidence', () => {
+  it('blanks sessionName but keeps keys, URLs and repository', () => {
+    const payload = buildPayload(
+      singleBranchRoot([session({ sessionId: 'e1', evidence: {
+        promptMarkers: ['AU-1'], promptMentions: [], cliMarkers: [], cliMentions: [],
+        promptMrUrls: ['https://github.com/o/r/pull/7'], branches: [], sessionName: 'secret name', repository: 'o/r',
+      } })]),
+      pricedIndex('e1'), summary, ctxAll
+    );
+    const redacted = redactPayload(payload).sessions[0];
+
+    expect(redacted.sessionName).toBe('');
+    expect(redacted.promptMarkers).toEqual(['AU-1']);
+    expect(redacted.promptMrUrls).toEqual(['https://github.com/o/r/pull/7']);
+    expect(redacted.repository).toBe('o/r');
   });
 });

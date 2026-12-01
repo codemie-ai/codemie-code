@@ -1,0 +1,207 @@
+/**
+ * Ticket evidence: the Jira keys, MR/PR URLs and branches a session's prompts and tool calls name.
+ *
+ * Pure (no I/O). Only keys, URLs and branch names are ever emitted — never prompt or command text.
+ * Every input string is capped so one huge prompt or tool output cannot dominate a report run.
+ */
+
+import type { TicketEvidence } from './types.js';
+
+/**
+ * Ticket-key shape `KEY-N`, UPPER-CASE only: free text is full of `gpt-4`, `utf-8`, `ubuntu-22`.
+ * A bare project name (`project = AU`) is not a key.
+ */
+export const DEFAULT_TICKET_KEY_RE = /\b[A-Z][A-Z0-9]+-\d+\b/g;
+
+/** Case-insensitive variant, for places that are explicit about naming a ticket (markers, Jira tool args, branch names). */
+export const CASE_INSENSITIVE_TICKET_KEY_RE = /\b[A-Z][A-Z0-9]+-\d+\b/gi;
+
+/** Common `WORD-N` tokens that are not Jira projects. */
+const NON_JIRA_PREFIXES: ReadonlySet<string> = new Set([
+  'GPT', 'UTF', 'SHA', 'ISO', 'RFC', 'CVE', 'CWE', 'MD', 'AES', 'RSA', 'PEP', 'IEEE', 'TLS', 'SSL', 'HTTP', 'HTTPS',
+  'UTC', 'GMT', 'ES', 'WIN', 'ARM', 'X', 'USB', 'IPV', 'TCP', 'UDP', 'CP', 'LATIN', 'WINDOWS', 'UBUNTU', 'DEBIAN',
+]);
+
+/** Longest slice of any single input string that is scanned. */
+const MAX_INPUT_CHARS = 64 * 1024;
+/** Longest MR/PR URL kept; a longer match is not a URL worth reporting. */
+const MAX_URL_CHARS = 512;
+
+const KEY_SOURCE = CASE_INSENSITIVE_TICKET_KEY_RE.source;
+const BRACKET_MARKER_RE = /\[\s*ticket\s*:\s*([^\]\n]*)\]/gi;
+const SLASH_MARKER_RE = new RegExp(`(?:^|\\s)/ticket\\s+(${KEY_SOURCE})`, 'gi');
+const COLON_MARKER_RE = new RegExp(`\\bticket\\s*:\\s*(${KEY_SOURCE})`, 'gi');
+const GITHUB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/pull\/\d+(?!\d)/gi;
+const GITLAB_MR_RE = /https?:\/\/[^\s"'<>()[\]\\]{1,512}\/-\/merge_requests\/\d+(?!\d)/gi;
+const JIRA_TOOL_RE = /(^|[-_.])(get|transition|edit|addOrEdit|create)?JiraIssue(Comment)?$/i;
+const BRANCH_SEGMENT_RE = /\bgit\b(?:\s+-C\s+\S+)?\s+(?:checkout\s+(?:-[bB]\b|--orphan\b)|switch\s+(?:-c\b|-C\b|--create\b)|branch\s+[^-\s])/i;
+/** Compound-command separators: `&&`, `||`, `;`, `|`, `&`, newline. */
+const SEGMENT_SPLIT_RE = /&&|\|\||[;|&\n]/;
+const GH_SEGMENT_RE = /(?:^|&&|\|\||[;|&\n])\s*(?:gh|glab)\b/;
+
+function cap(text: string): string {
+  return text.length > MAX_INPUT_CHARS ? text.slice(0, MAX_INPUT_CHARS) : text;
+}
+
+function pushUnique(target: string[], seen: Set<string>, values: Iterable<string>): void {
+  for (const value of values) {
+    if (!seen.has(value)) {
+      seen.add(value);
+      target.push(value);
+    }
+  }
+}
+
+/** Distinct upper-cased keys in first-seen order; a key whose number is 0 is noise (`X-0`). */
+export function extractKeys(text: string, re: RegExp = DEFAULT_TICKET_KEY_RE): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  const global = re.global ? re : new RegExp(re.source, `${re.flags}g`);
+  for (const match of cap(text).matchAll(global)) {
+    const key = match[0].toUpperCase();
+    const dash = key.lastIndexOf('-');
+    if (Number(key.slice(dash + 1)) === 0 || NON_JIRA_PREFIXES.has(key.slice(0, dash))) continue;
+    pushUnique(keys, seen, [key]);
+  }
+  return keys;
+}
+
+/** Keys the prompt tags explicitly: `[ticket: X]`, `/ticket X`, `ticket: X`. */
+export function extractPromptMarkers(text: string): string[] {
+  const capped = cap(text);
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const match of capped.matchAll(BRACKET_MARKER_RE)) pushUnique(keys, seen, extractKeys(match[1], CASE_INSENSITIVE_TICKET_KEY_RE));
+  for (const match of capped.matchAll(SLASH_MARKER_RE)) pushUnique(keys, seen, extractKeys(match[1], CASE_INSENSITIVE_TICKET_KEY_RE));
+  for (const match of capped.matchAll(COLON_MARKER_RE)) pushUnique(keys, seen, extractKeys(match[1], CASE_INSENSITIVE_TICKET_KEY_RE));
+  return keys;
+}
+
+/** The URL rebuilt as origin + path: userinfo (`user:token@`), query and fragment never survive. */
+function sanitizeUrl(raw: string): string | undefined {
+  try {
+    const url = new URL(raw);
+    const clean = `${url.origin}${url.pathname}`;
+    return clean.length <= MAX_URL_CHARS ? clean : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** GitHub `/pull/N` and GitLab `/-/merge_requests/N` URLs, without credentials, query or fragment. */
+export function extractMrUrls(text: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const capped = cap(text);
+  for (const re of [GITHUB_MR_RE, GITLAB_MR_RE]) {
+    const clean = [...capped.matchAll(re)].map((m) => sanitizeUrl(m[0])).filter((u): u is string => u !== undefined);
+    pushUnique(urls, seen, clean);
+  }
+  return urls;
+}
+
+/** Whether a command line runs `gh` / `glab`, alone or as a segment of a compound command (`cd x && gh pr create`). */
+export function isGhCommand(command: string): boolean {
+  return GH_SEGMENT_RE.test(cap(command));
+}
+
+/** Whether a tool name is a Jira issue MCP tool (`getJiraIssue`, `atlassian-transitionJiraIssue`, ...). */
+export function isJiraToolName(name: string): boolean {
+  return JIRA_TOOL_RE.test(name);
+}
+
+function isBranchSegment(segment: string): boolean {
+  return BRANCH_SEGMENT_RE.test(segment);
+}
+
+/** `branch` when any segment of the command creates a git branch; `other` for everything else. */
+export function classifyShellCommand(command: string): 'branch' | 'other' {
+  return cap(command).split(SEGMENT_SPLIT_RE).some(isBranchSegment) ? 'branch' : 'other';
+}
+
+export interface EvidenceToolCall {
+  name: string;
+  /** Shell command line, for shell tools. */
+  command?: string;
+  /** Raw tool arguments (scanned for keys on Jira tools only). */
+  arguments?: unknown;
+  /** Output text; supplied only for commands whose output is worth scanning (gh / glab). */
+  output?: string;
+}
+
+export interface EvidenceInputs {
+  prompts: string[];
+  toolCalls: EvidenceToolCall[];
+  /** The branch in effect at each turn, in order. */
+  turnBranches: string[];
+}
+
+function argumentText(args: unknown): string {
+  if (typeof args === 'string') return args;
+  try {
+    return JSON.stringify(args) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Modal branch; the first seen wins a tie. */
+function modalBranch(branches: string[]): string | undefined {
+  const counts = new Map<string, number>();
+  for (const branch of branches) counts.set(branch, (counts.get(branch) ?? 0) + 1);
+  let best: string | undefined;
+  let bestCount = 0;
+  for (const [branch, count] of counts) {
+    if (count > bestCount) {
+      best = branch;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+export function buildTicketEvidence(inputs: EvidenceInputs): TicketEvidence {
+  const promptMarkers: string[] = [];
+  const promptMentions: string[] = [];
+  const cliMarkers: string[] = [];
+  const cliMentions: string[] = [];
+  const promptMrUrls: string[] = [];
+  const seen = { pm: new Set<string>(), pe: new Set<string>(), cm: new Set<string>(), ce: new Set<string>(), mr: new Set<string>() };
+
+  for (const prompt of inputs.prompts) {
+    pushUnique(promptMarkers, seen.pm, extractPromptMarkers(prompt));
+    pushUnique(promptMentions, seen.pe, extractKeys(prompt));
+    pushUnique(promptMrUrls, seen.mr, extractMrUrls(prompt));
+  }
+
+  for (const call of inputs.toolCalls) {
+    if (isJiraToolName(call.name)) {
+      pushUnique(cliMarkers, seen.cm, extractKeys(argumentText(call.arguments), CASE_INSENSITIVE_TICKET_KEY_RE));
+    }
+    if (typeof call.command === 'string') {
+      // Only the branch-creating segment of a compound command marks a ticket; the rest merely mentions it.
+      for (const segment of cap(call.command).split(SEGMENT_SPLIT_RE)) {
+        if (isBranchSegment(segment)) pushUnique(cliMarkers, seen.cm, extractKeys(segment, CASE_INSENSITIVE_TICKET_KEY_RE));
+        else pushUnique(cliMentions, seen.ce, extractKeys(segment));
+      }
+      if (isGhCommand(call.command)) {
+        pushUnique(promptMrUrls, seen.mr, extractMrUrls(call.command));
+        if (call.output) pushUnique(promptMrUrls, seen.mr, extractMrUrls(call.output));
+      }
+    }
+  }
+
+  const branches: string[] = [];
+  pushUnique(branches, new Set<string>(), inputs.turnBranches.filter((b) => typeof b === 'string' && b));
+  const primaryBranch = modalBranch(inputs.turnBranches.filter((b) => typeof b === 'string' && b));
+
+  return {
+    promptMarkers,
+    promptMentions,
+    cliMarkers,
+    cliMentions,
+    promptMrUrls,
+    branches,
+    ...(primaryBranch ? { primaryBranch } : {}),
+  };
+}

@@ -23,6 +23,12 @@ export class SessionsSource implements AnalyticsSource {
     } catch (error) {
       logger.debug('Native session discovery failed (continuing with tracked sessions):', error);
     }
+    try {
+      const { enrichSessionEvidence } = await import('./evidence-enricher.js');
+      await enrichSessionEvidence(rawSessions);
+    } catch (error) {
+      logger.debug('Evidence enrichment failed (continuing without evidence):', error);
+    }
     return { rawSessions };
   }
 }
