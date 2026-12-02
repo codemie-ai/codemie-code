@@ -29,6 +29,8 @@ import {
   DEFAULT_DAEMON_PORT,
   printProxyError,
   connectTargets,
+  type ConnectOptions,
+  type ConnectOutcome,
   type ConnectTargets,
 } from './connect-orchestrator.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
@@ -212,6 +214,37 @@ function aggregatesGiven(opts: AggregateOptions): AggregateId[] {
   return ANALYTICS_AGGREGATES.filter((aggregate) => opts[aggregate.option]).map((aggregate) => aggregate.id);
 }
 
+/** The connect targets the flags of a `proxy connect` ask for. */
+function connectTargetsOf(opts: UnifiedConnectOptions): ConnectTargets {
+  return {
+    claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
+    copilotChatOtlp: Boolean(opts.copilotChatOtlp),
+    copilotCliOtlp: Boolean(opts.copilotCliOtlp),
+    claudeDesktop: Boolean(opts.claudeDesktop),
+    vscode: Boolean(opts.vscode),
+    vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
+    codexDesktop: Boolean(opts.codexDesktop),
+    omp: Boolean(opts.omp),
+  };
+}
+
+/**
+ * The connect of a machine past its mode's leave: once a client is wired the leave is finished with the targets the
+ * connect wrote; a connect that wired nothing — a question declined, every target skipped or failed, an error — undoes
+ * the leave, before the process ends where the failure ends it.
+ */
+async function connectAfterLeave(leave: ConnectLeave, options: Omit<ConnectOptions, 'beforeExit'>): Promise<void> {
+  let outcome: ConnectOutcome;
+  try {
+    outcome = await connectTargets({ ...options, beforeExit: leave.restore });
+  } catch (error) {
+    await leave.restore();
+    printProxyError(error, 'Failed to connect proxy');
+  }
+  if (outcome.wired) await leave.finish(outcome.targets);
+  else await leave.restore();
+}
+
 export function createProxyCommand(): Command {
   const proxy = new Command('proxy');
   proxy
@@ -369,16 +402,7 @@ export function createProxyCommand(): Command {
       'With --claude-otlp: also send analytics from personal Claude subscriptions, for this repository (--scope project) or any repository (--scope user). Without it, an interactive connect asks (not with --yes).',
     )
     .action(async (opts: UnifiedConnectOptions) => {
-      const targets: ConnectTargets = {
-        claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
-        copilotChatOtlp: Boolean(opts.copilotChatOtlp),
-        copilotCliOtlp: Boolean(opts.copilotCliOtlp),
-        claudeDesktop: Boolean(opts.claudeDesktop),
-        vscode: Boolean(opts.vscode),
-        vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
-        codexDesktop: Boolean(opts.codexDesktop),
-        omp: Boolean(opts.omp),
-      };
+      const targets = connectTargetsOf(opts);
       const yes = Boolean(opts.yes || opts.silent);
       // The mode's part comes before anything is touched; `null` is a decline, which changes nothing.
       let leave: ConnectLeave | null;
@@ -394,36 +418,26 @@ export function createProxyCommand(): Command {
       if (opts.force) deprecate(CONNECT_FORCE_DEPRECATION);
       if (opts.silent) deprecate(CONNECT_SILENT_DEPRECATION);
       deprecateConnectorFlags(connect, CONNECT_CONNECTOR_FLAGS);
-      let wired: boolean;
-      try {
-        wired = await connectTargets({
-          targets,
-          profile: opts.profile,
-          insiders: Boolean(opts.insiders),
-          // `--force` keeps both meanings during its deprecation period.
-          restartDaemon: Boolean(opts.force),
-          overwrite: Boolean(opts.overwrite || opts.force),
-          verbose: Boolean(opts.verbose),
-          model: opts.model,
-          // Left undefined when omitted: the orchestrator coalesces it, and an aggregate's member then keeps its project list.
-          scope: opts.scope,
-          yes,
-          includePersonalSubscriptions: Boolean(opts.includePersonalSubscriptions),
-          aggregates: aggregatesGiven(opts),
-          // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.
-          explicitRoutes: {
-            claudeDesktop: connect.getOptionValueSource('claudeDesktop') === 'cli',
-            vscodeClaudeCode: connect.getOptionValueSource('vscodeClaudeCode') === 'cli',
-          },
-          // A connect that fails after the leave puts the mode's settings back before it ends the process.
-          beforeExit: leave.restore,
-        });
-      } catch (error) {
-        await leave.restore();
-        printProxyError(error, 'Failed to connect proxy');
-      }
-      if (wired) await leave.finish();
-      else await leave.restore();
+      await connectAfterLeave(leave, {
+        targets,
+        profile: opts.profile,
+        insiders: Boolean(opts.insiders),
+        // `--force` keeps both meanings during its deprecation period.
+        restartDaemon: Boolean(opts.force),
+        overwrite: Boolean(opts.overwrite || opts.force),
+        verbose: Boolean(opts.verbose),
+        model: opts.model,
+        // Left undefined when omitted: the orchestrator coalesces it, and an aggregate's member then keeps its project list.
+        scope: opts.scope,
+        yes,
+        includePersonalSubscriptions: Boolean(opts.includePersonalSubscriptions),
+        aggregates: aggregatesGiven(opts),
+        // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.
+        explicitRoutes: {
+          claudeDesktop: connect.getOptionValueSource('claudeDesktop') === 'cli',
+          vscodeClaudeCode: connect.getOptionValueSource('vscodeClaudeCode') === 'cli',
+        },
+      });
       printNext('proxy connect', connectOutcome(opts));
     });
 

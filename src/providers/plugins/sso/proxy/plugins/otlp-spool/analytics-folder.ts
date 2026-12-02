@@ -310,34 +310,47 @@ async function resumeMove(sessionId: string): Promise<void> {
   await finish(sessionId, marker);
 }
 
-async function guarded(sessionId: string, step: string, fn: () => Promise<void>): Promise<void> {
+/** Runs one session's step; a failure is logged and answered as `false`, so the sweep goes on. */
+async function guarded(sessionId: string, step: string, fn: () => Promise<void>): Promise<boolean> {
   try {
     await fn();
+    return true;
   } catch (err) {
     logger.warn(`[analytics-folder] ${step} failed`, ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
+    return false;
   }
+}
+
+/** What a sweep did: `ran` — `false` when another sweep was running and this call did nothing; `failed` — the sessions whose move or resume failed and that stay in the spool. */
+export interface SweepResult {
+  ran: boolean;
+  failed: string[];
 }
 
 /**
  * Moves every session of the spool that is past its grace into the analytics folder; a call while one runs returns
  * at once. Moves left half-done are finished first. A failure of one session is logged and the sweep goes on.
  * `ignoreGrace` (the final move of a `proxy connect` that leaves the local mode) skips only the grace test: an excluded
- * session and one with no hook event are still dropped.
+ * session and one with no hook event are still dropped. Answers what it did (`SweepResult`).
  */
-export async function sweepToFolder(options: { ignoreGrace?: boolean } = {}): Promise<void> {
+export async function sweepToFolder(options: { ignoreGrace?: boolean } = {}): Promise<SweepResult> {
   const ignoreGrace = options.ignoreGrace === true;
-  if (sweeping) return;
+  if (sweeping) return { ran: false, failed: [] };
   sweeping = true;
+  const failed: string[] = [];
   try {
-    for (const sessionId of await markedSessionIds()) await guarded(sessionId, 'resume', () => resumeMove(sessionId));
+    for (const sessionId of await markedSessionIds()) {
+      if (!(await guarded(sessionId, 'resume', () => resumeMove(sessionId)))) failed.push(sessionId);
+    }
     const marked = new Set(await markedSessionIds());
     for (const sessionId of await listSessionIds()) {
       if (marked.has(sessionId)) continue;
-      await guarded(sessionId, 'move', () => startMove(sessionId, ignoreGrace));
+      if (!(await guarded(sessionId, 'move', () => startMove(sessionId, ignoreGrace)))) failed.push(sessionId);
     }
   } finally {
     sweeping = false;
   }
+  return { ran: true, failed };
 }
 
 /**

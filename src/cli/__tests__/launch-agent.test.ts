@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { NOTICE_TEXT } from '../commands/shared/analytics-collection/switch-notice.js';
 import { join } from 'node:path';
 import { LAUNCHERS } from '../../../tests/helpers/launchers.js';
 import { setUpHome, tearDownHome } from '../commands/shared/analytics-collection/__tests__/stand.js';
@@ -71,7 +72,7 @@ describe('launchAgent', () => {
     expect(h.built).toEqual([]);
   });
 
-  it('a known agent → its AgentCLI built with the empty beforeLaunch seam and run with argv', async () => {
+  it('a known agent → its AgentCLI built with the beforeLaunch seam and run with argv', async () => {
     const agent = { name: 'claude' };
     h.agents.set('claude', agent);
     const { launchAgent } = await launchModule();
@@ -123,6 +124,53 @@ describe('a launch on a local machine', () => {
   });
 });
 
+describe('the one-time switch notice of a launch', () => {
+  let home: string;
+  const tty = { out: process.stdout.isTTY, err: process.stderr.isTTY };
+  const setTty = (out: boolean, err: boolean): void => {
+    Object.defineProperty(process.stdout, 'isTTY', { value: out, configurable: true });
+    Object.defineProperty(process.stderr, 'isTTY', { value: err, configurable: true });
+  };
+  const settingsFile = (): string => join(home, 'analytics-sync.json');
+  const SWITCHED = { webhookUrl: 'https://example.invalid/hook', format: 'json', includeExternal: 'never', at: '03:00', local: true, localSwitchNotice: true };
+
+  beforeEach(() => {
+    home = setUpHome();
+    writeFileSync(settingsFile(), JSON.stringify(SWITCHED));
+  });
+  afterEach(async () => {
+    setTty(tty.out as boolean, tty.err as boolean);
+    await tearDownHome(home);
+  });
+
+  async function runBeforeLaunch(): Promise<void> {
+    h.agents.set('claude', { name: 'claude' });
+    const { launchAgent } = await launchModule();
+    await launchAgent('claude', ['node', 'codemie-claude'], 'not found');
+    await (h.built[0].beforeLaunch as () => Promise<void>)();
+  }
+
+  it('a launch on a terminal prints the notice on stderr, nothing on stdout, and clears the field', async () => {
+    setTty(true, true);
+
+    await runBeforeLaunch();
+
+    expect(errors).toEqual([NOTICE_TEXT]);
+    expect(logs).toEqual([]);
+    expect(JSON.parse(readFileSync(settingsFile(), 'utf-8'))).toEqual({ ...SWITCHED, localSwitchNotice: undefined });
+  });
+
+  it('a launch whose stdout is read by a program (ACP, a piped --task) prints nothing and keeps the field', async () => {
+    setTty(false, true);
+
+    await runBeforeLaunch();
+
+    expect(errors).toEqual([]);
+    expect(logs).toEqual([]);
+    expect(JSON.parse(readFileSync(settingsFile(), 'utf-8')).localSwitchNotice).toBe(true);
+  });
+});
+
 describe('the launcher files of bin/', () => {
   const BIN = join(__dirname, '..', '..', '..', 'bin');
 
@@ -135,10 +183,10 @@ describe('the launcher files of bin/', () => {
     expect(text).not.toContain('new AgentCLI(');
   });
 
-  it('codemie-copilot.js runs no refusal in the bare --model branch', () => {
+  it('codemie-copilot.js asks for the model in the bare --model branch with no check of the collection mode', () => {
     const text = readFileSync(join(BIN, 'codemie-copilot.js'), 'utf-8');
 
-    expect(text).not.toContain('refuseLaunchOnLocalMachine');
+    expect(text).not.toContain('analytics-collection');
     expect(text).toContain('await promptForModel(options);');
   });
 });

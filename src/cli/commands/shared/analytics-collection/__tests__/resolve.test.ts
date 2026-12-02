@@ -245,6 +245,14 @@ describe('resolveInstallCollection', () => {
     expect((await resolved(null)).kind).toBe('backend');
   });
 
+  it("settings removed or unreadable (previous = null) with the local install's own hooks and the local spool in place → local, no note", async () => {
+    const { writeCopilotConnectorScope } = await import('@/agents/core/copilot-connector-scope.js');
+    await writeCopilotConnectorScope('copilot-cli-otlp', { enabled: true, scope: 'user' });
+    mkdirSync(join(home, 'analytics', 'spool'), { recursive: true });
+
+    expect(await resolved(null)).toEqual({ kind: 'local' });
+  });
+
   it('a live daemon with an upstream and no connected client → local', async () => {
     await writeLiveState(home, { port: 4321, targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso', profile: 'p' });
     stubClients(['Claude Code', false]);
@@ -308,15 +316,28 @@ describe('resolveUninstallCollection', () => {
     expect(kindOf(collection)).toBe(expected);
   });
 
+  it("settings {} with the local install's own hooks and the local spool, the real client targets → local: the teardown runs", async () => {
+    writeSettings({});
+    stageTrace('spool');
+    const { writeCopilotConnectorScope } = await import('@/agents/core/copilot-connector-scope.js');
+    await writeCopilotConnectorScope('copilot-cli-otlp', { enabled: true, scope: 'user' });
+    const { resolveUninstallCollection } = await import('../resolve.js');
+
+    expect(kindOf(await resolveUninstallCollection())).toBe('local');
+  });
+
   it.each([
-    ['a connected client and the local spool', true, 'backend'],
-    ['no connected client and the local spool', false, 'local'],
-  ] as const)('settings {} and %s → %s', async (_name, connected, expected) => {
+    ['a connected client config and the local spool', 'backend', true, false],
+    ['a connected hook-based connector and the local spool', 'local', true, true],
+    ['no connected client and the local spool', 'local', false, false],
+  ] as const)('settings {} and %s → %s', async (_name, expected, connected, hooks) => {
     writeSettings({});
     stageTrace('spool');
     vi.doMock('../../../proxy/client-targets.js', async (importOriginal) => ({
       ...(await importOriginal<typeof import('../../../proxy/client-targets.js')>()),
-      readClientTargetStates: vi.fn(async () => [{ target: { label: 'Claude Code' }, connected }]),
+      readClientTargetStates: vi.fn(async () => [
+        { target: { label: 'Codex desktop', ...(hooks && { readHookInstall: async () => null }) }, connected },
+      ]),
     }));
     const { resolveUninstallCollection } = await import('../resolve.js');
 

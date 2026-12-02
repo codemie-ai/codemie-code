@@ -175,6 +175,15 @@ export interface ConnectOptions {
   beforeExit?: () => Promise<void>;
 }
 
+/** What a connect run wired: `wired` — a client was (the connection recorded); `targets` — the targets whose writer succeeded. */
+export interface ConnectOutcome {
+  wired: boolean;
+  targets: ReadonlySet<keyof ConnectTargets>;
+}
+
+/** A connect run that wired nothing. */
+const NOTHING_WIRED: ConnectOutcome = { wired: false, targets: new Set() };
+
 /** The Claude clients whose route through the proxy was asked for by their own flag. */
 export interface ExplicitRoutes {
   claudeDesktop?: boolean;
@@ -1091,17 +1100,16 @@ export async function moveClientsToNamedKeys(state: DaemonState, targetOk: Reado
  * Once a target succeeded, the configs of the other clients that hold the shared key as text move to their named
  * keys, and so does Claude Desktop's on this daemon's port while the record holds an older CLI's client identity;
  * the record loses that identity once no client holds or may hold the shared key any more.
- * Answers whether a client was wired (the connection recorded); a failure that ends the process runs `beforeExit`
- * first.
+ * Answers what was wired (`ConnectOutcome`); a failure that ends the process runs `beforeExit` first.
  */
-export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
+export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutcome> {
   const { targets } = opts;
   const aggregates = opts.aggregates ?? [];
 
   if (!hasAnyTarget(targets)) {
     console.log(CONNECT_TARGET_LIST);
     process.exitCode = 1;
-    return false;
+    return NOTHING_WIRED;
   }
 
   const verbose = Boolean(opts.verbose);
@@ -1138,10 +1146,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
   const { label, commandExample } = describeTargets(activeTargets, aggregates);
   // Every target's outcome; a target that fails before the dispatch lands here first.
   const results: TargetResult[] = [];
-  const failBeforeDispatch = (): false => {
+  const failBeforeDispatch = (): ConnectOutcome => {
     printFailures(results);
     if (results.length > 0) process.exitCode = 1;
-    return false;
+    return NOTHING_WIRED;
   };
 
   let startedInThisRun = false;
@@ -1161,7 +1169,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
     // Pre-lock phase: the scope confirmation runs before SSO, the daemon or any config is touched,
     // and sees the raw (possibly omitted) --scope.
     const baselines = await confirmScopeDrops(activeTargets, opts.scope, Boolean(opts.yes), keptLists);
-    if (!baselines || !hasAnyTarget(activeTargets)) return false;
+    if (!baselines || !hasAnyTarget(activeTargets)) return NOTHING_WIRED;
     scopeBaselines = baselines;
 
     // Without a TTY the confirmation cannot be shown; --yes is the only
@@ -1301,7 +1309,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
     // printProxyError calls process.exit and never returns; this explicit return
     // guarantees control can never fall through to the dispatch below with
     // `state`/`config` unassigned, independent of process.exit behavior.
-    return false;
+    return NOTHING_WIRED;
   }
 
   // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
@@ -1313,27 +1321,35 @@ export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
   const targetOk = new Map<string, boolean>();
   /** Whether each analytics member's writer succeeded, for the `configured (not installed yet)` lines. */
   const memberOk = new Map<AnalyticsMember, boolean>();
-  const runClient = async (flag: string, result: Promise<TargetResult>, member?: AnalyticsMember): Promise<void> => {
+  /** The targets whose writer succeeded: what a leave of the local mode is told was wired. */
+  const wiredTargets = new Set<keyof ConnectTargets>();
+  const runClient = async (
+    key: keyof ConnectTargets,
+    flag: string,
+    result: Promise<TargetResult>,
+    member?: AnalyticsMember
+  ): Promise<void> => {
     const r = await result;
     results.push(r);
     targetOk.set(flag, r.ok);
+    if (r.ok) wiredTargets.add(key);
     if (member) memberOk.set(member, r.ok);
   };
   const editionFlag = (flag: string): string => (insiders ? `${flag} --insiders` : flag);
   if (activeTargets.claudeDesktop) {
-    await runClient('--claude-desktop', runClaudeDesktop(state, verbose, desktopConfigFile), 'claudeDesktop');
+    await runClient('claudeDesktop', '--claude-desktop', runClaudeDesktop(state, verbose, desktopConfigFile), 'claudeDesktop');
   }
   if (activeTargets.vscode) {
-    await runClient(editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));
+    await runClient('vscode', editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));
   }
   if (activeTargets.vscodeClaudeCode) {
     const skipRerun = members.has('vscodeClaudeCode')
       ? `codemie proxy connect ${editionFlag(aggregateFlagOf('vscodeClaudeCode'))}`
       : undefined;
-    await runClient(editionFlag('--vscode-claude-code'), runVscodeClaudeCode(state, insiders, skipRerun), 'vscodeClaudeCode');
+    await runClient('vscodeClaudeCode', editionFlag('--vscode-claude-code'), runVscodeClaudeCode(state, insiders, skipRerun), 'vscodeClaudeCode');
   }
   if (activeTargets.codexDesktop) {
-    await runClient('--codex-desktop', runCodexDesktop(state, {
+    await runClient('codexDesktop', '--codex-desktop', runCodexDesktop(state, {
       overwrite: Boolean(opts.overwrite),
       model: opts.model,
       profileModel: config.model,
@@ -1351,6 +1367,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
     const r = await runIfScopeUnchanged(target, scopeBaselines, analyticsWriters[target.key]);
     results.push(r);
     memberOk.set(target.key, r.ok);
+    if (r.ok) wiredTargets.add(target.key);
     // The answer is recorded only once Claude Code settings are written (a "no" too); a stored "no" is said with the grant command.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
       await saveDestination();
@@ -1362,10 +1379,11 @@ export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
     if (memberOk.get(member)) console.log(chalk.yellow(notInstalledLine(member)));
   }
   if (activeTargets.omp) {
-    await runClient('--omp', runOmp(Boolean(opts.overwrite)));
+    await runClient('omp', '--omp', runOmp(Boolean(opts.overwrite)));
   }
 
-  return finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  const wired = await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  return { wired, targets: wiredTargets };
 }
 
 /**

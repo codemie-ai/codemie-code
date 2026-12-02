@@ -17,6 +17,7 @@ import { readConnectionRecord, readState, type DaemonState, type ProxyConnection
 import { standingDownLocalInstallPlanWith, type ClientLookup } from './local-install.js';
 import { readBorderFacts, switchMayTry, type BorderFacts } from './border.js';
 
+/** What the one-time switch reads and writes through; a test hands its own. */
 export interface LocalSwitchDeps {
   readSettingsRaw(): Promise<string | null>;
   loadSettings(): Promise<SyncSettings | null>;
@@ -149,12 +150,11 @@ export async function switchToLocalOnce(
   if (run === null) return { outcome: 'warn', text: `local analytics mode not turned on: ${printed.join('; ')}` };
   if (!run.stoodDown) {
     // Told once at the next interactive command; a failure here only loses the notice.
-    const noted = await settle(
-      deps
-        .readSettingsRaw()
-        .then((raw) => deps.writeSettings({ ...tried, ...storedKeys(raw), localSwitchNotice: true } as SyncSettings)),
-      'writing the switch notice'
-    );
+    const writeNotice = async (): Promise<void> => {
+      const raw = await deps.readSettingsRaw();
+      await deps.writeSettings({ ...tried, ...storedKeys(raw), localSwitchNotice: true } as SyncSettings);
+    };
+    const noted = await settle(writeNotice(), 'writing the switch notice');
     if (noted === 'failed') logger.debug('[local-switch] the switch notice was not stored');
   }
   const summary = run.summary.map((line) => line.trim()).join('; ');

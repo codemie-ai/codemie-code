@@ -863,7 +863,7 @@ describe('localCollection.beforeConnect', () => {
     expect(existsSync(spool())).toBe(true);
   });
 
-  it('under the daemon lock: stops the local daemon, moves the spool ignoring the grace, removes spool and marks, then writes the settings without local', async () => {
+  it('under the daemon lock: stops the local daemon, moves the spool ignoring the grace, then writes the settings without local; the spool and the marks go at finish()', async () => {
     const daemon = await localMachine();
     const steps: Array<Record<string, unknown>> = [];
     vi.doMock('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js', async (importOriginal) => {
@@ -899,8 +899,11 @@ describe('localCollection.beforeConnect', () => {
     expect(leave).not.toBeNull();
     expect(steps).toEqual([
       { step: 'move', options: { ignoreGrace: true }, lockHeld: true, daemonAlive: false, spool: true },
-      { step: 'write', lockHeld: true, spool: false, excluded: false, moved: true },
+      { step: 'write', lockHeld: true, spool: true, excluded: true, moved: true },
     ]);
+    // Until something is wired the leave can be undone: the spool and the exclusion marks are still there.
+    expect(existsSync(spool())).toBe(true);
+    expect(existsSync(join(excluded(), 's2'))).toBe(true);
     const { local: _local, ...rest } = JSON.parse(STORED) as Record<string, unknown>;
     expect(JSON.parse(readFileSync(settingsFile(), 'utf-8'))).toEqual({ ...rest, localSwitchTried: true });
     // A hook firing now finds no local mode: it does not bring the local daemon back.
@@ -908,7 +911,7 @@ describe('localCollection.beforeConnect', () => {
     expect(await spawnedArgs()).toEqual([]);
   });
 
-  it('restore() writes the settings text read before the leave back', async () => {
+  it('restore() puts the machine back as a local one: the settings text, the exclusion marks and the local hooks as they were, and says so', async () => {
     await localMachine();
     const leave = await (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
 
@@ -916,18 +919,52 @@ describe('localCollection.beforeConnect', () => {
 
     expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
     expect(JSON.parse(readFileSync(settingsFile(), 'utf-8')).local).toBe(true);
+    expect(existsSync(join(excluded(), 's2'))).toBe(true);
+    expect(existsSync(spool())).toBe(true);
+    const { hasClaudeCodeOtlpHooks } = await import('../../../proxy/connectors/claude-code-otlp.js');
+    expect(await hasClaudeCodeOtlpHooks()).toBe(true);
+    expect(printed()).toContain('Nothing was connected: this machine stays in the local analytics mode.');
   });
 
-  it("finish() removes only the local-install clients outside the form's targets", async () => {
+  it('finish() removes the spool and the exclusion marks, and the local entries of the clients the connect did not wire', async () => {
     await localMachine();
     const leave = await (await collection()).beforeConnect({ targets: ['claudeCodeOtlp'], yes: true });
 
-    await leave?.finish();
+    await leave?.finish(new Set(['claudeCodeOtlp']));
 
+    expect(existsSync(spool())).toBe(false);
+    expect(existsSync(excluded())).toBe(false);
+    expect(existsSync(join(folder(), 's1.hooks.jsonl'))).toBe(true);
     const { hasClaudeCodeOtlpHooks } = await import('../../../proxy/connectors/claude-code-otlp.js');
     const { readCopilotConnectorScope } = await import('@/agents/core/copilot-connector-scope.js');
     expect(await hasClaudeCodeOtlpHooks()).toBe(true);
     expect(await readCopilotConnectorScope('copilot-cli-otlp')).toEqual({ kind: 'ok', value: { enabled: false } });
+  });
+
+  it('finish() removes the local entries of a client the form named but the connect did not wire (declined, skipped or failed)', async () => {
+    await localMachine();
+    const leave = await (await collection()).beforeConnect({ targets: ['claudeCodeOtlp', 'vscode'], yes: true });
+
+    await leave?.finish(new Set(['vscode']));
+
+    const { hasClaudeCodeOtlpHooks } = await import('../../../proxy/connectors/claude-code-otlp.js');
+    expect(await hasClaudeCodeOtlpHooks()).toBe(false);
+  });
+
+  it('a session the final move could not move stops the leave: the spool, the marks and the settings stay', async () => {
+    await localMachine();
+    // A move marker that is no marker: the sweep leaves its session in the spool and goes on.
+    mkdirSync(folder(), { recursive: true });
+    writeFileSync(join(folder(), 's1.moving'), 'not a marker');
+    const { ConfigurationError } = await import('@/utils/errors.js');
+
+    const leaving = (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
+
+    await expect(leaving).rejects.toThrow(ConfigurationError);
+    await expect(leaving).rejects.toThrow(/could not be moved into the analytics folder \(s1\)/);
+    expect(existsSync(join(spool(), 's1.hooks.ndjson'))).toBe(true);
+    expect(existsSync(join(excluded(), 's2'))).toBe(true);
+    expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
   });
 
   it('a form with no target asks nothing and leaves nothing', async () => {

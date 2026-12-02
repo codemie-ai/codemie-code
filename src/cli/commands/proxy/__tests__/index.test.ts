@@ -1710,7 +1710,10 @@ describe('proxy connect --vscode', () => {
 
   describe('on a machine that leaves the local mode first', () => {
     const events: string[] = [];
-    const leave = { finish: vi.fn(async () => { events.push('finish'); }), restore: vi.fn(async () => { events.push('restore'); }) };
+    const leave = {
+      finish: vi.fn(async (_wired: ReadonlySet<string>) => { events.push('finish'); }),
+      restore: vi.fn(async () => { events.push('restore'); }),
+    };
     const beforeConnect = vi.fn(async (): Promise<typeof leave | null> => leave);
 
     beforeEach(async () => {
@@ -1763,6 +1766,8 @@ describe('proxy connect --vscode', () => {
 
       expect(beforeConnect).toHaveBeenCalledWith({ targets: ['vscode'], yes: true });
       expect(events).toEqual(['finish']);
+      // The leave is told what the connect wired, not what the form asked for.
+      expect(leave.finish).toHaveBeenLastCalledWith(new Set(['vscode']));
     });
 
     it('a decline ends the connect with nothing started', async () => {
@@ -3454,7 +3459,7 @@ describe('proxy restart', () => {
 });
 
 describe('proxy connect: which Claude client routes were typed', () => {
-  const connectTargets = vi.fn(async () => undefined);
+  const connectTargets = vi.fn(async () => ({ wired: false, targets: new Set<string>() }));
 
   beforeEach(() => {
     vi.resetModules();

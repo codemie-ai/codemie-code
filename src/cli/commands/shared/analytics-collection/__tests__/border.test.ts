@@ -3,7 +3,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setUpHome, tearDownHome } from './stand.js';
 import type { BorderFacts } from '../border.js';
@@ -20,11 +20,16 @@ afterEach(async () => {
 
 const PROFILES = { version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } } };
 
-function stubClients(...states: Array<[string, boolean, string?]>): void {
+/** The client targets: [label, connected, error?, hook-based connector?]. */
+function stubClients(...states: Array<[string, boolean, string?, boolean?]>): void {
   vi.doMock('../../../proxy/client-targets.js', async (importOriginal) => ({
       ...(await importOriginal<typeof import('../../../proxy/client-targets.js')>()),
     readClientTargetStates: vi.fn(async () =>
-      states.map(([label, connected, error]) => ({ target: { label }, connected, ...(error !== undefined && { error }) }))
+      states.map(([label, connected, error, hooks]) => ({
+        target: { label, ...(hooks === true && { readHookInstall: async () => null }) },
+        connected,
+        ...(error !== undefined && { error }),
+      }))
     ),
   }));
 }
@@ -36,6 +41,24 @@ describe('readBorderFacts', () => {
     const { readBorderFacts } = await import('../border.js');
 
     expect(await readBorderFacts(null)).toEqual({ local: false, profiles: ['work'], connectors: ['Claude Code', 'Gemini CLI'] });
+  });
+
+  it.each([
+    ['the local spool', ['analytics', 'spool']],
+    ['the exclusion marks', ['analytics', 'excluded']],
+  ] as const)("with %s on the machine, a hook-based connector is the local install's own entry, not a connection", async (_trace, dir) => {
+    mkdirSync(join(home, ...dir), { recursive: true });
+    stubClients(['Claude Code', true, undefined, true], ['Copilot CLI', false, 'boom', true], ['Codex desktop', true], ['VS Code BYOK', false, 'boom']);
+    const { readBorderFacts } = await import('../border.js');
+
+    expect(await readBorderFacts(null)).toEqual({ local: false, profiles: [], connectors: ['Codex desktop', 'VS Code BYOK'] });
+  });
+
+  it('with no trace of the local mode a hook-based connector is a connection', async () => {
+    stubClients(['Claude Code', true, undefined, true], ['Codex desktop', false]);
+    const { readBorderFacts } = await import('../border.js');
+
+    expect(await readBorderFacts(null)).toEqual({ local: false, profiles: [], connectors: ['Claude Code'] });
   });
 
   it('reads no connectors when the settings say local', async () => {

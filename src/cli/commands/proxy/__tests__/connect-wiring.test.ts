@@ -16,7 +16,7 @@ vi.mock('../disconnect-all.js', () => ({
 }));
 
 vi.mock('../connect-orchestrator.js', () => ({
-  connectTargets: vi.fn().mockResolvedValue(undefined),
+  connectTargets: vi.fn().mockResolvedValue({ wired: false, targets: new Set<string>() }),
   // Symbols index.ts imports for other proxy subcommands (unused by these tests).
   DEFAULT_DAEMON_PORT: 4001,
   daemonMatchesRequest: vi.fn(),
@@ -624,6 +624,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       const { createProxyCommand } = await import('../index.js');
       vi.mocked(connectTargets).mockImplementationOnce(async () => {
         process.exitCode = 1;
+        return { wired: false, targets: new Set() };
       });
 
       await createProxyCommand().parseAsync(['connect'], { from: 'user' });

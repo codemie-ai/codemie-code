@@ -406,6 +406,48 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     expect(() => collection.guardProxyCommand('disconnect')).toThrow();
   });
 
+  describe('"sync install" on a machine with a CLI profile and no connected client', () => {
+    const PROFILE_LINE = 'Local analytics mode turned on: sessions are now gathered into the local folder';
+    const INSTALL = ['sync', 'install', '--webhook', 'https://example.invalid/hook?sig=FAKE'];
+    let log: ReturnType<typeof vi.spyOn>;
+    const printed = (): string[] => log.mock.calls.map((call) => String(call[0]));
+
+    beforeEach(() => {
+      for (const name of ['APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) vi.stubEnv(name, home);
+      vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
+      writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
+        version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } },
+      }));
+      log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+      log.mockRestore();
+    });
+
+    it('a supported client was set up (the install saved local: true) → the profile line is printed', async () => {
+      runInstallMock.mockImplementationOnce(async () => {
+        writeLocalSettings();
+        return 0;
+      });
+
+      await parse(INSTALL);
+
+      expect(printed().filter((line) => line.startsWith(PROFILE_LINE))).toHaveLength(1);
+    });
+
+    it('no supported client (the install left the mode off) → no profile line', async () => {
+      runInstallMock.mockImplementationOnce(async () => {
+        writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify({ ...LOCAL_SETTINGS, local: undefined, localJob: undefined, localSwitchTried: true }));
+        return 0;
+      });
+
+      await parse(INSTALL);
+
+      expect(runInstallMock).toHaveBeenCalledTimes(1);
+      expect(printed().some((line) => line.includes('Local analytics mode turned on'))).toBe(false);
+    });
+  });
+
   it('"sync run --scheduled" after a switch: the collection resolved after it, its line printed and logged before the run\'s own', async () => {
     switchToLocalOnceMock.mockImplementationOnce(async () => {
       writeLocalSettings();
@@ -603,8 +645,8 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
   }
 
   /**
-   * The local install's own Claude Code entries read as a connected client when the settings do not say local; these
-   * cases stage a machine whose connections are gone, so no client reads as connected.
+   * These cases stage a machine whose connections are gone, so no client reads as connected. (On a machine with a
+   * trace of the local mode the local install's own hook entries are no connection either: the last case of the block.)
    */
   function noConnectedClients(): void {
     vi.doMock('../../proxy/client-targets.js', async (importOriginal) => ({
@@ -698,27 +740,23 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     expect(printed()).toEqual(['Nothing to remove: analytics sync is not installed.']);
   });
 
-  it("a profile and settings {} → Claude Code's settings byte for byte, the spool in place, the daemon running", async () => {
+  it("a profile, settings {} and the real client targets → the local install's own Claude Code entries are no project connection: the local part removed", async () => {
     const pid = await stageLocalMachine();
     writeFileSync(syncSettings(), '{}');
     writeFileSync(
       join(home, 'codemie-cli.config.json'),
       JSON.stringify({ version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } } })
     );
-    const before = readFileSync(claudeSettings(), 'utf-8');
 
     await parse(['sync', 'uninstall']);
 
     expect(process.exitCode).toBe(0);
-    expect(readFileSync(claudeSettings(), 'utf-8')).toBe(before);
-    expect(existsSync(join(spool(), 's1.hooks.ndjson'))).toBe(true);
+    expect(await claudeHooksLeft()).toBe(false);
+    expect(existsSync(spool())).toBe(false);
+    expect(existsSync(syncSettings())).toBe(false);
     const { isPidAlive } = await import('../../shared/analytics-collection/__tests__/stand.js');
-    expect(isPidAlive(pid)).toBe(true);
-    expect(printed()).toEqual([
-      'Analytics sync uninstalled.',
-      '  The OS job and the sync settings were removed.',
-      '  The last-sent markers (webhook and git) and the run log were kept.',
-    ]);
+    expect(isPidAlive(pid)).toBe(false);
+    expect(printed()).toEqual(LOCAL_SETTINGS_ONLY);
   });
 });
 

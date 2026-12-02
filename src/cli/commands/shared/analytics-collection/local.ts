@@ -121,36 +121,51 @@ function printRunning(state: DaemonState): void {
   console.log(`The local analytics proxy is running on ${state.url}.`);
 }
 
-/** The final move of a leave: every session of the local spool into the analytics folder, whatever its grace. */
+/**
+ * The final move of a leave: every session of the local spool into the analytics folder, whatever its grace (moves
+ * left half-done finished first, an excluded session and one with no hook event dropped, as at every sweep). Throws a
+ * `ConfigurationError` naming the sessions when one could not be moved, or when the sweep did not run: the spool is
+ * then left as it is, so no gathered session is lost with it.
+ */
 async function moveSpoolToFolder(): Promise<void> {
   // This process names no spool of its own (the daemon does): the sweep reads the local one for this call alone.
   const previous = spoolBaseRoot();
   useSpoolRoot(localSpoolRoot());
+  let swept: Awaited<ReturnType<typeof sweepToFolder>>;
   try {
-    await sweepToFolder({ ignoreGrace: true });
+    swept = await sweepToFolder({ ignoreGrace: true });
   } finally {
     useSpoolRoot(previous);
   }
+  if (swept.ran && swept.failed.length === 0) return;
+  const which = swept.ran ? ` (${swept.failed.join(', ')})` : '';
+  throw new ConfigurationError(
+    `Sessions of the local spool could not be moved into the analytics folder${which}. Nothing was removed and ` +
+      'this machine stays in the local analytics mode. Run the command again; `codemie analytics sync status` shows the mode.'
+  );
 }
 
 /**
- * The part of the local mode's removal held under the daemon lock, before the caller's own step: the local daemon
- * stopped and its state cleared, whether it is alive or not, so no sweep of its runs on; then the local spool either
- * moved into the analytics folder whatever its grace (`move`: moves left half-done finished first, an excluded session
- * and one with no hook event dropped, as at every sweep) or its half-done moves undone (`remove`); then the spool
- * removed. Answers whether it took anything away: a live local daemon or the spool; the state of a local daemon that is
- * not alive counts for nothing.
+ * The local daemon stopped and its state cleared, whether it is alive or not, so no sweep of its runs on. Answers
+ * whether a live local daemon was stopped: the state of one that is not alive counts for nothing.
  */
-async function releaseLocalSpool(spool: 'move' | 'remove'): Promise<boolean> {
-  let tookAway = false;
+async function stopLocalDaemon(): Promise<boolean> {
   const state = await readState();
-  if (state?.mode === 'local') {
-    // A daemon that is not alive leaves only its state, which `stopDaemon` clears; it takes nothing away.
-    if (await isDaemonAlive(state)) tookAway = true;
-    await stopDaemon();
-  }
-  if (spool === 'move') await moveSpoolToFolder();
-  else await resolveMarkers();
+  if (state?.mode !== 'local') return false;
+  // A daemon that is not alive leaves only its state, which `stopDaemon` clears; it takes nothing away.
+  const alive = await isDaemonAlive(state);
+  await stopDaemon();
+  return alive;
+}
+
+/**
+ * The part of the uninstall's removal held under the daemon lock, before the caller's own step: the local daemon
+ * stopped (`stopLocalDaemon`), the half-done moves undone, then the spool removed. Answers whether it took anything
+ * away: a live local daemon or the spool.
+ */
+async function releaseLocalSpool(): Promise<boolean> {
+  let tookAway = await stopLocalDaemon();
+  await resolveMarkers();
   if (existsSync(localSpoolRoot())) tookAway = true;
   await rm(localSpoolRoot(), { recursive: true, force: true });
   return tookAway;
@@ -174,7 +189,7 @@ async function teardown(removeInstall: () => Promise<void>): Promise<boolean> {
     }
   }
   await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
-    if (await releaseLocalSpool('remove')) tookAway = true;
+    if (await releaseLocalSpool()) tookAway = true;
     await removeInstall();
     if (existsSync(excludedSessionsRoot())) tookAway = true;
     await rm(excludedSessionsRoot(), { recursive: true, force: true }).catch((error: unknown) =>
@@ -237,16 +252,36 @@ async function withoutLocal(raw: string): Promise<SyncSettings> {
   return { ...kept, localSwitchTried: true } as SyncSettings;
 }
 
-/** The settings text read before the leave, written back; a failure is printed, naming the file. Never throws. */
+/**
+ * The undo of a leave whose connect wired nothing: the settings text read before the leave written back, and one line
+ * that says the machine stays local. The spool, the exclusion marks and the clients' local entries were never taken
+ * away; the local daemon the leave stopped is started again by the next hook event. A failed write is printed, naming
+ * the file. Never throws.
+ */
 async function restoreSettings(raw: string | null): Promise<void> {
   if (raw === null) return;
   try {
     await restoreSyncSettingsRaw(raw);
+    console.log(chalk.yellow('Nothing was connected: this machine stays in the local analytics mode.'));
   } catch (error) {
     console.error(chalk.yellow(
       `The sync settings at ${getSyncSettingsPath()} could not be put back (${errorText(error)}). ` +
         'Run `codemie analytics sync install` to turn the local analytics mode on again.'
     ));
+  }
+}
+
+/**
+ * What a leave removes for good once the connect wired a client: the local spool, whose sessions the final move put
+ * into the analytics folder, and the exclusion marks. A failure is printed and the rest goes on. Never throws.
+ */
+async function removeLocalLeftovers(): Promise<void> {
+  for (const path of [localSpoolRoot(), excludedSessionsRoot()]) {
+    try {
+      await rm(path, { recursive: true, force: true });
+    } catch (error) {
+      console.log(chalk.yellow(`The local analytics mode's ${path} was not removed: ${errorText(error)}`));
+    }
   }
 }
 
@@ -264,11 +299,14 @@ async function removeLocalEntries(clients: readonly LocalClient[]): Promise<void
 /**
  * The local mode's part before `proxy connect`: a form with no target leaves nothing (connect lists its targets and
  * stops). Else the question (`confirmLeave`), `null` on Decline with nothing changed; then, in one hold of the daemon
- * lock, the settings text read, the local daemon stopped, the final move of the spool and its removal
- * (`releaseLocalSpool('move')`), the exclusion marks removed, and last the settings written without `local`: a hook
- * that fires after the write finds no local mode and brings no local daemon back, and none fires before it with the
- * daemon gone, for a hook's launcher waits for the lock. `finish` removes the local entries of the clients this form
- * does not write; `restore` writes the settings text read back.
+ * lock, the settings text read, the local daemon stopped, the final move of the spool (`moveSpoolToFolder`, which
+ * stops the leave when a session could not be moved), and last the settings written without `local`: a hook that
+ * fires after the write finds no local mode and brings no local daemon back, and none fires before it with the daemon
+ * gone, for a hook's launcher waits for the lock. Nothing is removed there: connect's own questions and checks come
+ * after, and until a client is wired the leave is undone by `restore` (the settings text written back; the spool, the
+ * exclusion marks and the clients' entries are still in place). `finish` removes the spool and the exclusion marks,
+ * and the local entries of every local client the connect did not wire — one its form named and then declined, skipped
+ * or failed to write included.
  */
 async function beforeConnect({ targets, yes }: { targets: readonly string[]; yes: boolean }): Promise<ConnectLeave | null> {
   if (targets.length === 0) return NO_CONNECT_LEAVE;
@@ -279,13 +317,16 @@ async function beforeConnect({ targets, yes }: { targets: readonly string[]; yes
 
   const before = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
     const raw = await readSyncSettingsRaw();
-    await releaseLocalSpool('move');
-    await rm(excludedSessionsRoot(), { recursive: true, force: true });
+    await stopLocalDaemon();
+    await moveSpoolToFolder();
     if (raw !== null) await writeSyncSettings(await withoutLocal(raw));
     return raw;
   });
   return {
-    finish: () => removeLocalEntries(outside),
+    finish: async (wired) => {
+      await removeLocalLeftovers();
+      await removeLocalEntries(LOCAL_CLIENTS.filter((client) => !wired.has(client.member)));
+    },
     restore: () => restoreSettings(before),
   };
 }

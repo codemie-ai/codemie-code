@@ -75,11 +75,13 @@ export interface StatusContext {
 }
 
 /**
- * What a `proxy connect` that left the local mode finishes or undoes: `finish` once the connect wired a client,
- * `restore` on every way the connect fails after the leave. Neither throws.
+ * What a `proxy connect` that left the local mode finishes or undoes. `finish` once the connect wired a client:
+ * `wired` — the connect targets (keys of `ConnectTargets`) whose writer succeeded; what the leave only set aside is
+ * removed for good then. `restore` on every way the connect ends with nothing wired — a later question declined, every
+ * target skipped or failed, an error that ends the process: the machine is a local one again. Neither throws.
  */
 export interface ConnectLeave {
-  finish(): Promise<void>;
+  finish(wired: ReadonlySet<string>): Promise<void>;
   restore(): Promise<void>;
 }
 

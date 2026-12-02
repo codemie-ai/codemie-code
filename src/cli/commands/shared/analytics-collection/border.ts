@@ -9,12 +9,17 @@ import { SyncConfigError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
 
+/** What decides the side of the border a machine is on, as `readBorderFacts` read it. */
 export interface BorderFacts {
   /** The sync settings hold `local: true`. */
   local: boolean;
   /** The names of the profiles in the global CLI config (a legacy single-provider config counts as one). */
   profiles: string[];
-  /** The labels of the connected clients; a client whose connected check errored counts as connected. Empty when local. */
+  /**
+   * The labels of the clients connected to a CodeMie project; a client whose connected check errored counts as
+   * connected. Empty when local. On a machine that holds a trace of the local mode the hook-based connectors are left
+   * out: there they are the local install's own entries.
+   */
   connectors: string[];
 }
 
@@ -37,8 +42,12 @@ async function assertGlobalConfigParses(): Promise<void> {
 
 /**
  * Reads the facts of this machine's border given the settings already installed (`null` for none or unreadable).
- * Reads no connector when the settings say local. Throws a `SyncConfigError` when the global CLI config exists and
- * cannot be read or does not parse; reading the connectors never throws.
+ * Reads no connector when the settings say local. On a machine whose settings do not say local (removed, or not
+ * loaded) and that still holds a trace of the local mode (`hasLocalModeTrace()`), a hook-based connector — Claude
+ * Code, Copilot CLI, Copilot Chat, the clients the local install writes — is that install's own entry and no project
+ * connection: `sync install` turns the mode on again there and `sync uninstall` runs the local teardown. Throws a
+ * `SyncConfigError` when the global CLI config exists and cannot be read or does not parse; reading the connectors
+ * never throws.
  */
 export async function readBorderFacts(previous: SyncSettings | null): Promise<BorderFacts> {
   const local = previous?.local === true;
@@ -47,8 +56,11 @@ export async function readBorderFacts(previous: SyncSettings | null): Promise<Bo
   if (local) return { local, profiles, connectors: [] };
   const { readClientTargetStates } = await import('../../proxy/client-targets.js');
   const states = await readClientTargetStates();
+  const { hasLocalModeTrace } = await import('./local.js');
+  const localTrace = await hasLocalModeTrace();
   const connectors = states
     .filter((state) => state.connected || state.error !== undefined)
+    .filter((state) => !(localTrace && state.target.readHookInstall !== undefined))
     .map((state) => state.target.label);
   return { local, profiles, connectors };
 }
