@@ -6,7 +6,7 @@
 import { appliedConfigId, type NormalizedProfile, type ProfileKind } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
 import type { Library, LibraryProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { ConfigurationError } from '@/utils/errors.js';
-import { displayName } from './desktop-import.js';
+import { displayName, IMPORT_NOTHING } from './desktop-import.js';
 import { labelOf } from './desktop-report.js';
 import type { DesktopState } from './desktop-library.js';
 import type { DesktopConnectOptions, DesktopConnectSeams } from './desktop-connect.js';
@@ -77,8 +77,8 @@ export async function pickSource(
 
   if (!options.interactive) {
     throw new ConfigurationError(
-      `Claude Desktop has several gateway profiles and none is applied: ${names(candidates)}. ` +
-      'Choose one with --from <profile name or id>. No file was changed.'
+      `Claude Desktop has several gateway profiles of yours and none of your own profiles is applied: ${names(candidates)}. ` +
+      'Choose one with --from <profile name or id>, or import nothing with --import none. No file was changed.'
     );
   }
   const plain = candidates.map((candidate) => labelOf(candidate.name, candidate.id));
@@ -86,6 +86,7 @@ export async function pickSource(
     ? label
     : `${label} [${displayName(candidates[index].id)}]`));
   const chosen = await seams.prompts.pickSource(labels);
+  if (chosen === IMPORT_NOTHING) return { source: null, cancelled: false };
   const index = chosen === null ? -1 : labels.indexOf(chosen);
   return index < 0 ? { source: null, cancelled: true } : { source: candidates[index], cancelled: false };
 }

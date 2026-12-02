@@ -33,7 +33,7 @@ import {
   writeManagedMcpRecord,
   type ManagedMcpServerEntry,
 } from './desktop.js';
-import { compose, displayName, lostPlugins, type Category, type ComposeResult } from './desktop-import.js';
+import { compose, displayName, IMPORT_NOTHING, lostPlugins, type Category, type ComposeResult } from './desktop-import.js';
 import {
   PROJECTS_STATEMENT,
   categoryItems,
@@ -69,7 +69,7 @@ export interface DesktopConnectOptions {
 
 export interface DesktopConnectSeams {
   prompts: {
-    pickSource(names: string[]): Promise<string | null>;
+    pickSource(names: string[]): Promise<string | typeof IMPORT_NOTHING | null>;
     /** null = cancelled. */
     confirmCategory(category: Category, names: string[]): Promise<boolean | null>;
   };

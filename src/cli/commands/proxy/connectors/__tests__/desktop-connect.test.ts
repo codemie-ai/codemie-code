@@ -26,7 +26,7 @@ import { ConfigurationError } from '@/utils/errors.js';
 import type { DaemonState } from '../../daemon-manager.js';
 import { connectDesktop, type DesktopConnectOptions, type DesktopConnectSeams } from '../desktop-connect.js';
 import { getDesktopStatePath, readDesktopState } from '../desktop-library.js';
-import type { Category } from '../desktop-import.js';
+import { IMPORT_NOTHING, type Category } from '../desktop-import.js';
 
 const GATEWAY_KEY = 'test-gw-key';
 
@@ -233,6 +233,29 @@ describe('connectDesktop', () => {
       await connectDesktop(options({ interactive: true, import: 'all' }), seams());
       expect(pickSource).toHaveBeenCalledWith(['Alpha', 'Beta']);
       expect(servers((await codemieProfile()).profile).map((s) => s.name)).toContain('from-beta');
+    });
+
+    it('"Import nothing" gives the same profile as --import none on the same library', async () => {
+      await seed(TWO_USERS.meta, TWO_USERS.profiles);
+      pickSource.mockResolvedValue(IMPORT_NOTHING);
+      const asked = await connectDesktop(options({ interactive: true }), seams());
+      expect(asked.status).toBe('applied');
+      const { profile } = await codemieProfile();
+
+      await rm(root, { recursive: true, force: true });
+      await mkdir(root, { recursive: true });
+      await seed(TWO_USERS.meta, TWO_USERS.profiles);
+      const none = await connectDesktop(options({ interactive: true, import: 'none' }), seams());
+      expect(none.status).toBe('applied');
+      expect((await codemieProfile()).profile).toEqual(profile);
+      expect(confirmCategory).not.toHaveBeenCalled();
+    });
+
+    it('the no-terminal error names --import none as the way to import nothing', async () => {
+      await seed(TWO_USERS.meta, TWO_USERS.profiles);
+      const error = await connectDesktop(options(), seams()).catch((e: unknown) => e);
+      expect((error as Error).message).toContain('none of your own profiles is applied');
+      expect((error as Error).message).toContain('--import none');
     });
 
     it('takes --from by raw name or by id without asking', async () => {

@@ -12,6 +12,7 @@ import {
   pickSource,
 } from '../desktop-import.js';
 import { ConfigurationError } from '@/utils/errors.js';
+import { IMPORT_NOTHING } from '../../connectors/desktop-import.js';
 
 function hasControlCharacter(text: string): boolean {
   return Array.from(text).some((char) => {
@@ -25,6 +26,12 @@ describe('desktop import prompt messages', () => {
     const message = buildCategoryMessage('mcp', ['Evil\u001b[2J name']);
     expect(hasControlCharacter(message)).toBe(false);
     expect(message).toContain('Evil[2J name');
+  });
+
+  it('says that none of the user\'s own profiles is applied, and what the last choice does', () => {
+    const message = buildSourceMessage(['Work', 'Home']);
+    expect(message).toContain('none of your own profiles is applied');
+    expect(message).not.toContain('none is applied');
   });
 
   it('strips control characters from the names of the source message', () => {
@@ -65,7 +72,15 @@ describe('desktop import prompts', () => {
     await expect(pickSource(names)).resolves.toBe('Work');
     const question = promptMock.mock.calls[0][0][0];
     expect(question.type).toBe('list');
-    expect(question.choices.map((choice: { value: string }) => choice.value)).toEqual(names);
+    expect(question.choices.map((choice: { value: string }) => choice.value)).toEqual([...names, IMPORT_NOTHING]);
+  });
+
+  it('pickSource offers a last "Import nothing" choice whose value is IMPORT_NOTHING', async () => {
+    promptMock.mockResolvedValue({ answer: IMPORT_NOTHING });
+    await expect(pickSource(['Work', 'Home'])).resolves.toBe(IMPORT_NOTHING);
+    const { choices } = promptMock.mock.calls[0][0][0];
+    expect(choices).toHaveLength(3);
+    expect(choices[2]).toEqual({ name: 'Import nothing', value: IMPORT_NOTHING });
   });
 
   it('shows a hostile choice name cleaned while keeping the value the caller gave', async () => {

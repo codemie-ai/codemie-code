@@ -9,6 +9,9 @@ import { reconcileManagedMcpServers, type ManagedMcpServerEntry } from './deskto
 
 export type Category = 'mcp' | 'plugins' | 'settings';
 
+/** The source prompt's answer for "import from none of them": the same as `--import none`. */
+export const IMPORT_NOTHING = Symbol('import-nothing');
+
 export interface SourceListing {
   mcp: string[];
   plugins: string[];
