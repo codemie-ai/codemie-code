@@ -8,6 +8,7 @@ import {
   compose,
   displayName,
   listSource,
+  lostPlugins,
   requiredEgressHosts,
   type Category,
 } from '../desktop-import.js';
@@ -347,7 +348,6 @@ describe('compose plugins', () => {
     expect(result.shape.marketplaces).toEqual(marketplaces);
     expect(result.shape.switches).toEqual({ userMarketplaces: false, userPlugins: true });
     expect(result.imported.marketplaces).toEqual(['acme/plugins', 'acme/more']);
-    expect(result.markerLossWarning).toEqual([]);
   });
 
   it('turns both switches on when there is no user gateway profile', () => {
@@ -364,26 +364,41 @@ describe('compose plugins', () => {
     expect(result.shape.switches).toEqual({ userMarketplaces: true, userPlugins: true });
   });
 
-  it('names the marketplaces and unrecognised plugin settings when plugins are declined', () => {
+  it('declining plugins leaves the marketplaces out of the profile', () => {
     const source = shape({ marketplaces, unrecognisedPlugin: ['plugins.extraRegistry'] });
 
     const result = compose(source, new Set<Category>(['mcp', 'settings']), none);
 
-    expect(result.markerLossWarning).toEqual(['acme/plugins', 'acme/more', 'plugins.extraRegistry']);
     expect(result.shape.marketplaces).toEqual([]);
-  });
-
-  it('warns for unrecognised plugin settings alone', () => {
-    const result = compose(shape({ unrecognisedPlugin: ['pluginX'] }), new Set<Category>(), none);
-
-    expect(result.markerLossWarning).toEqual(['pluginX']);
+    expect(lostPlugins(source, result.shape.marketplaces ?? [])).toEqual(['acme/plugins', 'acme/more', 'plugins.extraRegistry']);
   });
 
   it('does not copy unrecognised plugin settings even when plugins are accepted, and names them as skipped', () => {
     const result = compose(shape({ unrecognisedPlugin: ['pluginX'] }), new Set<Category>(['plugins']), none);
 
-    expect(result.markerLossWarning).toEqual([]);
     expect(result.skipped).toEqual([{ item: 'pluginX', reason: expect.any(String) }]);
+  });
+});
+
+describe('lostPlugins', () => {
+  const marketplaces = [{ source: 'github', repo: 'acme/plugins', ref: 'main' }, { source: 'github', repo: 'acme/more' }];
+
+  it('names an unrecognised plugin setting even when plugins are accepted', () => {
+    const source = shape({ unrecognisedPlugin: ['pluginX'] });
+    const result = compose(source, new Set<Category>(['plugins']), none);
+
+    expect(lostPlugins(source, result.shape.marketplaces ?? [])).toEqual(['pluginX']);
+  });
+
+  it('names no marketplace the written list holds, compared by content', () => {
+    const source = shape({ marketplaces });
+
+    expect(lostPlugins(source, [{ ...marketplaces[0] }, { source: 'github', repo: 'acme/more' }])).toEqual([]);
+    expect(lostPlugins(source, [marketplaces[1]])).toEqual(['acme/plugins']);
+  });
+
+  it('is empty without a subject', () => {
+    expect(lostPlugins(null, [])).toEqual([]);
   });
 });
 

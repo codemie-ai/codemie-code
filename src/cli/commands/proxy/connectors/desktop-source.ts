@@ -3,7 +3,7 @@
  * `desktop-connect.ts` to keep that file under its size cap; it reads the library and asks nothing but the source prompt.
  */
 
-import { appliedConfigId, type ProfileKind } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { appliedConfigId, type NormalizedProfile, type ProfileKind } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
 import type { Library, LibraryProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { displayName } from './desktop-import.js';
@@ -88,4 +88,14 @@ export async function pickSource(
   const chosen = await seams.prompts.pickSource(labels);
   const index = chosen === null ? -1 : labels.indexOf(chosen);
   return index < 0 ? { source: null, cancelled: true } : { source: candidates[index], cancelled: false };
+}
+
+/**
+ * The shape of the profile Desktop has applied when it is not CodeMie's own, else null: what a connect with no source
+ * is about to replace, so the plugins it holds can be named before they are lost.
+ */
+export function appliedProfileShape(library: Library, kinds: Map<string, ProfileKind>): NormalizedProfile | null {
+  const appliedId = appliedConfigId(library.meta);
+  if (appliedId === undefined || kinds.get(appliedId) === 'codemie') return null;
+  return library.profiles.get(appliedId)?.shape ?? null;
 }

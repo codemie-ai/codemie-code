@@ -22,8 +22,6 @@ export interface ComposeResult {
   skipped: { item: string; reason: string }[];
   collisions: { name: string; with: 'org' | 'bundled' }[];
   addedHosts: string[];
-  /** Marketplaces and unrecognised plugin settings of the source that the profile will not hold: Desktop may remove their plugins. */
-  markerLossWarning: string[];
 }
 
 const MAX_DISPLAY_LENGTH = 80;
@@ -221,11 +219,15 @@ function applyPlugins(source: NormalizedProfile, work: Working, result: ComposeR
   }
 }
 
-/** Plugins declined: what Desktop may remove at restart because the CodeMie profile will not hold it. */
-function noteLostMarketplaces(source: NormalizedProfile, work: Working, result: ComposeResult): void {
-  const held = new Set(work.marketplaces.map((entry) => JSON.stringify(entry)));
-  const lost = source.marketplaces.filter((entry) => !held.has(JSON.stringify(entry))).map(marketplaceName);
-  result.markerLossWarning = [...lost, ...source.unrecognisedPlugin.map(displayName)];
+/**
+ * What Desktop may remove at its next sync because the written profile will not hold it: the marketplaces of `subject`
+ * whose JSON is not in `written`, then every unrecognised plugin setting name. Nothing for a null subject.
+ */
+export function lostPlugins(subject: NormalizedProfile | null, written: unknown[]): string[] {
+  if (subject === null) return [];
+  const held = new Set(written.map((entry) => JSON.stringify(entry)));
+  const lost = subject.marketplaces.filter((entry) => !held.has(JSON.stringify(entry))).map(marketplaceName);
+  return [...lost, ...subject.unrecognisedPlugin.map(displayName)];
 }
 
 /**
@@ -271,7 +273,6 @@ export function compose(
     skipped: [],
     collisions: [],
     addedHosts: [],
-    markerLossWarning: [],
   };
   const work: Working = {
     mcpServers: [...(existingCodemie?.mcpServers ?? [])],
@@ -284,7 +285,6 @@ export function compose(
   if (source !== null) {
     if (accepted.has('mcp')) applyMcp(source, managed, work, result);
     if (accepted.has('plugins')) applyPlugins(source, work, result);
-    else noteLostMarketplaces(source, work, result);
     if (accepted.has('settings')) applySettings(source, layout, work, result);
   } else {
     work.switches = { userMarketplaces: true, userPlugins: true };

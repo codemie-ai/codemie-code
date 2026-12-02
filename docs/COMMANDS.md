@@ -124,7 +124,7 @@ The import has three categories:
 
 The gateway URL, key, provider and sign-in settings are always CodeMie's and are never taken from the source. Before asking, connect lists what the source holds by category, with counts and names, and says that projects from an earlier gateway profile stay available in gateway mode while projects from your Claude login do not appear there. Projects are not counted and not imported. Everything chosen but not carried over is listed with the reason. If you import none of the categories, the CodeMie profile holds only CodeMie's settings and your profile is untouched. When the source limits the allowed hosts, your list is kept and the host the gateway needs is added and named in the output.
 
-If the source lists plugin marketplaces and you do not import plugins, connect warns before it writes anything that Desktop will remove the plugins installed from them.
+Whenever the source's plugin marketplaces, or plugin settings this tool does not recognise, will not be in the CodeMie profile (you did not import plugins, or the setting is not recognised), connect warns before it writes anything. The same warning appears when no source is picked and the profile Desktop has applied is not CodeMie's. Desktop uninstalls the plugins of a marketplace the applied profile lacks on its next sync. Disconnect restores the marketplace list, but a plugin you installed by hand is not reinstalled unless its entry says `auto_install`.
 
 Options of `proxy connect`:
 

@@ -402,24 +402,66 @@ describe('connectDesktop', () => {
       expect(line).not.toMatch(/\d/);
     });
 
-    it('warns about the marketplaces it will not carry before anything is written, and then applies', async () => {
-      await seed(ONE_USER_META, {
-        'user-1': userProfile({ allowedPluginMarketplaces: [{ source: 'github', repo: 'acme/plugins', ref: 'main' }] }),
-      });
-      const stateExistedAtWarning: boolean[] = [];
-      const run = connectDesktop(options({ import: ['mcp'] }), {
+    /** Runs connect and records, per warn-level line naming `needle`, whether the CodeMie profile existed at that moment. */
+    async function connectWatching(opts: Partial<DesktopConnectOptions>, needle: string): Promise<{ result: Awaited<ReturnType<typeof connectDesktop>>; seen: boolean[]; lines: string[] }> {
+      const seen: boolean[] = [];
+      const lines: string[] = [];
+      const result = await connectDesktop(options(opts), {
         ...seams(),
         print: (line, level) => {
           printed.push(line);
-          if (level === 'warn' && line.includes('acme/plugins')) stateExistedAtWarning.push(existsSync(getDesktopStatePath()));
+          if (level === 'warn' && line.includes(needle)) {
+            lines.push(line);
+            seen.push(existsSync(getDesktopStatePath()));
+          }
         },
       });
-      const result = await run;
+      return { result, seen, lines };
+    }
 
-      expect(stateExistedAtWarning).toEqual([false]);
+    const MARKETPLACES = [{ source: 'github', repo: 'acme/plugins', ref: 'main' }];
+
+    it('warns about the marketplaces it will not carry before anything is written, and then applies', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile({ allowedPluginMarketplaces: MARKETPLACES }) });
+      const { result, seen, lines } = await connectWatching({ import: ['mcp'] }, 'acme/plugins');
+
+      expect(seen).toEqual([false]);
       expect(result.warnings.join('\n')).toContain('acme/plugins');
-      expect(result.warnings.join('\n')).toContain('remove');
+      expect(lines[0]).toContain('uninstalls');
+      expect(lines[0]).toContain('next sync');
+      expect(lines[0]).toContain('auto_install');
       expect(result.status).toBe('applied');
+    });
+
+    it('--import none warns about the marketplaces of the source before anything is written', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile({ allowedPluginMarketplaces: MARKETPLACES }) });
+      const { result, seen } = await connectWatching({ import: 'none' }, 'acme/plugins');
+      expect(seen).toEqual([false]);
+      expect(result.status).toBe('applied');
+    });
+
+    it('several user profiles, none remembered, a legacy profile applied: warns about its marketplaces first', async () => {
+      await seed(
+        { appliedId: 'old', entries: [{ id: 'old', name: 'Earlier' }, { id: 'user-a', name: 'Alpha' }, { id: 'user-b', name: 'Beta' }] },
+        { old: { ...LEGACY_PROFILE, allowedPluginMarketplaces: MARKETPLACES }, 'user-a': userProfile(), 'user-b': userProfile() }
+      );
+      const { result, seen } = await connectWatching({ import: 'none' }, 'acme/plugins');
+      expect(seen).toEqual([false]);
+      expect(result.status).toBe('applied');
+    });
+
+    it('a reconnect whose applied profile is CodeMie\'s own stays silent about plugins', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile() });
+      await connectDesktop(options({ import: ['plugins'] }), seams());
+      printed.length = 0;
+      const result = await connectDesktop(options({ import: 'none' }), seams());
+      expect(result.warnings).toEqual([]);
+    });
+
+    it('an unrecognised plugin setting is named in exactly one warning, also when plugins are accepted', async () => {
+      await seed(ONE_USER_META, { 'user-1': userProfile({ enabledPluginsMap: { a: true } }) });
+      const { lines } = await connectWatching({ import: ['plugins'] }, 'enabledPluginsMap');
+      expect(lines).toHaveLength(1);
     });
 
     it('no terminal and no --import: the loss warning is printed and the profile is applied', async () => {

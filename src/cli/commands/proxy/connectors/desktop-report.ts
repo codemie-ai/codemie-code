@@ -18,6 +18,12 @@ export const ACCOUNT_PLUGINS_NOTE =
   "To use them here, add their marketplaces in Desktop's plugin settings.";
 export const RESTART_NOTICE = 'Restart Claude Desktop to apply changes.';
 
+/** The one warning about plugin content the written profile will not hold. */
+export function pluginLossLine(lost: string[]): string {
+  return `Not carried into the CodeMie profile: ${lost.join(', ')}. Desktop uninstalls the plugins of a marketplace the applied profile lacks on its next sync. ` +
+    'Disconnect restores the marketplace list, but a plugin you installed by hand is not reinstalled unless its entry says auto_install.';
+}
+
 export function labelOf(name: string, id: string): string {
   return displayName(name === '' ? id : name) || DEFAULT_PROFILE_LABEL;
 }

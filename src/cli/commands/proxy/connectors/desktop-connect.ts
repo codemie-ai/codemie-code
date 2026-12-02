@@ -33,12 +33,13 @@ import {
   writeManagedMcpRecord,
   type ManagedMcpServerEntry,
 } from './desktop.js';
-import { compose, displayName, type Category, type ComposeResult } from './desktop-import.js';
+import { compose, displayName, lostPlugins, type Category, type ComposeResult } from './desktop-import.js';
 import {
   PROJECTS_STATEMENT,
   categoryItems,
   describeFound,
   labelOf,
+  pluginLossLine,
   reportLines,
 } from './desktop-report.js';
 import {
@@ -49,7 +50,7 @@ import {
   withDesktopLock,
   type DesktopState,
 } from './desktop-library.js';
-import { pickSource, type Candidate } from './desktop-source.js';
+import { appliedProfileShape, pickSource, type Candidate } from './desktop-source.js';
 import { buildProxyLlmModelsUrl } from './tenant-catalog.js';
 import type { fetchManagedMcpServers } from './managed-mcp-remote.js';
 
@@ -312,10 +313,6 @@ async function applyUnderLock(
   });
 }
 
-function markerLossLine(lost: string[]): string {
-  return `Not importing plugin marketplaces: ${lost.join(', ')}. Desktop will remove the plugins installed from them when it restarts.`;
-}
-
 function logApplied(profileId: string, composed: ComposeResult, mcp: { managedMcpServerCount: number; displacedDefaults: string[] }): void {
   logger.info(
     '[proxy] Claude Desktop CodeMie profile applied',
@@ -407,7 +404,8 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
 
   // 6. Warn, then apply
   const { managed, composed: first, orgFetchSucceeded, displacedDefaults } = composeProfile(source, choice.accepted, org, existing?.shape);
-  if (first.markerLossWarning.length > 0) warn(markerLossLine(first.markerLossWarning));
+  const lost = lostPlugins(source === null ? appliedProfileShape(library, kinds) : source.profile.shape, first.shape.marketplaces ?? []);
+  if (lost.length > 0) warn(pluginLossLine(lost));
   const marker = getManagedMcpStatePath();
   // The history is the marker's record of this CodeMie profile; an untied record applies only to a profile CodeMie wrote.
   const owned = record?.codemieProfileId === codemieId || isCodeMieDesktopConfig(library.meta, codemieId, existing?.raw, state.gatewayKey);
