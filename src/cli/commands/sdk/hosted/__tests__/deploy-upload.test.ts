@@ -14,6 +14,7 @@ const client = vi.hoisted(() => ({
     uploadArtifact: vi.fn(),
     completeVersion: vi.fn(),
     cancelVersion: vi.fn(),
+    waitForValidation: vi.fn(),
   },
 }));
 
@@ -437,18 +438,20 @@ describe('deploy upload', () => {
     h.uploadArtifact.mockReset().mockResolvedValue(RECEIPT);
     h.completeVersion.mockReset().mockResolvedValue({ state: 'queued' });
     h.cancelVersion.mockReset().mockResolvedValue({ state: 'canceled' });
+    h.waitForValidation.mockReset().mockResolvedValue({ version: { id: 'v1', validation_state: 'accepted' } });
   });
 
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it('ends queued with both ids in the --json document and each id as a stderr JSON line', async () => {
+  it('waits after the upload is queued and ends with both ids in the --json document and each id as a stderr JSON line', async () => {
     const res = await run('page.html', '--name', 'Report', '--description', 'Q3', '--project', 'proj', '--json');
 
     expect(res.exit).toBeUndefined();
+    expect(client.hostedApplications.waitForValidation.mock.calls[0].slice(0, 2)).toEqual(['app-1', 'v1']);
     const doc = JSON.parse(res.stdout);
-    expect(doc).toMatchObject({ status: 'queued', app_id: 'app-1', version_id: 'v1' });
+    expect(doc).toMatchObject({ status: 'accepted', app_id: 'app-1', version_id: 'v1' });
     const lines = res.stderr.split('\n');
     expect(lines).toContain('{"app_id":"app-1"}');
     expect(lines).toContain('{"version_id":"v1"}');

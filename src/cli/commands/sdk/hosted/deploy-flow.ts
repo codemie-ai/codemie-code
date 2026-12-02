@@ -7,12 +7,16 @@ import {
   NotManagerError,
   UnsupportedArtifactError,
   UploadTooLargeError,
+  ValidationTimeoutError,
   type HostedApplicationCreateRequest,
   type HostedApplicationService,
   type HostedApplicationUploadReceipt,
+  type HostedApplicationValidationOutcome,
+  type HostedApplicationValidationReport,
   type HostedApplicationVersionStart,
 } from 'codemie-sdk';
 import { isGenericNetworkFailure } from '@/cli/commands/sdk/utils/cli-utils.js';
+import { CodeMieError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { describeHostedRefusal } from './errors.js';
@@ -50,6 +54,30 @@ export interface UploadRequest {
 export type UploadOutcome =
   | { status: 'queued'; appId: string; versionId: string }
   | { status: 'failed' | 'interrupted'; appId?: string; versionId?: string; error?: unknown; canceled: boolean };
+
+export interface SettleRequest {
+  appId: string;
+  versionId: string;
+  timeoutSec: number;
+  /** Make the version live once it is accepted. */
+  activate: boolean;
+  /** With `entry`: configure a version that awaits a site root and entry choice before waiting. */
+  siteRoot?: string;
+  entry?: string;
+  /** Routing of that configuration: single-page when true. */
+  spa: boolean;
+}
+
+interface SettleIds {
+  appId: string;
+  versionId: string;
+}
+
+export type SettleOutcome =
+  | (SettleIds & { status: 'accepted'; activated: boolean })
+  | (SettleIds & { status: 'failed' | 'rejected'; reasons: string[] })
+  | (SettleIds & { status: 'awaiting_configuration'; roots: string[]; entries: string[] })
+  | (SettleIds & { status: 'canceled' | 'timeout' | 'interrupted' });
 
 /** Port of the SDK's `artifactKindOf` (`hosted_application.ts`). */
 function artifactKindOf(filename: string): 'html' | 'zip' {
@@ -294,4 +322,94 @@ export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: Ab
     error: failure,
     canceled,
   };
+}
+
+/** The report's errors as plain lines: `message (code)`, the bare error code when there are none. */
+function reasonsOf(report: HostedApplicationValidationReport | undefined): string[] {
+  const reasons = (report?.errors ?? []).map((item) => {
+    const message = typeof item.message === 'string' ? item.message : undefined;
+    const code = typeof item.code === 'string' ? item.code : undefined;
+    return message && code ? `${message} (${code})` : (message ?? code ?? JSON.stringify(item));
+  });
+  if (reasons.length === 0 && report?.error_code) reasons.push(report.error_code);
+  return reasons;
+}
+
+/** Choose the site root and entry page of a version that awaits that choice, from its validation report. */
+async function configure(deps: DeployDeps, req: SettleRequest, siteRoot: string, entry: string): Promise<void> {
+  const report = await deps.hosted.getVersionValidation(req.appId, req.versionId);
+  const digest = report.candidate_manifest_digest;
+  const revision = report.configuration_revision;
+  if (report.state !== 'awaiting_configuration' || !digest || revision === null || revision === undefined) {
+    throw new CodeMieError(
+      `Version ${req.versionId} is ${report.state}, not waiting for a site root and entry choice; nothing was configured.`,
+    );
+  }
+  await deps.hosted.configureVersion(req.appId, req.versionId, {
+    site_root: siteRoot,
+    entrypoint_path: entry,
+    routing_mode: req.spa ? 'spa_history' : 'static',
+    candidate_manifest_digest: digest,
+    configuration_revision: revision,
+  });
+  deps.log(`Configured version ${req.versionId}: site root ${siteRoot}, entry ${entry}.`);
+}
+
+/** Wait for validation; null when `signal` aborts first (the SDK wait takes no signal, so it is raced). */
+async function waitOrAbort(
+  deps: DeployDeps,
+  req: SettleRequest,
+  signal: AbortSignal,
+): Promise<HostedApplicationValidationOutcome | null> {
+  const waiting = deps.hosted.waitForValidation(req.appId, req.versionId, { timeout: req.timeoutSec });
+  // After an abort the wait is left behind; its later rejection is not a failure.
+  waiting.catch(() => undefined);
+  const aborted = whenAborted(signal);
+  try {
+    return await Promise.race([waiting, aborted.promise.then(() => null)]);
+  } finally {
+    aborted.dispose();
+  }
+}
+
+/**
+ * The ending of a deploy: configure the version when a site root and entry are given, wait for its
+ * validation within `timeoutSec`, and activate it when it is accepted and `activate` is set. A signal
+ * leaves the version as it is (no cancel, no activation). A timeout is an outcome; every other error of
+ * the service propagates.
+ */
+export async function settleVersion(deps: DeployDeps, req: SettleRequest, signal: AbortSignal): Promise<SettleOutcome> {
+  const ids: SettleIds = { appId: req.appId, versionId: req.versionId };
+  if (signal.aborted) return { ...ids, status: 'interrupted' };
+  if (req.siteRoot !== undefined && req.entry !== undefined) {
+    await configure(deps, req, req.siteRoot, req.entry);
+    if (signal.aborted) return { ...ids, status: 'interrupted' };
+  }
+
+  deps.log(`Waiting up to ${req.timeoutSec} s for the checks of version ${req.versionId}...`);
+  let settled: HostedApplicationValidationOutcome | null;
+  try {
+    settled = await waitOrAbort(deps, req, signal);
+  } catch (error) {
+    if (error instanceof ValidationTimeoutError) return { ...ids, status: 'timeout' };
+    throw error;
+  }
+  if (settled === null) return { ...ids, status: 'interrupted' };
+
+  const { version, report } = settled;
+  const state = version.validation_state;
+  if (state === 'accepted') {
+    if (!req.activate) return { ...ids, status: 'accepted', activated: false };
+    if (signal.aborted) return { ...ids, status: 'interrupted' };
+    await deps.hosted.activate(req.appId, { version_id: req.versionId });
+    return { ...ids, status: 'accepted', activated: true };
+  }
+  if (state === 'failed' || state === 'rejected') {
+    return { ...ids, status: state, reasons: reasonsOf(report) };
+  }
+  if (state === 'awaiting_configuration') {
+    return { ...ids, status: state, roots: report?.roots ?? [], entries: report?.entries ?? [] };
+  }
+  if (state === 'canceled') return { ...ids, status: 'canceled' };
+  throw new CodeMieError(`Version ${req.versionId} is ${state}; deploy waits only for a version that is queued or being checked.`);
 }
