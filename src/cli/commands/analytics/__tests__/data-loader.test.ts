@@ -336,6 +336,28 @@ describe('MetricsDataLoader.loadSessions — marker sidecars and malformed recor
     ]);
     expect(new MetricsDataLoader(dir).loadSessions()).toHaveLength(2);
   });
+
+  it('leaves out a record whose agentName is present and not a string', () => {
+    writeSession('claude-1', 'claude');
+    for (const [id, agentName] of [['num', 123], ['bool', true], ['obj', {}]] as const) {
+      writeFileSync(join(dir, `${id}.json`), JSON.stringify({ startTime: 1000, agentName }));
+    }
+
+    expect(new MetricsDataLoader(dir).loadSessions().map(s => s.sessionId)).toEqual(['claude-1']);
+  });
+
+  it('keeps a record whose agentName is null or missing', () => {
+    writeFileSync(join(dir, 'nullagent.json'), JSON.stringify({ startTime: 1000, agentName: null }));
+    writeFileSync(join(dir, 'noagent.json'), JSON.stringify({ startTime: 1000 }));
+
+    expect(new MetricsDataLoader(dir).loadSessions().map(s => s.sessionId).sort()).toEqual(['noagent', 'nullagent']);
+  });
+
+  it('answers no session for a folder of records with non-string agentName alone', () => {
+    writeFileSync(join(dir, 'num.json'), JSON.stringify({ startTime: 1000, agentName: 123 }));
+
+    expect(new MetricsDataLoader(dir).loadSessions()).toEqual([]);
+  });
 });
 
 describe('MetricsDataLoader.loadSessions — /clear generations', () => {

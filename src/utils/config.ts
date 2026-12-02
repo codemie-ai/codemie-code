@@ -497,6 +497,27 @@ export class ConfigLoader {
     };
   }
 
+  /**
+   * Analytics project of a proxy profile: the global branch of the identity rule,
+   * applied to the profile's global record only. `own` gives its project, `unowned`
+   * and `not-applicable` the shared (global workspace) project, `none` nothing.
+   * A name missing from the global profiles gives nothing; the repo-local config is
+   * never read, so a repo-only profile never sets an analytics project.
+   * Throws when the global config exists but cannot be read or parsed: an unreadable
+   * config is not a profile without a project, and the caller must not freeze a fallback for it.
+   */
+  static async analyticsProjectOf(profileName: string | undefined): Promise<string | undefined> {
+    const name = profileName?.trim();
+    if (!name) return undefined;
+    const raw = await this.readGlobalConfigStrict();
+    const globalMulti = raw !== undefined && isMultiProviderConfig(raw) ? raw : await this.loadMultiProviderConfig();
+    const record = globalMulti.profiles?.[name];
+    if (!record) return undefined;
+    const state = this.classifyGlobalProfile(record);
+    const project = this.globalProfileIdentity(record, state, pickIdentity(globalMulti.workspace)).codeMieProject;
+    return project || undefined;
+  }
+
   /** Whether the provider stores a CodeMie project per global profile (template property). */
   static carriesCodeMieProject(provider: string | undefined): boolean {
     if (!provider) return false;
@@ -747,6 +768,25 @@ export class ConfigLoader {
   /**
    * Load JSON config file
    */
+  /**
+   * The global config file, parsed; undefined when it does not exist. Any other read error, or content that does not
+   * parse, throws (unlike {@link loadJsonConfig}, which reads both as an empty config).
+   */
+  private static async readGlobalConfigStrict(): Promise<unknown> {
+    let content: string;
+    try {
+      content = await fs.readFile(this.GLOBAL_CONFIG, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw new ConfigurationError(`Global config unreadable (${(error as NodeJS.ErrnoException).code ?? 'error'})`);
+    }
+    try {
+      return JSON.parse(content) as unknown;
+    } catch {
+      throw new ConfigurationError('Global config does not parse');
+    }
+  }
+
   private static async loadJsonConfig(filePath: string): Promise<Partial<CodeMieConfigOptions>> {
     try {
       const content = await fs.readFile(filePath, 'utf-8');
@@ -1818,16 +1858,16 @@ const INSTALLATION_ID_PATH = getCodemiePath('installation-id');
 
 /**
  * Get or create installation ID
- * Returns a persistent UUID that uniquely identifies this CodeMie installation
+ * Returns a persistent UUID that uniquely identifies this CodeMie installation; a new one is made and written only
+ * when the file does not exist, any other read failure is thrown and nothing is written.
  */
 export async function getInstallationId(): Promise<string> {
   try {
-    // Try to read existing ID
     const { readFile } = await import('node:fs/promises');
     const id = await readFile(INSTALLATION_ID_PATH, 'utf-8');
     return id.trim();
-  } catch {
-    // Generate new ID if file doesn't exist
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     const id = randomUUID();
 
     // Save for future use (directory already exists via getCodemiePath)

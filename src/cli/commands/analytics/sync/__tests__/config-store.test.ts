@@ -592,6 +592,32 @@ describe('sync settings file', () => {
       await expect(loadSyncSettings(settingsPath)).rejects.toThrow(SyncConfigError);
     });
 
+    it('reads back localSwitchTried: true', async () => {
+      await writeFile(settingsPath, JSON.stringify({ webhookUrl: FAKE_URL, at: '03:00', localSwitchTried: true }), 'utf-8');
+
+      await expect(loadSyncSettings(settingsPath)).resolves.toEqual({
+        webhookUrl: FAKE_URL,
+        format: 'json',
+        includeExternal: 'never',
+        at: '03:00',
+        localSwitchTried: true
+      });
+    });
+
+    it.each([{ localSwitchTried: false }, { localSwitchTried: 'yes' }, {}])(
+      'drops localSwitchTried with no error for %o',
+      async (field) => {
+        await writeFile(settingsPath, JSON.stringify({ webhookUrl: FAKE_URL, at: '03:00', ...field }), 'utf-8');
+
+        await expect(loadSyncSettings(settingsPath)).resolves.toEqual({
+          webhookUrl: FAKE_URL,
+          format: 'json',
+          includeExternal: 'never',
+          at: '03:00'
+        });
+      }
+    );
+
     it('returns null when the file has neither a usable webhookUrl nor a usable git.repoUrl', async () => {
       await writeFile(settingsPath, JSON.stringify({ includeExternal: 'windows', at: '03:00' }), 'utf-8');
 

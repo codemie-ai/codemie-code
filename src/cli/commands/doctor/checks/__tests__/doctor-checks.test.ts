@@ -10,6 +10,7 @@
 import { backendDoctorPlan } from '../../../proxy/doctor/backend-plan.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthMethod } from '@/providers/core/types.js';
+import type { StatusDeps } from '../../../analytics/sync/status.js';
 
 // ── Hoisted mock functions (available inside the hoisted vi.mock factories) ──────────
 const h = vi.hoisted(() => ({
@@ -439,6 +440,42 @@ describe('AIConfigCheck', () => {
     expect(result.details).toEqual([
       { status: 'error', message: 'No configuration found', hint: 'Not configured — run: codemie setup' },
     ]);
+  });
+
+  it.each([
+    ['the backend plan', backendDoctorPlan],
+    ['a plan that did not resolve', new Error('settings unreadable')],
+  ])('no profiles with %s → the same error row', async (_name, plan) => {
+    h.listProfilesMock.mockResolvedValue([]);
+    const result = await new AIConfigCheck(plan).run();
+    expect(result.success).toBe(false);
+    expect(result.details).toEqual([
+      { status: 'error', message: 'No configuration found', hint: 'Not configured — run: codemie setup' },
+    ]);
+  });
+
+  it('no profiles with the local plan → an info row, no hint, success', async () => {
+    h.listProfilesMock.mockResolvedValue([]);
+    const { localDoctorPlan } = await import('../../../shared/analytics-collection/local-doctor.js');
+    const result = await new AIConfigCheck(localDoctorPlan({} as StatusDeps)).run();
+    expect(result.success).toBe(true);
+    expect(result.details).toEqual([
+      { status: 'info', message: 'No CLI profile: this machine is in the local analytics mode' },
+    ]);
+  });
+
+  it('edge: a profile with the local plan → the profile rows', async () => {
+    h.listProfilesMock.mockResolvedValue([{ name: 'default', active: true }]);
+    h.getActiveProfileNameMock.mockResolvedValue('default');
+    h.loadMock.mockResolvedValue({ provider: 'litellm', baseUrl: 'https://llm.example.com', apiKey: 'k', model: 'claude-sonnet' });
+    h.getProviderMock.mockReturnValue({ requiresAuth: true, authType: 'api-key' });
+    const { localDoctorPlan } = await import('../../../shared/analytics-collection/local-doctor.js');
+
+    const result = await new AIConfigCheck(localDoctorPlan({} as StatusDeps)).run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.map((d) => d.message)).toContain('Active Profile: default');
+    expect(result.details.map((d) => d.message)).not.toContain('No CLI profile: this machine is in the local analytics mode');
   });
 
   it('passes with a fully configured non-SSO provider that requires auth', async () => {

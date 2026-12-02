@@ -34,6 +34,7 @@ function schedulerStub(state: JobState): Scheduler {
     unregister: async () => false,
     query: async () => state,
     exists: async () => 'present',
+    command: async () => null,
   };
 }
 
@@ -55,6 +56,7 @@ function makeDeps(overrides: Partial<StatusDeps> = {}): Harness {
       printed.push(line);
     },
     modeLines: () => [],
+    resolveIdentity: async () => 'jane.doe@x.com',
     ...overrides,
   };
 
@@ -225,6 +227,51 @@ describe('runStatus', () => {
     ]);
   });
 
+  it('prints the lines of a mode that answers them as a promise in the same place, handing it the job of the saved name and the loaded settings', async () => {
+    const job = schedulerStub('enabled');
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => ({ ...BASE_SETTINGS, taskName: 'my-sync', localJob: { node: '/saved/node', entry: '/saved/codemie.js' } }),
+      schedulerFor: (name: string) => (name === 'my-sync' ? job : schedulerStub('disabled')),
+      modeLines: async (context) => [
+        context.job === job ? 'Mode: local' : 'Mode: another job',
+        `saved job: ${context.settings.localJob?.node} ${context.settings.localJob?.entry}`,
+        `identity: ${await context.resolveIdentity()}`,
+      ],
+    });
+
+    await expect(runStatus(deps)).resolves.toBe(0);
+
+    expect(printed.slice(0, 5)).toEqual([
+      'Analytics sync: enabled',
+      'Mode: local',
+      'saved job: /saved/node /saved/codemie.js',
+      'identity: jane.doe@x.com',
+      '  OS job name:           my-sync',
+    ]);
+  });
+
+  it('with the local status lines and a job whose command() rejects: the Mode line, no path line, the exit of a job that reads back', async () => {
+    const { localCollection } = await import('../../../shared/analytics-collection/local.js');
+    const settings: SyncSettings = { ...BASE_SETTINGS, local: true };
+    const statusOf = async (command: Scheduler['command']) => {
+      const harness = makeDeps({
+        loadSettings: async () => settings,
+        schedulerFor: () => ({ ...schedulerStub('enabled'), command }),
+        modeLines: (context) => localCollection(settings).statusLines(context),
+      });
+      return { code: await runStatus(harness.deps), printed: harness.printed };
+    };
+
+    const rejected = await statusOf(async () => { throw new Error('EACCES'); });
+    const readBack = await statusOf(async () => ({ node: process.execPath, entry: process.execPath, args: [], env: {} }));
+
+    expect(rejected.printed[1]).toMatch(/^Mode: local — /);
+    expect(rejected.printed[2]).toBe('  Sync email:            jane.doe@x.com');
+    expect(rejected.printed.filter((line) => line.includes('points at a missing'))).toEqual([]);
+    expect(rejected.code).toBe(readBack.code);
+    expect(rejected.printed).toEqual(readBack.printed);
+  });
+
   it('reports "not installed" with the install command and exits 0 when there are no settings', async () => {
     const { deps, printed } = makeDeps({ loadSettings: async () => null });
 
@@ -282,6 +329,34 @@ describe('runStatus', () => {
     expect(output).not.toContain('SUPERSECRET123');
     expect(lineStarting(printed, 'Last run:')).toMatch(/2026-10-29T03:00:05\.000Z — sent \(report\.json 1234\)/);
     expect(lineStarting(printed, 'Last successful send:')).toMatch(/2026-10-28T03:00:07\.000Z$/);
+  });
+
+  it('shows the line before a scheduled run\'s "ok local analytics mode not turned on" line as the webhook\'s last run', async () => {
+    const { deps, printed } = makeDeps({
+      readLog: async () =>
+        '2026-10-29T03:00:05.000Z ok sent report.json 1234\n' +
+        '2026-10-30T03:00:01.000Z ok local analytics mode not turned on: Local mode:       not turned on — no supported client could be set up\n',
+      readMarker: async () => new Date('2026-10-29T03:00:05.000Z'),
+    });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(lineStarting(printed, 'Last run:')).toMatch(/2026-10-29T03:00:05\.000Z — sent \(report\.json 1234\)$/);
+  });
+
+  it('shows the line before a scheduled run\'s "warn local analytics mode not turned on" line as the webhook\'s last run', async () => {
+    const { deps, printed } = makeDeps({
+      readLog: async () =>
+        '2026-10-29T03:00:05.000Z ok sent report.json 1234\n' +
+        '2026-10-30T03:00:01.000Z warn local analytics mode not turned on: Install failed: the local proxy did not start\n',
+      readMarker: async () => new Date('2026-10-29T03:00:05.000Z'),
+    });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(lineStarting(printed, 'Last run:')).toMatch(/2026-10-29T03:00:05\.000Z — sent \(report\.json 1234\)$/);
   });
 
   it('shows "never" for the last run when the log is missing', async () => {

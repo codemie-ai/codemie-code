@@ -401,6 +401,63 @@ codemie analytics otel --file <path> [options]
 
 All filter, report, and export flags from the base command also apply to `analytics otel`. The source flag does not: an OTEL events file is not gated on CodeMie ownership, so `--include-external` has no meaning here. Cost is read from each event's native `cost_usd`.
 
+### View subcommand
+
+```
+codemie analytics view --input <file> [options]
+
+  --input <file>            A file written by `codemie analytics --export json` (required)
+  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp
+  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp
+  --last <duration>         Sessions from the last duration (7d, 24h, 30m); overrides --from/--to
+  --agent <name>            Only this agent (claude, codex, ...)
+  --project <path>          Only this project: its exact project path or its folder name
+  --branch <name>           Only sessions whose main branch is this one
+  --compare                 Add the totals of the same-length range just before, and the change
+  --session <id>            Print one session with its step trace instead of a summary
+  --export <format>         summary (JSON, the default) or html
+  -o, --output <path>       Write to this file instead of stdout (required for html)
+  --redact                  As `codemie analytics --redact`: no titles, project folder names only
+```
+
+`view` computes from an existing export and never opens an agent log, so it answers at once for any range the file covers. `--open`, `--verbose` and `--include-external` mean nothing for an export file and are rejected.
+
+**Output contract.** stdout carries only JSON, or nothing when `-o` is given (an HTML report is always written to the `-o` file). No prompts, no colours, no start-up notices. A problem (unreadable or non-export file, bad date or duration, reversed range, unknown session id, `-o` that is a directory, `--export html` without `-o`, an unsupported flag) is one `✗ ...` line on stderr, exit code 1 and nothing on stdout.
+
+**Units.** Money is USD, times are epoch milliseconds, durations are milliseconds. A `...Rate` or `...Pct` field is a percent (0-100); a `share...`, `...Share` or `share` field is a fraction (0-1). Field names and units are a contract; they change only with a new schema version. Money, shares and `change` values are not rounded; only the fields marked as rounded in the tables below are.
+
+#### `codemie.analytics.summary/1`
+
+| Field | Meaning |
+|---|---|
+| `schema` | `"codemie.analytics.summary/1"` |
+| `range` | `{ from, to, bucket }`. `to` is `--to`, or now. `from` is `--from`, or the earlier of the export's `periodStart` and the earliest matching session, so `series` and `totals` count the same sessions. `bucket` is `"day"`, or `"week"` when the range is longer than 35 days |
+| `filter` | `{ agent, project, branch }`, each `null` when not given (`project` is `"<redacted>"` when `--project` is given with `--redact`) |
+| `coverage[]` | Per agent: `agentName`, `sessions`, `priced` (sessions with a `costSource`), `withLog` |
+| `totals` | `sessions`, `pricedSessions`, `costUSD`, `cacheReadCostUSD`, `durationMs`, `turns`, `linesAdded`, `linesRemoved`, `netLines`, `filesChanged`, `toolCalls`, `toolSuccessRate` (percent, one decimal), `tokens` `{ input, output, cacheRead, cacheCreation, total }` |
+| `previous` | The same `totals` for the range just before, of the same length. `null` without `--compare`, when the export does not reach back that far, or when the export observed less than 99% of the current range up to now, so an archived export never reads as a drop. An export observed up to the earlier of `meta.generatedAt` and `meta.periodEnd`; a `periodEnd` that is only its last session's end (an export made without `--to`) is not a limit. An input with neither (a store merged from many exports) is taken as current |
+| `change` | `{ costUSD, sessions, durationMs }` as (current - previous) / previous; a field is `null` when its previous value is 0. `null` when `previous` is `null` |
+| `series[]` | One bucket per local calendar day (Monday-start weeks for `bucket: "week"`): `from`, `to`, `sessions`, `costUSD`, `tokens` (total), `durationMs`. The first bucket starts at `range.from` and the last ends at `range.to`, so no bucket covers time outside the range |
+| `tools[]` | `name`, `calls`, `success`, `failure`, `successRate` (whole percent); most calls first |
+| `skills[]`, `agents[]`, `commands[]` | `name`, `calls`, `sessions` (sessions with at least one call); most calls first |
+| `models[]` | `model`, `costUSD`, `tokens` (total), `sessions`, `share` (the model's part of all model cost, 0-1); highest cost first |
+| `projects[]` | `project`, `costUSD`, `sessions`, `netLines`; highest cost first |
+| `agentsUsed[]` | `agentName`, `sessions`, `costUSD`, with every filter but `--agent` applied, for an agent picker |
+| `efficiency` | `costPerFileUSD` (`null` when no file changed), `toolSuccessRate`, `contextPerTurn` (cache-read tokens per turn), `cacheReadCostShare` (0-1), `dead` `{ sessions, costUSD, shareOfCost, shareOfSessions, top[] }` (sessions with cost but no file or line change), `depth` `{ buckets[{ label, sessions }], median, average }` (turns per session, rounded to whole turns), `heavy[]` (up to 8 sessions by cache-read tokens per turn, each a session row plus `contextPerTurn` and `bloatPct`, the cache-read cost as a percent of cost, one decimal) |
+| `sessions[]` | Newest first. Per session: `sessionId`, `title`, `agentName`, `project`, `branch`, `models`, `startTime`, `durationMs`, `turns`, `linesAdded`, `linesRemoved`, `filesChanged`, `costUSD`, `hadLog`, `sessionSource`, `steps` `{ agents, skills, commands }` (calls per step kind) |
+
+The date-only `--from`/`--to` are UTC days; the series buckets are local days.
+
+#### `codemie.analytics.session/1`
+
+Printed by `--session <id>`:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `"codemie.analytics.session/1"` |
+| `session` | The session's record exactly as in the export (redacted under `--redact`) |
+| `trace[]` | The step trace: `key`, `kind` (`agent`, `skill` or `command`), `name`, `label` (`name`, or `name #n` when the kind and name repeat), `level`, `parentKey` (`null` at the top), `childKeys`, `issue` (why the step could not be placed under a parent, or `null`) |
+
 ---
 
 ## Scheduled delivery (`analytics sync`)
@@ -421,10 +478,13 @@ sync bootstrap` in [COMMANDS.md](COMMANDS.md#team-lead-setup-analytics-sync-boot
 On a machine whose CodeMie CLI config holds no profile, `install` turns on the local analytics
 mode ([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) when it sets up a supported client: a local proxy gathers Claude
 Code, Copilot CLI and Copilot Chat, and the job delivers an OTLP file,
-`codemie-analytics-<email slug>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
+`codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
 `~/.codemie/analytics/sessions/` — or several, each no larger than 70 MB, when one would be
 larger — beside the JSON report, which it goes on delivering as on any other machine, the Codex,
-Gemini and Pi sessions in it.
+Gemini and Pi sessions in it. An install made by a CLI that had no local mode is switched to it
+once, at its first scheduled run after the update — never at a run started by hand, and not on a
+machine with a profile, a `userEmail` in the CLI config, the trace of a CodeMie proxy with an
+upstream, or a policy that gathers nothing there.
 
 ### Commands
 
@@ -538,7 +598,9 @@ fails, the job is still registered and the failure is only a warning in the inst
 
 The job always invokes `<node> <realpath of the CLI entry script> analytics sync run
 --scheduled` — the absolute `process.execPath` and the realpath of the running entry
-script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows).
+script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows). In the local
+mode the Node is the one `PATH` resolves when it is the running binary and its folder is a real
+folder, and a set `CODEMIE_HOME` goes into the job's environment.
 `--scheduled` is hidden from `--help`; a manual `codemie analytics sync run` never passes
 it. When the CLI starts with it, `bin/codemie.js` skips the update check/prompt and the
 "what's new" notice and runs pending migrations silently, since the job has no terminal and
@@ -586,7 +648,7 @@ with its reason, or "never"), and the time of the last successful send (the mark
 "never"). Nothing installed reports "not installed" with the install command and exits 0.
 Settings present but the job missing or disabled outside the CLI reports "disabled" and
 tells the developer to run install again. In the local mode it adds the line
-`Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report` (the folder by its real path, `~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it) after the first line.
+`Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report` (the folder by its real path, `~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it) after the first line, then `Sync email: <email>` and a line for a Node or CLI of the job that is gone.
 
 ### `uninstall`
 
@@ -618,7 +680,7 @@ All paths resolve via `getCodemiePath()` under `~/.codemie`:
 
 | What | Path |
 |---|---|
-| Settings (webhook, git target, run time, lookback, policy; `local` and `localJob` in the local mode) | `analytics-sync.json` (mode `600`, re-applied on every write; written to a temporary file and renamed over it) |
+| Settings (webhook, git target, run time, lookback, policy; `local` and `localJob` in the local mode, `localSwitchTried` once the clients were looked for) | `analytics-sync.json` (mode `600`, re-applied on every write; written to a temporary file and renamed over it) |
 | Local mode: the analytics folder | `analytics/sessions/` (one `.jsonl` per session and stream, never cleaned) |
 | Local mode: the local proxy's spool and the exclusion marks | `analytics/spool/`, `analytics/excluded/` (removed by `uninstall`) |
 | Last-sent marker (webhook) | `analytics-last-sent` (ISO timestamp; a collector-written marker is honoured as-is) |

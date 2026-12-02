@@ -6,10 +6,11 @@
  */
 
 import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { HookEvent } from '@anthropic-ai/claude-agent-sdk';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { writeFileAtomic } from '@/utils/atomic-write.js';
-import { ConfigurationError } from '@/utils/errors.js';
+import { ClaudeCodeSettingsConflictError, ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
@@ -21,6 +22,7 @@ import {
 } from '@/utils/hook-command.js';
 import { readState } from '../daemon-manager.js';
 import { isSymbolicLink, removeFileThroughLink, writeAtomically } from './vscode.js';
+import type { HookRuntime } from './hook-runtime.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import {
   type AllowlistScope,
@@ -41,6 +43,11 @@ interface WriteClaudeCodeOtlpOptions {
   scope?: AllowlistScope;
   /** With no `scope`: a stored list of named projects is written back as it is, anything else is all projects. */
   keepProjectList?: boolean;
+  /**
+   * Its `env` alone is written into the settings' `env` beside CodeMie's telemetry keys (a key there with another
+   * value is a conflict); the hook command stays the PATH `codemie`. None by default.
+   */
+  runtime?: HookRuntime;
 }
 
 interface WriteClaudeCodeOtlpResult {
@@ -55,6 +62,8 @@ interface WriteClaudeCodeOtlpResult {
 
 interface RemoveClaudeCodeOtlpOptions {
   scope?: AllowlistScope;
+  /** `env` keys CodeMie wrote, each removed only while the settings hold exactly this value. None by default. */
+  ownedEnv?: Record<string, string>;
 }
 
 interface RemoveClaudeCodeOtlpResult {
@@ -133,6 +142,11 @@ const CODEMIE_ENV_FIXED_VALUES: Record<FixedCodemieEnvKey, string> = {
 const CODEMIE_ENV_HISTORICAL_VALUES: Partial<Record<FixedCodemieEnvKey, readonly string[]>> = {
   OTEL_EXPORTER_OTLP_PROTOCOL: ['http/protobuf'],
 };
+
+/** The folder of the Claude Code settings this connector writes. */
+export function claudeCodeHome(): string {
+  return dirname(getClaudeSettingsPath());
+}
 
 function isHistoricalCodemieValue(key: string, value: string): boolean {
   return (
@@ -410,11 +424,14 @@ interface StripCodemieManagedContentResult {
   stripped: ClaudeSettings;
   removedHookCommands: boolean;
   removedEnvKeys: boolean;
+  /** A key of `ownedEnv` was removed: unlike `removedEnvKeys`, never a value a user's own telemetry holds too. */
+  removedOwnedKeys: boolean;
 }
 
 /**
  * Returns `existing` with every codemie-owned hook command and env key
- * removed, leaving only what the user owns. Rebuilds a missing backup
+ * removed, and each key of `ownedEnv` whose value is exactly the owned one,
+ * leaving only what the user owns. Rebuilds a missing backup
  * without re-copying our own writes, and computes what disconnect writes back.
  *
  * No live-daemon exact-match fallback for env values: the daemon's default
@@ -423,7 +440,10 @@ interface StripCodemieManagedContentResult {
  * isCodemieOwnedEnvValue is rotation-invariant and already covers every
  * case codemie itself can produce.
  */
-function stripCodemieManagedContent(existing: ClaudeSettings): StripCodemieManagedContentResult {
+function stripCodemieManagedContent(
+  existing: ClaudeSettings,
+  ownedEnv: Record<string, string> = {}
+): StripCodemieManagedContentResult {
   let removedHookCommands = false;
   const hooks: Record<string, unknown> = {};
   for (const [eventName, entries] of Object.entries(existing.hooks ?? {})) {
@@ -466,6 +486,13 @@ function stripCodemieManagedContent(existing: ClaudeSettings): StripCodemieManag
     removedEnvKeys = true;
     delete env[CODEMIE_ANALYTICS_PROJECT_FILTER_ENV];
   }
+  let removedOwnedKeys = false;
+  for (const [key, value] of Object.entries(ownedEnv)) {
+    if (env[key] === value) {
+      removedOwnedKeys = true;
+      delete env[key];
+    }
+  }
 
   const stripped: ClaudeSettings = { ...existing };
   if (Object.keys(hooks).length > 0) {
@@ -479,7 +506,7 @@ function stripCodemieManagedContent(existing: ClaudeSettings): StripCodemieManag
     delete stripped.env;
   }
 
-  return { stripped, removedHookCommands, removedEnvKeys };
+  return { stripped, removedHookCommands, removedEnvKeys, removedOwnedKeys };
 }
 
 /**
@@ -560,6 +587,15 @@ export async function writeClaudeCodeOtlpConfig(
     }
     envConflicts.push(key);
   }
+  const runtimeEnv = opts.runtime?.env ?? {};
+  // A runtime key's conflict names the value found: the folder of another install, which its own uninstall clears.
+  const foundEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(runtimeEnv)) {
+    if (existingEnv[key] !== undefined && existingEnv[key] !== value) {
+      envConflicts.push(`${key}=${existingEnv[key]}`);
+      foundEnv[key] = existingEnv[key];
+    }
+  }
 
   // A non-array value under ANY existing hooks event key (not just the ones we
   // currently manage) can't be safely merged with — silently discarding it
@@ -579,11 +615,12 @@ export async function writeClaudeCodeOtlpConfig(
     if (malformedHookEvents.length > 0) {
       parts.push(`non-array hooks entries for: ${malformedHookEvents.join(', ')}`);
     }
-    throw new ConfigurationError(
+    throw new ClaudeCodeSettingsConflictError(
       renderHint({
         reason: `Claude Code settings already contain ${parts.join('; ')}`,
         action: 're-run with --overwrite to replace them',
-      })
+      }),
+      foundEnv
     );
   }
 
@@ -724,6 +761,7 @@ export async function writeClaudeCodeOtlpConfig(
   const mergedEnv: Record<string, string> = {
     ...(existing.env ?? {}),
     ...codemieEnv,
+    ...runtimeEnv,
     [CODEMIE_ANALYTICS_PROJECT_FILTER_ENV]: JSON.stringify(allowlist),
   };
 
@@ -820,9 +858,12 @@ export async function removeClaudeCodeOtlpConfig(
     // Last entry removed: fall through to the full removal below
   }
 
-  const { stripped, removedHookCommands, removedEnvKeys } = stripCodemieManagedContent(existing);
+  const { stripped, removedHookCommands, removedEnvKeys, removedOwnedKeys } = stripCodemieManagedContent(
+    existing,
+    opts.ownedEnv
+  );
 
-  if (!removedHookCommands && !removedEnvKeys) {
+  if (!removedHookCommands && !removedEnvKeys && !removedOwnedKeys) {
     return { removed: false, path: settingsPath, mode: 'noop', reason: 'no CodeMie entries found' };
   }
 
@@ -907,15 +948,16 @@ export async function hasClaudeCodeOtlpHooks(): Promise<boolean> {
 }
 
 /**
- * Whether `~/.claude/settings.json` holds what only CodeMie writes: its hooks, or the local proxy's own telemetry
- * endpoint and header pair. A pair of CodeMie's shape on another host is not asked: it is a destination the user set,
+ * Whether `~/.claude/settings.json` holds what only CodeMie writes: its hooks, a key of `ownedEnv` at exactly its
+ * owned value, or the local proxy's own telemetry endpoint and header pair. A pair of CodeMie's shape on another host is not asked: it is a destination the user set,
  * and neither are the fixed telemetry values (`CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_LOGS_EXPORTER=otlp`, …): a
  * user's own telemetry holds the same ones. No settings file → false. A file that cannot be read or does not parse →
  * the reader's `ConfigurationError`. Writes nothing.
  */
-export async function hasClaudeCodeOtlpEntries(): Promise<boolean> {
+export async function hasClaudeCodeOtlpEntries(ownedEnv: Record<string, string> = {}): Promise<boolean> {
   const existing = await readSettingsFile(getClaudeSettingsPath());
-  return stripCodemieManagedContent(existing).removedHookCommands || isOwnedLocalDaemonOtlpEnv(existing.env ?? {});
+  const { removedHookCommands, removedOwnedKeys } = stripCodemieManagedContent(existing, ownedEnv);
+  return removedHookCommands || removedOwnedKeys || isOwnedLocalDaemonOtlpEnv(existing.env ?? {});
 }
 
 const SIGNAL_ENDPOINT_KEYS = [
