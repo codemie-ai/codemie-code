@@ -8,14 +8,29 @@ import { ConfigurationError } from "@/utils/errors.js";
 import { logger } from "@/utils/logger.js";
 import { sanitizeLogArgs } from "@/utils/security.js";
 import { takeNetworkError } from "@/utils/network-error-capture.js";
+import { canPromptUser } from "@/utils/interactive.js";
 import z, { ZodError } from "zod";
 
+export const SIGN_IN_MESSAGE =
+  'CodeMie sign-in required: there is no session, or it expired. Run "codemie profile login" (or "codemie setup") and try again.';
+
+const SIGN_IN_ERROR = /^(SSO authentication required|Authentication expired)/;
+
 /**
- * Get an authenticated CodeMie SDK client
+ * Get an authenticated CodeMie SDK client. A run that cannot prompt never
+ * prompts; when no session can be had it prints one sign-in message and exits 1.
  */
 export async function getSdkClient(): Promise<CodeMieClient> {
-  const config = await ConfigLoader.load();
-  return getAuthenticatedClient(config);
+  try {
+    const config = await ConfigLoader.load();
+    return await getAuthenticatedClient(config, { nonInteractive: !canPromptUser() });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    logger.debug("SDK client build failed", ...sanitizeLogArgs({ error: msg }));
+    const text = error instanceof ConfigurationError && SIGN_IN_ERROR.test(msg) ? SIGN_IN_MESSAGE : `❌ ${msg}`;
+    console.error(chalk.red(text));
+    return process.exit(1);
+  }
 }
 
 /**
@@ -84,15 +99,24 @@ export function outputJson(data: unknown): void {
 }
 
 /**
- * The SDK reports response-less network failures as an empty-body "HTTP 500 error".
+ * True when the SDK reports a failure that never produced an HTTP response.
+ * Old SDK: empty-body "HTTP 500 error". Hosted SDK: status 500 carrying the transport
+ * message, with no response headers and no body (a real response always has headers).
  */
-function isGenericNetworkFailure(error: ApiError, status: number | undefined): boolean {
-  if (status !== 500 || error.message !== "HTTP 500 error") {
+export function isGenericNetworkFailure(error: ApiError, status: number | undefined): boolean {
+  if (status !== 500) {
     return false;
   }
-  const response = error.response;
-  return response === undefined || response === null
-    || (typeof response === "object" && Object.keys(response).length === 0);
+  const isEmpty = (value: unknown): boolean => value === undefined || value === null
+    || (typeof value === "object" && Object.keys(value).length === 0);
+  if (!isEmpty(error.response)) {
+    return false;
+  }
+  if (error.message === "HTTP 500 error") {
+    return true;
+  }
+  const { headers, body } = error as ApiError & { headers?: unknown; body?: unknown };
+  return headers === undefined && isEmpty(body);
 }
 
 /**
