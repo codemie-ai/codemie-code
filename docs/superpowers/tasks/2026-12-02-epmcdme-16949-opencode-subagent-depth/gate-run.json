@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "branch": "fix/EPMCDME-16949-opencode-subagent-depth",
+  "head": "f6af774c11d86f2b5b53fa36becd5f00e3526cab",
+  "runner": "npm",
+  "started_at": "2026-12-02T09:17:32Z",
+  "completed_at": "2026-12-02T09:21:59Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2000,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3000,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5000,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8000,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 171000,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "687 files, 12983 tests passed"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 53000,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "49 files passed, 2 skipped (12 tests skipped by suite)"
+    },
+    {
+      "id": "secrets",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1000,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Output: 'No staged changes to scan' (changes are uncommitted/unstaged). Stage files and re-run, or CI will scan."
+    }
+  ],
+  "failures": {}
+}
