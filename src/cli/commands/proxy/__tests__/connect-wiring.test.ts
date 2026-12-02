@@ -419,6 +419,7 @@ describe('proxy connect --copilot-chat-otlp / --copilot-cli-otlp and proxy disco
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: true,
@@ -442,6 +443,7 @@ describe('proxy connect --copilot-chat-otlp / --copilot-cli-otlp and proxy disco
       scope: 'project',
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -486,6 +488,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -520,6 +523,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -543,6 +547,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -566,6 +571,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: true,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -770,6 +776,7 @@ describe('proxy connect / disconnect --claude-otlp and --copilot-otlp', () => {
       scope: undefined,
       insiders: false,
       aggregates: ['claude-otlp'],
+      yes: false,
       targets: {
         claudeDesktop: true,
         vscodeClaudeCode: true,
@@ -793,6 +800,7 @@ describe('proxy connect / disconnect --claude-otlp and --copilot-otlp', () => {
       scope: 'project',
       insiders: false,
       aggregates: ['copilot-otlp'],
+      yes: false,
       targets: {
         claudeDesktop: false,
         vscodeClaudeCode: false,
