@@ -1165,6 +1165,35 @@ describe('BaseAgentAdapter', () => {
       expect(consoleLogSpy).not.toHaveBeenCalled();
     });
 
+    it('still prints a user-exported OPENCODE_CONFIG_CONTENT when there is no base URL', async () => {
+      const { executeBeforeRun } = await import('../lifecycle-helpers.js');
+      // What the real plugin does with no base URL: keep the user's inline config and add the depth block.
+      vi.mocked(executeBeforeRun).mockImplementation((_adapter: any, _lifecycle: any, _name: any, env: any) => {
+        const user = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+        return Promise.resolve({ ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...user, experimental: { subagent_depth: 2 } }) });
+      });
+      const adapter = new DryRunAdapter(dryRunMetadata);
+
+      await adapter.run([], { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5' }) }, { dryRun: true });
+
+      expect(consoleLogSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(consoleLogSpy.mock.calls[0][0] as string)).toEqual({
+        model: 'gpt-5',
+        experimental: { subagent_depth: 2 },
+      });
+    });
+
+    it('still throws in dry-run when there is no base URL and the user supplied no OpenCode config', async () => {
+      const { executeBeforeRun } = await import('../lifecycle-helpers.js');
+      vi.mocked(executeBeforeRun).mockImplementation((_adapter: any, _lifecycle: any, _name: any, env: any) =>
+        Promise.resolve({ ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ experimental: { subagent_depth: 2 } }) }),
+      );
+      const adapter = new DryRunAdapter(dryRunMetadata);
+
+      await expect(adapter.run([], {}, { dryRun: true })).rejects.toThrow('CODEMIE_BASE_URL is missing or invalid');
+      expect(consoleLogSpy).not.toHaveBeenCalled();
+    });
+
     it('stops the proxy before returning when the profile uses SSO/JWT auth (regression: process must not hang)', async () => {
       const { executeBeforeRun } = await import('../lifecycle-helpers.js');
       vi.mocked(executeBeforeRun).mockImplementation((_adapter: any, _lifecycle: any, _name: any, env: any) =>

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { writeFileSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { extractGeneratedConfig } from '../print-config.js';
+import { extractGeneratedConfig, hasUserSuppliedOpenCodeConfig } from '../print-config.js';
 import { redactSecrets } from '../config-redaction.js';
 
 const BASE = { CODEMIE_BASE_URL: 'http://localhost:3000' };
@@ -59,7 +59,7 @@ describe('extractGeneratedConfig', () => {
 
   it('prints a user-exported OPENCODE_CONFIG_CONTENT when there is no base URL (pre-fix behavior)', () => {
     const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5' }) } as NodeJS.ProcessEnv;
-    expect(extractGeneratedConfig(env)).toEqual({ model: 'gpt-5' });
+    expect(extractGeneratedConfig(env, true)).toEqual({ model: 'gpt-5' });
   });
 
   it('prints a user config file named by OPENCODE_CONFIG when there is no base URL (pre-fix behavior)', () => {
@@ -67,14 +67,25 @@ describe('extractGeneratedConfig', () => {
     writeFileSync(path, JSON.stringify({ model: 'from-file' }), 'utf-8');
     tempFiles.push(path);
     const env = { OPENCODE_CONFIG: path } as NodeJS.ProcessEnv;
-    expect(extractGeneratedConfig(env)).toEqual({ model: 'from-file' });
+    expect(extractGeneratedConfig(env, true)).toEqual({ model: 'from-file' });
   });
 
   it('prints user config next to the injected depth when there is no base URL', () => {
     const env = {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5', experimental: { subagent_depth: 2 } }),
     } as NodeJS.ProcessEnv;
-    expect(extractGeneratedConfig(env)).toEqual({ model: 'gpt-5', experimental: { subagent_depth: 2 } });
+    expect(extractGeneratedConfig(env, true)).toEqual({ model: 'gpt-5', experimental: { subagent_depth: 2 } });
+  });
+
+  it('prints a user config that holds only an experimental block when there is no base URL', () => {
+    const env = { OPENCODE_CONFIG_CONTENT: '{"experimental":{"subagent_depth":2,"batch_tool":true}}' } as NodeJS.ProcessEnv;
+    expect(extractGeneratedConfig(env, true)).toEqual({ experimental: { subagent_depth: 2, batch_tool: true } });
+  });
+
+  it('reports whether the user already had an OpenCode config channel set', () => {
+    expect(hasUserSuppliedOpenCodeConfig({} as NodeJS.ProcessEnv)).toBe(false);
+    expect(hasUserSuppliedOpenCodeConfig({ OPENCODE_CONFIG_CONTENT: '{}' } as NodeJS.ProcessEnv)).toBe(true);
+    expect(hasUserSuppliedOpenCodeConfig({ OPENCODE_CONFIG: '/tmp/x.json' } as NodeJS.ProcessEnv)).toBe(true);
   });
 
   it('throws for a non-http base URL', () => {
