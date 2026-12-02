@@ -17,7 +17,7 @@ import { getReasoningSanitizerPluginUrl, cleanupReasoningSanitizerPlugin } from 
 import { resolveCodemieBinary, resolveHookCommand } from '../../utils/hook-command.js';
 import type { HookProcessingConfig } from '../../cli/commands/hook.js';
 import { toBedrockModelId } from '../../providers/plugins/bedrock/bedrock.utils.js';
-import { MAX_ENV_SIZE, writeConfigToTempFile } from '../core/temp-config.js';
+import { applyOpenCodeSessionConfig } from '../core/opencode-session-config.js';
 import { ensureSessionFile } from '../core/session/ensure-session.js';
 
 /**
@@ -263,12 +263,16 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
       const provider = env.CODEMIE_PROVIDER;
       const baseUrl = env.CODEMIE_BASE_URL;
 
+      const sessionOpts = { agentTag: 'codemie-code' as const, silent: Boolean(CodeMieCodePluginMetadata.silentMode) };
+
       if (!baseUrl) {
+        applyOpenCodeSessionConfig(env, undefined, sessionOpts);
         return env;
       }
 
       if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
         logger.warn(`Invalid CODEMIE_BASE_URL format: ${baseUrl}`, { agent: 'codemie-code' });
+        applyOpenCodeSessionConfig(env, undefined, sessionOpts);
         return env;
       }
 
@@ -373,21 +377,7 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
       logger.debug(`[codemie-code] Setting XDG_DATA_HOME=${env.XDG_DATA_HOME} for OpenCode sessions`);
 
       env.OPENCODE_DISABLE_SHARE = 'true';
-      const configJson = JSON.stringify(openCodeConfig);
-
-      if (configJson.length > MAX_ENV_SIZE) {
-        logger.warn(`Config size (${configJson.length} bytes) exceeds env var limit (${MAX_ENV_SIZE}), using temp file fallback`, {
-          agent: 'codemie-code'
-        });
-
-        const configPath = writeConfigToTempFile(configJson, 'codemie-code');
-        logger.debug(`[codemie-code] Wrote config to temp file: ${configPath}`);
-
-        env.OPENCODE_CONFIG = configPath;
-        return env;
-      }
-
-      env.OPENCODE_CONFIG_CONTENT = configJson;
+      applyOpenCodeSessionConfig(env, openCodeConfig, sessionOpts);
       return env;
     },
 

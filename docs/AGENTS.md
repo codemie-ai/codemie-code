@@ -413,7 +413,7 @@ OpenCode sessions are stored following XDG Base Directory Specification:
 
 **Configuration:**
 CodeMie automatically configures OpenCode to use the selected provider via:
-- Environment variable injection (`OPENCODE_CONFIG_CONTENT`)
+- Environment variable injection (`OPENCODE_CONFIG_CONTENT`; always includes `experimental.subagent_depth >= 2`, see `src/agents/core/opencode-session-config.ts`)
 - Dynamic model configuration in OpenCode's native format
 - SSO proxy routing for enterprise authentication
 
@@ -446,7 +446,7 @@ Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and C
 **Features:**
 - Stdio-based JSON-RPC communication
 - Silent mode (no console output interfering with protocol)
-- Same provider/model config injection (`OPENCODE_CONFIG_CONTENT`) as the regular OpenCode agent
+- Same provider/model config injection (`OPENCODE_CONFIG_CONTENT`, via `applyOpenCodeSessionConfig`, with the same `subagent_depth >= 2` guarantee) as the regular OpenCode agent
 
 **IDE Configuration:**
 

@@ -131,11 +131,23 @@ Both share: SSO/proxy routing, session analytics, model config injection.
 
 ### Config Injection
 
-CodeMie injects model config via env vars before spawning OpenCode:
-- `OPENCODE_CONFIG_CONTENT` (primary) — inline JSON
-- `OPENCODE_CONFIG` (fallback) — path to temp file
+CodeMie injects model config via env vars before spawning OpenCode. One owner module,
+`applyOpenCodeSessionConfig` in `src/agents/core/opencode-session-config.ts`, is called by both
+`opencode.plugin.ts` (also `opencode-acp`) and `codemie-code.plugin.ts`, before their no-base-URL early returns:
+- `OPENCODE_CONFIG_CONTENT` (primary) — inline JSON, always carrying `experimental.subagent_depth >= 2`
+  (missing, invalid or < 2 becomes 2; a valid higher user value is kept). The user's inline config is the merge base.
+- `OPENCODE_CONFIG` (fallback) — temp file (mode 0600) holding only the generated keys when the merged config
+  exceeds `MAX_ENV_SIZE`; user inline keys and `experimental` stay inline.
 
-`file:src/agents/plugins/opencode/opencode.plugin.ts:215-260`
+The user's effective `experimental` is resolved read-only from their config layers
+(`opencode-user-config.ts`). Layer order and replace/merge semantics live in one constants file,
+`opencode-layering.ts`; the values are ASSUMED for OpenCode 2.x, see
+`docs/superpowers/tasks/2026-12-02-epmcdme-16949-opencode-subagent-depth/gate0-findings.md`.
+Problems (malformed or oversized config, a raised depth) are reported as stderr notices (`opencode-notices.ts`),
+never stdout. `print-config.ts` reads the combined view via `readEffectiveOpenCodeConfig`.
+
+Follow-up: `buildOpenCodeConfig` (codemie-code) and the inline builder in `opencode.plugin.ts` are still two
+builders; unify them under the owner module.
 
 ### Session Analytics Flow
 
