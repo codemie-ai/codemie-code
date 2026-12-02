@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 13,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 4,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "The production change is confined to ConfigLoader (src/utils/config.ts): a new local-config classification (empty/complete/partial/unrecognised), a partial branch in loadLocalMultiProviderConfig that falls back to the global profile, an omitPlaceholderKeys step in saveLocalMultiProviderConfig so writers keep a partial file partial, and a guard in updateProfile. There is no exact precedent for preserving on-disk keys on the write path, and a mistake would silently rewrite a user's project config file, so this scores M rather than S. It has no security, authentication or performance aspect, and the variant cases (workspace-only and version-only files) are covered with describe.each tables, a pattern the existing config tests already use, so no further bump applies." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 4 files changed (385 insertions, 18 deletions), which maps to M (4-6 files). Only one is production code (src/utils/config.ts, about 18 lines removed and a modest addition). The other three are regression tests: src/cli/commands/profile/__tests__/partial-local-config.test.ts and src/utils/__tests__/config-partial-local.test.ts look new, and src/utils/__tests__/config-update-profile.test.ts looks modified. Together they span 2 directories." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

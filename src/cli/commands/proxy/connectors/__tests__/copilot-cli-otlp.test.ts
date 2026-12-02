@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { logger } from '@/utils/logger.js';
 import { getDirname } from '@/utils/paths.js';
@@ -21,6 +21,8 @@ import {
   CLI_HOOK_TIMEOUT_SECONDS,
   buildHookFileContent,
   getCopilotCliHookFilePath,
+  hasCopilotCliOtlpHooks,
+  readCopilotCliHookCommand,
   readCopilotCliHookInstall,
   removeCopilotCliOtlpConfig,
   writeCopilotCliOtlpConfig,
@@ -45,6 +47,21 @@ describe('buildHookFileContent', () => {
       expect(entries[0].exec).toBe(process.execPath);
       expect(entries[0].args.slice(1)).toEqual(['hook', '--agent', 'copilot-cli-otlp', '--event', eventName]);
       expect(entries[0].timeoutSec).toBe(CLI_HOOK_TIMEOUT_SECONDS);
+    }
+  });
+
+  it('with a runtime: each entry runs its Node and carries its env', () => {
+    const withRuntime = buildHookFileContent({ node: '/opt/node/bin/node', env: { CODEMIE_HOME: '/data/codemie' } }) as {
+      hooks: Record<string, unknown[]>;
+    };
+    const cliEntry = join(getDirname(import.meta.url), '../../../../../../bin/codemie.js');
+    for (const eventName of CLI_HOOK_EVENT_NAMES) {
+      expect(withRuntime.hooks[eventName]).toEqual([{
+        exec: '/opt/node/bin/node',
+        args: [cliEntry, 'hook', '--agent', 'copilot-cli-otlp', '--event', eventName],
+        timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
+        env: { CODEMIE_HOME: '/data/codemie' },
+      }]);
     }
   });
 
@@ -104,6 +121,29 @@ describe('copilot-cli-otlp connector (temp COPILOT_HOME / CODEMIE_HOME)', () => 
 
     await writeFile(getCopilotCliHookFilePath(), '{ not json');
     await expect(readCopilotCliHookInstall()).resolves.toBeNull();
+  });
+
+  it('with no runtime writes the entries of base: the running Node, no env key', async () => {
+    await writeCopilotCliOtlpConfig({ scope: 'user' });
+
+    const cliEntry = join(getDirname(import.meta.url), '../../../../../../bin/codemie.js');
+    expect(JSON.parse(await readFile(getCopilotCliHookFilePath(), 'utf-8'))).toEqual({
+      version: 1,
+      hooks: Object.fromEntries(CLI_HOOK_EVENT_NAMES.map((eventName) => [eventName, [{
+        exec: process.execPath,
+        args: [cliEntry, 'hook', '--agent', 'copilot-cli-otlp', '--event', eventName],
+        timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
+      }]])),
+    });
+  });
+
+  it('reads back the Node and the script of a hook file written with a runtime', async () => {
+    await writeCopilotCliOtlpConfig({ scope: 'user', runtime: { node: '/opt/node/bin/node', env: { CODEMIE_HOME: '/data/codemie' } } });
+
+    await expect(readCopilotCliHookCommand()).resolves.toEqual({
+      node: '/opt/node/bin/node',
+      script: join(getDirname(import.meta.url), '../../../../../../bin/codemie.js'),
+    });
   });
 
   it('writes the hook file under $COPILOT_HOME/hooks and records a user-scope connector', async () => {
@@ -199,6 +239,31 @@ describe('copilot-cli-otlp connector (temp COPILOT_HOME / CODEMIE_HOME)', () => 
     await expect(writeCopilotCliOtlpConfig()).rejects.toThrow(/corrupt/);
 
     expect(await readFile(getCopilotConnectorsConfigPath(), 'utf-8')).toBe('{ not json');
+  });
+
+  describe('hasCopilotCliOtlpHooks', () => {
+    it('answers true for the hook file alone', async () => {
+      await mkdir(dirname(getCopilotCliHookFilePath()), { recursive: true });
+      await writeFile(getCopilotCliHookFilePath(), '{}', 'utf-8');
+
+      await expect(hasCopilotCliOtlpHooks()).resolves.toBe(true);
+    });
+
+    it('answers true for an enabled scope record alone', async () => {
+      await writeCopilotConnectorScope('copilot-cli-otlp', { enabled: true, scope: 'user' });
+
+      await expect(hasCopilotCliOtlpHooks()).resolves.toBe(true);
+    });
+
+    it('answers false with neither, a disabled record or one that does not parse', async () => {
+      await expect(hasCopilotCliOtlpHooks()).resolves.toBe(false);
+
+      await writeCopilotConnectorScope('copilot-cli-otlp', { enabled: false });
+      await expect(hasCopilotCliOtlpHooks()).resolves.toBe(false);
+
+      await writeFile(getCopilotConnectorsConfigPath(), '{ not json', 'utf-8');
+      await expect(hasCopilotCliOtlpHooks()).resolves.toBe(false);
+    });
   });
 
   describe('keepProjectList', () => {

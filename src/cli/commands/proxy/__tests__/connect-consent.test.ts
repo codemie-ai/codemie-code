@@ -67,7 +67,7 @@ describe('recordConnectConsent', () => {
     const result = await recordConnectConsent('project');
 
     expect(result.ok).toBe(true);
-    expect(projectMock).toHaveBeenCalledWith(work);
+    expect(projectMock).toHaveBeenCalledWith(work, undefined, undefined);
     expect(printed()).toEqual([
       '✓ Analytics from personal Claude subscriptions will be sent for this repository (applies to new sessions only).',
       '  Sessions already held for lack of consent: codemie proxy analytics resend',
@@ -75,6 +75,15 @@ describe('recordConnectConsent', () => {
     expect(printed().join('\n')).not.toContain('Secret-Project-Name');
     expect(printed().join('\n')).not.toContain(work);
     expect(await entries()).toEqual([expect.objectContaining({ project: 'Secret-Project-Name', folder: work })]);
+  });
+
+  it('project scope resolves the project for the connected profile, the one the preflight checked', async () => {
+    const { recordConnectConsent } = await import('../connect-consent.js');
+
+    const result = await recordConnectConsent('project', 'profile-b');
+
+    expect(result.ok).toBe(true);
+    expect(projectMock).toHaveBeenCalledWith(work, undefined, 'profile-b');
   });
 
   it.each([

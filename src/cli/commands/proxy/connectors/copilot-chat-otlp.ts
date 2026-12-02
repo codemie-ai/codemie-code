@@ -29,6 +29,7 @@ import { parseHookCommandHead } from '@/utils/hook-command.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import {
   isCopilotProjectTracked,
+  isCopilotConnectorEnabled,
   readCopilotConnectorScope,
   readKeptCopilotConnectorScope,
   writeCopilotConnectorScope,
@@ -38,6 +39,7 @@ import { addProjectPath, removeProjectPath } from '@/agents/core/project-allowli
 import { CHAT_HOOK_EVENT_NAMES } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.types.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
 import { getVsCodeProductDir, removeFileThroughLink, writeAtomically } from './vscode.js';
+import { processHookRuntime, type HookRuntime } from './hook-runtime.js';
 
 const HOOK_FILE_LOCATIONS_KEY = 'chat.hookFilesLocations';
 const USE_HOOKS_KEY = 'chat.useHooks';
@@ -47,6 +49,8 @@ export interface WriteCopilotChatOtlpOptions {
   scope?: 'user' | 'project';
   /** With no `scope`: an enabled project-scope record is written back as it is, anything else is scope `user`. */
   keepProjectList?: boolean;
+  /** The Node the hook command runs and the environment the hook entries carry; this process's own by default. */
+  runtime?: HookRuntime;
 }
 
 export interface WriteCopilotChatOtlpResult {
@@ -101,6 +105,11 @@ function getLegacyHookFileLocationKeys(): string[] {
   const underHome = hookFilePathUnderHome();
   return [getCopilotChatHookFilePath(), ...(underHome === undefined ? [] : [`/${underHome}`])]
     .filter((key) => key !== getCopilotChatHookFileLocationKey());
+}
+
+/** CodeMie's keys in `chat.hookFilesLocations`: the current one, then the legacy ones. */
+function codemieHookFileLocationKeys(): string[] {
+  return [getCopilotChatHookFileLocationKey(), ...getLegacyHookFileLocationKeys()];
 }
 
 interface SettingsReadResult {
@@ -175,20 +184,26 @@ function removeHookFileLocations(existing: unknown, entries: string[]): Record<s
   return current;
 }
 
-function buildHookFileContent(hookCommand: string): Record<string, unknown> {
+/** The hook file: one entry per event, with `env` only when the runtime carries a variable. */
+function buildHookFileContent(hookCommand: string, env: Record<string, string>): Record<string, unknown> {
   const hooks: Record<string, unknown> = {};
   for (const eventName of CHAT_HOOK_EVENT_NAMES) {
-    hooks[eventName] = [{ type: 'command', command: hookCommand, timeout: CHAT_HOOK_TIMEOUT_SECONDS }];
+    hooks[eventName] = [{
+      type: 'command',
+      command: hookCommand,
+      timeout: CHAT_HOOK_TIMEOUT_SECONDS,
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+    }];
   }
   return { hooks };
 }
 
 /**
- * The `bin/codemie.js` the Copilot Chat hook file's codemie commands run (the script of the first
- * `"<node>" "<script>" hook …` command, unquoted the way the writer quoted it), or null: no file, an unreadable
+ * The Node and the `bin/codemie.js` the Copilot Chat hook file's codemie commands run (the two paths of the first
+ * `"<node>" "<script>" hook …` command, unquoted the way the writer quoted them), or null: no file, an unreadable
  * one, no such command. Never throws, writes nothing.
  */
-export async function readCopilotChatHookInstall(): Promise<string | null> {
+export async function readCopilotChatHookCommand(): Promise<{ node: string; script: string } | null> {
   try {
     const parsed = JSON.parse(await readFile(getCopilotChatHookFilePath(), 'utf-8')) as { hooks?: unknown };
     const hooks = parsed.hooks;
@@ -198,7 +213,7 @@ export async function readCopilotChatHookInstall(): Promise<string | null> {
         const command: unknown = (entry as { command?: unknown } | null)?.command;
         const head = typeof command === 'string' ? parseHookCommandHead(command) : null;
         if (head && head.paths.length === 2 && /^\s+hook\b/.test(head.rest)) {
-          return unescapeHookPath(head.paths[1]);
+          return { node: unescapeHookPath(head.paths[0]), script: unescapeHookPath(head.paths[1]) };
         }
       }
     }
@@ -207,6 +222,14 @@ export async function readCopilotChatHookInstall(): Promise<string | null> {
     logger.debug('[proxy] Copilot Chat hook file not readable', ...sanitizeLogArgs({ error: String(error) }));
     return null;
   }
+}
+
+/**
+ * The `bin/codemie.js` the Copilot Chat hook file's codemie commands run ({@link readCopilotChatHookCommand}'s
+ * script), or null. Never throws, writes nothing.
+ */
+export async function readCopilotChatHookInstall(): Promise<string | null> {
+  return (await readCopilotChatHookCommand())?.script ?? null;
 }
 
 /**
@@ -221,12 +244,12 @@ function unescapeHookPath(path: string): string {
   }
 }
 
-/** `codemie hook --agent copilot-chat-otlp`, as an absolute command — VS Code's hook
+/** `codemie hook --agent copilot-chat-otlp`, as an absolute command run by `node` — VS Code's hook
  * execution environment may not inherit the shell PATH. */
-function resolveAbsoluteHookCommand(): string {
+function resolveAbsoluteHookCommand(node: string): string {
   // dist/cli/commands/proxy/connectors/copilot-chat-otlp.js -> ../../../../../bin/codemie.js (repo root's bin/)
   const cliEntry = join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
-  return `${JSON.stringify(process.execPath)} ${JSON.stringify(cliEntry)} hook --agent ${COPILOT_CHAT_OTLP_AGENT_NAME}`;
+  return `${JSON.stringify(node)} ${JSON.stringify(cliEntry)} hook --agent ${COPILOT_CHAT_OTLP_AGENT_NAME}`;
 }
 
 async function resolveScope(opts: WriteCopilotChatOtlpOptions): Promise<CopilotConnectorScope> {
@@ -270,7 +293,12 @@ export async function writeCopilotChatOtlpConfig(
     );
   }
 
-  await writeAtomically(hookFilePath, `${JSON.stringify(buildHookFileContent(resolveAbsoluteHookCommand()), null, 2)}\n`);
+  const hadHookFile = existsSync(hookFilePath);
+  const runtime = opts.runtime ?? processHookRuntime();
+  await writeAtomically(
+    hookFilePath,
+    `${JSON.stringify(buildHookFileContent(resolveAbsoluteHookCommand(runtime.node), runtime.env), null, 2)}\n`
+  );
 
   let nextText: string;
   if (raw.trim().length === 0) {
@@ -287,6 +315,15 @@ export async function writeCopilotChatOtlpConfig(
   try {
     await writeAtomically(settingsPath, nextText);
   } catch (error) {
+    // A hook file no settings entry names is never loaded; one this call made goes with the failed write.
+    if (!hadHookFile) {
+      await removeFileThroughLink(hookFilePath).catch((removeError: unknown) =>
+        logger.warn(
+          '[proxy] Could not remove the Copilot Chat hook file after a failed VS Code settings write',
+          ...sanitizeLogArgs({ hookFilePath, error: removeError instanceof Error ? removeError.message : String(removeError) })
+        )
+      );
+    }
     throw new ConfigurationError(
       `Failed to update VS Code settings at ${settingsPath}: ` +
       `${error instanceof Error ? error.message : String(error)}`
@@ -343,20 +380,23 @@ export async function removeCopilotChatOtlpConfig(
     // Last tracked project removed: fall through to full removal below.
   }
 
-  if (!existsSync(settingsPath)) {
+  // A hook file with no entry in VS Code's settings: removed, with the scope record turned off.
+  const removeHookFileOnly = async (reason: string): Promise<RemoveCopilotChatOtlpResult> => {
+    const hadHookFile = existsSync(hookFilePath);
+    if (hadHookFile) await removeFileThroughLink(hookFilePath);
     await writeCopilotConnectorScope(COPILOT_CHAT_OTLP_AGENT_NAME, { enabled: false });
-    return { removed: false, mode: 'noop', settingsPath, reason: 'no VS Code settings file found' };
-  }
+    if (!hadHookFile) return { removed: false, mode: 'noop', settingsPath, reason };
+    logger.info('[proxy] Removed Copilot Chat analytics hook file', ...sanitizeLogArgs({ hookFilePath }));
+    return { removed: true, mode: 'full', settingsPath };
+  };
+
+  if (!existsSync(settingsPath)) return removeHookFileOnly('no VS Code settings file found');
 
   const { settings, raw } = await readSettings(settingsPath);
-  const currentLocations = readHookFileLocations(settings[HOOK_FILE_LOCATIONS_KEY]);
-  const codemieKeys = [getCopilotChatHookFileLocationKey(), ...getLegacyHookFileLocationKeys()];
-  const hadEntry = codemieKeys.some((key) => key in currentLocations);
+  const codemieKeys = codemieHookFileLocationKeys();
+  const hadEntry = hasCodemieHookFileLocation(settings);
 
-  if (!hadEntry) {
-    await writeCopilotConnectorScope(COPILOT_CHAT_OTLP_AGENT_NAME, { enabled: false });
-    return { removed: false, mode: 'noop', settingsPath, reason: 'no CodeMie entries found' };
-  }
+  if (!hadEntry) return removeHookFileOnly('no CodeMie entries found');
 
   const remainingLocations = removeHookFileLocations(settings[HOOK_FILE_LOCATIONS_KEY], codemieKeys);
   const formattingOptions = detectFormattingOptions(raw);
@@ -373,6 +413,28 @@ export async function removeCopilotChatOtlpConfig(
 
   logger.info('[proxy] Removed Copilot Chat analytics hooks', ...sanitizeLogArgs({ settingsPath, hookFilePath }));
   return { removed: true, mode: 'full', settingsPath };
+}
+
+/** Whether VS Code settings hold a CodeMie key, the current one or a legacy one, in `chat.hookFilesLocations`. */
+function hasCodemieHookFileLocation(settings: Record<string, unknown>): boolean {
+  const locations = readHookFileLocations(settings[HOOK_FILE_LOCATIONS_KEY]);
+  return codemieHookFileLocationKeys().some((key) => key in locations);
+}
+
+/**
+ * Whether CodeMie's own entries of Copilot Chat are in place now — what {@link removeCopilotChatOtlpConfig} removes: a
+ * CodeMie key in `chat.hookFilesLocations`, its hook file, or its scope record enabled. VS Code settings that do not
+ * read hold no key, and a scope record that does not read counts as not enabled.
+ */
+export async function hasCopilotChatOtlpHooks(): Promise<boolean> {
+  if (existsSync(getCopilotChatHookFilePath())) return true;
+  if (await isCopilotConnectorEnabled(COPILOT_CHAT_OTLP_AGENT_NAME)) return true;
+  try {
+    return hasCodemieHookFileLocation((await readSettings(getVsCodeChatSettingsPath())).settings);
+  } catch (error) {
+    if (error instanceof ConfigurationError) return false;
+    throw error;
+  }
 }
 
 /** Allowlist read used by `codemie proxy status`. */

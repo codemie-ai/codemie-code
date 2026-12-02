@@ -22,13 +22,15 @@ import {
   type RequestedDaemonConfig,
 } from './connect-orchestrator.js';
 import { isRestartableState, startFromState } from './otlp-cold-start.js';
+import { printAnalyticsProject } from './analytics-project-report.js';
 
 export interface ProxyStartOptions {
   port?: string;
   profile?: string;
 }
 
-function parsePortOption(value: string | undefined, fallback: number): number {
+/** The port in `value`, or `fallback` when it is empty. Throws a `ConfigurationError` when it is not a positive integer. */
+export function parsePortOption(value: string | undefined, fallback: number): number {
   if (!value) {
     return fallback;
   }
@@ -81,6 +83,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     !(await isOlderDaemon(first.state))) {
     await alreadyRunning(first.state);
     await moveClientsToNamedKeys(first.state, new Map());
+    await printAnalyticsProject({ profile: first.state.profile });
     return;
   }
 
@@ -115,4 +118,5 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     return daemonState;
   });
   await moveClientsToNamedKeys(runningState, new Map());
+  await printAnalyticsProject({ profile: runningState.profile });
 }

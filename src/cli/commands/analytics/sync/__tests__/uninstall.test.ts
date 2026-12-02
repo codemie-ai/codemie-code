@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runUninstall } from '../uninstall.js';
 import type { UninstallDeps } from '../uninstall.js';
 import type { Scheduler } from '../scheduler/index.js';
+import { backendCollection } from '../../../shared/analytics-collection/backend.js';
 
 function schedulerReturning(present: boolean): Scheduler {
   return {
@@ -11,6 +12,7 @@ function schedulerReturning(present: boolean): Scheduler {
     unregister: async () => present,
     query: async () => 'disabled',
     exists: async () => 'absent',
+    command: async () => null,
   };
 }
 
@@ -35,6 +37,7 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       unregister: (...args: []) => unregister(...args),
       query: async () => 'disabled',
       exists: async () => 'absent',
+      command: async () => null,
     })
   );
 
@@ -46,6 +49,12 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
     print: (line: string): void => {
       printed.push(line);
     },
+    teardown: async (removeInstall) => {
+      await removeInstall();
+      return false;
+    },
+    plan: backendCollection().uninstall,
+    findSyncJobs: async () => [],
     ...overrides,
   };
 
@@ -144,12 +153,64 @@ describe('runUninstall', () => {
 
     // UninstallDeps has no marker/log fields at all — this is a type-level guarantee as
     // much as a runtime one, asserted here by exhaustively listing the deps surface.
-    expect(Object.keys(deps).sort()).toEqual(['deleteSettings', 'loadSettings', 'print', 'removeWorkingCopy', 'schedulerFor']);
+    expect(Object.keys(deps).sort()).toEqual(['deleteSettings', 'findSyncJobs', 'loadSettings', 'plan', 'print', 'removeWorkingCopy', 'schedulerFor', 'teardown']);
 
     await runUninstall(deps);
 
     expect(printed.join('\n')).toMatch(/last-sent markers/i);
     expect(printed.join('\n')).toMatch(/run log/i);
+  });
+
+  it.each([
+    ['the job and the settings', true, true, ['Analytics sync uninstalled.', '  The OS job and the sync settings were removed.', '  The last-sent markers (webhook and git) and the run log were kept.']],
+    ['the settings alone', false, true, ['Analytics sync uninstalled.', '  The OS job and the sync settings were removed.', '  The last-sent markers (webhook and git) and the run log were kept.']],
+    ['nothing', false, false, ['Nothing to remove: analytics sync is not installed.']],
+  ])('with the backend plan prints the lines of base when it removed %s', async (_label, job, settings, lines) => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(job),
+      deleteSettings: vi.fn(async () => settings),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    await expect(runUninstall(deps)).resolves.toBe(0);
+    expect(printed).toEqual(lines);
+  });
+
+  it('with the backend plan unregisters the saved name, never searching', async () => {
+    const names: string[] = [];
+    const { deps } = makeDeps({
+      loadSettings: async () => ({ webhookUrl: 'https://x', format: 'json', includeExternal: 'never', at: '03:00', taskName: 'mine' }),
+      schedulerFor: (name: string) => {
+        names.push(name);
+        return schedulerReturning(true);
+      },
+      findSyncJobs: async () => {
+        throw new Error('the backend plan searches no job');
+      },
+    });
+
+    await expect(runUninstall(deps)).resolves.toBe(0);
+    expect(names).toEqual(['mine']);
+  });
+
+  it('a found job that unregister does not remove → the header says so and exits 1', async () => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(false),
+      removeWorkingCopy: vi.fn(async () => false),
+      plan: {
+        jobNames: async () => [{ name: 'orphan', seen: true }],
+        summary: () => ['  The OS job orphan could not be removed.'],
+      },
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(printed).toEqual([
+      'Analytics sync uninstalled, but an OS job could not be removed.',
+      '  The OS job orphan could not be removed.',
+      '  The last-sent markers (webhook and git) and the run log were kept.',
+    ]);
+    expect(code).toBe(1);
   });
 
   it('prints a redacted failure message and exits 1 when deleteSettings throws', async () => {
@@ -163,5 +224,71 @@ describe('runUninstall', () => {
 
     expect(code).toBe(1);
     expect(printed.join('\n')).not.toContain('SUPERSECRET123');
+  });
+});
+
+describe('runUninstall — the mode\'s teardown', () => {
+  it('hands its removal to the teardown and removes nothing by itself', async () => {
+    const events: string[] = [];
+    const { deps, unregister, deleteSettings } = makeDeps({
+      teardown: async (removeInstall) => {
+        events.push('teardown: before');
+        expect(unregister).not.toHaveBeenCalled();
+        expect(deleteSettings).not.toHaveBeenCalled();
+        await removeInstall();
+        events.push('teardown: after');
+        return false;
+      },
+    });
+    unregister.mockImplementation(async () => {
+      events.push('unregister');
+      return true;
+    });
+    deleteSettings.mockImplementation(async () => {
+      events.push('delete settings');
+      return true;
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(code).toBe(0);
+    expect(events).toEqual(['teardown: before', 'unregister', 'delete settings', 'teardown: after']);
+  });
+
+  it.each([
+    [true, false, ['Analytics sync uninstalled.', '  The last-sent markers (webhook and git) and the run log were kept.']],
+    [false, false, ['Nothing to remove: analytics sync is not installed.']],
+    [true, true, ['Analytics sync uninstalled.', '  The OS job and the sync settings were removed.', '  The last-sent markers (webhook and git) and the run log were kept.']],
+  ])('a teardown that took something away: %s, a job: %s, no settings and no working copy → its lines', async (tookAway, job, lines) => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(job),
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => false),
+      teardown: async (removeInstall) => {
+        await removeInstall();
+        return tookAway;
+      },
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(code).toBe(0);
+    expect(printed).toEqual(lines);
+  });
+
+  it('a teardown that throws before the removal exits 1 and leaves the job and the settings', async () => {
+    const { deps, printed, unregister, deleteSettings, removeWorkingCopy } = makeDeps({
+      teardown: async () => {
+        throw new Error('Another codemie process is starting or stopping the proxy; try again.');
+      },
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(code).toBe(1);
+    expect(printed).toContain('Uninstall failed: Another codemie process is starting or stopping the proxy; try again.');
+    expect(unregister).not.toHaveBeenCalled();
+    expect(deleteSettings).not.toHaveBeenCalled();
+    expect(removeWorkingCopy).not.toHaveBeenCalled();
   });
 });

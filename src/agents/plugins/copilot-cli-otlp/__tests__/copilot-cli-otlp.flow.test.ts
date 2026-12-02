@@ -1,7 +1,10 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const proxyTarget = vi.hoisted(() => vi.fn(async (): Promise<unknown> => undefined));
+vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: proxyTarget }));
 
 const root = mkdtempSync(join(tmpdir(), 'cop-otlp-flow-'));
 process.env.CODEMIE_HOME = join(root, 'codemie');
@@ -14,6 +17,8 @@ import { buildUsageRows, resolveCopilotBillableModel } from '../copilot-cli-otlp
 import { buildStopPass } from '../copilot-cli-otlp.stop-pass.js';
 import { buildDeferredUsageEvents } from '../copilot-cli-otlp.usage.js';
 import { readSessionState, updateSessionState, withStateLock } from '../copilot-cli-otlp.state.js';
+import { CopilotCliOtlpPlugin } from '../copilot-cli-otlp.plugin.js';
+import { ConfigLoader } from '@/utils/config.js';
 
 const SID = '11111111-2222-3333-4444-555555555555';
 
@@ -303,5 +308,38 @@ describe('agentStop pass and final pass', () => {
   it('persists session state atomically under the lock', async () => {
     expect(await updateSessionState(SID, { clientVersion: '1.0.92' })).toBe(true);
     expect(readSessionState(SID).clientVersion).toBe('1.0.92');
+  });
+});
+
+describe('unrecorded session: analytics project pinned by session id', () => {
+  it('a proxy restart on another profile mid-session keeps the project of a session with no evidence inputs', async () => {
+    const savedEnv = { session: process.env.CODEMIE_SESSION_ID, pinned: process.env.CODEMIE_COPILOT_NATIVE_SESSION_ID };
+    delete process.env.CODEMIE_SESSION_ID;
+    delete process.env.CODEMIE_COPILOT_NATIVE_SESSION_ID;
+    const projectOf = vi.spyOn(ConfigLoader, 'analyticsProjectOf').mockImplementation(async (name) => ({ A: 'P', B: 'Q' } as Record<string, string>)[name ?? '']);
+    try {
+      type Internals = {
+        extractHookContext(i: unknown): Promise<{ sessionId?: string; evidenceInputs?: unknown; cwd: string }>;
+        resolveCommonFields(c: unknown): Promise<Record<string, unknown>>;
+      };
+      const plugin = new CopilotCliOtlpPlugin() as unknown as Internals;
+      const sid = '99999999-8888-7777-6666-555555555555';
+      const input = { sessionId: sid, cwd: '/repo', codemieEventName: 'preToolUse', toolName: 'bash', toolArgs: '{}' };
+
+      proxyTarget.mockResolvedValue({ kind: 'state', profile: 'A', state: {} });
+      const first = await plugin.extractHookContext(input);
+      expect(first.evidenceInputs).toBeUndefined();
+      expect(first.sessionId).toBe(sid);
+      expect((await plugin.resolveCommonFields(first)).codemie_project_name).toBe('P');
+
+      proxyTarget.mockResolvedValue({ kind: 'state', profile: 'B', state: {} });
+      const second = await plugin.extractHookContext(input);
+      expect((await plugin.resolveCommonFields(second)).codemie_project_name).toBe('P');
+    } finally {
+      projectOf.mockRestore();
+      proxyTarget.mockResolvedValue(undefined);
+      if (savedEnv.session !== undefined) process.env.CODEMIE_SESSION_ID = savedEnv.session;
+      if (savedEnv.pinned !== undefined) process.env.CODEMIE_COPILOT_NATIVE_SESSION_ID = savedEnv.pinned;
+    }
   });
 });

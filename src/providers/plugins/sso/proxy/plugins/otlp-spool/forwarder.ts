@@ -2,7 +2,7 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
-import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
+import type { SSOAuth } from '../../../auth/index.js';
 import { CODEMIE_ENDPOINTS } from '../../../sso.http-client.js';
 import {
   OTEL_STREAMS,
@@ -19,7 +19,7 @@ import {
   readStatus,
   type Discard,
 } from './session-status.js';
-import { OtlpHookSpoolData } from '../otlp.plugin.js';
+import { parseHookEnvelope } from './hook-record-format.js';
 import { holdForIdleReopen } from './reopen-hold.js';
 import { deliveryGate, ENDED_MARKER_UNWRITTEN, recordUnacknowledged, type HoldExpiry } from './delivery-state.js';
 import {
@@ -62,13 +62,10 @@ async function postToBackend(
   url: string,
   body: string | Buffer,
   contentType: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   extra: Record<string, string>
 ): Promise<WireResponse> {
   const headers = authHeadersFor(credentials);
-  if (!headers) {
-    throw new Error('Unsupported credential type');
-  }
   Object.assign(headers, extra);
   headers['Content-Type'] = contentType;
 
@@ -160,7 +157,7 @@ interface SendRequest {
   url: string;
   body: string | Buffer;
   contentType: string;
-  credentials: SSOCredentials | JWTCredentials;
+  credentials: SSOAuth;
   /** Session-bound project, for the pre-send check (and the legacy Project header). */
   project: string;
   range: { cursor: number; end: number; filtered: boolean };
@@ -334,25 +331,18 @@ export function unwrapHookRecords(records: string[]): HookPayload {
   let malformed = 0;
 
   for (const record of records) {
-    let serialized: string;
-    let wireEvent: Record<string, unknown>;
-    let historicalEnd: boolean;
-    try {
-      const envelope = JSON.parse(record) as OtlpHookSpoolData;
-      serialized = envelope.hookEvent;
-      historicalEnd = envelope.historicalEnd === true;
-      wireEvent = JSON.parse(serialized) as Record<string, unknown>;
-    } catch {
+    const envelope = parseHookEnvelope(record);
+    if (!envelope) {
       // Complete but unusable record: dropped deliberately. Its bytes are still
       // acknowledged with the batch so the cursor can never get stuck on it.
       malformed += 1;
       continue;
     }
 
-    if (wireEvent['type'] === SESSION_END_EVENT_TYPE && !historicalEnd) {
+    if (envelope.event['type'] === SESSION_END_EVENT_TYPE && !envelope.historicalEnd) {
       containsSessionEnd = true;
     }
-    unwrapped.push(serialized);
+    unwrapped.push(envelope.raw);
   }
 
   return {
@@ -393,7 +383,7 @@ async function verifiedHookPrefix(
 async function forwardHooks(
   sessionId: string,
   baseUrl: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   evidence?: EvidenceContext,
   guard?: RecordGuard
 ): Promise<SendOutcome | 'idle'> {
@@ -464,7 +454,7 @@ async function forwardOtelStream(
   sessionId: string,
   stream: OtelStream,
   baseUrl: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   evidence?: EvidenceContext,
   guard?: RecordGuard
 ): Promise<SendOutcome | 'idle'> {
@@ -504,7 +494,7 @@ async function forwardOtelJsonStream(
   sessionId: string,
   stream: OtelJsonStream,
   baseUrl: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   evidence?: EvidenceContext,
   guard?: RecordGuard
 ): Promise<SendOutcome | 'idle'> {
@@ -578,7 +568,7 @@ async function recordedGuard(sessionId: string, endpoint: AnalyticsEndpoint): Pr
 export async function forwardSession(
   sessionId: string,
   hooksOnly: boolean,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   classification?: ClassResult,
   resolved?: AnalyticsEndpoint
 ): Promise<void> {

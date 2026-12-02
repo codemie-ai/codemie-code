@@ -10,14 +10,14 @@ import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identit
 import {
   isDaemonAlive,
   isOlderDaemon,
-  readConnectionRecord,
   readState,
   seedConnectionRecord,
-  spawnDaemon,
   stopDaemon,
   writeState,
   type DaemonState,
 } from './daemon-manager.js';
+import { spawnDaemon } from './daemon-spawn.js';
+import { startTargetOf, type RestartableState } from './cold-start-target.js';
 import { DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import {
   assertSsoCredentials,
@@ -37,12 +37,13 @@ import { CLAUDE_CODE_OTLP_AGENT_NAME } from '../../../agents/plugins/claude-code
  */
 const ADOPT_OLDER_DAEMON_EVENTS: ReadonlySet<string> = new Set(['UserPromptSubmit', 'PostCompact']);
 
-/** A daemon state a start can rebuild the daemon from: one that names its upstream. */
-export type RestartableState = DaemonState & { targetUrl: string; provider: string };
-
-export function isRestartableState(state: DaemonState): state is RestartableState {
-  return Boolean(state.targetUrl && state.provider);
+/** Whether a hook of `agentName` on `event` adopts a live daemon of an older CLI as it is. */
+export function adoptsOlderDaemon(agentName: string, event?: string): boolean {
+  return agentName === CLAUDE_CODE_OTLP_AGENT_NAME && event !== undefined && ADOPT_OLDER_DAEMON_EVENTS.has(event);
 }
+
+// Moved to cold-start-target.ts (shared with the hook's credentials and the analytics resolver); re-exported for callers.
+export { isRestartableState, type RestartableState } from './cold-start-target.js';
 
 /**
  * The model of a start from a daemon's state: the state's own; for a state without a model, the model of the
@@ -97,7 +98,7 @@ async function ssoCredentialsProblem(config: LoadedConfig, name: string): Promis
  * Loads the recorded profile (a repo-local one wins over the global one) and checks it can
  * start a daemon. Returns the config, or the reason it cannot, with the scope that was found.
  */
-async function resolveColdStartProfile(
+export async function resolveColdStartProfile(
   name: string
 ): Promise<{ scope?: 'local' | 'global'; config?: LoadedConfig; skipReason?: string }> {
   const cwd = process.cwd();
@@ -125,11 +126,13 @@ function warnStartingWithoutCredentials(name: string, problem: string, scope?: s
 }
 
 /**
- * Adopts the state's daemon when it is alive and not of an older CLI (or `acceptOlder`): seeds the connection
- * record and re-points Claude Code's OTLP endpoint at it.
+ * Adopts the state's daemon when it is alive, not the local mode's daemon, and not of an older CLI (or
+ * `acceptOlder`): seeds the connection record and re-points Claude Code's OTLP endpoint at it. The local mode's daemon
+ * has no upstream and no profile, so a backend hook never adopts it.
  */
 async function adoptLiveDaemon(state: DaemonState | null, acceptOlder: boolean): Promise<boolean> {
   if (!state || !(await isDaemonAlive(state))) return false;
+  if (state.mode === 'local') return false;
   if (!acceptOlder && (await isOlderDaemon(state))) return false;
   await seedConnectionRecord(state);
   await refreshClaudeCodeOtlpEndpoint(state);
@@ -156,18 +159,31 @@ async function startDaemon(
 }
 
 /**
+ * The working directory's profile as a cold start without a connection record loads it: the active profile's name,
+ * then the config for it. Shared with `resolveHookCredentials`, so a hook names the login that start will use.
+ */
+export async function loadWorkingDirectoryProfile(cwd: string = process.cwd()): Promise<LoadedConfig> {
+  const activeProfileName = await ConfigLoader.getActiveProfileName(cwd);
+  return ConfigLoader.load(cwd, activeProfileName ? { name: activeProfileName } : undefined);
+}
+
+/**
  * Cold start when there is no usable connection record and no live daemon (first hook after an
  * upgrade, or a deleted or malformed record): start on the working directory's profile as hooks
  * did before the record existed. The daemon's successful start creates the record. Like the
  * record path, a blank baseUrl returns silently, missing SSO credentials are only warned (the
  * daemon holds its port until login), and nothing here writes to the console or exits.
  */
-async function coldStartOnWorkingDirectoryProfile(port: number, stopOlder: boolean): Promise<void> {
+async function coldStartOnWorkingDirectoryProfile(
+  activeProfileName: string | undefined,
+  port: number,
+  stopOlder: boolean
+): Promise<void> {
   const cwd = process.cwd();
-  let name = 'default';
+  let name = activeProfileName ?? 'default';
   try {
-    const activeProfileName = await ConfigLoader.getActiveProfileName(cwd);
-    if (activeProfileName) name = activeProfileName;
+    // Same two steps as loadWorkingDirectoryProfile (the active profile comes from the cold-start target), kept
+    // apart so a load failure still names the active profile.
     const config = await ConfigLoader.load(cwd, activeProfileName ? { name: activeProfileName } : undefined);
     name = config.name ?? name;
 
@@ -209,36 +225,32 @@ async function coldStartOnWorkingDirectoryProfile(port: number, stopOlder: boole
  * on without the daemon.
  */
 export async function ensureOtlpProxy(agentName: string, event?: string): Promise<void> {
-  const acceptOlder =
-    agentName === CLAUDE_CODE_OTLP_AGENT_NAME && event !== undefined && ADOPT_OLDER_DAEMON_EVENTS.has(event);
+  const acceptOlder = adoptsOlderDaemon(agentName, event);
   if (await adoptLiveDaemon(await readState(), acceptOlder)) return;
 
   await withDaemonLock(DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
     const state = await readState();
     if (await adoptLiveDaemon(state, acceptOlder)) return;
     const port = await requestedDaemonPort();
-    if (state && isRestartableState(state)) {
-      logger.info(`[ensureOtlpProxy] starting the proxy from its last state (profile: ${state.profile})`);
-      await startFromState(state, port);
+    // The one target order (cold-start-target.ts), on the state read under the lock.
+    const target = await startTargetOf(state, process.cwd());
+    if (target.kind === 'state') {
+      logger.info(`[ensureOtlpProxy] starting the proxy from its last state (profile: ${target.profile})`);
+      await startFromState(target.state as RestartableState, port);
       return;
     }
-    // Not adopted above, so a daemon still alive here is an older one this event does not accept.
-    await coldStartOnRecord(port, state !== null && (await isDaemonAlive(state)));
+    // Not adopted above, so a daemon still alive here is an older one this event does not accept, or the local mode's.
+    const stopOlder = state !== null && (await isDaemonAlive(state));
+    if (target.kind === 'record') await coldStartOnRecord(target.profile, port, stopOlder);
+    else await coldStartOnWorkingDirectoryProfile(target.profile, port, stopOlder);
   });
 }
 
 /**
- * Today's cold start: the recorded profile, else the working directory's, on `port`; with `stopOlder` the live
- * older daemon is stopped right before the start.
+ * Cold start on the profile `proxy connect` recorded, on `port`; with `stopOlder` the live older daemon is
+ * stopped right before the start.
  */
-async function coldStartOnRecord(port: number, stopOlder: boolean): Promise<void> {
-  const record = await readConnectionRecord();
-  if (!record) {
-    await coldStartOnWorkingDirectoryProfile(port, stopOlder);
-    return;
-  }
-
-  const name = record.profile;
+async function coldStartOnRecord(name: string, port: number, stopOlder: boolean): Promise<void> {
   try {
     const { scope, config, skipReason } = await resolveColdStartProfile(name);
     if (!config) {

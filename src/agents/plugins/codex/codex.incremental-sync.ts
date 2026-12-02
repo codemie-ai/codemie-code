@@ -22,7 +22,7 @@ import type { ProcessingContext } from '../../core/session/BaseProcessor.js';
 import { CodexSessionAdapter } from './codex.session.js';
 import { recordTranscriptCorrelation } from '../../core/session/no-transcript-correlation.js';
 import { logger } from '../../../utils/logger.js';
-import { readAnalyticsCookieAuth } from '@/providers/plugins/sso/session/cookie-auth.js';
+import { analyticsAuthFields, hasAnalyticsAuth, readAnalyticsAuth } from '@/providers/plugins/sso/session/analytics-auth.js';
 
 export interface StartCodexIncrementalSyncOptions {
   /** CodeMie session id (file naming key). */
@@ -50,6 +50,8 @@ const STARTED_AT_GRACE_MS = 10_000;
 
 const activeTimers = new Map<string, NodeJS.Timeout>();
 const tickInFlight = new Map<string, boolean>();
+/** The running tick of a session, so stop can wait for it */
+const tickPromises = new Map<string, Promise<void>>();
 /** Sessions whose rollout a tick already linked to their record */
 const linkedSessions = new Set<string>();
 
@@ -144,7 +146,12 @@ export function startCodexIncrementalSync(options: StartCodexIncrementalSyncOpti
   };
 
   const timer = setInterval(() => {
-    void tick();
+    // A tick already running owns the stored promise, so stop awaits the real one.
+    if (tickInFlight.get(options.sessionId)) return;
+    const running = tick().finally(() => {
+      if (tickPromises.get(options.sessionId) === running) tickPromises.delete(options.sessionId);
+    });
+    tickPromises.set(options.sessionId, running);
   }, intervalMs);
   // Don't pin the Node event loop alive solely on this timer; if the parent
   // process is otherwise idle we want it to exit cleanly when Codex finishes.
@@ -158,12 +165,19 @@ export function startCodexIncrementalSync(options: StartCodexIncrementalSyncOpti
   );
 }
 
-export function stopCodexIncrementalSync(sessionId: string): void {
+/**
+ * Stop the timer and wait for a tick already running, so its writes cannot land after the caller's
+ * final writes.
+ */
+export async function stopCodexIncrementalSync(sessionId: string): Promise<void> {
   const timer = activeTimers.get(sessionId);
   if (!timer) return;
 
   clearInterval(timer);
   activeTimers.delete(sessionId);
+  const running = tickPromises.get(sessionId);
+  await running;
+  tickPromises.delete(sessionId);
   tickInFlight.delete(sessionId);
   linkedSessions.delete(sessionId);
   logger.debug(`[codex-incremental-sync] Stopped (session=${sessionId})`);
@@ -176,15 +190,14 @@ async function buildUploadContext(
   syncApiUrl: string,
   version = '0.0.0'
 ): Promise<ProcessingContext | null> {
-  const { cookies, credentialsSuperseded } = await readAnalyticsCookieAuth(ssoUrl, env);
-  if (!cookies) {
+  const auth = await readAnalyticsAuth(ssoUrl, env);
+  if (!hasAnalyticsAuth(auth)) {
     logger.debug('[codex-incremental-sync] No SSO credentials available, skipping upload');
     return null;
   }
   return {
     apiBaseUrl: syncApiUrl,
-    cookies,
-    credentialsSuperseded,
+    ...analyticsAuthFields(auth),
     clientType: env?.CODEMIE_CLIENT_TYPE || 'codemie-codex',
     version,
     dryRun: false,

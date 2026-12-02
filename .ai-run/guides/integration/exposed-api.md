@@ -27,8 +27,16 @@ Handles browser-based OAuth; manages credential storage, session lifecycle, and 
 | Method | Signature |
 |--------|-----------|
 | `authenticate` | `(config: SSOAuthConfig) => Promise<SSOAuthResult>` |
-| `getStoredCredentials` | `(url?, allowFallback?) => Promise<SSOCredentials \| null>` |
 | `clearStoredCredentials` | `(baseUrl?) => Promise<void>` |
+
+**Reading stored credentials** goes through `@/providers/plugins/sso/auth` (the only place that decides cookie vs JWT), not `CodeMieSSO`:
+
+| Function | Signature |
+|----------|-----------|
+| `resolveSSOAuth` | `(src: PlatformUrlSource) => Promise<SSOAuth \| null>` — profile URL first, workspace URL second |
+| `resolveSSOAuthForUrl` | `(url, opts?) => Promise<SSOAuth \| null>` — one URL, same-origin global-slot fallback |
+| `resolveAnalyticsSSOAuth` | `(ssoUrl?, env?, overrides?) => Promise<SSOAuth \| null>` — analytics/session sync |
+| `clearSSOAuth` | `(url?) => Promise<void>` — clears every credential type for the URL |
 
 **Auth flow**: starts local HTTP server → opens browser to `${codeMieBase}/v1/auth/login/${port}` → waits for OAuth callback → stores credentials via `CredentialStore`.
 
@@ -44,11 +52,12 @@ const result = await sso.authenticate({ codeMieUrl: 'https://codemie.lab.epam.co
 |-----------|-----------|
 | `SSOAuthConfig` | `codeMieUrl: string`, `timeout?: number` (default 120 000 ms) |
 | `SSOAuthResult` | `success: boolean`, `apiUrl?`, `cookies?`, `error?` |
-| `SSOCredentials` | `cookies`, `apiUrl`, `expiresAt: number` |
+| `SSOAuth` | `type: 'cookie' \| 'jwt'`, `apiUrl`, `headers`, `authValue`, `fingerprint`, `expiresAt?`, `source` (plus `cookies` or `token` per type) |
+| `SSOCredentials` / `JWTCredentials` | Stored records: `apiUrl`, `expiresAt?`, `cookies` or `token`; marked with `authType` / `storedAt` |
 
 | DO | DON'T |
 |----|-------|
-| Call `authenticate()` before accessing stored credentials | Assume credentials exist without checking `getStoredCredentials()` |
+| Call `authenticate()` before accessing stored credentials | Assume credentials exist without checking `resolveSSOAuth()` / `resolveSSOAuthForUrl()` for `null` |
 | Store credentials per URL | Use global fallback for all URLs |
 | Call `clearStoredCredentials()` on logout | Leave credentials in storage |
 
@@ -99,7 +108,7 @@ Singleton accessor; returns a `PluginRegistry` that manages plugin ordering and 
 |--------|---------|
 | `register(plugin, config?)` | Register at startup; lower `priority` = earlier execution |
 | `initialize(context)` | Called by proxy on `start()`; returns `ProxyInterceptor[]` |
-| `setEnabled(id, enabled)` | Toggle plugin at runtime |
+| `setEnabled(id, enabled)` | Toggle plugin at runtime; the daemon's entry picks its plugin set with it (`--mode local` enables the gateway key, `LocalAnalyticsPlugin` and `NoUpstreamPlugin`; `LocalAnalyticsPlugin` and `NoUpstreamPlugin` are the two registered with `{ enabled: false }`) |
 | `getAll()` / `getConfig(id)` / `updateConfig(id, updates)` | Inspect / mutate |
 | `clear()` | Reset for tests |
 
@@ -189,12 +198,18 @@ interactive startup for it: `<node> <realpath of bin/codemie.js> analytics sync 
 --scheduled`, the command the `codemie analytics sync install` OS job (launchd/systemd
 user timer/Task Scheduler) always runs. Detection (`isScheduledSyncRun`,
 `src/utils/scheduled-run.ts:20`) is a pure `argv` check: the contiguous tokens `analytics`,
-`sync`, `run`, with `--scheduled` anywhere after `run`.
+`sync`, `run`, with `--scheduled` anywhere after `run`. The same check tells a sync job from any
+other registered job when the local uninstall looks for its jobs by their command.
 
 When detected, `bin/codemie.js` runs pending migrations with `silent: true`, and skips the
 CLI update check/prompt and the once-per-upgrade "what's new" notice — the job has no
 terminal and no user to notify. A manual `codemie analytics sync run` (no `--scheduled`)
-keeps today's normal interactive startup. See
+keeps today's normal interactive startup. A `--scheduled` run of a machine whose sync settings hold
+neither `local` nor `localSwitchTried` first makes the one-time switch to the local analytics mode
+(`switchToLocalOnce()`, `src/cli/commands/shared/analytics-collection/local-switch.ts`) and logs its
+outcome as one line, `ok` or `warn`; a manual run never does. On a machine in the local analytics mode the same
+run delivers the `.otlp.jsonl.gz` of `~/.codemie/analytics/sessions/`, cut into files no larger
+than 70 MB when one would be larger, beside the JSON report; the invocation and its startup are the same. See
 [ANALYTICS-REPORT.md](../../../docs/ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync)
 for the full `sync` command surface.
 
@@ -205,7 +220,7 @@ for the full `sync` command surface.
 | Surface | Error type | Handling |
 |---------|-----------|---------|
 | `CodeMieSSO.authenticate` | Returns `{ success: false, error }` — does not throw | Check `result.success` |
-| `CodeMieSSO.getStoredCredentials` | May throw on store failure | `try/catch` |
+| `resolveSSOAuth` / `resolveSSOAuthForUrl` | May throw on store failure | `try/catch` |
 | `CodeMieProxy.start` | `AuthenticationError`, `NetworkError` | `try/catch`; `TimeoutError` also possible |
 | `processEvent` with config | Throws on validation / processing failure | `try/catch`; check `error.message` |
 | `ConfigLoader.loadAndValidate` | Throws on missing required fields | `try/catch`; check for `'Profile'` or `'API key'` in message |

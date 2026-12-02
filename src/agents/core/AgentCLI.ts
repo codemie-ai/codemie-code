@@ -44,7 +44,11 @@ export class AgentCLI {
   private program: Command;
   private version: string = '1.0.0';
 
-  constructor(private adapter: AgentAdapter) {
+  /** `beforeLaunch` runs first in every launch of the agent, before the installed check; it may end the process. */
+  constructor(
+    private adapter: AgentAdapter,
+    private readonly beforeLaunch: () => Promise<void> = async () => undefined
+  ) {
     this.program = new Command();
     this.loadVersion();
     this.setupProgram();
@@ -196,6 +200,7 @@ export class AgentCLI {
    * Handle main run action
    */
   private async handleRun(args: string[], options: Record<string, unknown>): Promise<void> {
+    await this.beforeLaunch();
     // Settings switch agreed during this launch; its backup folder is repeated if a later step fails
     let settingsSwitch: ProviderSettingsSwitch | null = null;
     try {
