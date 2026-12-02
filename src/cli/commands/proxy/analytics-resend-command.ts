@@ -1,6 +1,7 @@
 /**
  * `codemie proxy analytics resend`: releases spooled sessions held locally once what held them is resolved, so the
- * proxy sends their queued data on its next pass. Today: sessions held for lack of work consent (Claude Code).
+ * proxy sends their queued data on its next pass. Today: sessions held for lack of work consent (Claude Code). It shows
+ * the stored destination and the sessions it would release, asks, and releases only the sessions it showed.
  */
 
 import type { Command } from 'commander';
@@ -11,11 +12,28 @@ import { assertClaudeOnly, requireIdentity } from './analytics-consent-command.j
 import { withConnectorOptions, withErrorHandling, type ConnectorOptions } from './analytics-targets.js';
 import { isDaemonAlive, readState } from './daemon-manager.js';
 import { backgroundDestination, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { DEPRECATION_REMOVE_ON, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
+import { confirmAction } from './confirm-action.js';
+
+/** `resend` run without a terminal and without `--yes` still releases, with this notice, until the removal date. */
+export const RESEND_UNATTENDED_DEPRECATION: DeprecationEntry = {
+  kind: 'deprecated',
+  old: 'codemie proxy analytics resend without --yes in a non-interactive run',
+  replacement: 'codemie proxy analytics resend --yes',
+  removeOn: DEPRECATION_REMOVE_ON,
+};
+// `resend` stays; only its unattended use without `--yes` is deprecated, so no `deprecatedOption` stub registers it.
+registerDeprecation(RESEND_UNATTENDED_DEPRECATION);
+
+interface ResendOptions extends ConnectorOptions {
+  yes?: boolean;
+}
 
 /** Why a session is still held, by `<reason>:<detail>` of its releaser. A releaser for a new hold reason adds its texts here. */
 const KEPT_TEXT: Record<string, string> = {
-  'work_consent_required:no_consent':
-    'no consent covers its project and folder (a session recorded before this version is covered only by consent grant --all)',
+  'work_consent_required:no_consent': 'no consent covers its project',
   'work_consent_required:not_eligible': 'it cannot carry a consent (recorded without a funding claim or a project, or under another account)',
 };
 
@@ -47,7 +65,7 @@ function printResults(results: HoldReleaseResult[]): number {
     if (r.outcome !== 'released') console.log(chalk.yellow(`  Not released: ${r.sessionId}: ${notReleasedText(r)}`));
   }
   if (results.some((r) => r.reason === 'work_consent_required' && r.detail === 'no_consent')) {
-    console.log(renderHint({ reason: 'grant the consent for the project first (one answer, valid in every folder), then run this again', command: 'codemie proxy analytics consent grant' }));
+    console.log(renderHint({ reason: 'grant the consent for the project first, then run this again', command: 'codemie proxy analytics consent grant' }));
   }
   return released;
 }
@@ -63,17 +81,49 @@ async function signedInSegment(): Promise<string | undefined> {
   return environmentUrl && owner ? spoolSegment({ environmentUrl, owner }) : undefined;
 }
 
-async function resendHeld(opts: ConnectorOptions): Promise<void> {
+/** The header: the environment and owner of the stored destination only (never the background lookup's fallback). */
+async function destinationHeader(): Promise<string[]> {
+  const read = await readStoredDestination();
+  if (read.kind === 'stored') {
+    const { environmentUrl, owner } = read.value;
+    return [chalk.cyan(`Background destination: ${sanitizeDisplayText(environmentUrl)} as ${sanitizeDisplayText(owner)}`)];
+  }
+  const what = read.kind === 'none' ? 'No background destination is stored.' : 'The background destination record is unreadable.';
+  return [chalk.yellow(what), renderHint({ reason: 'choose one', command: 'codemie proxy connect' })];
+}
+
+const sessionLine = (r: HoldReleaseResult): string =>
+  `  ${sanitizeDisplayText(r.sessionId)}: project ${r.project ? sanitizeDisplayText(r.project) : 'unknown'}, ${r.folder ? sanitizeDisplayText(r.folder) : 'unknown folder'}`;
+
+async function resendHeld(opts: ResendOptions): Promise<void> {
   await withErrorHandling(async () => {
     assertClaudeOnly(opts);
     const identity = await requireIdentity();
     const segment = await signedInSegment();
-    const results = await (segment ? releaseHeldSessions(identity, { segment }) : releaseHeldSessions(identity));
-    if (results.length === 0) {
+    const scope = segment ? { segment } : {};
+    const checked = await releaseHeldSessions(identity, { ...scope, dryRun: true });
+    if (checked.length === 0) {
       console.log(chalk.dim('Nothing to resend: no session is held for a reason this command can resolve.'));
       return;
     }
-    if (printResults(results) > 0 && !(await proxyRunning())) {
+    const releasable = checked.filter((r) => r.outcome === 'released');
+    if (releasable.length === 0) {
+      printResults(checked);
+      return;
+    }
+    const show = [
+      ...(await destinationHeader()),
+      `${releasable.length === 1 ? 'This held session is' : 'These held sessions are'} released and sent on the proxy's next pass:`,
+      ...releasable.map(sessionLine),
+    ];
+    if (!(await confirmAction({ show, question: `Release ${sessions(releasable.length)}?`, yes: !!opts.yes, unattended: RESEND_UNATTENDED_DEPRECATION }))) {
+      console.log(chalk.yellow('Nothing was released.'));
+      return;
+    }
+    const results = await releaseHeldSessions(identity, { ...scope, sessionIds: releasable.map((r) => r.sessionId) });
+    const shown = new Set(releasable.map((r) => r.sessionId));
+    const notShown = checked.filter((r) => !shown.has(r.sessionId));
+    if (printResults([...results, ...notShown]) > 0 && !(await proxyRunning())) {
       console.log(renderHint({ reason: 'the proxy is not running, so nothing is sent yet', command: 'codemie proxy start' }));
     }
   });
@@ -85,5 +135,6 @@ export function addResendCommand(analytics: Command): void {
     analytics
       .command('resend')
       .description('Send data held locally once what held it is resolved (currently: Claude Code sessions held for lack of work consent)')
-  ).action((opts: ConnectorOptions) => resendHeld(opts));
+      .option('--yes', 'Release the sessions shown without asking')
+  ).action((opts: ResendOptions) => resendHeld(opts));
 }

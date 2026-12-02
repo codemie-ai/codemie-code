@@ -153,6 +153,7 @@ Each form below still works until its removal date and prints a one-line notice 
 | `codemie proxy connect --force` | `codemie proxy connect --overwrite` / `codemie proxy restart` | 2026-12-31 |
 | `codemie proxy connect --silent` | `codemie proxy connect --yes` | 2026-12-31 |
 | `codemie proxy connect --yes without --profile` | `codemie proxy connect --yes --profile <name>` | 2026-12-31 |
+| `codemie proxy analytics resend without --yes in a non-interactive run` | `codemie proxy analytics resend --yes` | 2026-12-31 |
 | `codemie analytics --include-external` | `codemie analytics --include-external always` | 2026-12-31 |
 | `codemie proxy connect --claude-code-otlp` | `codemie proxy connect --claude-otlp` (also connects Claude Desktop and the VS Code Claude Code extension) | 2026-12-31 |
 | `codemie proxy connect --copilot-chat-otlp` | `codemie proxy connect --copilot-otlp` (connects both Copilot Chat and Copilot CLI) | 2026-12-31 |

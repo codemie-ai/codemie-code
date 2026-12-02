@@ -1,6 +1,7 @@
 /**
- * `codemie proxy analytics resend`: identity requirement, Claude-only guard and the summary of a release run.
- * The release itself is covered by otlp-spool/__tests__/work-consent-publication.test.ts.
+ * `codemie proxy analytics resend`: identity requirement, Claude-only guard, the header and session list it shows, the
+ * question it asks, and the summary of a release run. The release itself is covered by
+ * otlp-spool/__tests__/work-consent-publication.test.ts and hold-release.test.ts.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,9 @@ const identityMock = vi.fn();
 const releaseMock = vi.fn();
 const readStateMock = vi.fn();
 const aliveMock = vi.fn();
+const storedMock = vi.fn();
+const promptMock = vi.fn();
+const nonInteractiveMock = vi.fn();
 
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/hold-release.js', () => ({ releaseHeldSessions: releaseMock }));
@@ -17,6 +21,15 @@ vi.mock('../daemon-manager.js', async (orig) => ({
   ...(await orig<typeof import('../daemon-manager.js')>()),
   readState: readStateMock,
   isDaemonAlive: aliveMock,
+}));
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', async (orig) => ({
+  ...(await orig<typeof import('@/cli/commands/shared/analytics-collection/stored-destination.js')>()),
+  readStoredDestination: storedMock,
+}));
+vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
+vi.mock('@/utils/interactive.js', async (orig) => ({
+  ...(await orig<typeof import('@/utils/interactive.js')>()),
+  isNonInteractiveEnvironment: nonInteractiveMock,
 }));
 
 const backgroundDestinationMock = vi.fn();
@@ -27,19 +40,41 @@ vi.mock('@/cli/commands/shared/analytics-collection/destination.js', async (orig
 
 const id = { api_identity: 'https://api.example.com', owner_hash: 'o'.repeat(64) };
 const HELD = 'work_consent_required';
+const STORED = {
+  kind: 'stored',
+  value: { project: 'proj-a', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', loginUrl: 'https://env.example.com', savedAt: 1 },
+};
+
+type Result = { sessionId: string; reason: string; outcome: string; detail?: string; project?: string; folder?: string };
+
+/** A release whose dry run reports `held`; a real run releases each named id that is releasable in `held` now. */
+function holding(held: () => Result[]): void {
+  releaseMock.mockImplementation(async (_identity: unknown, options: { dryRun?: boolean; sessionIds?: readonly string[] } = {}) => {
+    const now = held();
+    if (options.dryRun) return now;
+    return now
+      .filter((r) => !options.sessionIds || options.sessionIds.includes(r.sessionId))
+      .map(({ sessionId, reason, outcome, detail }) => ({ sessionId, reason, outcome, ...(detail ? { detail } : {}) }));
+  });
+}
 
 describe('proxy analytics resend', () => {
   let out: ReturnType<typeof vi.spyOn>;
   let err: ReturnType<typeof vi.spyOn>;
+  let stderr: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     identityMock.mockReset().mockResolvedValue(id);
     releaseMock.mockReset().mockResolvedValue([]);
     backgroundDestinationMock.mockReset().mockResolvedValue(null);
+    storedMock.mockReset().mockResolvedValue(STORED);
+    promptMock.mockReset().mockResolvedValue({ confirm: true });
+    nonInteractiveMock.mockReset().mockReturnValue(false);
     readStateMock.mockReset().mockResolvedValue({ pid: 1, startedAt: '', port: 1 });
     aliveMock.mockReset().mockResolvedValue(true);
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     process.exitCode = 0;
   });
   afterEach(() => {
@@ -53,66 +88,159 @@ describe('proxy analytics resend', () => {
     await createProxyAnalyticsCommand().parseAsync(['resend', ...args], { from: 'user' });
   };
   const said = (spy: ReturnType<typeof vi.spyOn>) => stripVTControlCharacters(spy.mock.calls.flat().join('\n'));
+  const realRuns = () => releaseMock.mock.calls.filter(([, options]) => !(options as { dryRun?: boolean } | undefined)?.dryRun);
 
-  it('releases the held sessions of the signed-in account and says the proxy sends them next', async () => {
-    releaseMock.mockResolvedValue([
-      { sessionId: 's1', reason: HELD, outcome: 'released' },
-      { sessionId: 's2', reason: HELD, outcome: 'released' },
-    ]);
+  const TWO: Result[] = [
+    { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-a', folder: '/work/repo' },
+    { sessionId: 's2', reason: HELD, outcome: 'released', project: 'proj-b' },
+  ];
+
+  it('a terminal run shows the stored destination and each session with its project and folder, then asks', async () => {
+    holding(() => TWO);
     await run();
-    expect(releaseMock).toHaveBeenCalledWith(id);
+    const text = said(out);
+    expect(text).toContain('https://env.example.com/code-assistant-api');
+    expect(text).toContain('dev@example.com');
+    expect(text).toMatch(/s1.*proj-a.*\/work\/repo/);
+    expect(text).toMatch(/s2.*proj-b.*unknown folder/);
+    expect(promptMock).toHaveBeenCalledTimes(1);
+    expect(text).toContain('Released 2 held sessions');
+  });
+
+  it('Confirm releases only the session ids shown', async () => {
+    holding(() => TWO);
+    await run();
+    expect(realRuns()).toEqual([[id, { sessionIds: ['s1', 's2'] }]]);
+  });
+
+  it('Decline releases nothing', async () => {
+    holding(() => TWO);
+    promptMock.mockResolvedValue({ confirm: false });
+    await run();
+    expect(realRuns()).toEqual([]);
+    expect(said(out)).not.toContain('Released');
+  });
+
+  it('a session held after the list was printed is not released by that Confirm', async () => {
+    let listed = false;
+    holding(() => (listed ? [...TWO, { sessionId: 'late', reason: HELD, outcome: 'released', project: 'proj-a' }] : TWO));
+    promptMock.mockImplementation(async () => {
+      listed = true;
+      return { confirm: true };
+    });
+    await run();
+    expect(realRuns()).toEqual([[id, { sessionIds: ['s1', 's2'] }]]);
     expect(said(out)).toContain('Released 2 held sessions');
-    expect(said(out)).not.toContain('codemie proxy start');
-    expect(process.exitCode).toBe(0);
+  });
+
+  it('--yes asks nothing and releases', async () => {
+    holding(() => TWO);
+    await run(['--yes']);
+    expect(promptMock).not.toHaveBeenCalled();
+    expect(realRuns()).toHaveLength(1);
+    expect(said(stderr)).not.toContain('Deprecated');
+  });
+
+  it('unattended without --yes: prints the header, releases as before and writes the deprecation notice to stderr', async () => {
+    holding(() => TWO);
+    nonInteractiveMock.mockReturnValue(true);
+    await run();
+    expect(promptMock).not.toHaveBeenCalled();
+    expect(said(out)).toContain('dev@example.com');
+    expect(said(out)).toContain('Released 2 held sessions');
+    expect(said(stderr)).toContain('Deprecated: codemie proxy analytics resend without --yes in a non-interactive run');
+    expect(said(stderr)).toContain('codemie proxy analytics resend --yes');
+    expect(said(out)).not.toContain('Deprecated');
+  });
+
+  it('registers the unattended deprecation with the plan\'s removal date', async () => {
+    const { RESEND_UNATTENDED_DEPRECATION } = await import('../analytics-resend-command.js');
+    const { listDeprecations, DEPRECATION_REMOVE_ON } = await import('@/cli/deprecation.js');
+    expect(RESEND_UNATTENDED_DEPRECATION).toMatchObject({ kind: 'deprecated', removeOn: DEPRECATION_REMOVE_ON });
+    expect(listDeprecations().some((e) => e.old === RESEND_UNATTENDED_DEPRECATION.old)).toBe(true);
+  });
+
+  it('no stored destination: says so and names codemie proxy connect', async () => {
+    holding(() => TWO);
+    storedMock.mockResolvedValue({ kind: 'none' });
+    await run();
+    expect(said(out)).toContain('No background destination is stored');
+    expect(said(out)).toContain('codemie proxy connect');
+  });
+
+  it('with no stored destination the segment of the background destination lookup is still walked (as in 0.17.5)', async () => {
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const signedIn = { project: 'p', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', source: 'background' };
+    storedMock.mockResolvedValue({ kind: 'none' });
+    backgroundDestinationMock.mockResolvedValue(signedIn);
+    holding(() => TWO);
+    nonInteractiveMock.mockReturnValue(true);
+
+    await run();
+    const segment = spoolSegment(signedIn);
+    expect(releaseMock.mock.calls).toEqual([
+      [id, { segment, dryRun: true }],
+      [id, { segment, sessionIds: ['s1', 's2'] }],
+    ]);
   });
 
   it('walks the signed-in login\'s destination segment next to the spool root (CR-018)', async () => {
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     const signedIn = { project: 'p', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', source: 'background' };
     backgroundDestinationMock.mockResolvedValue(signedIn);
+    holding(() => TWO);
 
-    await run();
-    expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn) });
-
-    // The background destination's environment wins over the daemon's own sync API URL (a daemon started on another
-    // profile's upstream does not move it).
+    // The background destination's environment wins over the daemon's own sync API URL.
     readStateMock.mockResolvedValue({ pid: 1, startedAt: '', port: 1, syncApiUrl: 'https://sync.example.com/api' });
-    releaseMock.mockClear();
-    await run();
-    expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn) });
+    await run(['--yes']);
+    expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn), sessionIds: ['s1', 's2'] });
 
     // A destination with no environment: the daemon's sync API URL names it.
     backgroundDestinationMock.mockResolvedValue({ ...signedIn, environmentUrl: '' });
     releaseMock.mockClear();
-    await run();
+    await run(['--yes']);
     expect(releaseMock).toHaveBeenCalledWith(id, {
       segment: spoolSegment({ environmentUrl: 'https://sync.example.com/api', owner: 'dev@example.com' }),
+      sessionIds: ['s1', 's2'],
     });
   });
 
-  it('nothing held: says so', async () => {
+  it('nothing held: says so and asks nothing', async () => {
     await run();
     expect(said(out)).toContain('Nothing to resend');
+    expect(promptMock).not.toHaveBeenCalled();
+    expect(realRuns()).toEqual([]);
   });
 
-  it('names each session it could not release with the reason, and the grant command when consent is missing', async () => {
-    releaseMock.mockResolvedValue([
-      { sessionId: 's1', reason: HELD, outcome: 'released' },
-      { sessionId: 's2', reason: HELD, outcome: 'kept', detail: 'no_consent' },
+  it('nothing releasable: names each session it cannot release, asks nothing and releases nothing', async () => {
+    holding(() => [
+      { sessionId: 's2', reason: HELD, outcome: 'kept', detail: 'no_consent', project: 'proj-a' },
       { sessionId: 's3', reason: HELD, outcome: 'busy' },
     ]);
     await run();
     const text = said(out);
-    expect(text).toContain('Released 1 held session');
-    expect(text).toContain('s2: no consent covers its project and folder');
+    expect(promptMock).not.toHaveBeenCalled();
+    expect(realRuns()).toEqual([]);
+    expect(text).toContain('s2: no consent covers its project');
     expect(text).toContain('s3: the proxy was sending it; run the command again');
     expect(text).toContain('codemie proxy analytics consent grant');
   });
 
+  it('the reasons it gives carry no folder-consent wording', async () => {
+    holding(() => [
+      { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-a' },
+      { sessionId: 's2', reason: HELD, outcome: 'kept', detail: 'no_consent', project: 'proj-a' },
+    ]);
+    await run(['--yes']);
+    const text = said(out);
+    expect(text).not.toContain('--all');
+    expect(text).not.toMatch(/its project and folder|every folder/);
+  });
+
   it('a stopped proxy: the release is kept and the start command is named', async () => {
-    releaseMock.mockResolvedValue([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
+    holding(() => [{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
     aliveMock.mockResolvedValue(false);
-    await run();
+    await run(['--yes']);
     expect(said(out)).toContain('codemie proxy start');
   });
 
