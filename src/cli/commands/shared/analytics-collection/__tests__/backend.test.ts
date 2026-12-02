@@ -15,6 +15,13 @@ import type { DaemonState } from '../../../proxy/daemon-manager.js';
 import { defaultSchedulerName, type JobCommand, type Scheduler } from '../../../analytics/sync/scheduler/index.js';
 import type { SyncSettings } from '../../../analytics/sync/types.js';
 
+// The session lines read the spool of the machine; the tests name what the queue holds.
+const queue = vi.hoisted(() => ({ lines: [] as unknown[] }));
+vi.mock('../../../proxy/session-lines.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../../proxy/session-lines.js')>()),
+  projectSessionLines: async () => ({ lines: queue.lines, olderDaemon: false }),
+}));
+
 const STATE = { pid: 1, port: 4001, url: 'http://127.0.0.1:4001', profile: 'work', gatewayKey: 'gk' } as DaemonState;
 
 describe('backendCollection', () => {
@@ -119,8 +126,14 @@ describe('backendCollection', () => {
     expect(doctor.remedies.start).toBe('codemie proxy start');
     expect(doctor.remedies.restart).toBe('codemie proxy restart');
     expect(doctor.groups).toBe(PROXY_DOCTOR_GROUPS);
-    // The only extra sections are the analytics-project report's.
+    // The extra sections are the analytics-project report's and one `sessions` section per queued session.
+    queue.lines = [];
     expect((await doctor.extraSections()).every((section) => section.id === 'analytics-project')).toBe(true);
+    queue.lines = [{ id: 's1', mode: 'project', project: 'acme', environment: null, lastDeliveryAt: null, state: 'not_sent' }];
+    const sections = await doctor.extraSections();
+    expect(sections.filter((section) => section.id === 'sessions')).toHaveLength(1);
+    expect(sections.every((section) => section.id === 'analytics-project' || section.id === 'sessions')).toBe(true);
+    queue.lines = [];
     expect(doctor.daemonLabel(STATE)).toBe('profile work');
     expect(doctor.nextSteps('stop')).toEqual(['codemie proxy start']);
     expect(doctor.nextSteps('status')).toEqual(['codemie proxy start']);
