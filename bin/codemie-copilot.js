@@ -9,8 +9,7 @@ import { mkdir, readFile, writeFile } from 'fs/promises';
 import { dirname } from 'path';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
-import { AgentRegistry } from '../dist/agents/registry.js';
+import { launchAgent, refuseLaunchOnLocalMachine } from '../dist/cli/launch-agent.js';
 import {
   applySavedCopilotModel,
   loadCopilotLaunchEnv,
@@ -183,6 +182,7 @@ async function handleCopilotOnlyModelUx() {
   }
 
   if (options.model === true) {
+    await refuseLaunchOnLocalMachine();
     const model = await promptForModel(options);
     await saveSelectedModel(model);
     process.argv = replaceValuelessModelArg(process.argv, model);
@@ -200,11 +200,4 @@ try {
   process.exit(1);
 }
 
-const agent = AgentRegistry.getAgent('copilot-cli');
-if (!agent) {
-  console.error('✗ GitHub Copilot CLI agent not found in registry');
-  process.exit(1);
-}
-
-const cli = new AgentCLI(agent);
-await cli.run(process.argv);
+await launchAgent('copilot-cli', process.argv, '✗ GitHub Copilot CLI agent not found in registry');

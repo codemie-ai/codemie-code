@@ -9,6 +9,8 @@ import type { SyncSettings } from './types.js';
 interface PlanDeps {
   plan: InstallPlan;
   print(line: string): void;
+  /** The Node the plan's steps record; handed to `plan.steps`. */
+  resolveRecordedNode(): Promise<string>;
 }
 
 /** Prints `Install failed: <message>` for `err`. */
@@ -20,17 +22,18 @@ export function printFailure(deps: Pick<PlanDeps, 'print'>, err: unknown): void 
  * Applies the plan's steps for `settings` in order, then concludes them. A step that throws, or a conclusion that
  * fails, is printed, the applied steps are undone and the answer is `null`. A conclusion that stands down undoes the
  * applied steps and answers the summary with `stoodDown` and no applied step; when an undo failed it prints the
- * failure and answers `null`. Else the applied steps and the summary.
+ * failure and answers `null`. Else the applied steps and the summary. `partial` — the conclusion says a client found
+ * on the machine could not be set up.
  */
 export async function applyPlanSteps(
   deps: PlanDeps,
   settings: SyncSettings
-): Promise<{ applied: InstallStep[]; summary: string[]; stoodDown: boolean } | null> {
+): Promise<{ applied: InstallStep[]; summary: string[]; stoodDown: boolean; partial: boolean } | null> {
   const applied: InstallStep[] = [];
   let conclusion: ReturnType<InstallPlan['conclude']>;
   try {
     const outcomes: StepOutcome[] = [];
-    for (const step of deps.plan.steps(settings)) {
+    for (const step of deps.plan.steps(settings, deps.resolveRecordedNode)) {
       outcomes.push(await step.apply());
       applied.push(step);
     }
@@ -50,9 +53,9 @@ export async function applyPlanSteps(
       printFailure(deps, new Error(conclusion.standDown.undoFailed));
       return null;
     }
-    return { applied: [], summary: conclusion.summary, stoodDown: true };
+    return { applied: [], summary: conclusion.summary, stoodDown: true, partial: conclusion.partial === true };
   }
-  return { applied, summary: conclusion.summary, stoodDown: false };
+  return { applied, summary: conclusion.summary, stoodDown: false, partial: conclusion.partial === true };
 }
 
 /**

@@ -99,6 +99,18 @@ export class SyncSchedulerRegisterError extends CodeMieError {
   }
 }
 
+/** Claude Code settings already hold values the writer would replace; `foundEnv` holds the runtime env keys' values
+ * found there that differ from the ones asked for. */
+export class ClaudeCodeSettingsConflictError extends ConfigurationError {
+  constructor(
+    message: string,
+    public readonly foundEnv: Record<string, string>
+  ) {
+    super(message);
+    this.name = 'ClaudeCodeSettingsConflictError';
+  }
+}
+
 export class SyncDeliveryError extends CodeMieError {
   constructor(
     message: string,

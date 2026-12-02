@@ -57,4 +57,6 @@ export interface DoctorPlan {
    * without, the `lines` its text report ends with.
    */
   deliveryHealth(opts: { json: boolean }): Promise<{ json?: unknown; lines: string[] }>;
+  /** The row `codemie doctor` shows when the CLI has no profile; an `error` fails its check. */
+  noProfileRow(): { status: 'error' | 'info'; message: string; hint?: string };
 }

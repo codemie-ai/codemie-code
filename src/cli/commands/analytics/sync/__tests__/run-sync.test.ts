@@ -521,7 +521,7 @@ describe('runSync', () => {
         utimesSync(join(folder, 's1.hooks.jsonl'), inWindow, inWindow);
         const delivered: SyncReport[] = [];
         const { deps } = makeDeps({
-          exportSource: new OtlpFolderSource(),
+          exportSource: new OtlpFolderSource(undefined, async () => 'install-0001'),
           deliver: async (_target, _settings, _email, reports) => {
             delivered.push(...reports);
           },
@@ -561,7 +561,7 @@ describe('runSync', () => {
         const delivered: SyncReport[] = [];
         const markers: Array<[TargetId, Date]> = [];
         const { deps } = makeDeps({
-          exportSource: new OtlpFolderSource(cap),
+          exportSource: new OtlpFolderSource(cap, async () => 'install-0001'),
           readMarker: async () => new Date(NOW.getTime() - 7 * DAY_MS),
           deliver: async (_target, _settings, _email, reports) => {
             delivered.push(...reports);
@@ -614,7 +614,7 @@ describe('runSync', () => {
           return { ok: true, status: 200 };
         };
         const { deps, logged } = makeDeps({
-          exportSource: new LocalExportSource(new OtlpFolderSource(), new ReportSource({ load: async () => ({ rawSessions, cost }) })),
+          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions, cost }) })),
           deliver: (_target, _settings, _email, reports) => new WebhookTarget('https://example.invalid/hook', fetchImpl as never).deliver(reports),
           writeMarker: async (target) => {
             events.push(`marker ${target}`);
@@ -623,7 +623,7 @@ describe('runSync', () => {
 
         expect(await runSync(deps)).toBe(0);
         expect(events).toEqual([
-          'post codemie-analytics-jane-doe-x-com-2026-10-29.otlp.jsonl.gz',
+          'post codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.otlp.jsonl.gz',
           'post codemie-analytics-jane-doe-x-com-2026-10-29.report.json',
           'marker webhook',
         ]);

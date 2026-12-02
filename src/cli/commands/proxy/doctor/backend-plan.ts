@@ -77,4 +77,9 @@ export const backendDoctorPlan: DoctorPlan = {
     json
       ? { json: await collectStatusDelivery(), lines: [] }
       : { lines: [renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' })] },
+  noProfileRow: () => ({
+    status: 'error',
+    message: 'No configuration found',
+    hint: renderHint({ reason: 'Not configured', command: 'codemie setup' }),
+  }),
 };
