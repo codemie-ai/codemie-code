@@ -1,0 +1,51 @@
+import { describe, it, expect } from 'vitest';
+import { normalizeDepth, resolveExperimental, type LayerConfig } from '../opencode-user-config.js';
+
+const layer = (l: LayerConfig['layer'], config: Record<string, unknown>): LayerConfig => ({ layer: l, source: l, config });
+
+describe('normalizeDepth', () => {
+  it.each([
+    [undefined, 2, undefined],
+    [0, 2, 0],
+    [1, 2, 1],
+    [2, 2, undefined],
+    [5, 5, undefined],
+    [-1, 2, undefined],
+    ['two', 2, undefined],
+    [1.5, 2, undefined],
+    ['{env:DEPTH}', 2, undefined]
+  ])('%j -> %i', (input, depth, raisedFrom) => {
+    const r = normalizeDepth(input);
+    expect(r.depth).toBe(depth);
+    expect(r.raisedFrom).toBe(raisedFrom);
+  });
+});
+
+describe('resolveExperimental', () => {
+  it('supplies depth 2 with no layers', () => {
+    expect(resolveExperimental([])).toEqual({ experimental: { subagent_depth: 2 } });
+  });
+
+  it('retains other options and reports a raise', () => {
+    const r = resolveExperimental([layer('project', { experimental: { foo: true, subagent_depth: 1 } })]);
+    expect(r.experimental).toEqual({ foo: true, subagent_depth: 2 });
+    expect(r.raisedFrom).toBe(1);
+  });
+
+  it('AC 8: global depth 5, project experimental without depth', () => {
+    const r = resolveExperimental([
+      layer('global', { experimental: { subagent_depth: 5 } }),
+      layer('project', { experimental: { foo: 1 } })
+    ]);
+    expect(r.experimental.subagent_depth).toBe(2);
+    expect(r.experimental.foo).toBe(1);
+  });
+
+  it('highest ranked layer wins', () => {
+    const r = resolveExperimental([
+      layer('global', { experimental: { subagent_depth: 3 } }),
+      layer('inline', { experimental: { subagent_depth: 4 } })
+    ]);
+    expect(r.experimental.subagent_depth).toBe(4);
+  });
+});
