@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "branch": "feat/analytics-proxy-approach",
+  "head": "74e1a6681d4cb56018fcdf9b3fe6190db3547f82",
+  "runner": "npm",
+  "started_at": "2026-12-02T22:02:46Z",
+  "completed_at": "2026-12-02T22:12:31Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license", "source": "guide", "status": "PASS", "duration_ms": 2201, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 6156, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 6805, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 12781, "command": "npm run build", "exit_code": 0, "notes": "Both esbuild bundles named in the guide's Pass criteria were emitted."},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 187113, "command": "npx vitest run --project unit", "exit_code": 0, "notes": "771 files passed; 14780 tests passed, 13 skipped by the suite itself."},
+    {"id": "integration", "source": "guide", "status": "PASS", "duration_ms": 71346, "command": "npx vitest run --project cli", "exit_code": 0, "notes": "60 files passed, 4 files skipped; 494 tests passed, 39 skipped. The default reporter does not name the 4 skipped files, so which specs did not run on this machine is not established; CI runs the same command."},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 1149, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Self-skip: \"No staged changes to scan\". The container engine is running, but the local script scans only the staged diff and nothing is staged, so no committed change on this branch was scanned. To run it locally: stage the changes under review before running the script, or run Gitleaks over the branch commit range. CI job secrets-detection scans unconditionally and is still owed."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 1530, "command": "npm run commitlint:last", "exit_code": 0, "notes": "Covers HEAD~1..HEAD only (one commit); earlier commits on the branch are not checked by this command."},
+    {"id": "pre-commit-aggregate", "source": "guide", "status": "PASS", "duration_ms": 11725, "command": "npm run check:pre-commit", "exit_code": 0},
+    {"id": "full-ci", "source": "guide", "status": "PASS", "duration_ms": 260550, "command": "npm run ci", "exit_code": 0, "notes": "Unit: 771 files passed. Integration: 60 files passed, 4 skipped (same counts as the standalone integration gate)."},
+    {"id": "lint-staged", "source": "hook", "status": "SKIPPED", "duration_ms": 511, "command": "npx lint-staged", "exit_code": 0, "notes": "Self-skip: \"lint-staged could not find any staged files.\" The pre-commit hook runs eslint and `vitest related` on staged *.ts files; with a clean index it did nothing. The lint, unit and integration guide gates cover the same files across the whole tree. To run it: stage files first. Mismatch with guide: the guide documents this hook in its Hook integration table but lists no gate for it."},
+    {"id": "commit-msg", "source": "hook", "status": "N/A", "command": "npx --no -- commitlint --edit \"$1\"", "notes": "Needs the commit message file of an in-progress commit; not runnable outside a commit. The commitlint guide gate checked the last commit."},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "N/A", "command": "codemie-ai/ci-workflows/.github/workflows/reusable-secrets-detection.yml@main", "notes": "Reusable workflow in another repository, runs only in GitHub Actions. Its local counterpart (secrets gate) scanned nothing in this run, so this check is still owed and only CI can settle it."},
+    {"id": "ci-test-windows", "source": "ci", "status": "N/A", "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)", "notes": "Needs a Windows runner; not reachable from this macOS machine. The same commands passed here on darwin. Only CI can settle it."},
+    {"id": "ci-pr-title", "source": "ci", "status": "N/A", "command": "codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml@main", "notes": "Lints the pull request title; needs an open pull request. Not covered by any guide gate."},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": "codemie-ai/ci-workflows/.github/workflows/reusable-codeql.yml@main (language: actions)", "notes": "CodeQL analysis runs only in GitHub Actions; not covered by any guide gate."}
+  ],
+  "failures": {}
+}
