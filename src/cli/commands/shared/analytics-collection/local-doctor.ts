@@ -10,9 +10,13 @@ import { join } from 'node:path';
 import {
   analyticsFolderRoot,
   folderSessionIdOf,
+  localSpoolRoot,
   MOVING_SUFFIX,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
+import { listSessionIds, spoolBaseRoot, useSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
 import { ConfigurationError } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
 import { endedWithWarning, lastRunText, parseLastRun, readMarkerState, type StatusDeps } from '../../analytics/sync/status.js';
@@ -22,6 +26,8 @@ import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-ot
 import { PROXY_DOCTOR_GROUPS, type ProxyDoctorGroup } from '../../proxy/doctor/groups.js';
 import type { DoctorPlan, DoctorRemedies } from '../../proxy/doctor/plan.js';
 import { guarded, type Sections } from '../../proxy/doctor/sections.js';
+import { renderSessionLines } from '../../proxy/session-lines.js';
+import type { SessionLine, SessionReport } from '../../proxy/session-state.js';
 import { clientsNotSetUp } from './local-install.js';
 
 const INSTALL_COMMAND = 'codemie analytics sync install';
@@ -47,7 +53,7 @@ const BACKEND_ONLY_IDS: readonly string[] = ['auth', 'upstream', 'delivery'];
 const LOCAL_GROUPS: readonly ProxyDoctorGroup[] = PROXY_DOCTOR_GROUPS
   .filter((group) => !group.ids.some((id) => BACKEND_ONLY_IDS.includes(id)))
   .flatMap((group) => (group.title === 'Analytics connectors'
-    ? [group, { title: 'Local analytics', ids: ['local'] as const }]
+    ? [group, { title: 'Local analytics', ids: ['local'] as const }, { title: 'Sessions', ids: ['sessions'] as const }]
     : [group]));
 
 /** A folder file's write time; `undefined` when it is gone since the listing. */
@@ -174,6 +180,69 @@ async function deliveryRows(settings: SyncSettings, status: StatusDeps): Promise
   return rows;
 }
 
+/** A folder session counts as recent when its newest file was written within this window. */
+const SESSION_WINDOW_MS = 24 * 3_600_000;
+
+/** The ids of the sessions in the local spool (the daemon's, not the proxy's, which this process names for this call alone). */
+async function localSpoolSessionIds(): Promise<string[]> {
+  const previous = spoolBaseRoot();
+  useSpoolRoot(localSpoolRoot());
+  try {
+    return await listSessionIds();
+  } finally {
+    useSpoolRoot(previous);
+  }
+}
+
+/** Each folder session written within the window, with the newest mtime of its files (ms). */
+async function recentFolderSessions(now: Date): Promise<Map<string, number>> {
+  const root = analyticsFolderRoot();
+  let names: string[];
+  try {
+    names = await readdir(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
+    throw error;
+  }
+  const listed = names.filter((name) => !name.endsWith(MOVING_SUFFIX) && folderSessionIdOf(name) !== undefined);
+  const times = await Promise.all(listed.map((name) => mtimeOf(join(root, name))));
+  const newest = new Map<string, number>();
+  listed.forEach((name, index) => {
+    const time = times[index];
+    const id = folderSessionIdOf(name);
+    if (time === undefined || id === undefined) return;
+    if (time > (newest.get(id) ?? -Infinity)) newest.set(id, time);
+  });
+  const since = now.getTime() - SESSION_WINDOW_MS;
+  return new Map([...newest].filter(([, time]) => time >= since));
+}
+
+function localLine(id: string, movedAt: string | null): SessionLine {
+  return { id, mode: 'local', project: null, environment: null, lastDeliveryAt: null, movedAt, state: null };
+}
+
+/**
+ * The local mode's session lines: the sessions of the local spool (not moved yet), then the folder sessions written
+ * in the last 24 hours (moved, at the newest mtime of their files, an ISO time); a session in both is one line, not
+ * moved yet. Order: not moved yet by id, then moved by newest first (id on a tie). Never rejects: a failure gives no
+ * lines and a debug entry.
+ */
+export async function localSessionReport(now: Date): Promise<SessionReport> {
+  try {
+    const waiting = [...new Set(await localSpoolSessionIds())].sort();
+    const moved = [...(await recentFolderSessions(now))]
+      .filter(([id]) => !waiting.includes(id))
+      .sort(([idA, a], [idB, b]) => b - a || idA.localeCompare(idB));
+    return {
+      lines: [...waiting.map((id) => localLine(id, null)), ...moved.map(([id, time]) => localLine(id, new Date(time).toISOString()))],
+      olderDaemon: false,
+    };
+  } catch (error) {
+    logger.debug('[local] session lines not read', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
+    return { lines: [], olderDaemon: false };
+  }
+}
+
 async function installedSettings(status: StatusDeps): Promise<SyncSettings> {
   const settings = await status.loadSettings();
   if (settings === null) throw new ConfigurationError('analytics sync is not installed');
@@ -212,6 +281,13 @@ export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotS
         ...(await folderAndJobRows(status)),
         ...(await notSetUpRows(notSetUp)),
         ...(await deliveryRows(await installedSettings(status), status)),
+      ]).then(async (rows) => [
+        ...rows,
+        ...renderSessionLines(await localSessionReport(status.now()), { doctor: true }).map((message) => ({
+          id: 'sessions' as const,
+          status: 'info' as const,
+          message,
+        })),
       ]),
     groups: LOCAL_GROUPS,
     daemonLabel: () => 'local analytics mode',
@@ -226,8 +302,7 @@ export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotS
         lines: plain.map((row) => (row.hint ? `${row.message} — ${row.hint}` : row.message)),
       };
     },
-    // The local folder's own lines come with the local producer; until then, none.
-    sessionLines: async () => ({ lines: [], olderDaemon: false }),
+    sessionLines: () => localSessionReport(status.now()),
     noProfileRow: () => ({ status: 'info', message: 'No CLI profile: this machine is in the local analytics mode' }),
   };
 }

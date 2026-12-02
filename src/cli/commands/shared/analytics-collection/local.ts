@@ -28,6 +28,7 @@ import { defaultSchedulerName, resolveSchedulerName, sameSchedulerName } from '.
 import { createRealStatusDeps } from '../../analytics/sync/status.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
 import { MEMBER_LABELS } from '../../proxy/analytics-clients.js';
+import { renderSessionLines } from '../../proxy/session-lines.js';
 import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
 import { isDaemonAlive, readState, stopDaemon, type DaemonState } from '../../proxy/daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
@@ -35,14 +36,14 @@ import { ensureLocalOtlpProxy, restartLocalDaemon, startLocalDaemon } from '../.
 import { parsePortOption } from '../../proxy/start.js';
 import { NO_CONNECT_LEAVE } from './backend.js';
 import { FolderReportSource } from './export-source.js';
-import { jobPaths, localDoctorPlan, missingJobPathRow, missingJobPaths } from './local-doctor.js';
+import { jobPaths, localDoctorPlan, localSessionReport, missingJobPathRow, missingJobPaths } from './local-doctor.js';
 import { LOCAL_CLIENTS, localInstallPlan, localModeText, type LocalClient } from './local-install.js';
 import { LocalPolicy } from './local-policy.js';
 import type { AnalyticsCollection, ConnectLeave, FoundSyncJob, StatusContext, UninstallPlan } from './types.js';
 
 /**
  * The status lines, built when printed (the folder's path follows `CODEMIE_HOME`): the mode, the sync email, then one
- * line per missing Node or CLI of the job (`jobPaths`). Never throws: no sync email leaves out its line, a failure to
+ * line per missing Node or CLI of the job (`jobPaths`), then the local session lines. Never throws: no sync email leaves out its line, a failure to
  * read the job leaves out the path lines; neither leaves out the other.
  */
 async function statusLines({ job, settings, resolveIdentity }: StatusContext): Promise<string[]> {
@@ -53,15 +54,16 @@ async function statusLines({ job, settings, resolveIdentity }: StatusContext): P
   } catch (error) {
     logger.debug('[local] no sync email for the status', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
   }
+  const sessions = renderSessionLines(await localSessionReport(new Date()), { doctor: false }).map((line) => `  ${line}`);
   try {
     const missing = missingJobPaths(await jobPaths(job, settings)).map(missingJobPathRow);
-    return [mode, ...email, ...missing.map((row) => `  ${row.message} — ${row.hint}`)];
+    return [mode, ...email, ...missing.map((row) => `  ${row.message} — ${row.hint}`), ...sessions];
   } catch (error) {
     logger.debug(
       '[local] the scheduled job not read for the status',
       ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
     );
-    return [mode, ...email];
+    return [mode, ...email, ...sessions];
   }
 }
 

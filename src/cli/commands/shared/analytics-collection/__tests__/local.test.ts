@@ -101,6 +101,24 @@ function scheduler(overrides: Partial<Scheduler> = {}): Scheduler {
   };
 }
 
+describe('localCollection — the status session lines', () => {
+  it('prints the local sessions after the mode line', async () => {
+    mkdirSync(join(home, 'analytics', 'spool'), { recursive: true });
+    writeFileSync(join(home, 'analytics', 'spool', 'sp1.hooks.ndjson'), '{}\n');
+    mkdirSync(join(home, 'analytics', 'sessions'), { recursive: true });
+    writeFileSync(join(home, 'analytics', 'sessions', 'done.hooks.jsonl'), '{}\n');
+    const job = scheduler({ command: async () => null });
+
+    const lines = await (await collection()).statusLines({ job, settings: SETTINGS, resolveIdentity: noIdentity });
+
+    expect(lines[0]).toMatch(/^Mode: /);
+    expect(lines.slice(1)).toEqual([
+      '  sp1 · local folder, not moved yet',
+      expect.stringMatching(/^ {2}done · local folder, moved \d{4}-\d\d-\d\dT/),
+    ]);
+  });
+});
+
 describe('localCollection', () => {
   it('exports the analytics folder beside the report', async () => {
     const { FolderReportSource } = await import('../export-source.js');

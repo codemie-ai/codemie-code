@@ -71,6 +71,7 @@ export type ProxyDoctorSectionId =
   | 'analytics-project'
   | 'cli-path'
   | 'local'
+  | 'sessions'
   | 'verbose';
 
 export interface ProxyDoctorSection extends HealthCheckDetail {

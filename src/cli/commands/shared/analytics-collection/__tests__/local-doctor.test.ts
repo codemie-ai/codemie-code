@@ -263,3 +263,98 @@ describe('localDoctorPlan — the clients found and not set up', () => {
     });
   });
 });
+
+describe('localDoctorPlan — the session lines', () => {
+  const HOUR = 3_600_000;
+  const NOW = new Date('2026-11-22T00:00:00.000Z');
+
+  function folderFile(name: string, ageMs: number): void {
+    const at = new Date(NOW.getTime() - ageMs);
+    writeFileSync(join(folder, name), '{}\n');
+    utimesSync(join(folder, name), at, at);
+  }
+
+  function spoolFile(name: string): void {
+    const spool = join(home, 'analytics', 'spool');
+    mkdirSync(spool, { recursive: true });
+    writeFileSync(join(spool, name), '{}\n');
+  }
+
+  async function report() {
+    const { localDoctorPlan } = await import('../local-doctor.js');
+    return localDoctorPlan(status()).sessionLines();
+  }
+
+  it('a session in the local spool: local mode, not moved yet', async () => {
+    spoolFile('sp1.hooks.ndjson');
+
+    expect((await report()).lines).toEqual([
+      { id: 'sp1', mode: 'local', project: null, environment: null, lastDeliveryAt: null, movedAt: null, state: null },
+    ]);
+  });
+
+  it('a folder session written 1 hour ago: its newest mtime is the moved time; one 25 hours old is absent', async () => {
+    folderFile('recent.hooks.jsonl', 2 * HOUR);
+    folderFile('recent.otel_logs.jsonl', HOUR);
+    folderFile('old.hooks.jsonl', 25 * HOUR);
+
+    const { lines, olderDaemon } = await report();
+
+    expect(olderDaemon).toBe(false);
+    expect(lines).toEqual([
+      {
+        id: 'recent',
+        mode: 'local',
+        project: null,
+        environment: null,
+        lastDeliveryAt: null,
+        movedAt: new Date(NOW.getTime() - HOUR).toISOString(),
+        state: null,
+      },
+    ]);
+  });
+
+  it('a session in both the spool and the folder is one line, not moved yet; not-moved first, then newest moved', async () => {
+    spoolFile('both.hooks.ndjson');
+    folderFile('both.hooks.jsonl', HOUR);
+    folderFile('a.hooks.jsonl', 3 * HOUR);
+    folderFile('b.hooks.jsonl', 2 * HOUR);
+
+    const { lines } = await report();
+
+    expect(lines.map((line) => [line.id, line.movedAt])).toEqual([
+      ['both', null],
+      ['b', new Date(NOW.getTime() - 2 * HOUR).toISOString()],
+      ['a', new Date(NOW.getTime() - 3 * HOUR).toISOString()],
+    ]);
+  });
+
+  it('never rejects: a folder that cannot be read gives an empty report', async () => {
+    const { rmSync } = await import('node:fs');
+    rmSync(folder, { recursive: true, force: true });
+
+    expect(await report()).toEqual({ lines: [], olderDaemon: false });
+  });
+
+  it('the doctor prints them under their own section id, `sessions`', async () => {
+    spoolFile('sp1.hooks.ndjson');
+    folderFile('recent.hooks.jsonl', HOUR);
+    const { localDoctorPlan } = await import('../local-doctor.js');
+
+    const sections = await localDoctorPlan(status()).extraSections();
+
+    expect(sections.filter((s) => s.id === 'sessions').map((s) => s.message)).toEqual([
+      'sp1 · local folder, not moved yet',
+      `recent · local folder, moved ${new Date(NOW.getTime() - HOUR).toISOString()}`,
+    ]);
+  });
+
+  it('the per-target last-delivery rows stay as they were', async () => {
+    spoolFile('sp1.hooks.ndjson');
+    const { localDoctorPlan } = await import('../local-doctor.js');
+
+    const sections = await localDoctorPlan(status()).extraSections();
+
+    expect(sections.filter((s) => s.id === 'local').map((s) => s.message)).toContain('Nothing delivered yet to webhook');
+  });
+});
