@@ -631,5 +631,28 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
       await expect(ConfigLoader.saveAssistantsToProjectConfig(HOME_DIR, StorageScope.LOCAL, [])).rejects.toThrow(/same file/);
       expect(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).toBe(before);
     });
+
+    it('profile mutators at the collision act on the global file (intended: they carry no scope)', async () => {
+      await writeCollision();
+      await writeGlobal('p', { p: sso({ codeMieProject: 'own-project' }), q: sso() });
+      await ConfigLoader.switchProfile('q', HOME_DIR);
+      expect((await readGlobal()).activeProfile).toBe('q');
+      await ConfigLoader.updateProfile('q', { model: 'm-updated' }, HOME_DIR);
+      expect((await readGlobal()).profiles.q.model).toBe('m-updated');
+      await ConfigLoader.deleteProfile('q', HOME_DIR);
+      expect((await readGlobal()).profiles.q).toBeUndefined();
+    });
+
+    it('saveSkillsToProjectConfig at the collision throws for local scope and keeps the global file', async () => {
+      await writeCollision();
+      const before = await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8');
+      await expect(ConfigLoader.saveSkillsToProjectConfig(HOME_DIR, StorageScope.LOCAL, [], 'p')).rejects.toThrow(/same file/);
+      expect(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).toBe(before);
+    });
+
+    it('getConfigLocationLabel names the global file for local scope at the collision', () => {
+      expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, HOME_DIR)).toMatch(/^global /);
+      expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, WORKING_DIR)).toBe(LOCAL_CONFIG_PATH);
+    });
   });
 });

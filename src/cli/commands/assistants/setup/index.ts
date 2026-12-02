@@ -30,6 +30,7 @@ import {
   isHeadlessMode,
   requireFlag,
   parseScopeFlag,
+  assertLocalScopeAvailable,
   parseListFlag,
   partitionRegisteredByRequest,
   resolveHeadlessAgentTarget,
@@ -176,6 +177,7 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
     title: MESSAGES.SETUP.PROMPT_STORAGE_SCOPE,
     localNote: MESSAGES.SETUP.STORAGE_LOCAL_NOTE,
     notices: selectedAssistants.length > 0 ? [] : staleWarnings,
+    localAvailable: await ConfigLoader.hasLocalScope(workingDir),
   });
   const target = await resolveAgentSetupTargets(options.agent, hostAgent);
 
@@ -248,6 +250,7 @@ export async function setupAssistantsHeadless(options: SetupCommandOptions, host
   logger.debug('Setting up assistants (headless)', { profileName, options, hostAgent });
 
   const { identifiers, storageScope, registrationMode, target } = parseHeadlessAssistantFlags(options, hostAgent);
+  await assertLocalScopeAvailable(storageScope, workingDir);
 
   const config = await ConfigLoader.load(workingDir, { name: profileName });
   const client = await getAuthenticatedClient(config, { nonInteractive: true });

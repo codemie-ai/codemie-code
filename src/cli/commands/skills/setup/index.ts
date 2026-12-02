@@ -26,6 +26,7 @@ import {
   isHeadlessMode,
   requireFlag,
   parseScopeFlag,
+  assertLocalScopeAvailable,
   parseListFlag,
   partitionRegisteredByRequest,
   resolveHeadlessAgentTarget,
@@ -139,6 +140,7 @@ async function setupSkills(options: SetupCommandOptions, hostAgent?: TargetAgent
   const storageScope = await promptStorageScope({
     title: 'Where would you like to save skills configuration?',
     localNote: 'Project-scoped skills will override global ones for this repository.',
+    localAvailable: await ConfigLoader.hasLocalScope(workingDir),
   });
   const target = await resolveAgentSetupTargets(options.agent, hostAgent);
 
@@ -311,6 +313,7 @@ export async function setupSkillsHeadless(options: SetupCommandOptions, hostAgen
   logger.debug('Setting up skills (headless)', { profileName, options, hostAgent });
 
   const { identifiers, storageScope, target } = parseHeadlessSkillFlags(options, hostAgent);
+  await assertLocalScopeAvailable(storageScope, workingDir);
 
   printSkillsNotice();
 
