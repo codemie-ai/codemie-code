@@ -69,14 +69,21 @@ describe('project consent answers', () => {
     expect(await readAnswer({ ...key, project: 'Proj-B' })).toBe('none');
   });
 
-  it('every yes gets a new id and ref; a no replaces the yes', async () => {
+  it('a repeated yes keeps its id and ref; a no replaces the yes and a later yes is a new one', async () => {
     const first = await writeAnswer(key, 'yes');
     const second = await writeAnswer(key, 'yes');
-    expect(second.id).not.toBe(first.id);
-    expect(answerRef(second)).not.toBe(answerRef(first));
+    expect(second).toEqual(first);
     expect(answerRef(first)).toMatch(/^[0-9a-f]{16}$/);
     const no = await writeAnswer(key, 'no');
     expect(await readAnswer(key)).toEqual(no);
+    const again = await writeAnswer(key, 'yes');
+    expect(again.id).not.toBe(first.id);
+    expect(answerRef(again)).not.toBe(answerRef(first));
+  });
+
+  it.skipIf(process.platform === 'win32')('creates a missing CodeMie home with mode 0700', async () => {
+    await writeAnswer(key, 'yes');
+    expect(statSync(join(home, '.codemie')).mode & 0o777).toBe(0o700);
   });
 
   it('answerRef is in a different domain from consentRef for the same parts', async () => {

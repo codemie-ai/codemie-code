@@ -9,12 +9,12 @@ import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
 import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readStoredDestination, type StoredDestinationRead } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 import type { SSOCredentials } from '@/providers/core/types.js';
-import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readsDaemonState } from '../destination-source.js';
 import {
   resolveCodemieCliEmail,
@@ -107,7 +107,9 @@ async function resolveProjectName(
  * The CodeMie project an OTLP analytics session is attributed to, with its origin. The one source for the stamp,
  * the project of unstamped events and the work-consent default. The first of:
  * 1. the session pin (`session-project-pin.ts`), with the origin stored in it — so a resumed session, a
- *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it;
+ *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it. A pin is bound to
+ *    the stored destination it was taken under: it survives a project change on the same environment and login only,
+ *    and once either differs the rest of the session takes the new destination's project (step 2);
  * 2. the stored destination's project (`proxy connect`), else — with none stored — the analytics project of the profile
  *    the proxy runs on (`coldStartTarget()` → `ConfigLoader.analyticsProjectOf`, global record only), pinned with
  *    origin `proxy`; an unreadable stored destination is a failed lookup;
@@ -152,17 +154,13 @@ async function destinationProject(
  * launcher's `CODEMIE_PROJECT` (`launchProject`), the value the stamp's chain takes in that launch.
  */
 export async function resolveLaunchAnalyticsProject(
-  _cwd: string,
   sessionId: string | undefined,
   launchProject: string | undefined
 ): Promise<ResolvedAnalyticsProject> {
   return analyticsProjectOr(sessionId, async () => launchProject?.trim() ?? '');
 }
 
-/**
- * The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin): for `proxy connect --profile`,
- * whose consent is checked before the daemon moves to that profile.
- */
+/** The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin, no stored destination). */
 export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<ResolvedAnalyticsProject> {
   return analyticsProjectOr(undefined, () => fallbackProject(cwd, {}), profile);
 }
@@ -175,14 +173,20 @@ async function analyticsProjectOr(
   fallback: () => Promise<string>,
   profile?: string
 ): Promise<ResolvedAnalyticsProject> {
-  const pinned = sessionId ? await readPinnedProjectName(sessionId) : undefined;
+  // An explicit profile is asked about on its own: the stored destination and the pin are not consulted for it.
+  const stored: StoredDestinationRead = profile
+    ? { kind: 'none' }
+    : await readStoredDestination().catch((): StoredDestinationRead => ({ kind: 'unreadable' }));
+  // A pin taken under another environment or login than the stored destination's is not the session's project any more.
+  const binding = stored.kind === 'stored' ? spoolSegment(stored.value) : undefined;
+  const pinned = sessionId ? await readPinnedProjectName(sessionId, binding) : undefined;
   if (pinned) {
     return pinned;
   }
 
-  const proxy = await proxyAnalyticsProject(profile);
+  const proxy = await proxyAnalyticsProject(stored, profile);
   if (proxy.kind === 'found') {
-    return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy') : { project: proxy.project, origin: 'proxy' };
+    return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy', binding) : { project: proxy.project, origin: 'proxy' };
   }
 
   const resolved = await fallback();
@@ -194,16 +198,13 @@ async function analyticsProjectOr(
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The analytics project of `profile`, else the stored destination's, else (none stored) of the proxy's target profile;
- * `none` for a local-mode daemon or a profile without one; `failed` for an unreadable stored destination.
+ * The stored destination's project, else (none stored) the analytics project of `profile` or of the proxy's target
+ * profile; `none` for a local-mode daemon or a profile without one; `failed` for an unreadable stored destination.
  */
-async function proxyAnalyticsProject(profile?: string): Promise<ProxyAnalyticsProject> {
+async function proxyAnalyticsProject(stored: StoredDestinationRead, profile?: string): Promise<ProxyAnalyticsProject> {
   try {
-    if (!profile) {
-      const stored = await readStoredDestination();
-      if (stored.kind === 'unreadable') return { kind: 'failed' };
-      if (stored.kind === 'stored') return stored.value.project ? { kind: 'found', project: stored.value.project } : { kind: 'none' };
-    }
+    if (stored.kind === 'unreadable') return { kind: 'failed' };
+    if (stored.kind === 'stored') return stored.value.project ? { kind: 'found', project: stored.value.project } : { kind: 'none' };
     const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget())?.profile);
     return project ? { kind: 'found', project } : { kind: 'none' };
   } catch (error) {

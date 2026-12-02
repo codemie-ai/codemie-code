@@ -51,6 +51,28 @@ export async function forwardingLogin(
 }
 
 /**
+ * What a background daemon replays of the batches hooks held with no destination at all (`NO_DESTINATION_HOLD`): their
+ * binding and the project they are sent to, the stored destination's. Only once a destination is stored and for a
+ * daemon that forwards with a login usable for it (the caller's `forwardingLogin`); `undefined` for a session proxy,
+ * with none stored, an unreadable record or a stored destination without a project. Never throws.
+ */
+export async function noDestinationReplay(
+  config: Pick<ProxyConfig, 'analyticsDestination'> | undefined
+): Promise<{ fp: string; project: string } | undefined> {
+  if (config?.analyticsDestination) return undefined;
+  try {
+    const stored = await readStoredDestination();
+    const project = stored.kind === 'stored' ? stored.value.project.trim() : '';
+    if (!project) return undefined;
+    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+    const { NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    return { fp: NO_DESTINATION_HOLD, project };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Runs `visit` with the session ids of the spool root, then with those of `segment` inside that segment's scope (every
  * spool path the visit resolves is the segment's). No segment: the root only.
  */

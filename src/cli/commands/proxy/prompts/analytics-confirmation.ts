@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import type { AllowlistScope, AllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
+import type { AllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 
 /**
  * `enable` applies the analytics configuration; `enable-with-consent` does too and the user also confirmed the
@@ -27,7 +27,7 @@ export interface AnalyticsConfirmationOptions {
    * When set, a Confirm / Decline question about including personal Claude subscriptions comes after the main question
    * is confirmed. It names no repository or project: the answer covers the chosen project in every folder.
    */
-  workConsentQuestion?: { scope: AllowlistScope };
+  workConsentQuestion?: true;
 }
 
 const INVALID_ALLOWLIST_NOTE = 'The project list in Claude Code settings cannot be read and will be replaced.';

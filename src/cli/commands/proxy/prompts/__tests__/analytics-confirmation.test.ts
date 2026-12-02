@@ -290,7 +290,7 @@ describe('promptAnalyticsConfirmation', () => {
     ] as const)('asks the unchanged main question first, then a Confirm / Decline list for %s scope, Confirm preselected', async (scope, text) => {
       answers(true, true);
 
-      await promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: { scope } }));
+      await promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: true }));
 
       expect(promptMock).toHaveBeenCalledTimes(2);
       expect(promptMock.mock.calls[0][0][0]).toMatchObject({
@@ -317,7 +317,7 @@ describe('promptAnalyticsConfirmation', () => {
       logSpy.mockImplementation(() => { order.push('log'); });
       promptMock.mockImplementation(async () => { order.push('prompt'); return { enable: true }; });
 
-      await promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: { scope: 'user' } }));
+      await promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: true }));
 
       expect(order).toEqual(['log', 'prompt', 'prompt']);
     });
@@ -329,7 +329,7 @@ describe('promptAnalyticsConfirmation', () => {
       answers(...replies);
 
       await expect(
-        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: { scope: 'project' } })),
+        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: true })),
       ).resolves.toBe(expected);
     });
 
@@ -337,7 +337,7 @@ describe('promptAnalyticsConfirmation', () => {
       answers(false);
 
       await expect(
-        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: { scope: 'project' } })),
+        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: true })),
       ).resolves.toBe('cancel');
       expect(promptMock).toHaveBeenCalledTimes(1);
     });
@@ -348,7 +348,7 @@ describe('promptAnalyticsConfirmation', () => {
       promptMock.mockRejectedValueOnce(error);
 
       await expect(
-        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: { scope: 'user' } })),
+        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: true })),
       ).resolves.toBe('cancel');
       expect(promptMock).toHaveBeenCalledTimes(1);
     });
@@ -359,7 +359,7 @@ describe('promptAnalyticsConfirmation', () => {
       promptMock.mockResolvedValueOnce({ enable: true }).mockRejectedValueOnce(error);
 
       await expect(
-        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: { scope: 'user' } })),
+        promptAnalyticsConfirmation(options({ kind: 'absent' }, { workConsentQuestion: true })),
       ).resolves.toBe('cancel');
     });
 

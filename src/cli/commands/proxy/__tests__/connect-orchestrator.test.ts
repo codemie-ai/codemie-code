@@ -15,17 +15,25 @@ import {
   type RequestedDaemonConfig,
 } from '../connect-orchestrator.js';
 
-vi.mock('../../../../utils/config.js', () => ({
+vi.mock('../../../../utils/config.js', () => {
+  const load = vi.fn();
+  return {
   ConfigLoader: {
-    load: vi.fn(),
+    load,
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
     loadLocalConfigProfile: vi.fn(),
     loadGlobalConfigProfile: vi.fn(),
     resolveProfileIdentity: vi.fn(),
-    analyticsProjectOf: vi.fn(),
+    // The profile's global analytics project: unless a test says otherwise, the project of the config `load` answers
+    // for that name (read from the mock's implementation, so no `load` call is recorded for it).
+    analyticsProjectOf: vi.fn(async (name?: string) => {
+      const config = await load.getMockImplementation()?.(process.cwd(), name ? { name } : undefined);
+      return (config as { codeMieProject?: string } | undefined)?.codeMieProject;
+    }),
   },
-}));
+  };
+});
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: { getProvider: vi.fn() },
 }));
@@ -1397,7 +1405,6 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       const { checkStatus } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
       const { writeDesktopConfig } = await import('../connectors/desktop.js');
-      const { ConfigLoader } = await import('../../../../utils/config.js');
       const matching = matchingDesktopState();
       vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
@@ -1407,9 +1414,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       // eslint-disable-next-line no-control-regex -- strips chalk colours
       const printed = (): string[] => log.mock.calls.map((call) => String(call[0]).replace(/\u001b\[[0-9;]*m/g, ''));
 
-      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
       await connectTargets({ targets: { claudeDesktop: true } });
-      // The stored destination by value, not the profile's analytics project (P)
+      // The stored destination by value: the project connect saved for the profile
       expect(printed()).toContain('Analytics project: proj (environment https://x.example.com/code-assistant-api)');
       expect(printed().some((line) => line.includes('Analytics project: P'))).toBe(false);
       log.mockRestore();
@@ -1690,7 +1696,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await run({ targets: { claudeCodeOtlp: true }, scope: given });
       const { prompt } = await mocks();
 
-      expect(prompt.mock.calls[0][0]).toEqual(expect.objectContaining({ workConsentQuestion: { scope } }));
+      expect(prompt.mock.calls[0][0]).toEqual(expect.objectContaining({ workConsentQuestion: true }));
     });
 
     it('Confirm on the question records a yes', async () => {
@@ -1751,7 +1757,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     });
 
     it.each([false, true])('an old all-folders agreement and no answer: a yes is written without asking (--yes %s)', async (yes) => {
-      const { connectAllFolders } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectAllFolders } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       const { owner_hash, api_identity } = await answerKey();
       await connectAllFolders({ owner_hash, api_identity });
       await run({ targets: { claudeCodeOtlp: true }, yes });
@@ -4037,7 +4043,7 @@ describe('ensureOtlpProxy', () => {
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
 
-  describe('the stored background destination drives the daemon\'s analytics values (background-destination-consent)', () => {
+  describe('the stored background destination drives the daemon\'s sync URLs, never its request project (background-destination-consent)', () => {
     /** Destination X, saved by an earlier connect; the profile the daemon runs on (Y) names another project and environment. */
     const STORED = {
       project: 'X-proj',
@@ -4046,7 +4052,6 @@ describe('ensureOtlpProxy', () => {
       loginUrl: 'https://x-env.example.com',
     };
     const FROM_X = {
-      project: 'X-proj',
       syncApiUrl: 'https://x-env.example.com/code-assistant-api',
       syncCodeMieUrl: 'https://x-env.example.com',
     };
@@ -4060,7 +4065,7 @@ describe('ensureOtlpProxy', () => {
       await writeStoredDestination(STORED);
     }
 
-    it('ensureDaemon for profile Y spawns with X\'s project, sync API URL and sync CodeMie URL', async () => {
+    it('ensureDaemon for profile Y spawns with X\'s sync API URL and sync CodeMie URL and the profile\'s own project', async () => {
       await storeX();
       const s = await arrange();
       const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
@@ -4069,16 +4074,16 @@ describe('ensureOtlpProxy', () => {
       await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false);
 
       expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', ...FROM_X });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', project: 'proj', ...FROM_X });
     });
 
-    it('does not restart a daemon running with X\'s project when the profile\'s own project differs', async () => {
+    it('does not restart a daemon running with the profile\'s own project, whatever project is stored', async () => {
       await storeX();
       const s = await arrange();
       const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
       const { checkProxyHealth } = await import('../health-check.js');
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true } as Awaited<ReturnType<typeof checkProxyHealth>>);
-      const running = matchingDesktopState({ project: 'X-proj', ...FROM_X });
+      const running = matchingDesktopState({ project: 'proj', ...FROM_X });
       vi.mocked(s.daemon.checkStatus).mockResolvedValue({ running: true, state: running as never });
       const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
       expect(config.codeMieProject).toBe('proj');
@@ -4095,10 +4100,10 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', ...FROM_X });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', project: 'proj', ...FROM_X });
     });
 
-    it('a start from a dead daemon\'s state takes X\'s values over the state\'s', async () => {
+    it('a start from a dead daemon\'s state takes X\'s sync URLs and keeps the state\'s project', async () => {
       await storeX();
       const s = await arrange();
       vi.mocked(s.daemon.readState).mockResolvedValue(daemonState({
@@ -4107,7 +4112,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ targetUrl: 'https://t2', ...FROM_X });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ targetUrl: 'https://t2', project: 'B', ...FROM_X });
     });
 
     it('an unreadable stored destination: the hook cold start starts nothing and does not throw', async () => {

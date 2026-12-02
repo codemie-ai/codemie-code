@@ -62,13 +62,12 @@ import {
 } from './connectors/codex-desktop.js';
 import { confirmClaudeCodeOtlp, runClaudeCodeOtlp, type ClaudeCodeOtlpAgreement, type ClaudeCodeOtlpDisplay } from './claude-code-otlp-flow.js';
 import { printStoredNoLine, recordConnectConsent } from './connect-consent.js';
-import { answerKeyOf, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
+import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
 import { writeCopilotChatOtlpConfig } from './connectors/copilot-chat-otlp.js';
 import { writeCopilotCliOtlpConfig } from './connectors/copilot-cli-otlp.js';
 import { isOmpExtensionInstalled, writeOmpExtension } from './connectors/omp.js';
 import { CLIENT_CONFIGS, type ClientConfig } from './analytics-delivery-lines.js';
 import {
-  ANALYTICS_AGGREGATES,
   aggregateConnectExamples,
   aggregateFlagOf,
   aggregateListRows,
@@ -110,13 +109,14 @@ import {
 import { printAnalyticsProject } from './analytics-project-report.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { writeStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
-  chooseConnectProfile,
+  PROFILE_SOURCE_LABELS,
   confirmConnectDestination,
-  resolveSsoProxyConfig,
+  destinationSaver,
+  hasBackgroundConnector,
+  resolveConnectProfile,
   type ConnectDestination,
-  type ConnectProfileChoice,
 } from './connect-destination.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
@@ -326,9 +326,8 @@ export function normalizeDaemonModel(model: string | undefined): string | undefi
 
 /**
  * Strict daemon match — the single reconciled matcher used for every target (spec §3.2): profile, port and
- * project, and provider, target URL and model when requested. The requested project is the daemon's analytics project
- * (`buildRequestedConfig` → `daemonAnalyticsOf`: the stored destination's when one is stored), never the profile's own
- * when a destination is stored. The daemon serves every client, so no client
+ * project, and provider, target URL and model when requested. The project is the daemon's request project (the
+ * profile's), never the stored background destination's. The daemon serves every client, so no client
  * type is compared.
  */
 export function daemonMatchesRequest(
@@ -621,17 +620,15 @@ export async function ensureDaemon(
   let startedInThisRun = false;
   if (!running || !state) {
     logger.status(`Starting proxy (profile: ${config.name ?? 'default'})...`);
-    const analytics = await daemonAnalyticsOf(config, destination);
     state = await spawnDaemon({
       targetUrl: config.baseUrl as string,
       provider: config.provider ?? 'ai-run-sso',
       profile: config.name ?? 'default',
       ...(normalizeDaemonModel(config.model) ? { model: normalizeDaemonModel(config.model) } : {}),
       port: requested.port,
-      project: analytics.project,
+      project: config.codeMieProject,
       ...(requested.projectBinding ? { projectBinding: requested.projectBinding } : {}),
-      syncApiUrl: analytics.syncApiUrl,
-      syncCodeMieUrl: analytics.syncCodeMieUrl,
+      ...(await daemonAnalyticsOf(config, destination)), // the sync URLs: the destination's, else the profile's
       writeRecord,
       recordPort: writeRecord,
     });
@@ -644,22 +641,17 @@ export async function ensureDaemon(
 
 export type LoadedConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
-/**
- * What a daemon for `profile` must run with: the profile's upstream, and the analytics project of `daemonAnalyticsOf`
- * (the `destination` connect is saving, else the stored one, else the profile's). Throws `ConfigurationError` when the
- * stored destination is unreadable.
- */
-export async function buildRequestedConfig(
+/** What a daemon for `profile` must run with: the profile's upstream and its own project (never the stored destination's). */
+export function buildRequestedConfig(
   profile: string,
   config: LoadedConfig,
   projectBinding: ProjectBindingState | undefined,
-  port: number,
-  destination?: Omit<StoredDestination, 'savedAt'>
-): Promise<RequestedDaemonConfig> {
+  port: number
+): RequestedDaemonConfig {
   return {
     profile,
     port,
-    project: (await daemonAnalyticsOf(config, destination)).project,
+    project: config.codeMieProject,
     projectBinding,
     provider: config.provider ?? 'ai-run-sso',
     targetUrl: config.baseUrl,
@@ -1087,27 +1079,6 @@ export async function moveClientsToNamedKeys(state: DaemonState, targetOk: Reado
   await clearLegacyIdentityWhenUnused(state, targetOk);
 }
 
-/** How the verbose `Using profile` line names where the profile came from. */
-const PROFILE_SOURCE_LABELS: Record<ConnectDestination['profileSource'], string> = {
-  explicit: '--profile',
-  active: 'active profile',
-  record: 'proxy connection',
-  only: 'only SSO-backed profile',
-  chosen: 'chosen',
-};
-
-/**
- * The background connectors: the targets the analytics aggregates set (Claude Code, the VS Code Claude Code extension,
- * Claude Desktop, Copilot Chat and Copilot CLI), whose sessions the proxy daemon collects. A connect with one of them
- * chooses, confirms and saves the background destination; one without (VS Code BYOK, Codex Desktop, oh-my-pi) runs on
- * its profile as before and saves none.
- */
-const BACKGROUND_CONNECTORS: ReadonlySet<AnalyticsMember> = new Set(ANALYTICS_AGGREGATES.flatMap((aggregate) => aggregate.members));
-
-export function hasBackgroundConnector(targets: ConnectTargets): boolean {
-  return [...BACKGROUND_CONNECTORS].some((member) => targets[member]);
-}
-
 /**
  * Configure every requested target over a single daemon lifecycle. Bare invocation
  * (no target flag) prints the target list and returns without side effects. A member of an aggregate given whose
@@ -1176,10 +1147,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
-  /** The destination this connect saves; none for a connect without a background connector. */
-  let connectDestination: ConnectDestination | undefined;
-  /** The consent answer key: the destination's project, environment and owner (its owner owns the answer). */
-  let answerKey: AnswerKey | undefined;
+  /** The destination this connect saves (its owner owns the consent answer); none without a background connector. */
+  let connectDestination: ConnectDestination | null | undefined;
   /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
   let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
@@ -1199,13 +1168,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       }));
     }
 
-    // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here. Only a connect
-    // with a background connector chooses (and later saves) the destination; any other runs on its profile as before.
+    // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
     const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
-    const background = hasBackgroundConnector(activeTargets);
-    const resolved: ConnectProfileChoice | Awaited<ReturnType<typeof resolveSsoProxyConfig>> = background
-      ? await chooseConnectProfile(destinationOptions)
-      : await resolveSsoProxyConfig(opts.profile, label, commandExample);
+    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets), destinationOptions);
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1250,11 +1215,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     );
 
     // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
-    if ('stored' in resolved) {
-      const confirmedDestination = await confirmConnectDestination(resolved, destinationOptions);
-      if (!confirmedDestination) return failBeforeDispatch();
-      connectDestination = confirmedDestination;
-    }
+    connectDestination = 'stored' in resolved ? await confirmConnectDestination(resolved, destinationOptions) : undefined;
+    if (connectDestination === null) return failBeforeDispatch();
 
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
@@ -1268,14 +1230,12 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     );
 
     if (activeTargets.claudeCodeOtlp && otlpDisplay && connectDestination) {
-      const key = answerKeyOf(connectDestination.destination);
-      answerKey = key;
       const confirmed = await confirmClaudeCodeOtlp(
         scope,
         Boolean(opts.overwrite),
         Boolean(opts.yes),
         otlpDisplay,
-        key,
+        answerKeyOf(connectDestination.destination),
         Boolean(opts.includePersonalSubscriptions),
       ).catch((error: unknown) => failAggregateInvalidProjectList(error, members, results, () => {
         // The list is checked before the prompt opens, so the prompt never named the profile.
@@ -1311,9 +1271,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // The record is written after wiring succeeds (below), not at spawn time; the lock is
     // released before the targets are written.
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
-      await buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort(), connectDestination?.destination),
+      buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
       config,
-      // A replaced destination restarts the daemon: the match compares the project only, not the environment or login.
+      // A replaced destination restarts the daemon: the match does not compare the environment or login it reports to.
       Boolean(opts.restartDaemon) || Boolean(connectDestination?.replaced),
       verbose,
       false,
@@ -1337,16 +1297,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
 
   // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
   const savedDestination = connectDestination;
-  let destinationSaved = !savedDestination?.changed;
-  const saveDestination = async (): Promise<void> => {
-    if (destinationSaved || !savedDestination) return;
-    destinationSaved = true;
-    try {
-      await writeStoredDestination(savedDestination.destination);
-    } catch (error) {
-      results.push({ label: 'Background destination', ok: false, error: error instanceof Error ? error.message : String(error) });
-    }
-  };
+  const saveDestination = destinationSaver(savedDestination, results);
 
   // Per-target dispatch (spec §3.4) — each writer runs independently.
   // The `proxy connect` flags of the client configs this run wrote, and whether each write succeeded.
@@ -1394,7 +1345,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // The answer is recorded only once Claude Code settings are written (a "no" too); a stored "no" is said with the grant command.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
       await saveDestination();
-      if (agreement.answer && answerKey) results.push(await recordConnectConsent(answerKey, agreement.answer));
+      if (agreement.answer && savedDestination) results.push(await recordConnectConsent(answerKeyOf(savedDestination.destination), agreement.answer));
       else if (agreement.storedNo) printStoredNoLine();
     }
   }
@@ -1405,6 +1356,24 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     await runClient('--omp', runOmp(Boolean(opts.overwrite)));
   }
 
+  await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+}
+
+/**
+ * The end of a connect run, once every requested target ran: the destination is saved and the connection recorded only
+ * when something was wired, the failed targets are listed with the exit code, and a daemon this run started is rolled
+ * back when nothing was.
+ */
+async function finishConnect(run: {
+  results: TargetResult[];
+  state: DaemonState;
+  profile: string;
+  targetOk: ReadonlyMap<string, boolean>;
+  saveDestination: () => Promise<void>;
+  settingsSwitch: ProviderSettingsSwitch | null;
+  startedInThisRun: boolean;
+}): Promise<void> {
+  const { results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
   const anyFailed = results.some((r) => !r.ok && !r.skipped);
   const allFailed = results.every((r) => !r.ok);
 

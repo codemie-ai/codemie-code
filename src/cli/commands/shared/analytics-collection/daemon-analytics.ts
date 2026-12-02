@@ -1,8 +1,13 @@
 /**
- * The analytics values a background daemon is started with: its project, its sync API URL (the environment it reports
- * to) and its sync CodeMie URL (where its forwarding login is looked up). The daemon's upstream (target URL, provider,
- * model, profile name) stays the profile's; these three come from the stored destination (`proxy connect`), so
- * `proxy start|restart --profile` and a hook cold start never move where background sessions are reported.
+ * The analytics values a background daemon is started with: its sync API URL (the environment it reports to) and its
+ * sync CodeMie URL (where its forwarding login is looked up). They come from the stored destination (`proxy connect`),
+ * so `proxy start|restart --profile` and a hook cold start never move where background sessions are reported.
+ *
+ * The daemon's upstream (target URL, provider, model, profile name) and its request project stay the profile's (a cold
+ * start: the state's): that project is the attribution header of proxied model requests (`header-injection.plugin.ts`)
+ * and never follows the stored destination. The stored destination's project is an analytics-only value, read by value
+ * by the analytics paths themselves (the hook's stamp, the Cowork producer, the held-batch replay), never handed to the
+ * daemon as its project.
  *
  * Kept free of the connect machinery: the hook cold start imports it.
  */
@@ -10,25 +15,19 @@ import { ConfigurationError } from '@/utils/errors.js';
 import { readStoredDestination, storedDestinationPath, type StoredDestination } from './stored-destination.js';
 
 export interface DaemonAnalytics {
-  project?: string;
   syncApiUrl?: string;
   syncCodeMieUrl?: string;
 }
 
 /** The profile values a daemon used before the stored destination (a loaded config satisfies it). */
 export interface DaemonAnalyticsProfile {
-  codeMieProject?: string | null;
   ssoConfig?: { apiUrl?: string };
   codeMieUrl?: string;
 }
 
 /** A stored destination as daemon values: its environment is the sync API URL, its login address the sync CodeMie URL. */
 function fromDestination(destination: Omit<StoredDestination, 'savedAt'>): DaemonAnalytics {
-  return {
-    project: destination.project,
-    syncApiUrl: destination.environmentUrl,
-    syncCodeMieUrl: destination.loginUrl,
-  };
+  return { syncApiUrl: destination.environmentUrl, syncCodeMieUrl: destination.loginUrl };
 }
 
 /**
@@ -49,9 +48,5 @@ export async function daemonAnalyticsOf(
         'Fix or delete it, then run codemie proxy connect.'
     );
   }
-  return {
-    project: config.codeMieProject ?? undefined,
-    syncApiUrl: config.ssoConfig?.apiUrl,
-    syncCodeMieUrl: config.codeMieUrl,
-  };
+  return { syncApiUrl: config.ssoConfig?.apiUrl, syncCodeMieUrl: config.codeMieUrl };
 }

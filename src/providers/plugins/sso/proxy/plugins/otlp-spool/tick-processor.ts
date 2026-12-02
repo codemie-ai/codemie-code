@@ -38,6 +38,8 @@ import { classifySession, resolveSessionEndpoint, sessionPolicyState, type Analy
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
 import { applyRefusals } from './consent-refusal.js';
+import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
 
@@ -230,6 +232,25 @@ export async function applyConsentRefusals(
 ): Promise<number> {
   const identity = forwarderIdentity(credentials);
   return identity ? applyRefusals(identity, segment ? { segment } : {}) : 0;
+}
+
+/**
+ * The same step for a background daemon that has no login usable for the stored destination (signed out, another
+ * account or environment): the identity and the segment come from the stored destination itself, so a "no" still stops
+ * and deletes what it refuses while nothing can be sent. Nothing stored, an unreadable record or an environment address
+ * that is not a URL: nothing. Returns how many were deleted. Never throws.
+ */
+export async function applyStoredDestinationRefusals(): Promise<number> {
+  try {
+    const stored = await readStoredDestination();
+    if (stored.kind !== 'stored') return 0;
+    const { owner_hash, api_identity } = answerKeyOf(stored.value);
+    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    return await applyRefusals({ owner_hash, api_identity }, { segment: spoolSegment(stored.value) });
+  } catch {
+    return 0;
+  }
 }
 
 export async function processSessionTick(

@@ -39,11 +39,9 @@ import {
   deprecate,
   deprecatedCommand,
   deprecatedOption,
-  registerDeprecation,
   removedCommand,
   type DeprecationEntry,
 } from '../../deprecation.js';
-import { CONNECT_YES_WITHOUT_PROFILE_DEPRECATION } from './connect-destination.js';
 
 const DEFAULT_DESKTOP_INSPECT_LIMIT = 5;
 
@@ -408,8 +406,6 @@ export function createProxyCommand(): Command {
       });
       printNext('proxy connect', connectOutcome(opts));
     });
-  // `--yes` stays offered; only its use without `--profile` (and with no destination stored) is deprecated.
-  registerDeprecation(CONNECT_YES_WITHOUT_PROFILE_DEPRECATION);
 
   const disconnect = proxy.command('disconnect').description('Remove CodeMie proxy configuration from a client');
   addAggregateOptions(disconnect, 'disconnectDescription')

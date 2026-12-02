@@ -43,6 +43,10 @@ function validRecord(v: unknown): v is StoredDestination & { version: number } {
   );
 }
 
+/**
+ * Reads the stored destination: `stored` with its value, `none` when no file exists, `unreadable` for a file that cannot
+ * be read or parsed or has another version (callers never fall back to another source then). Never throws.
+ */
 export async function readStoredDestination(): Promise<StoredDestinationRead> {
   let raw: string;
   try {
@@ -63,7 +67,7 @@ export async function readStoredDestination(): Promise<StoredDestinationRead> {
 /** Replaces the stored destination. Refuses to overwrite an unreadable or unknown-version file. Only caller: proxy connect. */
 export async function writeStoredDestination(value: Omit<StoredDestination, 'savedAt'>): Promise<void> {
   const path = storedDestinationPath();
-  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
   if (!lock) throw new ConfigurationError('The background destination store is busy and was not changed. Retry in a moment.');
   try {

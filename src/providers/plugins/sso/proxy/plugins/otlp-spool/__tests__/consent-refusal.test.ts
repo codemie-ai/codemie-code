@@ -192,4 +192,57 @@ describe('consent refusal (applyRefusals)', () => {
     expect(await t.spoolFiles('held-root')).not.toEqual([]);
     expect(await t.sm.isStopped(t.keyOf('held-root'))).toBe(false);
   });
+
+  describe('the daemon tick steps (tick-processor)', () => {
+    const LOGIN_URL = 'https://api.example.com';
+    const credentials = (email: string | undefined) => ({ cookies: { _oauth2_proxy: 'c' }, apiUrl: API, ...(email ? { email } : {}) });
+
+    it('applyConsentRefusals: the forwarding login\'s identity is the key the no was written under', async () => {
+      const t = await setup();
+      const pc = await import('@/agents/core/evidence/project-consent.js');
+      const { applyConsentRefusals } = await import('../tick-processor.js');
+      await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
+      await t.session('held-root', { hold: 'work_consent_required', personal: true });
+      await pc.writeAnswer(pc.answerKeyOf({ project: 'Work', environmentUrl: `${API}/`, owner: ' A@example.com ' }), 'no');
+
+      expect(await applyConsentRefusals(credentials(OWNER) as never, t.segment)).toBe(2);
+
+      expect(await t.spoolFiles('held-seg', true)).toEqual([]);
+      expect(await t.spoolFiles('held-root')).toEqual([]);
+      expect(await t.stopReasonOf('held-seg')).toBe('consent_revoked');
+      expect(await t.stopReasonOf('held-root')).toBe('consent_revoked');
+    });
+
+    it('applyConsentRefusals: credentials that yield no identity delete nothing', async () => {
+      const t = await setup();
+      const { applyConsentRefusals } = await import('../tick-processor.js');
+      await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
+      await t.refuse();
+
+      expect(await applyConsentRefusals(credentials(undefined) as never, t.segment)).toBe(0);
+
+      expect(await t.spoolFiles('held-seg', true)).not.toEqual([]);
+      expect(await t.stopReasonOf('held-seg')).toBeUndefined();
+    });
+
+    it('applyStoredDestinationRefusals: with no usable login the stored destination names the identity and the segment', async () => {
+      const t = await setup();
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      const { applyStoredDestinationRefusals } = await import('../tick-processor.js');
+      await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
+      await t.pending('held-pend', { consent_ref: '0123456789abcdef' });
+      await t.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required', personal: true });
+      await t.refuse();
+
+      // Nothing stored: no identity, nothing deleted.
+      expect(await applyStoredDestinationRefusals()).toBe(0);
+      await writeStoredDestination({ project: 'Work', environmentUrl: API, owner: OWNER, loginUrl: LOGIN_URL });
+
+      expect(await applyStoredDestinationRefusals()).toBe(2);
+
+      expect(await t.spoolFiles('held-seg', true)).toEqual([]);
+      expect(await t.pendingFiles('held-pend')).toBe(0);
+      expect(await t.spoolFiles('other-project')).not.toEqual([]);
+    });
+  });
 });

@@ -53,13 +53,12 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   const config = await ConfigLoader.load(process.cwd(), profileName ? { name: profileName } : undefined);
   const profile = config.name ?? 'default';
   const projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
-  // `--profile` chooses the upstream only: the analytics project and sync URLs are the stored destination's.
+  // The sync URLs are the stored destination's; the request project stays this profile's.
   const analytics = await daemonAnalyticsOf(config);
-
   const requestedDaemon: RequestedDaemonConfig = {
     profile,
     port: requestedPort,
-    project: analytics.project,
+    project: config.codeMieProject,
     provider: config.provider ?? 'ai-run-sso',
     targetUrl: config.baseUrl,
   };
@@ -80,10 +79,8 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     await recordConnection(state);
     console.log(chalk.green(`✓ Proxy already running at ${state.url}  (profile: ${state.profile})`));
   };
-
   const first = await readDaemonStatus();
-  if (first.running && first.state && daemonMatchesRequest(first.state, requestedDaemon) &&
-    !(await isOlderDaemon(first.state))) {
+  if (first.running && first.state && daemonMatchesRequest(first.state, requestedDaemon) && !(await isOlderDaemon(first.state))) {
     await alreadyRunning(first.state);
     await moveClientsToNamedKeys(first.state, new Map());
     await printAnalyticsProject({ profile: first.state.profile });

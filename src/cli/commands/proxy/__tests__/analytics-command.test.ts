@@ -347,7 +347,7 @@ describe('createProxyAnalyticsCommand', () => {
     });
 
     it('lists consented folders in text and in --json', async () => {
-      const { connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       const folder = await (await import('@/agents/core/project-allowlist.js')).canonicalizePath(projectRoot);
       await connectFolder({ owner_hash: 'o', api_identity: 'a', project: 'proj-x' }, folder);
       // Another account's consent on the same machine is not this account's.
@@ -368,7 +368,7 @@ describe('createProxyAnalyticsCommand', () => {
     });
 
     it('shows the all-folders consent as any repository, with allFolders: true in --json on that entry only', async () => {
-      const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       const folder = await (await import('@/agents/core/project-allowlist.js')).canonicalizePath(projectRoot);
       await connectFolder({ owner_hash: 'o', api_identity: 'a', project: 'proj-x' }, folder);
       await connectAllFolders({ owner_hash: 'o', api_identity: 'a' });

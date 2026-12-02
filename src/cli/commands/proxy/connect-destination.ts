@@ -1,7 +1,7 @@
 /**
- * How `codemie proxy connect` chooses, confirms and resolves the background destination it saves (its only writer):
- * the profile connect runs on and the destination by value. Nothing here writes; the caller saves the destination once
- * a target was wired, and only when `changed`.
+ * How `codemie proxy connect` chooses, confirms, resolves and saves the background destination (its only writer): the
+ * profile connect runs on and the destination by value. Choosing and confirming write nothing; `destinationSaver` is
+ * the one write, which the caller runs once a target was wired, and only when `changed`.
  */
 import chalk from 'chalk';
 import inquirer from 'inquirer';
@@ -14,14 +14,17 @@ import { ConfigurationError } from '@/utils/errors.js';
 import { renderHint } from '@/utils/hint.js';
 import { isNonInteractiveEnvironment } from '@/utils/interactive.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
-import { DEPRECATION_REMOVE_ON, deprecate, type DeprecationEntry } from '@/cli/deprecation.js';
+import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
 import {
   readStoredDestination,
   sameDestination,
   storedDestinationPath,
+  writeStoredDestination,
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { readConnectionRecord } from './daemon-manager.js';
+import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
+import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
 
 export type LoadedProfileConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
@@ -31,13 +34,38 @@ export type DestinationValue = Omit<StoredDestination, 'savedAt'>;
 /** Where the profile connect runs on came from (the verbose `Using profile` line names it). */
 export type ConnectProfileSource = 'explicit' | 'active' | 'record' | 'only' | 'chosen';
 
-/** Registered in `proxy/index.ts`; `without` keeps the matcher off every real command line. */
+/** `without` keeps the matcher off every real command line. */
 export const CONNECT_YES_WITHOUT_PROFILE_DEPRECATION: DeprecationEntry = {
   kind: 'deprecated',
   old: 'codemie proxy connect --yes without --profile',
   replacement: 'codemie proxy connect --yes --profile <name>',
   removeOn: DEPRECATION_REMOVE_ON,
 };
+// `--yes` stays offered; only its use without `--profile` (and with no destination stored) is deprecated. Registered
+// when the connect command's modules load, since no `deprecatedOption` stub exists for a form that stays visible.
+registerDeprecation(CONNECT_YES_WITHOUT_PROFILE_DEPRECATION);
+
+/** How the verbose `Using profile` line names where the profile came from. */
+export const PROFILE_SOURCE_LABELS: Record<ConnectProfileSource, string> = {
+  explicit: '--profile',
+  active: 'active profile',
+  record: 'proxy connection',
+  only: 'only SSO-backed profile',
+  chosen: 'chosen',
+};
+
+/**
+ * The background connectors: the targets the analytics aggregates set (Claude Code, the VS Code Claude Code extension,
+ * Claude Desktop, Copilot Chat and Copilot CLI), whose sessions the proxy daemon collects. A connect with one of them
+ * chooses, confirms and saves the background destination; one without (VS Code BYOK, Codex Desktop, oh-my-pi) runs on
+ * its profile as before and saves none.
+ */
+const BACKGROUND_CONNECTORS: ReadonlySet<AnalyticsMember> = new Set(ANALYTICS_AGGREGATES.flatMap((aggregate) => aggregate.members));
+
+/** Whether `targets` name a background connector (see {@link BACKGROUND_CONNECTORS}). */
+export function hasBackgroundConnector(targets: ConnectTargets): boolean {
+  return [...BACKGROUND_CONNECTORS].some((member) => targets[member]);
+}
 
 export interface ConnectDestinationOptions {
   profile?: string;
@@ -67,42 +95,36 @@ export interface ConnectDestination {
 const DEFAULT_LABEL = 'CodeMie';
 const DEFAULT_COMMAND = 'codemie proxy connect';
 
-async function listSsoProfileNames(): Promise<string[]> {
+/** The names of the SSO-backed profiles the working directory sees (the ones connect can run on). */
+export async function listSsoProfileNames(): Promise<string[]> {
   const profiles = await ConfigLoader.listProfiles(process.cwd());
   return profiles
     .filter(({ profile }) => ProviderRegistry.getProvider(profile.provider ?? '')?.authType === 'sso')
     .map(({ name }) => name);
 }
 
-/**
- * Resolve an SSO-backed CodeMie profile for the proxy: `profileName`, else the active profile. `commandExample` is the
- * base command echoed back in remediation messages (e.g. `codemie proxy connect --claude-desktop`).
- */
-export async function resolveSsoProxyConfig(
-  profileName: string | undefined,
-  clientLabel: string,
-  commandExample: string
-): Promise<{ config: LoadedProfileConfig; profileSource: 'explicit' | 'active' }> {
-  if (profileName) {
-    const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
-    const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
+type SsoProxyConfig = { config: LoadedProfileConfig; profileSource: 'explicit' | 'active' };
 
-    if (explicitProvider?.authType !== 'sso') {
-      const available = await listSsoProfileNames();
-      const details = available.length > 0
-        ? `Profiles to try:\n- ${available.join('\n- ')}`
-        : renderHint({ reason: 'No SSO-backed CodeMie profiles were found', command: 'codemie setup' });
+/** `profileName` as the proxy's profile; throws, naming the SSO-backed profiles to try, when it is not SSO-backed. */
+async function explicitSsoProxyConfig(profileName: string, clientLabel: string, commandExample: string): Promise<SsoProxyConfig> {
+  const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
+  const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
+  if (explicitProvider?.authType === 'sso') return { config: explicitConfig, profileSource: 'explicit' };
 
-      throw new ConfigurationError(
-        `Profile "${profileName}" cannot be used for ${clientLabel} proxy because it is not SSO-backed.\n\n` +
-        `${renderHint({ reason: 'Use an SSO-backed profile', command: `${commandExample} --profile <name>` })}\n\n` +
-        `${details}`
-      );
-    }
+  const available = await listSsoProfileNames();
+  const details = available.length > 0
+    ? `Profiles to try:\n- ${available.join('\n- ')}`
+    : renderHint({ reason: 'No SSO-backed CodeMie profiles were found', command: 'codemie setup' });
 
-    return { config: explicitConfig, profileSource: 'explicit' };
-  }
+  throw new ConfigurationError(
+    `Profile "${profileName}" cannot be used for ${clientLabel} proxy because it is not SSO-backed.\n\n` +
+    `${renderHint({ reason: 'Use an SSO-backed profile', command: `${commandExample} --profile <name>` })}\n\n` +
+    `${details}`
+  );
+}
 
+/** The active profile as the proxy's profile; throws, with how to switch or name another, when it is not SSO-backed. */
+async function activeSsoProxyConfig(clientLabel: string, commandExample: string): Promise<SsoProxyConfig> {
   // Resolve the active profile by name first so ConfigLoader.load()'s
   // profile-protection branch engages - otherwise env vars like
   // CODEMIE_BASE_URL silently clobber the profile's baseUrl below.
@@ -131,6 +153,20 @@ export async function resolveSsoProxyConfig(
     `Current active profile: "${activeProfileName ?? 'unknown'}" (provider: ${providerName})\n\n` +
     `${details}`
   );
+}
+
+/**
+ * Resolve an SSO-backed CodeMie profile for the proxy: `profileName`, else the active profile. `commandExample` is the
+ * base command echoed back in remediation messages (e.g. `codemie proxy connect --claude-desktop`).
+ */
+export async function resolveSsoProxyConfig(
+  profileName: string | undefined,
+  clientLabel: string,
+  commandExample: string
+): Promise<SsoProxyConfig> {
+  return profileName
+    ? explicitSsoProxyConfig(profileName, clientLabel, commandExample)
+    : activeSsoProxyConfig(clientLabel, commandExample);
 }
 
 /** The SSO-backed profile picked from a list (the active one preselected); throws when no prompt can be shown. */
@@ -200,12 +236,28 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
 }
 
 /**
+ * What connect runs on: with a background connector the profile chosen for the destination (`chooseConnectProfile`,
+ * which carries the stored destination); without one the profile as before (`--profile`, else the active one), and no
+ * destination is chosen or saved.
+ */
+export async function resolveConnectProfile(
+  background: boolean,
+  opts: ConnectDestinationOptions
+): Promise<ConnectProfileChoice | SsoProxyConfig> {
+  return background
+    ? chooseConnectProfile(opts)
+    : resolveSsoProxyConfig(opts.profile, opts.clientLabel ?? DEFAULT_LABEL, opts.commandExample ?? DEFAULT_COMMAND);
+}
+
+/**
  * The destination of `config` by value: its analytics project, and the environment and verified owner of the login at
- * its login address (`codeMieUrl`, else `baseUrl`) — the login the hook and the daemon will find usable for it.
+ * its login address (`codeMieUrl`, else `baseUrl`) — the login the hook and the daemon will find usable for it. The
+ * project is the profile's global analytics project (`ConfigLoader.analyticsProjectOf`, the source every other reader
+ * uses), never the one a repo-local config of the folder connect runs in resolves.
  */
 export async function destinationOfProfile(config: LoadedProfileConfig): Promise<DestinationValue> {
   const name = sanitizeDisplayText(config.name ?? 'default');
-  const project = config.codeMieProject?.trim();
+  const project = (await ConfigLoader.analyticsProjectOf(config.name))?.trim();
   if (!project) {
     throw new ConfigurationError(
       `Profile "${name}" has no CodeMie project, so background sessions have nowhere to be reported. Nothing was saved.\n` +
@@ -313,4 +365,22 @@ export async function confirmConnectDestination(
 /** `chooseConnectProfile` then `confirmConnectDestination`: the profile, the destination and whether it changes. */
 export async function resolveConnectDestination(opts: ConnectDestinationOptions): Promise<ConnectDestination | null> {
   return confirmConnectDestination(await chooseConnectProfile(opts), opts);
+}
+
+/**
+ * The one write of the stored destination, for `connectTargets`: the returned function saves `connect.destination` the
+ * first time it is called, and only when it `changed` (nothing to save: it does nothing). A failed write is reported
+ * as a failed `Background destination` result in `results` rather than thrown, so the other targets still report.
+ */
+export function destinationSaver(connect: ConnectDestination | null | undefined, results: TargetResult[]): () => Promise<void> {
+  let saved = !connect?.changed;
+  return async (): Promise<void> => {
+    if (saved || !connect) return;
+    saved = true;
+    try {
+      await writeStoredDestination(connect.destination);
+    } catch (error) {
+      results.push({ label: 'Background destination', ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
 }

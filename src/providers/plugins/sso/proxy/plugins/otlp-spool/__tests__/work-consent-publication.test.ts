@@ -57,6 +57,7 @@ async function load() {
     rec: await import('@/agents/core/evidence/record-store.js'),
     stamp: await import('@/agents/core/evidence/stamp.js'),
     consent: await import('@/agents/core/evidence/consent-store.js'),
+    seed: await import('@/agents/core/evidence/__tests__/work-consent-seed.js'),
     stop: await import('@/agents/core/evidence/stop-marker.js'),
     io: await import('../spool-io.js'),
     tick: await import('../tick-processor.js'),
@@ -82,7 +83,7 @@ const stamp = (m: M, sid: string, org: string | undefined, funding: Funding) =>
     }
   );
 const connect = (m: M, project = 'proj-orig') =>
-  m.consent.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project }, work);
+  m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project }, work);
 const disconnect = (m: M) => m.consent.disconnectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity }, work);
 
 const hook = (m: M, sid: string) =>
@@ -184,7 +185,7 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     const m = await load();
     const unrelated = join(home, 'unrelated');
     mkdirSync(unrelated);
-    await m.consent.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
+    await m.seed.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
     expect(
       await m.stamp.stampEvidence(
         { cwd: unrelated, sessionId: 's1' },
@@ -414,7 +415,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     await heldPersonal(m, 's1');
     const elsewhere = join(home, 'elsewhere');
     mkdirSync(elsewhere);
-    await m.consent.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, elsewhere);
+    await m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, elsewhere);
     await connect(m, 'some-other-project');
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent' }]);
     await connect(m);
@@ -433,7 +434,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
 
     await connect(m);
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent' }]);
-    await m.consent.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
+    await m.seed.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
     await drain(m, 's1');
     expect(posts().length).toBeGreaterThan(0);

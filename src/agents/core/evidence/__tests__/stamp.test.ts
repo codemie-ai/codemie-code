@@ -63,7 +63,7 @@ describe('stampEvidence — project origin', () => {
 
   it('a folder consent does not cover the proxy profile project; a yes answer for that project is frozen, a no is not', async () => {
     const { mkdirSync } = await import('node:fs');
-    const { connectFolder } = await import('../consent-store.js');
+    const { connectFolder } = await import('./work-consent-seed.js');
     const { writeAnswer } = await import('../project-consent.js');
     const { apiIdentity, ownerHash } = await import('../api-identity.js');
     const repo = join(home, 'repo');

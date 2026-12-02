@@ -29,6 +29,7 @@ vi.mock('../otlp-spool/spool-paths.js', async (importOriginal) => ({
 vi.mock('../otlp-spool/tick-processor.js', () => ({
   processSessionTick: processSessionTickMock,
   applyConsentRefusals: async () => 0,
+  applyStoredDestinationRefusals: async () => 0,
 }));
 // No stored background destination: the daemon forwards with its own login, and no file is read under fake timers.
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({

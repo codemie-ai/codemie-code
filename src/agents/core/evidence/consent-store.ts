@@ -1,6 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import { ConfigurationError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
@@ -18,8 +17,8 @@ import { answerRef, readAnswer, type ConsentAnswer } from './project-consent.js'
  * 2. This store (`work-consent.json`, the older CLIs' format), read only while the key has no answer: one entry per
  *    (owner, backend, canonical folder, project), or the all-folders entry. For the chosen project (`proxyProject`)
  *    only the all-folders entry counts; for any other project the entries count as they always did.
- * Unreadable or unknown-version store = no consent. Written only by the explicit connect action; removed by
- * disconnect. The lookups never write either file.
+ * Unreadable or unknown-version store = no consent. This CLI never adds an entry (older CLIs wrote them); a revoke
+ * removes them. The lookups never write either file.
  */
 
 const STORE_VERSION = 1;
@@ -83,11 +82,6 @@ function validEntry(v: unknown): v is ConsentEntry {
   if (e.all_folders === undefined) return true;
   return e.all_folders === true && e.project === ALL_FOLDERS && e.folder === ALL_FOLDERS;
 }
-
-/** Same connection target (not incarnation): owner, backend, project and canonical folder. */
-const sameTarget = (a: ConsentEntry, b: ConsentEntry): boolean =>
-  (a.all_folders === true) === (b.all_folders === true) &&
-  a.owner_hash === b.owner_hash && a.api_identity === b.api_identity && sameProject(a.project, b.project) && comparable(a.folder) === comparable(b.folder);
 
 async function load(): Promise<Loaded> {
   let raw: string;
@@ -172,19 +166,24 @@ export async function resolveConsent(scope: ConsentScope, cwd: string): Promise<
 }
 
 /**
- * Whether the consent a record froze is still in force for this scope. With an answer in the answers record only that
- * answer counts: a yes holds for its own reference (any folder), a no revokes every reference. Without one, whether
- * the entry is still connected (and, with `cwd`, still covers that folder). `holds`, `revoked`, or `unknown` when
- * either store or the folder could not be read. Never throws.
+ * Whether the consent a record froze is still in force for this scope. With an answer in the answers record that
+ * answer decides: a no revokes every reference; a yes holds for its own reference (any folder) and for the reference
+ * of an all-folders entry that is still connected, so a session that froze the old agreement keeps publishing when the
+ * yes is carried over to the project. Without an answer, whether the entry is still connected (and, with `cwd`, still
+ * covers that folder). `holds`, `revoked`, or `unknown` when either store or the folder could not be read. Never throws.
  */
 export async function consentStatus(ref: string, scope: ConsentScope, cwd?: string): Promise<'holds' | 'revoked' | 'unknown'> {
   if (!scope.project.trim()) return 'revoked';
   try {
     const answer = await answerFor(scope);
     if (answer === 'unreadable') return 'unknown';
-    if (answer !== 'none') return answer.answer === 'yes' && answerRef(answer) === ref ? 'holds' : 'revoked';
+    if (answer !== 'none' && answer.answer === 'no') return 'revoked';
+    if (answer !== 'none' && answerRef(answer) === ref) return 'holds';
     const store = await load();
     if (store.kind !== 'ok') return 'unknown';
+    if (answer !== 'none') {
+      return store.entries.some((e) => e.all_folders === true && scopeMatches(e, scope) && consentRef(e) === ref) ? 'holds' : 'revoked';
+    }
     const canonicalCwd = cwd === undefined ? undefined : await canonicalizePath(cwd);
     const holds = store.entries.some(
       (e) => scopeMatches(e, scope) && consentRef(e) === ref && (canonicalCwd === undefined || coversFolder(e, canonicalCwd))
@@ -200,16 +199,6 @@ export async function consentHolds(ref: string, scope: ConsentScope, cwd?: strin
   return (await consentStatus(ref, scope, cwd)) === 'holds';
 }
 
-/** Roots, the home directory and any ancestor of it are too broad to connect. */
-export async function assertConnectableFolder(canonical: string): Promise<void> {
-  const home = await canonicalizePath(homedir());
-  if (dirname(canonical) === canonical || isPathInside(home, canonical)) {
-    throw new ConfigurationError(
-      'Refusing to connect a filesystem root, your home directory or one of its parents. Choose a specific project folder.'
-    );
-  }
-}
-
 /** Serializes every load-modify-save of the store across processes (a concurrent revoke must not be undone by a connect). */
 async function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   const lock = await acquirePidLock(`${consentStorePath()}.lock`, { mode: 'wait', budgetMs: 10_000 });
@@ -219,42 +208,6 @@ async function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   } finally {
     await lock.release();
   }
-}
-
-/** Adds (idempotently) the entry; returns the canonical folder. Refuses to overwrite an unreadable store. */
-export async function connectFolder(scope: ConsentScope, folder: string): Promise<string> {
-  const canonical = await canonicalizePath(folder);
-  await assertConnectableFolder(canonical);
-  if (!scope.project.trim()) throw new ConfigurationError('A CodeMie project is required to connect a folder.');
-  return withStoreLock(async () => {
-    const store = await load();
-    if (store.kind !== 'ok') {
-      throw new ConfigurationError(`The work-consent store is unreadable and was not changed: ${consentStorePath()}. Fix or delete it, then retry.`);
-    }
-    const entry: ConsentEntry = { ...scope, project: scope.project.trim(), folder: canonical, id: randomBytes(8).toString('hex'), connected_at: Date.now() };
-    if (!store.entries.some((e) => sameTarget(e, entry))) await save([...store.entries, entry]);
-    return canonical;
-  });
-}
-
-/** Adds (idempotently) the all-folders entry for this owner and backend. Refuses to overwrite an unreadable store. */
-export async function connectAllFolders(scope: Omit<ConsentScope, 'project'>): Promise<void> {
-  await withStoreLock(async () => {
-    const store = await load();
-    if (store.kind !== 'ok') {
-      throw new ConfigurationError(`The work-consent store is unreadable and was not changed: ${consentStorePath()}. Fix or delete it, then retry.`);
-    }
-    const entry: ConsentEntry = {
-      owner_hash: scope.owner_hash,
-      api_identity: scope.api_identity,
-      project: ALL_FOLDERS,
-      folder: ALL_FOLDERS,
-      all_folders: true,
-      id: randomBytes(8).toString('hex'),
-      connected_at: Date.now(),
-    };
-    if (!store.entries.some((e) => sameTarget(e, entry))) await save([...store.entries, entry]);
-  });
 }
 
 /** Removes the all-folders entry of this owner and backend (folder entries are not touched). Returns how many were removed. */
@@ -302,14 +255,4 @@ export async function listConsents(scope: Omit<ConsentScope, 'project'>): Promis
     kind: 'ok',
     entries: store.entries.filter((e) => e.owner_hash === scope.owner_hash && e.api_identity === scope.api_identity),
   };
-}
-
-/** Entries of this owner and backend that still cover the folder (the folder itself or an ancestor), whatever the project. */
-export async function coveringEntries(scope: Omit<ConsentScope, 'project'>, folder: string): Promise<ConsentEntry[]> {
-  const store = await load();
-  if (store.kind !== 'ok') return [];
-  const canonical = await canonicalizePath(folder);
-  return store.entries.filter(
-    (e) => e.owner_hash === scope.owner_hash && e.api_identity === scope.api_identity && coversFolder(e, canonical)
-  );
 }

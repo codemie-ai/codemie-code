@@ -14,7 +14,7 @@ import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
 import { backgroundDestination, spoolSegment } from '../shared/analytics-collection/destination.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { isDaemonAlive, readState } from './daemon-manager.js';
+import { isDaemonAlive, isOlderDaemon, readState } from './daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
@@ -54,10 +54,17 @@ export function printStoredNoLine(): void {
   console.log(`  ${renderHint({ reason: 'Analytics from personal Claude subscriptions are not reported for this project', command: CONSENT_GRANT_COMMAND })}`);
 }
 
-const daemonAlive = async (): Promise<boolean> => {
+/**
+ * How a live daemon treats a stored "no": `applies` for one of this CLI's version serving a backend (its next tick stops
+ * and deletes what the answer refuses); `local` for the local mode's (it has no such step); `older` for one started by
+ * an older CLI (it does not know the answer); `none` with no daemon alive.
+ */
+async function daemonRefusalStep(): Promise<'applies' | 'local' | 'older' | 'none'> {
   const state = await readState();
-  return state !== null && (await isDaemonAlive(state));
-};
+  if (state === null || !(await isDaemonAlive(state))) return 'none';
+  if (state.mode === 'local') return 'local';
+  return (await isOlderDaemon(state)) ? 'older' : 'applies';
+}
 
 /**
  * The segment of the background destination when it is `key`'s environment and owner: its sessions without a
@@ -75,19 +82,28 @@ async function refusalSegment(key: AnswerKey): Promise<string | undefined> {
 }
 
 /**
- * Applies a just-stored "no" for `key` to what is already held: with no daemon alive, the held governed background
- * sessions it covers are stopped and deleted here, under the daemon lock so no daemon starts meanwhile; with a daemon
- * alive only the answer stands and the daemon's next tick does the same. Best effort: a failure is logged, and the
- * next daemon tick applies the answer.
+ * Applies a just-stored "no" for `key` to what is already held. A live daemon that applies the answer itself (this
+ * CLI's version, serving a backend) is left to do it on its next tick. Otherwise — no daemon, one started by an older
+ * CLI, or the local mode's — the held governed background sessions the answer covers are stopped and deleted here,
+ * under the daemon lock (so no daemon starts meanwhile) and each under its session lock. An older daemon keeps running
+ * without knowing the answer, so the line that says how to replace it is printed. Best effort: a failure is logged,
+ * and the next tick of a daemon of this CLI applies the answer.
  */
 export async function applyRefusalWithoutDaemon(key: AnswerKey): Promise<void> {
   try {
-    if (await daemonAlive()) return;
+    if ((await daemonRefusalStep()) === 'applies') return;
     const segment = await refusalSegment(key);
     await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
-      if (await daemonAlive()) return;
+      const step = await daemonRefusalStep();
+      if (step === 'applies') return;
       const { applyRefusals } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js');
       await applyRefusals({ owner_hash: key.owner_hash, api_identity: key.api_identity }, segment ? { segment } : {});
+      if (step === 'older') {
+        console.log(chalk.yellow(`  ${renderHint({
+          reason: 'The running proxy daemon was started by an older CLI and does not know this answer: it may still send until it is replaced',
+          command: 'codemie proxy restart',
+        })}`));
+      }
     });
   } catch (error) {
     logger.debug('[proxy] Held sessions of the refused project were not deleted now; the daemon does it on its next tick',

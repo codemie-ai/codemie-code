@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 vi.mock('@/utils/config.js', () => ({
-  ConfigLoader: { load: vi.fn(), listProfiles: vi.fn(), getActiveProfileName: vi.fn() },
+  ConfigLoader: { load: vi.fn(), listProfiles: vi.fn(), getActiveProfileName: vi.fn(), analyticsProjectOf: vi.fn() },
 }));
 vi.mock('@/providers/index.js', () => ({ ProviderRegistry: { getProvider: vi.fn() } }));
 vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({ CodeMieSSO: vi.fn() }));
@@ -52,7 +52,7 @@ const WORK_DESTINATION = {
 let home: string;
 let file: string;
 
-async function arrange(opts: { profiles?: string[]; active?: string; record?: string } = {}) {
+async function arrange(opts: { profiles?: string[]; active?: string; record?: string; repoLocalProject?: string } = {}) {
   const { ConfigLoader } = await import('@/utils/config.js');
   const { ProviderRegistry } = await import('@/providers/index.js');
   const { CodeMieSSO } = await import('@/providers/plugins/sso/sso.auth.js');
@@ -63,8 +63,13 @@ async function arrange(opts: { profiles?: string[]; active?: string; record?: st
     names.map((name) => ({ name, profile: PROFILES[name] })) as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
   );
   vi.mocked(ConfigLoader.load).mockImplementation(async (_cwd, options) =>
-    ({ ...PROFILES[(options as { name?: string } | undefined)?.name ?? opts.active ?? 'work'] }) as unknown as Awaited<ReturnType<typeof ConfigLoader.load>>
+    ({
+      ...PROFILES[(options as { name?: string } | undefined)?.name ?? opts.active ?? 'work'],
+      // A repo-local config of the folder connect runs in overrides the loaded project, never the global record's.
+      ...(opts.repoLocalProject ? { codeMieProject: opts.repoLocalProject } : {}),
+    }) as unknown as Awaited<ReturnType<typeof ConfigLoader.load>>
   );
+  vi.mocked(ConfigLoader.analyticsProjectOf).mockImplementation(async (name) => (name ? PROFILES[name]?.codeMieProject : undefined));
   vi.mocked(ProviderRegistry.getProvider).mockReturnValue({ name: 'ai-run-sso', authType: 'sso' } as ReturnType<typeof ProviderRegistry.getProvider>);
   vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
     return {
@@ -164,6 +169,22 @@ describe('resolveConnectDestination — no destination stored', () => {
       replacement: 'codemie proxy connect --yes --profile <name>',
       removeOn: '2026-12-31',
     });
+  });
+
+  it('the saved project is the profile\'s global analytics project, whatever the folder connect runs in resolves', async () => {
+    await arrange({ profiles: ['work'], repoLocalProject: 'repo-local-proj' });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    const result = await resolveConnectDestination({ profile: 'work', yes: true });
+
+    expect(result?.destination).toEqual(WORK_DESTINATION);
+  });
+
+  it('a profile with no global project stops even when the folder resolves one (AC5)', async () => {
+    await arrange({ profiles: ['noproj'], repoLocalProject: 'repo-local-proj' });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    await expect(resolveConnectDestination({ profile: 'noproj', yes: true })).rejects.toThrow(/has no CodeMie project/);
   });
 
   it('a profile with no project stops with how to set one; nothing is written (AC5)', async () => {

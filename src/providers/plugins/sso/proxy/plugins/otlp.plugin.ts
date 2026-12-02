@@ -7,10 +7,15 @@ import { withVerifiedOwner } from '../../../../core/credential-owner.js';
 import { logger } from '../../../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../../../utils/security.js';
 import { proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool-paths.js';
-import { forwardingLogin, ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
+import { forwardingLogin, noDestinationReplay, ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
-import { applyConsentRefusals, processSessionTick, type SessionTickOptions } from './otlp-spool/tick-processor.js';
+import {
+  applyConsentRefusals,
+  applyStoredDestinationRefusals,
+  processSessionTick,
+  type SessionTickOptions,
+} from './otlp-spool/tick-processor.js';
 import { recordStampLoss } from './otlp-spool/spool-io.js';
 import { createOtlpIntake, type OtlpIntake } from './otlp-intake.js';
 import { hookEventProjectNames } from './otlp-spool/session-project.js';
@@ -245,6 +250,8 @@ class OtlpInterceptor implements ProxyInterceptor {
     const verified = this.credentials && (await withVerifiedOwner(this.credentials));
     const creds = await forwardingLogin(this.config, verified);
     if (!creds) {
+      // Nothing can be sent, but a stored consent "no" still stops and deletes what it refuses (a background daemon only).
+      if (!this.config?.analyticsDestination) await applyStoredDestinationRefusals();
       await processPendingOwner(undefined); // still expires held hook events
       return;
     }
@@ -274,8 +281,8 @@ class OtlpInterceptor implements ProxyInterceptor {
 
     // Hook events held for a login whose owner was unknown, or by a session proxy for its destination's owner: replay
     // under this login, expire past retention (no hook needed). After the walk, so a replayed session is sent by the
-    // next tick.
-    await processPendingOwner(creds, undefined, this.hookLifecycle, await this.replaySegment(creds));
+    // next tick. A background daemon that owns the stored destination also takes the batches held with no destination.
+    await processPendingOwner(creds, undefined, this.hookLifecycle, await this.replaySegment(creds), await noDestinationReplay(this.config));
   }
 
   async handleRequest(

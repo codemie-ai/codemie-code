@@ -21,7 +21,7 @@ export interface ConsentAnswer {
   api_identity: string;
   project: string;
   answer: 'yes' | 'no';
-  /** Incarnation, random per written answer: every yes (a re-grant included) gets a new one. */
+  /** Incarnation, random per recorded answer. A yes repeated over a yes keeps it; a yes after a no gets a new one. */
   id: string;
   answered_at: number;
 }
@@ -30,6 +30,7 @@ export type AnswerKey = Pick<ConsentAnswer, 'owner_hash' | 'api_identity' | 'pro
 
 type Loaded = ConsentAnswer[] | 'unreadable';
 
+/** The consent answers' file (`project-consent.json` in the CodeMie home), for the store and for messages that name it. */
 export function projectConsentPath(): string {
   return getCodemiePath('project-consent.json');
 }
@@ -103,13 +104,14 @@ function assertCanonical(key: AnswerKey): void {
 }
 
 /**
- * Records the answer, replacing any earlier one for the key. A new incarnation id on every write, so a re-grant
- * changes the consent reference. Refuses to overwrite an unreadable or unknown-version file.
+ * Records the answer, replacing any earlier one for the key. A yes over a stored yes changes nothing and returns the
+ * stored one, so the sessions publishing under it keep their consent reference; any other write gets a new incarnation
+ * id (a yes after a no is a new consent). Refuses to overwrite an unreadable or unknown-version file.
  */
 export async function writeAnswer(key: AnswerKey, answer: 'yes' | 'no'): Promise<ConsentAnswer> {
   assertCanonical(key);
   const path = projectConsentPath();
-  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
   if (!lock) throw new ConfigurationError('The project consent store is busy and was not changed. Retry in a moment.');
   try {
@@ -117,6 +119,8 @@ export async function writeAnswer(key: AnswerKey, answer: 'yes' | 'no'): Promise
     if (answers === 'unreadable') {
       throw new ConfigurationError(`The project consent record is unreadable and was not changed: ${path}. Fix or delete it, then retry.`);
     }
+    const current = answers.find((a) => sameKey(a, key));
+    if (answer === 'yes' && current?.answer === 'yes') return current;
     const written: ConsentAnswer = {
       owner_hash: key.owner_hash,
       api_identity: key.api_identity,

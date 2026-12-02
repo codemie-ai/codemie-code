@@ -130,7 +130,9 @@ export function spoolSegment(d: Pick<AnalyticsDestination, 'environmentUrl' | 'o
 
 /**
  * The binding of a background batch held with no destination at all (neither a connection record nor a stored
- * destination, or an unreadable stored destination): the segment of the empty pair. Nothing replays it until a
- * destination exists; it expires with the owner-pending retention window.
+ * destination, or an unreadable stored destination): the segment of the empty pair. Once `proxy connect` saves a
+ * destination, the daemon that owns it (a login usable for it) sends these batches there, to the destination's project
+ * and subject to its consent answer (`owner-pending-replay.ts`); until then they are held, and they expire with the
+ * owner-pending retention window (24 hours).
  */
 export const NO_DESTINATION_HOLD = spoolSegment({ environmentUrl: '', owner: '' });

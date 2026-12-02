@@ -21,11 +21,12 @@ vi.mock('@/utils/paths.js', async () => {
 vi.mock('@/utils/project-root.js', () => ({ resolveProjectRoot: () => work }));
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
-const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn() }));
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn() }));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readState: daemon.readState,
   isDaemonAlive: daemon.isDaemonAlive,
+  isOlderDaemon: daemon.isOlderDaemon,
 }));
 
 
@@ -50,6 +51,7 @@ describe('consent grant / revoke / list actions', () => {
     promptMock.mockReset();
     daemon.readState.mockReset().mockResolvedValue(null);
     daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
+    daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});
     stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -84,7 +86,7 @@ describe('consent grant / revoke / list actions', () => {
   const said = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls.flat().join(' ');
   const notices = (): string => stderr.mock.calls.map((c) => String(c[0])).join('');
   const seedFolder = async (folder: string, project = 'Proj-A') => {
-    const { connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+    const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
     await connectFolder({ ...id, project }, folder);
   };
   /** A held governed background session of `project` at the spool root (record, hold, hooks bytes). */
@@ -105,7 +107,7 @@ describe('consent grant / revoke / list actions', () => {
     return async () => (await readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
   };
   const seedAllFolders = async () => {
-    const { connectAllFolders } = await import('@/agents/core/evidence/consent-store.js');
+    const { connectAllFolders } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
     await connectAllFolders(id);
   };
 
@@ -270,6 +272,54 @@ describe('consent grant / revoke / list actions', () => {
       expect(process.exitCode).toBe(0);
       expect(await answerOf()).toBe('no');
       expect(await held()).toBe(true);
+    });
+
+    it('with a daemon of an older CLI alive it deletes here and says the daemon must be restarted', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(true);
+      const held = await seedHeld('held-1', 'Proj-A', id);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(0);
+      expect(await answerOf()).toBe('no');
+      expect(await held()).toBe(false);
+      expect(said(out)).toContain('codemie proxy restart');
+    });
+
+    it.each([
+      ['a folder', (w: string) => ['consent', 'revoke', w], 1],
+      ['--all', () => ['consent', 'revoke', '--all'], 0],
+    ])('with no background destination %s revoke still removes the old agreement and says no answer was stored', async (_label, args, left) => {
+      await rm(join(tempDir, 'background-destination.json'));
+      await seedFolder(work);
+      await seedAllFolders();
+      await run(args(work));
+      expect(process.exitCode).toBe(0);
+      const entries = (await store()).entries;
+      expect(entries).toHaveLength(1);
+      expect(entries.filter((e) => e.all_folders === true)).toHaveLength(left);
+      expect(await answers()).toEqual([]);
+      expect(said(out)).toContain('No background destination');
+      expect(said(out)).toContain('codemie proxy connect');
+    });
+
+    it('an answers record that cannot be written still removes the old agreement, and the failure is reported', async () => {
+      const { projectConsentPath } = await import('@/agents/core/evidence/project-consent.js');
+      await writeFile(projectConsentPath(), '{ broken');
+      await seedFolder(work);
+      await run(['consent', 'revoke']);
+      expect((await store()).entries).toHaveLength(0);
+      expect(process.exitCode).toBe(1);
+      expect(said(err)).toContain('unreadable');
+    });
+
+    it('without a signed-in identity it refuses and removes nothing', async () => {
+      await seedFolder(work);
+      identityMock.mockResolvedValue(null);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(1);
+      expect(said(err)).toContain('Sign in');
+      expect((await store()).entries).toHaveLength(1);
     });
 
     it('--all with a path is rejected and nothing changes', async () => {

@@ -108,6 +108,11 @@ vi.mock('@/utils/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/config.js')>();
   return { ConfigLoader: Object.assign(Object.create(actual.ConfigLoader), { analyticsProjectOf: (...args: unknown[]) => analyticsProjectOf(...args) }) };
 });
+// The profiles the held-sessions fix may name: never read from the machine's own config.
+vi.mock('../connect-destination.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connect-destination.js')>()),
+  listSsoProfileNames: async () => ['default'],
+}));
 const currentEvidenceIdentity = vi.fn();
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: () => currentEvidenceIdentity() }));
 const listConsents = vi.fn();

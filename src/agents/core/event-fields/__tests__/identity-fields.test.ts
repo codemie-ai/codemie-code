@@ -108,7 +108,7 @@ describe('identity-fields', () => {
       project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
       project.analyticsProjectOf.mockResolvedValue('P');
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'Stored-P', origin: 'proxy' });
-      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'Stored-P', 'proxy');
+      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'Stored-P', 'proxy', expect.stringMatching(/^dest-/));
       expect(project.coldStartTarget).not.toHaveBeenCalled();
       expect(project.analyticsProjectOf).not.toHaveBeenCalled();
     });
@@ -134,7 +134,7 @@ describe('identity-fields', () => {
       project.analyticsProjectOf.mockResolvedValue('P');
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'P', origin: 'proxy' });
       expect(project.analyticsProjectOf).toHaveBeenCalledWith('codemie-sso');
-      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'P', 'proxy');
+      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'P', 'proxy', undefined);
     });
 
     it('with no proxy analytics project, the env → cwd chain applies and is pinned with no origin', async () => {
@@ -164,7 +164,7 @@ describe('identity-fields', () => {
       project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
       project.analyticsProjectOf.mockResolvedValue('P');
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'P', origin: 'proxy' });
-      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'P', 'proxy');
+      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'P', 'proxy', undefined);
     });
 
     it('a failing analytics-project read is a failure too, not an absent project', async () => {
@@ -191,26 +191,26 @@ describe('identity-fields', () => {
       it("the proxy profile's analytics project wins over the launcher's project and is pinned as proxy", async () => {
         project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
         project.analyticsProjectOf.mockResolvedValue('P');
-        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'P', origin: 'proxy' });
-        expect(project.pinProjectName).toHaveBeenCalledWith('native-1', 'P', 'proxy');
+        expect(await resolveLaunchAnalyticsProject('native-1', 'Y')).toEqual({ project: 'P', origin: 'proxy' });
+        expect(project.pinProjectName).toHaveBeenCalledWith('native-1', 'P', 'proxy', undefined);
       });
 
       it("the stamp's pin wins: the gate and the OTLP record name one project", async () => {
         project.readPinnedProjectName.mockResolvedValue({ project: 'P', origin: 'proxy' });
-        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'P', origin: 'proxy' });
+        expect(await resolveLaunchAnalyticsProject('native-1', 'Y')).toEqual({ project: 'P', origin: 'proxy' });
         expect(project.coldStartTarget).not.toHaveBeenCalled();
       });
 
       it("with no proxy analytics project, the launcher's project, pinned with no origin (as on main)", async () => {
         project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
-        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', ' Y ')).toEqual({ project: 'Y' });
+        expect(await resolveLaunchAnalyticsProject('native-1', ' Y ')).toEqual({ project: 'Y' });
         expect(project.pinProjectName).toHaveBeenCalledWith('native-1', 'Y');
         expect(project.load).not.toHaveBeenCalled();
       });
 
       it("a failing lookup gives the launcher's project unpinned, marked unresolved", async () => {
         project.coldStartTarget.mockRejectedValue(new Error('boom'));
-        expect(await resolveLaunchAnalyticsProject('/repo', 'native-1', 'Y')).toEqual({ project: 'Y', unresolved: true });
+        expect(await resolveLaunchAnalyticsProject('native-1', 'Y')).toEqual({ project: 'Y', unresolved: true });
         expect(project.pinProjectName).not.toHaveBeenCalled();
       });
     });

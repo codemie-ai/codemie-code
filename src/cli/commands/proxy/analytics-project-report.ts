@@ -29,6 +29,8 @@ import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import { isOlderDaemon, readConnectionRecord, readDaemonStatus, readState } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
+import { RESEND_COMMAND } from './analytics-targets.js';
+import { listSsoProfileNames } from './connect-destination.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 
 const CONNECT_COMMAND = 'codemie proxy connect';
@@ -105,7 +107,7 @@ async function storedFindings(stored: StoredDestination, profile: string | undef
     findings.push({
       level: 'warn',
       message: `Background sessions are held${heldCount(held)}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
-      fix: { reason: 'sign in and confirm the destination', command: `${CONNECT_COMMAND} --profile ${profile ?? '<profile>'}` },
+      fix: { reason: 'sign in and confirm the destination', command: `${CONNECT_COMMAND} --profile ${await connectableProfile(profile)}` },
     });
   }
   let identity: Identity | null = null;
@@ -117,6 +119,21 @@ async function storedFindings(stored: StoredDestination, profile: string | undef
   }
   findings.push(...(await consentFindings(stored.project, identity)));
   return findings;
+}
+
+/**
+ * The profile the held-sessions fix names: one that still exists and is SSO-backed, since connect refuses any other. The
+ * recorded profile when it is one of them (a deleted or re-typed profile is not), else the only SSO-backed profile,
+ * else the `<profile>` placeholder — also when the profiles cannot be listed.
+ */
+async function connectableProfile(recorded: string | undefined): Promise<string> {
+  try {
+    const names = await listSsoProfileNames();
+    if (recorded && names.includes(recorded)) return recorded;
+    return names.length === 1 ? names[0] : '<profile>';
+  } catch {
+    return '<profile>';
+  }
 }
 
 /** A connection record and no stored destination (an upgraded home): the profile's project, as before, not saved yet. */
@@ -213,9 +230,11 @@ function noProjectWarning(profile: string | undefined): string {
 /**
  * The consent of `project` for one owner and environment: its answer (`yes` / `no`); with none, an earlier "all
  * folders" agreement in `work-consent.json` still counts, while folder-only entries no longer cover the project, so its
- * governed sessions wait for consent. Then the governed sessions held for consent, with the command that answers. None
- * of the answer lines without an identity (signed out); a warning instead when the project is not a Latin-1 header
- * value, which no consent covers.
+ * governed sessions wait for consent. Then the governed sessions held for consent, with the command that moves them:
+ * `consent grant` while the project has no yes (no answer, or a no), `analytics resend` once a yes stands (a stored
+ * yes, or the earlier "all folders" agreement), since granting again changes nothing for them. None of the answer lines
+ * without an identity (signed out); a warning instead when the project is not a Latin-1 header value, which no consent
+ * covers.
  */
 async function consentFindings(project: string, identity: Identity | null): Promise<AnalyticsProjectFinding[]> {
   if (rawProjectHeader(project) === undefined) {
@@ -223,43 +242,44 @@ async function consentFindings(project: string, identity: Identity | null): Prom
     return [{ level: 'warn', message: `Analytics project ${project} is not Latin-1 text, so it cannot be sent and no consent covers it` }];
   }
   const grant = { reason: 'answer for the project', command: CONSENT_GRANT_COMMAND };
-  const findings: AnalyticsProjectFinding[] = [];
-  if (identity) findings.push(...(await answerFindings(project, identity, grant)));
+  const answer = identity ? await answerFindings(project, identity, grant) : { findings: [], consented: false };
+  const findings: AnalyticsProjectFinding[] = [...answer.findings];
   const waiting = (await summarizeSpoolDelivery()).heldSessions?.['work_consent_required'] ?? 0;
   if (waiting > 0) {
-    findings.push({ level: 'warn', message: `${waiting} governed session(s) waiting for consent`, fix: grant });
+    const fix = answer.consented ? { reason: 'send the held sessions', command: RESEND_COMMAND } : grant;
+    findings.push({ level: 'warn', message: `${waiting} governed session(s) waiting for consent`, fix });
   }
   return findings;
 }
 
+/** The answer lines of {@link consentFindings}, and whether a yes stands for the project (`consented`). */
 async function answerFindings(
   project: string,
   identity: Identity,
   grant: NonNullable<AnalyticsProjectFinding['fix']>
-): Promise<AnalyticsProjectFinding[]> {
+): Promise<{ findings: AnalyticsProjectFinding[]; consented: boolean }> {
+  const said = (finding: AnalyticsProjectFinding, consented = false): { findings: AnalyticsProjectFinding[]; consented: boolean } =>
+    ({ findings: [finding], consented });
   const answer = await readAnswer({ ...identity, project });
   if (answer === 'unreadable') {
-    return [{ level: 'warn', message: `Consent for project ${project}: unknown (${projectConsentPath()} cannot be read)` }];
+    return said({ level: 'warn', message: `Consent for project ${project}: unknown (${projectConsentPath()} cannot be read)` });
   }
   if (answer !== 'none') {
-    return [{
-      level: 'ok',
-      message: answer.answer === 'yes'
-        ? `Consent for project ${project}: yes`
-        : `Consent for project ${project}: no — its governed sessions are not sent`,
-    }];
+    return answer.answer === 'yes'
+      ? said({ level: 'ok', message: `Consent for project ${project}: yes` }, true)
+      : said({ level: 'ok', message: `Consent for project ${project}: no — its governed sessions are not sent` });
   }
   const listed = await listConsents(identity);
-  if (listed.kind !== 'ok') return [];
+  if (listed.kind !== 'ok') return { findings: [], consented: false };
   if (listed.entries.some((entry) => entry.all_folders)) {
-    return [{ level: 'ok', message: `Consent for project ${project}: the earlier "all folders" agreement, until the project is answered` }];
+    return said({ level: 'ok', message: `Consent for project ${project}: the earlier "all folders" agreement, until the project is answered` }, true);
   }
   if (listed.entries.length > 0) {
-    return [{
+    return said({
       level: 'warn',
       message: `Consent for project ${project}: not answered; folder consents no longer cover it, so its governed sessions wait for consent`,
       fix: grant,
-    }];
+    });
   }
-  return [];
+  return { findings: [], consented: false };
 }

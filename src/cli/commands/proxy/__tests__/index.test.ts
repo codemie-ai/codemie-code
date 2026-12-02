@@ -13,16 +13,24 @@ import { fileURLToPath } from 'node:url';
 import { NPM_WIN32_SHIMS } from '../../../../../tests/helpers/npm-shims.js';
 import { logger as fileGraphLogger } from '@/utils/logger.js';
 
-vi.mock('../../../../utils/config.js', () => ({
+vi.mock('../../../../utils/config.js', () => {
+  const load = vi.fn();
+  return {
   ConfigLoader: {
-    load: vi.fn(),
+    load,
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
     resolveProfileIdentity: vi.fn(),
     loadGlobalConfigProfile: vi.fn().mockResolvedValue({}),
-    analyticsProjectOf: vi.fn(),
+    // The profile's global analytics project: unless a test says otherwise, the project of the config `load` answers
+    // for that name (read from the mock's implementation, so no `load` call is recorded for it).
+    analyticsProjectOf: vi.fn(async (name?: string) => {
+      const config = await load.getMockImplementation()?.(process.cwd(), name ? { name } : undefined);
+      return (config as { codeMieProject?: string } | undefined)?.codeMieProject;
+    }),
   },
-}));
+  };
+});
 // No target profile (a local-mode daemon) unless a test names one: the analytics-project report stays silent.
 vi.mock('../cold-start-target.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../cold-start-target.js')>()),
@@ -926,7 +934,8 @@ describe('proxy start', () => {
     expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toMatchObject({
       profile: 'other',
       targetUrl: 'https://other.example.com/api',
-      project: 'X-proj',
+      // The request project (the attribution header of model requests) stays the launch profile's.
+      project: 'other-proj',
       syncApiUrl: 'https://x.example.com/code-assistant-api',
       syncCodeMieUrl: 'https://x.example.com',
     });
@@ -2846,7 +2855,7 @@ describe('proxy restart', () => {
     const STORED = {
       project: 'X-proj', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://x.example.com',
     };
-    const FROM_X = { project: 'X-proj', syncApiUrl: 'https://x.example.com/code-assistant-api', syncCodeMieUrl: 'https://x.example.com' };
+    const FROM_X = { syncApiUrl: 'https://x.example.com/code-assistant-api', syncCodeMieUrl: 'https://x.example.com' };
 
     it.each([
       ['a running daemon', true],
@@ -2861,6 +2870,7 @@ describe('proxy restart', () => {
       await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
 
       expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'other', ...FROM_X });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].project).not.toBe('X-proj');
       expect(await readFile(storedFile, 'utf-8')).toBe(before);
     });
   });

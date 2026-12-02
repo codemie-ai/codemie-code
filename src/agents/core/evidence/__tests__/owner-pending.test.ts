@@ -66,7 +66,7 @@ vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/auth-state.js', () => 
   markCredentialsStale: vi.fn(),
   resolveFreshCredentials: async () => m.stored,
 }));
-vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick, applyConsentRefusals: async () => 0 }));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick, applyConsentRefusals: async () => 0, applyStoredDestinationRefusals: async () => 0 }));
 
 const { OtlpAgentAdapter } = await import('../../OtlpAgentAdapter.js');
 const { OtlpPlugin } = await import('@/providers/plugins/sso/proxy/plugins/otlp.plugin.js');

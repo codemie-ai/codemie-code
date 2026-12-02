@@ -5,9 +5,20 @@
 
 import { ConfigurationError } from '@/utils/errors.js';
 import { rawProjectHeader } from '@/utils/header-value.js';
-import { canonicalizePath } from '@/agents/core/project-allowlist.js';
-import { assertConnectableFolder } from '@/agents/core/evidence/consent-store.js';
+import { homedir } from 'node:os';
+import { dirname } from 'node:path';
+import { canonicalizePath, isPathInside } from '@/agents/core/project-allowlist.js';
 import { resolveAnalyticsProject, resolveProfileAnalyticsProject } from '@/agents/core/event-fields/identity-fields.js';
+
+/** Roots, the home directory and any ancestor of it are too broad to connect. */
+async function assertConnectableFolder(canonical: string): Promise<void> {
+  const home = await canonicalizePath(homedir());
+  if (dirname(canonical) === canonical || isPathInside(home, canonical)) {
+    throw new ConfigurationError(
+      'Refusing to connect a filesystem root, your home directory or one of its parents. Choose a specific project folder.'
+    );
+  }
+}
 
 /**
  * Resolves and validates the project for a consent folder, refusing a folder that cannot be connected (a filesystem

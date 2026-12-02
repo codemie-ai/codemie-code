@@ -22,7 +22,8 @@ vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
 });
 
 const { alignLegacyMetricsProject, freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
-const { connectAllFolders, connectFolder, consentStorePath, disconnectAllFolders, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { consentStorePath, disconnectAllFolders, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
 const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice, writeStop, markerState } = await import('@/agents/core/evidence/stop-marker.js');
 const { acceptedFileName, endedFileName, evidenceDir, projectTag, stopFileName } = await import('@/agents/core/evidence/record-store.js');

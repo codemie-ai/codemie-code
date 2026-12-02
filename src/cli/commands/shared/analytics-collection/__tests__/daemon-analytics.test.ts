@@ -1,6 +1,7 @@
 /**
- * The daemon's analytics values: the stored destination when one is stored, the profile's only when none is, never
- * the profile's when the stored record is unreadable (PR-006).
+ * The daemon's analytics values (its sync URLs): the stored destination's when one is stored, the profile's only when
+ * none is, never the profile's when the stored record is unreadable (PR-006). They never carry a project: the daemon's
+ * request project stays the profile's, so no model-request header follows the stored destination.
  * @group unit
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -42,7 +43,6 @@ describe('daemonAnalyticsOf', () => {
   it('uses the stored destination whatever the profile says', async () => {
     await writeStoredDestination(stored);
     expect(await daemonAnalyticsOf(profile)).toEqual({
-      project: 'Stored-Proj',
       syncApiUrl: 'https://stored.example.com/code-assistant-api',
       syncCodeMieUrl: 'https://stored.example.com',
     });
@@ -50,7 +50,6 @@ describe('daemonAnalyticsOf', () => {
 
   it('uses the profile values only when none is stored', async () => {
     expect(await daemonAnalyticsOf(profile)).toEqual({
-      project: 'Profile-Proj',
       syncApiUrl: 'https://profile.example.com/code-assistant-api',
       syncCodeMieUrl: 'https://profile.example.com',
     });
@@ -67,7 +66,6 @@ describe('daemonAnalyticsOf', () => {
     await writeStoredDestination(stored);
     const override = { project: 'New', environmentUrl: 'https://new.example.com/api', owner: 'n@example.com', loginUrl: 'https://new.example.com' };
     expect(await daemonAnalyticsOf(profile, override)).toEqual({
-      project: 'New',
       syncApiUrl: 'https://new.example.com/api',
       syncCodeMieUrl: 'https://new.example.com',
     });

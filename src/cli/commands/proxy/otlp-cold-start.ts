@@ -61,20 +61,16 @@ export async function modelFromState(state: DaemonState): Promise<string | undef
 /**
  * Replaces the daemon from its own state, with everything it ran with — profile, provider, target and sync URLs,
  * project and binding, gateway key — and the state's model, else the global profile's of the state's name, on
- * `port`. The project and sync URLs are the stored destination's when one is stored (`daemonAnalyticsOf`; an unreadable
- * one throws before anything is stopped). No config of the working directory is read. The stopped daemon deletes its own state file, so the state
+ * `port`. The sync URLs are the stored destination's when one is stored (`daemonAnalyticsOf`; an unreadable one throws
+ * before anything is stopped); the project stays the state's. No config of the working directory is read. The stopped daemon deletes its own state file, so the state
  * is written back before the spawn: a start cut between the two leaves the state of a dead daemon, from which the
  * next start comes back. The record gets nothing but its port.
  * Called under the daemon lock.
  */
 export async function startFromState(state: RestartableState, port: number): Promise<DaemonState> {
   const model = await modelFromState(state);
-  // The analytics values are the stored destination's when one is stored; the state's own otherwise.
-  const analytics = await daemonAnalyticsOf({
-    codeMieProject: state.project,
-    ssoConfig: { apiUrl: state.syncApiUrl },
-    codeMieUrl: state.syncCodeMieUrl,
-  });
+  // The sync URLs are the stored destination's when one is stored; the state's own otherwise.
+  const analytics = await daemonAnalyticsOf({ ssoConfig: { apiUrl: state.syncApiUrl }, codeMieUrl: state.syncCodeMieUrl });
   await stopDaemon();
   await writeState(state);
   const started = await spawnDaemon({
@@ -84,7 +80,7 @@ export async function startFromState(state: RestartableState, port: number): Pro
     port,
     gatewayKey: state.gatewayKey,
     ...(model ? { model } : {}),
-    ...(analytics.project ? { project: analytics.project } : {}),
+    ...(state.project ? { project: state.project } : {}),
     ...(state.projectBinding ? { projectBinding: state.projectBinding } : {}),
     syncApiUrl: analytics.syncApiUrl,
     syncCodeMieUrl: analytics.syncCodeMieUrl,
@@ -160,7 +156,7 @@ async function startDaemon(
   port: number,
   stopOlder: boolean
 ): Promise<void> {
-  const requested = await buildRequestedConfig(name, config, projectBinding, port);
+  const requested = buildRequestedConfig(name, config, projectBinding, port);
   if (stopOlder) await stopDaemon();
   const { state: live, startedInThisRun } = await ensureDaemon(requested, config, false, false, true, true);
   if (!startedInThisRun) await seedConnectionRecord(live);

@@ -50,6 +50,12 @@ describe('stored destination', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  it.skipIf(process.platform === 'win32')('creates a missing CodeMie home with mode 0700', async () => {
+    process.env.CODEMIE_HOME = join(home, 'fresh', '.codemie');
+    await writeStoredDestination(value);
+    expect(statSync(process.env.CODEMIE_HOME).mode & 0o777).toBe(0o700);
+  });
+
   it('replaces a readable record', async () => {
     await writeStoredDestination(value);
     await writeStoredDestination({ ...value, project: 'Proj-B' });

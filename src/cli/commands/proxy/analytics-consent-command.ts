@@ -15,7 +15,7 @@ import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js
 import { consentStorePath, disconnectAllFolders, disconnectFolder, listConsents } from '@/agents/core/evidence/consent-store.js';
 import { listAnswers, projectConsentPath, writeAnswer, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
-import { backgroundDestination } from '../shared/analytics-collection/destination.js';
+import { backgroundDestination, type AnalyticsDestination } from '../shared/analytics-collection/destination.js';
 import { printPlainNotice } from './session-analytics-notice.js';
 import { CONSENT_GRANT_COMMAND, applyRefusalWithoutDaemon } from './connect-consent.js';
 import { DEPRECATION_REMOVE_ON, deprecatedCommand } from '../../deprecation.js';
@@ -37,8 +37,12 @@ export function assertClaudeOnly(opts: ConnectorOptions): void {
   }
 }
 
-export async function requireIdentity(): Promise<{ api_identity: string; owner_hash: string }> {
-  const identity = await currentEvidenceIdentity();
+/**
+ * The signed-in owner and backend a consent is tied to, as the stamp keys them; with a `destination`, the login usable
+ * for it. Throws a `ConfigurationError` asking to sign in when there is none.
+ */
+export async function requireIdentity(destination?: AnalyticsDestination | null): Promise<{ api_identity: string; owner_hash: string }> {
+  const identity = await currentEvidenceIdentity(destination);
   if (!identity) {
     throw new ConfigurationError('Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.');
   }
@@ -71,11 +75,7 @@ async function consentTarget(remedies: DoctorRemedies): Promise<ConsentTarget> {
       renderHint({ reason: 'Save one', command: remedies.connect() })
     );
   }
-  const identity = await currentEvidenceIdentity(destination);
-  if (!identity) {
-    throw new ConfigurationError('Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.');
-  }
-  return { key: { ...identity, project }, project };
+  return { key: { ...(await requireIdentity(destination)), project }, project };
 }
 
 /** The confirmation every grant needs unless `--yes`; false when the user declined (nothing changed). */
@@ -132,8 +132,10 @@ async function refuseConsent(key: AnswerKey): Promise<void> {
 }
 
 /**
- * `consent revoke [path] [--all]`: stores a "no" for the whole chosen project and still removes the `work-consent.json`
- * entries it removed before (the folder's, or the all-folders one for `--all`). A path or `--all` prints the plain notice.
+ * `consent revoke [path] [--all]`: removes the `work-consent.json` entries it removed before (the folder's, or the
+ * all-folders one for `--all`), then stores a "no" for the whole chosen project. The removal runs first and on its own:
+ * it needs only the signed-in account, so it also happens with no background destination (then no "no" is stored, and
+ * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice.
  */
 async function revokeConsent(path: string | undefined, opts: ConnectorOptions & { all?: boolean }): Promise<void> {
   const { remedies } = (await resolveCollection()).doctor;
@@ -143,15 +145,21 @@ async function revokeConsent(path: string | undefined, opts: ConnectorOptions & 
       throw new ConfigurationError('--all withdraws the all-repositories authorization: do not combine it with a path.');
     }
     const canonical = opts.all ? undefined : await canonicalizePath(path ?? resolveProjectRoot());
-    const { key, project } = await consentTarget(remedies);
+    const destination = await backgroundDestination();
+    const scope = await requireIdentity(destination);
     if (path !== undefined || opts.all) printPlainNotice(CONSENT_FORM_NOTICE);
-    await refuseConsent(key);
-    const scope = { owner_hash: key.owner_hash, api_identity: key.api_identity };
     const removed = canonical === undefined ? await disconnectAllFolders(scope) : await disconnectFolder(scope, canonical);
-    console.log(chalk.green(`✓ Consent withdrawn for project ${project}: analytics from personal Claude subscriptions are not reported for it. Sessions that rely on the consent stop publishing, including queued data.`));
     if (removed > 0) {
       console.log(chalk.dim(canonical === undefined ? 'The old all-repositories authorization was removed.' : `The old folder authorization of ${canonical} was removed.`));
     }
+    const project = destination?.project.trim();
+    if (!project) {
+      console.log(chalk.yellow('No background destination is saved, so no "no" was stored for a project.'));
+      console.log(renderHint({ reason: 'Save one, then withdraw the consent for its project', command: remedies.connect() }));
+      return;
+    }
+    await refuseConsent({ ...scope, project });
+    console.log(chalk.green(`✓ Consent withdrawn for project ${project}: analytics from personal Claude subscriptions are not reported for it. Sessions that rely on the consent stop publishing, including queued data.`));
     console.log(chalk.dim(`To send them again: ${CONSENT_GRANT_COMMAND}`));
   });
 }
@@ -166,10 +174,7 @@ const formatSince = (at: number | undefined): string =>
 async function listConsentAnswers(): Promise<void> {
   await withErrorHandling(async () => {
     const destination = await backgroundDestination();
-    const identity = await currentEvidenceIdentity(destination);
-    if (!identity) {
-      throw new ConfigurationError('Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.');
-    }
+    const identity = await requireIdentity(destination);
     const [answers, listed] = await Promise.all([listAnswers(identity), listConsents(identity)]);
     if (answers === 'unreadable') {
       throw new ConfigurationError(`The project consent record cannot be read: ${projectConsentPath()}. Fix or delete it, then retry.`);

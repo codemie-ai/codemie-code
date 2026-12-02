@@ -904,14 +904,13 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
  * leaves the legacy path on the launcher's project.
  */
 async function launchAnalyticsProject(
-  cwd: string,
   nativeSessionId: string | undefined,
   launchProject: string | undefined
 ): Promise<{ project: string; fromProxy: boolean } | undefined> {
   try {
     const { resolveLaunchAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
     const pinId = nativeSessionId && nativeSessionId !== 'unknown' ? nativeSessionId : undefined;
-    const resolved = await resolveLaunchAnalyticsProject(cwd, pinId, launchProject);
+    const resolved = await resolveLaunchAnalyticsProject(pinId, launchProject);
     const project = resolved.project.trim();
     return project ? { project, fromProxy: resolved.origin === 'proxy' } : undefined;
   } catch (error) {
@@ -1046,7 +1045,7 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
 
     // Project and work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
     const { freezeLegacyMetricsConsent, isLegacyGatedProvider } = await import('../../agents/core/session/legacy-metrics-gate.js');
-    const analytics = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(workingDirectory, event.session_id, project) : undefined;
+    const analytics = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(event.session_id, project) : undefined;
     const analyticsProject = analytics?.project;
     const frozenConsent = await freezeLegacyMetricsConsent(provider, analyticsProject ?? project, workingDirectory, analytics?.fromProxy === true);
 

@@ -16,11 +16,12 @@ vi.mock('@/utils/paths.js', async () => {
   return { ...actual, getCodemiePath: (...p: string[]) => join(tempDir, ...p), resolveHomeDir: (r = '') => join(tempDir, 'home', r) };
 });
 
-const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn() }));
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn() }));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readState: daemon.readState,
   isDaemonAlive: daemon.isDaemonAlive,
+  isOlderDaemon: daemon.isOlderDaemon,
 }));
 
 const destination = { project: 'Secret-Project-Name', environmentUrl: 'https://api.example.com', owner: 'u@example.com' };
@@ -33,6 +34,7 @@ describe('connect consent step', () => {
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     daemon.readState.mockReset().mockResolvedValue(null);
     daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
+    daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
   });
   afterEach(async () => {
     await (await import('@/utils/logger.js')).logger.close();
@@ -122,6 +124,23 @@ describe('connect consent step', () => {
       expect(await held()).toBe(true);
     });
 
+    it.each([
+      ['started by an older CLI', {}, true, true],
+      ['of the local mode', { mode: 'local' }, false, false],
+    ])('a live daemon %s never applies the no: the held sessions are deleted here', async (_label, extra, older, hint) => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, ...extra });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(older);
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const k = await key();
+      const held = await seedHeld('held-1', 'Secret-Project-Name', k);
+
+      expect((await recordConnectConsent(k, 'no')).ok).toBe(true);
+
+      expect(await held()).toBe(false);
+      expect(printed().some((line) => line.includes('codemie proxy restart'))).toBe(hint);
+    });
+
     it('a write that fails (unreadable record) is a failed result naming the command, the file untouched', async () => {
       const { projectConsentPath } = await import('@/agents/core/evidence/project-consent.js');
       await writeFile(projectConsentPath(), '{ broken');
@@ -157,7 +176,7 @@ describe('connect consent step', () => {
 
     it('an old all-folders entry of the same owner and environment is a carry-over; a folder entry is not', async () => {
       const k = await key();
-      const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       const { mkdir } = await import('node:fs/promises');
       const folder = join(tempDir, 'repo');
       await mkdir(folder, { recursive: true });
@@ -174,7 +193,7 @@ describe('connect consent step', () => {
 
     it('an answer wins over the old all-folders entry', async () => {
       const k = await key();
-      const { connectAllFolders } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectAllFolders } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       await connectAllFolders({ owner_hash: k.owner_hash, api_identity: k.api_identity });
       const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
       await writeAnswer(k, 'no');

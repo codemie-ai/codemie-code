@@ -132,7 +132,7 @@ export async function confirmClaudeCodeOtlp(
     allowlist,
     repositoryName,
     routedClients: display.routedClients,
-    ...(askConsent && { workConsentQuestion: { scope } }),
+    ...(askConsent && { workConsentQuestion: true as const }),
   });
 
   if (confirmation === 'cancel') return false;

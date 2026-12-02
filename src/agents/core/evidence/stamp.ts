@@ -113,7 +113,8 @@ async function pendingFor(
  * or an email that cannot be verified). The hold is bound to the destination (its spool segment: environment and
  * owner), not to a login fingerprint, so a proxy of that owner on that environment can stamp it after sign-in; held
  * entries expire with the owner-pending retention window (24 hours). Held for a session-proxy destination, for a stored
- * background destination (`proxy connect`), and with no destination at all (`NO_DESTINATION_HOLD`). Nothing for a
+ * background destination (`proxy connect`), and with no destination at all (`NO_DESTINATION_HOLD`: sent to the
+ * destination connect saves, by the daemon that owns it). Nothing for a
  * do-not-send destination, one with no environment or owner, or a background destination built from the recorded
  * profile (a connection record and none stored: as before the stored destination).
  */
