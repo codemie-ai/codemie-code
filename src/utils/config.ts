@@ -23,7 +23,7 @@ import { bindingLabel, type ProjectBindingState } from './project-binding.js';
 import { envKeyId, isFromDotenv, recordDotenvValues } from './model-origin.js';
 import { writeJsonFileAtomic } from './atomic-write.js';
 import { ProviderRegistry } from '../providers/index.js';
-import { getCodemieHome, getCodemiePath, isSamePathResolved, isSamePathResolvedSync } from './paths.js';
+import { getCodemieHome, getCodemiePath, isSameFile, isSamePathResolved, isSamePathResolvedSync } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
 import { registeredFor, withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
@@ -205,6 +205,8 @@ export class ConfigLoader {
     const sameDir = await isSamePathResolved(path.dirname(localConfigPath), path.dirname(this.GLOBAL_CONFIG));
     if (sameDir && path.basename(localConfigPath) === path.basename(this.GLOBAL_CONFIG)) return null;
     if (await isSamePathResolved(localConfigPath, this.GLOBAL_CONFIG)) return null;
+    // A hard link has another path but is still the global file.
+    if (await isSameFile(localConfigPath, this.GLOBAL_CONFIG)) return null;
     return localConfigPath;
   }
 
@@ -1146,7 +1148,7 @@ export class ConfigLoader {
 
     if (hasLocal) {
       // Delete from local config
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+      const localConfigPath = await this.requireLocalPath(workingDir);
       const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
@@ -1208,7 +1210,7 @@ export class ConfigLoader {
 
     if (hasLocal) {
       // Update activeProfile in local config
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+      const localConfigPath = await this.requireLocalPath(workingDir);
       const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {

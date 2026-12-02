@@ -593,6 +593,25 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
       await expectNoLocalScope(HOME_DIR.toUpperCase());
     });
 
+    it('a hard link to the global file is the same file', async (ctx) => {
+      await writeCollision();
+      const other = path.join(process.cwd(), 'tmp-test-per-profile-identity-hardlink');
+      const otherConfig = path.join(other, '.codemie', 'codemie-cli.config.json');
+      await fs.mkdir(path.dirname(otherConfig), { recursive: true });
+      try {
+        await fs.link(GLOBAL_CONFIG_PATH, otherConfig);
+      } catch {
+        await fs.rm(other, { recursive: true, force: true });
+        ctx.skip();
+        return;
+      }
+      try {
+        await expectNoLocalScope(other);
+      } finally {
+        await fs.rm(other, { recursive: true, force: true });
+      }
+    });
+
     it('a custom CODEMIE_HOME equal to <dir>/.codemie is the same file', async () => {
       const custom = path.join(TEST_DIR, 'custom-home');
       await fs.mkdir(path.join(custom, '.codemie'), { recursive: true });
