@@ -77,6 +77,13 @@ export function describeHostedRefusal(error: unknown, ctx: HostedRefusalContext 
       return 'This upload would go over the storage quota. Delete an old version or app, then try again.';
     case 'VERSION_LIMIT':
       return 'This app reached its version limit. Delete an old version, then try again.';
+    // CodeMie Code's writes carry the marker a supporting server accepts; a server from before that
+    // support refuses every one of them this way, so "no access" would point the user the wrong way.
+    case 'CSRF_REJECTED':
+      return (
+        'This CodeMie server refuses hosted-app changes from CodeMie Code (CSRF_REJECTED). It probably runs a ' +
+        'version from before CodeMie Code support: ask your CodeMie administrator to update it, or make the change in the CodeMie web UI.'
+      );
     default:
       break;
   }

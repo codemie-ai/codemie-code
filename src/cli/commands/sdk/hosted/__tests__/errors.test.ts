@@ -11,6 +11,7 @@ import {
   RevisionConflictError,
   UploadTooLargeError,
   UnsupportedArtifactError,
+  RequestRejectedError,
 } from 'codemie-sdk';
 
 const { handleSdkError } = vi.hoisted(() => ({
@@ -37,6 +38,12 @@ describe('describeHostedRefusal', () => {
     ['plain 401', new ApiError('x', 401), undefined, SIGN_IN_MESSAGE],
     ['other 403', new ApiError('x', 403), undefined, 'no access'],
     ['hosted 403', new HostedAppError('x', { statusCode: 403 }), undefined, 'no access'],
+    [
+      'write refused by a server without CodeMie Code support',
+      new RequestRejectedError('x', { statusCode: 403, code: 'CSRF_REJECTED' }),
+      undefined,
+      'refuses hosted-app changes from CodeMie Code (CSRF_REJECTED)',
+    ],
     ['not a manager', new NotManagerError('x'), undefined, 'manager'],
     ['not downloadable', new VersionNotDownloadableError('x'), undefined, 'cannot be downloaded'],
     ['no live version', new NoLiveVersionError('x'), undefined, 'no live version'],
