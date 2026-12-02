@@ -8,7 +8,7 @@ import chalk from 'chalk';
 import type { CodeMieIntegrationInfo } from '../../env/types.js';
 import { sanitizeDisplayText } from '../../utils/project-binding.js';
 import { logger } from '../../utils/logger.js';
-import { accountProjects, fetchCodeMieUserInfo, type ProjectListAuth } from './codemie-auth-helpers.js';
+import { accountProjects, fetchCodeMieUserInfo, projectMembership, type ProjectListAuth } from './codemie-auth-helpers.js';
 
 /** Short limits: this runs on every launch of an unowned profile and must not stall it. */
 const LAUNCH_FETCH_TIMEOUT_MS = 5000;
@@ -83,7 +83,9 @@ export async function promptProfileProject(
   if (projects.length === 0) return { kind: 'unavailable', reason: 'project-list-empty' };
 
   const profileLabel = sanitizeDisplayText(input.profileName);
-  const shared = input.sharedProject && projects.includes(input.sharedProject) ? input.sharedProject : undefined;
+  const shared = input.sharedProject && projectMembership({ applications: projects }, input.sharedProject) === 'member'
+    ? input.sharedProject
+    : undefined;
 
   const onSigint = (): void => {
     process.stderr.write('\n');

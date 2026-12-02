@@ -944,6 +944,29 @@ describe('localCollection.beforeConnect', () => {
     expect(printed()).toContain('Nothing was connected: this machine stays in the local analytics mode.');
   });
 
+  it('a connect stopped by the project access check after the leave is undone: the settings back, the machine stays local', async () => {
+    await localMachine();
+    const leave = await (await collection()).beforeConnect({ targets: ['claudeCodeOtlp'], yes: true });
+    const { ConfigurationError } = await import('@/utils/errors.js');
+    // The stop connect throws when the signed-in account does not hold the project (connect-destination's access check).
+    const connect = async (): Promise<never> => {
+      throw new ConfigurationError('The account w@example.com does not hold project "work-proj". Nothing was saved.');
+    };
+
+    // As `connectAfterLeave` does: a connect that throws undoes the leave.
+    await expect(connect().catch(async (error: unknown) => {
+      await leave?.restore();
+      throw error;
+    })).rejects.toThrow(ConfigurationError);
+
+    expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
+    expect(existsSync(spool())).toBe(true);
+    expect(existsSync(join(excluded(), 's2'))).toBe(true);
+    const { hasClaudeCodeOtlpHooks } = await import('../../../proxy/connectors/claude-code-otlp.js');
+    expect(await hasClaudeCodeOtlpHooks()).toBe(true);
+    expect(printed()).toContain('this machine stays in the local analytics mode');
+  });
+
   it('finish() removes the spool and the exclusion marks, and the local entries of the clients the connect did not wire', async () => {
     await localMachine();
     const leave = await (await collection()).beforeConnect({ targets: ['claudeCodeOtlp'], yes: true });

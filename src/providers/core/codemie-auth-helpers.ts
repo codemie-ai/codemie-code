@@ -274,6 +274,14 @@ export async function getStoredAnalyticsCredentials(
   return lookupStoredCredentials(getAnalyticsPlatformSource(ssoUrl, env, overrides));
 }
 
+/** A non-2xx answer of the user-info endpoint; `statusCode` lets callers tell a refused login (401/403/3xx) from the rest. */
+export class CodeMieUserInfoError extends ConfigurationError {
+  constructor(message: string, readonly statusCode: number | undefined) {
+    super(message);
+    this.name = 'CodeMieUserInfoError';
+  }
+}
+
 /* eslint-disable no-redeclare */
 export interface UserInfoRequestOptions {
   /** Request limits; the launch-time project list uses short ones. */
@@ -316,9 +324,9 @@ export async function fetchCodeMieUserInfo(
 
   if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
     if (response.statusCode === 401 || response.statusCode === 403) {
-      throw new ConfigurationError('Authentication failed - invalid or expired credentials');
+      throw new CodeMieUserInfoError('Authentication failed - invalid or expired credentials', response.statusCode);
     }
-    throw new ConfigurationError(`Failed to fetch user info: ${response.statusCode} ${response.statusMessage}`);
+    throw new CodeMieUserInfoError(`Failed to fetch user info: ${response.statusCode} ${response.statusMessage}`, response.statusCode);
   }
 
   const userInfo = JSON.parse(response.data) as CodeMieUserInfo;
@@ -344,10 +352,24 @@ export interface BearerProjectAuth {
   jwtToken: string;
 }
 
+/** The project arrays of a user-info answer; either may be absent in an answer that is not checked. */
+export type ProjectArrays = Partial<Pick<CodeMieUserInfo, 'applications' | 'applications_admin'>>;
+
 /** Accessible projects of the account (member + admin), deduped and sorted case-insensitively. */
-export function accountProjects(userInfo: CodeMieUserInfo): string[] {
+export function accountProjects(userInfo: ProjectArrays): string[] {
   const all = [...new Set([...(userInfo.applications || []), ...(userInfo.applications_admin || [])])];
   return all.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+/**
+ * Whether the account holds `project` (as a member or an admin): `unknown` when the answer carries no project arrays.
+ */
+export function projectMembership(
+  userInfo: ProjectArrays,
+  project: string
+): 'member' | 'not_member' | 'unknown' {
+  if (!Array.isArray(userInfo.applications) && !Array.isArray(userInfo.applications_admin)) return 'unknown';
+  return accountProjects(userInfo).includes(project) ? 'member' : 'not_member';
 }
 
 export async function selectCodeMieProject(

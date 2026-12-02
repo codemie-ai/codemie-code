@@ -16,6 +16,10 @@ vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({ CodeMieSSO: vi.fn() }));
 vi.mock('../daemon-manager.js', () => ({ readConnectionRecord: vi.fn() }));
 vi.mock('inquirer', () => ({ default: { prompt: vi.fn() } }));
 vi.mock('@/utils/interactive.js', () => ({ isNonInteractiveEnvironment: vi.fn(() => false) }));
+vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/providers/core/codemie-auth-helpers.js')>()),
+  fetchCodeMieUserInfo: vi.fn(),
+}));
 vi.mock('@/cli/deprecation.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/cli/deprecation.js')>()),
   deprecate: vi.fn(),
@@ -82,9 +86,16 @@ async function arrange(opts: { profiles?: string[]; active?: string; record?: st
   vi.mocked(readConnectionRecord).mockResolvedValue(
     opts.record ? { version: 1, profile: opts.record, updatedAt: '2026-12-01T00:00:00Z' } : null
   );
+  const { fetchCodeMieUserInfo } = await import('@/providers/core/codemie-auth-helpers.js');
+  // The signed-in account holds every project of the profiles unless a test says otherwise.
+  vi.mocked(fetchCodeMieUserInfo).mockResolvedValue({
+    userId: '1', name: 'w', username: 'w', isAdmin: false, picture: '', knowledgeBases: [],
+    applications: Object.values(PROFILES).flatMap((p) => (p.codeMieProject ? [p.codeMieProject] : [])),
+    applications_admin: [],
+  });
   const inquirer = (await import('inquirer')).default;
   const { deprecate } = await import('@/cli/deprecation.js');
-  return { prompt: vi.mocked(inquirer.prompt), deprecate: vi.mocked(deprecate) };
+  return { prompt: vi.mocked(inquirer.prompt), deprecate: vi.mocked(deprecate), fetchUserInfo: vi.mocked(fetchCodeMieUserInfo) };
 }
 
 async function store(value: typeof WORK_DESTINATION): Promise<string> {
@@ -295,5 +306,135 @@ describe('resolveConnectDestination — a destination stored', () => {
     expect((error as Error).message).toContain(file);
     expect(s.prompt).not.toHaveBeenCalled();
     expect(await readFile(file, 'utf-8')).toBe('{broken');
+  });
+});
+
+describe('resolveConnectDestination — project access check (AC10, AC11)', () => {
+  const stderrText = (): string => stderr.mock.calls.map(([m]) => stripAnsi(String(m))).join('');
+
+  it('checks the account\'s projects with the verified login, short limits and no redirect following', async () => {
+    const s = await arrange({ profiles: ['work'] });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    await resolveConnectDestination({ profile: 'work', yes: true });
+
+    expect(s.fetchUserInfo).toHaveBeenCalledTimes(1);
+    expect(s.fetchUserInfo).toHaveBeenCalledWith(
+      'https://work.example.com/code-assistant-api',
+      { session: 'c' },
+      { timeout: 5000, maxRetries: 0, followRedirects: false }
+    );
+    expect(stderr).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('a project the account does not hold stops (yes=%s), naming project and login, with codemie setup; nothing saved', async (yes) => {
+    const s = await arrange({ profiles: ['work'] });
+    s.fetchUserInfo.mockResolvedValue({
+      userId: '1', name: 'w', username: 'w', isAdmin: false, picture: '', knowledgeBases: [],
+      applications: ['someone-else'], applications_admin: [],
+    });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+    const { ConfigurationError } = await import('@/utils/errors.js');
+
+    const error = await resolveConnectDestination({ profile: 'work', yes }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConfigurationError);
+    const message = (error as Error).message;
+    expect(message).toContain('work-proj');
+    expect(message).toContain('w@example.com');
+    expect(message).toContain('codemie setup');
+    expect(s.prompt).not.toHaveBeenCalled();
+    await expect(readFile(file, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('a project the account does not hold stops before the replace question; the stored destination stays', async () => {
+    const before = await store(WORK_DESTINATION);
+    const s = await arrange({ profiles: ['work', 'other'] });
+    s.fetchUserInfo.mockResolvedValue({
+      userId: '1', name: 'w', username: 'w', isAdmin: false, picture: '', knowledgeBases: [],
+      applications: ['work-proj'], applications_admin: [],
+    });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    await expect(resolveConnectDestination({ profile: 'other', yes: false })).rejects.toThrow(/other-proj/);
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(await readFile(file, 'utf-8')).toBe(before);
+  });
+
+  it.each([
+    [401, 'Authentication failed - invalid or expired credentials'],
+    [403, 'Authentication failed - invalid or expired credentials'],
+    [302, 'Failed to fetch user info: 302 Found'],
+  ])('a %i answer stops with the sign-in command, with and without --yes; nothing saved', async (statusCode, text) => {
+    const s = await arrange({ profiles: ['work'] });
+    const { CodeMieUserInfoError } = await import('@/providers/core/codemie-auth-helpers.js');
+    s.fetchUserInfo.mockRejectedValue(new CodeMieUserInfoError(text, statusCode));
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+    const { ConfigurationError } = await import('@/utils/errors.js');
+
+    for (const yes of [true, false]) {
+      const error = await resolveConnectDestination({ profile: 'work', yes }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConfigurationError);
+      expect((error as Error).message).toContain('codemie profile login --url https://work.example.com');
+    }
+    await expect(readFile(file, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('a network failure goes on with the destination and one "access was not checked" line on stderr', async () => {
+    const s = await arrange({ profiles: ['work'] });
+    s.fetchUserInfo.mockRejectedValue(new Error('Request timeout after 5000ms'));
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    const r = await resolveConnectDestination({ profile: 'work', yes: true });
+
+    expect(r).toMatchObject({ destination: WORK_DESTINATION, changed: true });
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(stderrText()).toMatch(/access was not checked/);
+    expect(stderrText()).toContain('work-proj');
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('an answer without the project arrays goes on with the one line', async () => {
+    const s = await arrange({ profiles: ['work'] });
+    s.fetchUserInfo.mockResolvedValue({ userId: '1', name: 'w', username: 'w' } as Awaited<ReturnType<typeof s.fetchUserInfo>>);
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    const r = await resolveConnectDestination({ profile: 'work', yes: true });
+
+    expect(r?.destination).toEqual(WORK_DESTINATION);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(stderrText()).toMatch(/access was not checked/);
+  });
+
+  it('the stored destination kept without --profile makes no request', async () => {
+    await store(WORK_DESTINATION);
+    const s = await arrange({ profiles: ['work'] });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    await resolveConnectDestination({ yes: false });
+
+    expect(s.fetchUserInfo).not.toHaveBeenCalled();
+  });
+
+  it('--profile naming the identical stored destination makes no request', async () => {
+    await store(WORK_DESTINATION);
+    const s = await arrange({ profiles: ['work'] });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    await resolveConnectDestination({ profile: 'work', yes: false });
+
+    expect(s.fetchUserInfo).not.toHaveBeenCalled();
+  });
+
+  it('the same destination under a changed login address is checked', async () => {
+    await store({ ...WORK_DESTINATION, loginUrl: 'https://work.example.com/old' });
+    const s = await arrange({ profiles: ['work'] });
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    await resolveConnectDestination({ profile: 'work', yes: true });
+
+    expect(s.fetchUserInfo).toHaveBeenCalledTimes(1);
   });
 });

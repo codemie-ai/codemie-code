@@ -10,8 +10,11 @@ import { ProviderRegistry } from '@/providers/index.js';
 import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
+import { CodeMieUserInfoError, fetchCodeMieUserInfo, projectMembership } from '@/providers/core/codemie-auth-helpers.js';
+import type { SSOCredentials } from '@/providers/core/types.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { renderHint } from '@/utils/hint.js';
+import { logger } from '@/utils/logger.js';
 import { isNonInteractiveEnvironment } from '@/utils/interactive.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
@@ -25,6 +28,7 @@ import {
 import { readConnectionRecord } from './daemon-manager.js';
 import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
+import { printPlainNotice } from './session-analytics-notice.js';
 
 export type LoadedProfileConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
@@ -253,9 +257,12 @@ export async function resolveConnectProfile(
  * The destination of `config` by value: its analytics project, and the environment and verified owner of the login at
  * its login address (`codeMieUrl`, else `baseUrl`) — the login the hook and the daemon will find usable for it. The
  * project is the profile's global analytics project (`ConfigLoader.analyticsProjectOf`, the source every other reader
- * uses), never the one a repo-local config of the folder connect runs in resolves.
+ * uses), never the one a repo-local config of the folder connect runs in resolves. The verified credentials of that
+ * login come with it, for the project access check.
  */
-export async function destinationOfProfile(config: LoadedProfileConfig): Promise<DestinationValue> {
+export async function destinationOfProfile(
+  config: LoadedProfileConfig
+): Promise<{ destination: DestinationValue; credentials: SSOCredentials }> {
   const name = sanitizeDisplayText(config.name ?? 'default');
   const project = (await ConfigLoader.analyticsProjectOf(config.name))?.trim();
   if (!project) {
@@ -274,7 +281,52 @@ export async function destinationOfProfile(config: LoadedProfileConfig): Promise
       renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
     );
   }
-  return { project, environmentUrl: credentials.apiUrl, owner, loginUrl };
+  return { destination: { project, environmentUrl: credentials.apiUrl, owner, loginUrl }, credentials };
+}
+
+/** Short limits, and a redirect (to the sign-in page) answered as a refused login rather than followed. */
+const ACCESS_CHECK_OPTIONS = { timeout: 5000, maxRetries: 0, followRedirects: false };
+
+/** A 401, a 403 or a redirect: the login is expired or refused. */
+function isRefusedLogin(error: unknown): boolean {
+  if (!(error instanceof CodeMieUserInfoError) || error.statusCode === undefined) return false;
+  return error.statusCode === 401 || error.statusCode === 403 || (error.statusCode >= 300 && error.statusCode < 400);
+}
+
+/**
+ * Whether the signed-in account of `destination` holds its project, before anything is saved. A project the account
+ * does not hold, or a refused login (401, 403, a redirect to the sign-in page), stops connect with how to fix it; a
+ * network failure or an answer without the project arrays goes on with one stderr line that access was not checked.
+ */
+async function checkProjectAccess(destination: DestinationValue, credentials: SSOCredentials): Promise<void> {
+  const project = sanitizeDisplayText(destination.project);
+  const owner = sanitizeDisplayText(destination.owner);
+  const loginUrl = sanitizeDisplayText(destination.loginUrl);
+  let membership: ReturnType<typeof projectMembership>;
+  try {
+    const userInfo = await fetchCodeMieUserInfo(credentials.apiUrl, credentials.cookies, ACCESS_CHECK_OPTIONS);
+    membership = projectMembership(userInfo, destination.project);
+  } catch (error) {
+    if (isRefusedLogin(error)) {
+      throw new ConfigurationError(
+        `The login ${owner} at ${loginUrl} was refused, so access to project ${project} cannot be checked. Nothing was saved.\n` +
+        renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
+      );
+    }
+    logger.debug('[connect] project access not checked', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    membership = 'unknown';
+  }
+  if (membership === 'not_member') {
+    throw new ConfigurationError(
+      `The account ${owner} signed in at ${loginUrl} does not hold project ${project}, so background sessions cannot be reported there. Nothing was saved.\n` +
+      renderHint({ reason: 'Choose a project this account holds', command: 'codemie setup' })
+    );
+  }
+  if (membership === 'unknown') {
+    printPlainNotice(`Project access was not checked: the projects of ${owner} could not be fetched; project ${project} is used as configured.`);
+  }
 }
 
 function describeDestination(d: DestinationValue): string {
@@ -329,7 +381,10 @@ export async function confirmConnectDestination(
   if (stored && !opts.profile) {
     return { config, profileSource, destination: withoutSavedAt(stored), changed: false, replaced: false };
   }
-  const destination = await destinationOfProfile(config);
+  const { destination, credentials } = await destinationOfProfile(config);
+  // A destination identical to the stored one, login address included, was checked when it was saved.
+  const kept = stored !== null && sameDestination(stored, destination) && stored.loginUrl === destination.loginUrl;
+  if (!kept) await checkProjectAccess(destination, credentials);
   if (!stored) return { config, profileSource, destination, changed: true, replaced: false };
   if (sameDestination(stored, destination)) {
     const changed = stored.loginUrl !== destination.loginUrl;
