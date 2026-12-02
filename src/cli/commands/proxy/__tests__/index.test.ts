@@ -1467,6 +1467,8 @@ describe('proxy start', () => {
         'Starting proxy daemon...',
         chalk.green('✓ Proxy running at http://127.0.0.1:4001  (profile: custom)'),
         'Analytics project: P (profile custom)',
+        // A record and no stored destination (AC18): `proxy start` says the destination is not saved
+        chalk.yellow('Background destination not saved yet — run codemie proxy connect to save it'),
       ]);
       expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('custom');
       expect(await readFile(files.record, 'utf-8')).toBe(record);
@@ -1916,23 +1918,28 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.includes("Analytics project: none") && line.includes("fall back to the folder's project"))).toBe(true);
     });
 
-    it("stopped, with no state and no connection record: no target profile, so the folder's profile is not reported", async () => {
+    it("stopped, with no state and no connection record: the folder's profile is not reported, connect is named (AC18)", async () => {
       await arrangeStatus(null);
       await arrangeTarget(undefined, 'P');
+      const daemon = await import('../daemon-manager.js');
+      vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
       const lines = (await runStatus(['status'])).map(plain);
       expect(lines[0]).toBe('Status: stopped');
       expect(lines.some((line) => line.includes('Analytics project'))).toBe(false);
+      expect(lines.some((line) => line.includes('run codemie proxy connect'))).toBe(true);
     });
 
-    it('names a consent for another project as covering the analytics project', async () => {
+    it('folder consents for another project no longer cover the analytics project: governed sessions wait, with the grant command', async () => {
       const { currentEvidenceIdentity } = await import('@/agents/core/evidence/hook-identity.js');
       const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
       vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
       vi.mocked(listConsents).mockResolvedValueOnce({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
+      const daemon = await import('../daemon-manager.js');
+      vi.mocked(daemon.readConnectionRecord).mockResolvedValue({ version: 1, profile: 'work', updatedAt: '', port: 4001 });
       await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
       const lines = (await runStatus(['status'])).map(plain);
-      expect(lines).toContain('  Consent for /work/repo (granted for project epm-cdme) covers the analytics project P');
-      expect(lines.some((line) => line.includes('consent grant'))).toBe(false);
+      expect(lines.some((line) => line.includes('Consent for project P: not answered') && line.includes('folder consents no longer cover it'))).toBe(true);
+      expect(lines.some((line) => line.includes('codemie proxy analytics consent grant'))).toBe(true);
     });
   });
 
@@ -2058,8 +2065,11 @@ describe('proxy status', () => {
   it('emits { status: "stopped" } JSON and "Status: stopped" text when the daemon is not running, composing nothing', async () => {
     await arrangeStatus(null);
     const { composeProxyDoctor } = await import('../doctor/compose.js');
+    const daemon = await import('../daemon-manager.js');
+    vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
 
-    expect(await runStatus(['status'])).toEqual(['Status: stopped']);
+    // With neither a record nor a stored destination the only other line says to run connect (AC18)
+    expect((await runStatus(['status'])).filter((line) => !line.includes('No background destination — run codemie proxy connect'))).toEqual(['Status: stopped']);
     expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
     expect(composeProxyDoctor).not.toHaveBeenCalled();
   });

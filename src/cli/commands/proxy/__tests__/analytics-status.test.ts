@@ -339,4 +339,24 @@ describe('analytics-status', () => {
       expect(lines).toContain('  Scope: unreadable (connector settings are corrupt)');
     });
   });
+
+  describe('destinationRows', () => {
+    afterEach(() => {
+      vi.doUnmock('../analytics-project-report.js');
+    });
+
+    it('turns the background-destination findings into rows, a fix as the hint under its row', async () => {
+      vi.doMock('../analytics-project-report.js', () => ({
+        analyticsProjectFindings: async () => [
+          { level: 'ok', message: 'Analytics project: S (environment https://e)' },
+          { level: 'warn', message: '2 governed session(s) waiting for consent', fix: { reason: 'answer', command: 'codemie proxy analytics consent grant' } },
+        ],
+      }));
+      const { destinationRows } = await import('../analytics-status.js');
+      expect(await destinationRows()).toEqual([
+        { message: 'Analytics project: S (environment https://e)' },
+        { message: '2 governed session(s) waiting for consent', hint: 'answer — run: codemie proxy analytics consent grant' },
+      ]);
+    });
+  });
 });

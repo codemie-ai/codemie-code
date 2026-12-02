@@ -1392,7 +1392,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001 });
     });
 
-    it("a connect that wired something prints the daemon profile's analytics project, or the no-project warning", async () => {
+    it('a connect that wired something prints the destination it saved, whatever the profile says (AC1)', async () => {
       await setupHappyMocks();
       const { checkStatus } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
@@ -1409,13 +1409,9 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
       await connectTargets({ targets: { claudeDesktop: true } });
-      expect(printed()).toContain(`Analytics project: P (profile ${matching.profile})`);
-      expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith(matching.profile);
-
-      log.mockClear();
-      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce(undefined);
-      await connectTargets({ targets: { claudeDesktop: true } });
-      expect(printed().some((line) => line.startsWith('Analytics project: none') && line.includes("fall back to the folder's project"))).toBe(true);
+      // The stored destination by value, not the profile's analytics project (P)
+      expect(printed()).toContain('Analytics project: proj (environment https://x.example.com/code-assistant-api)');
+      expect(printed().some((line) => line.includes('Analytics project: P'))).toBe(false);
       log.mockRestore();
     });
 

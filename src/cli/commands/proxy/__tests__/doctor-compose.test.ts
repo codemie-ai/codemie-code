@@ -5,8 +5,29 @@ vi.mock('@/utils/logger.js', () => ({
 }));
 
 const readDaemonStatus = vi.fn();
+const readConnectionRecord = vi.fn();
+const readState = vi.fn();
 vi.mock('../daemon-manager.js', () => ({
   readDaemonStatus: (...args: unknown[]) => readDaemonStatus(...args),
+  readConnectionRecord: () => readConnectionRecord(),
+  readState: () => readState(),
+  isOlderDaemon: async () => false,
+}));
+const readStoredDestination = vi.fn();
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readStoredDestination: () => readStoredDestination(),
+  storedDestinationPath: () => '/home/.codemie/analytics-destination.json',
+}));
+const resolveHookCredentials = vi.fn();
+vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: () => resolveHookCredentials() }));
+vi.mock('@/agents/core/evidence/project-consent.js', () => ({
+  readAnswer: async () => 'none',
+  projectConsentPath: () => '/home/.codemie/project-consent.json',
+  answerKeyOf: (d: { project: string }) => ({ owner_hash: 'o', api_identity: 'a', project: d.project }),
+}));
+vi.mock('@/agents/core/evidence/owner-pending.js', () => ({ countPendingOwnerSessions: async () => 0 }));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', () => ({
+  summarizeSpoolDelivery: async () => ({ pendingBytes: 0 }),
 }));
 
 const collectClientNotices = vi.fn();
@@ -174,6 +195,11 @@ describe('composeProxyDoctor', () => {
     claudeReadScope.mockResolvedValue({ scope: 'user', paths: [] });
     copilotReadScope.mockResolvedValue({ scope: 'user', paths: [] });
     coldStartTarget.mockResolvedValue(undefined); // a local-mode daemon: no analytics-project sections unless a test names a profile
+    // ...and no connection record with a local-mode state: no "run connect" section either
+    readConnectionRecord.mockResolvedValue(null);
+    readState.mockResolvedValue({ mode: 'local' });
+    readStoredDestination.mockResolvedValue({ kind: 'none' });
+    resolveHookCredentials.mockResolvedValue({ apiUrl: 'https://e', email: 'me@example.com' });
     currentEvidenceIdentity.mockResolvedValue(null);
     listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
   });
@@ -185,10 +211,37 @@ describe('composeProxyDoctor', () => {
   describe('the analytics project', () => {
     const projectSections = async () => (await compose()).sections.filter((section) => section.id === 'analytics-project');
 
-    it("shows the proxy profile's analytics project", async () => {
+    beforeEach(() => {
+      readConnectionRecord.mockResolvedValue({ profile: 'default' });
+      readState.mockResolvedValue(null);
+    });
+
+    it("with no destination stored: the proxy profile's analytics project and that the destination is not saved yet", async () => {
       coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
       analyticsProjectOf.mockResolvedValue('P');
-      expect(await projectSections()).toEqual([{ id: 'analytics-project', status: 'ok', message: 'Analytics project: P (profile work)' }]);
+      expect(await projectSections()).toEqual([
+        { id: 'analytics-project', status: 'ok', message: 'Analytics project: P (profile work)' },
+        { id: 'analytics-project', status: 'warn', message: 'Background destination not saved yet — run codemie proxy connect to save it' },
+      ]);
+    });
+
+    it('a stored destination by value, whatever the profile, and a login not usable for it as held with the connect --profile hint', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      readStoredDestination.mockResolvedValue({
+        kind: 'stored',
+        value: { project: 'S', environmentUrl: 'https://e', owner: 'me@example.com', loginUrl: 'https://e', savedAt: 1 },
+      });
+      resolveHookCredentials.mockResolvedValue(null);
+      const sections = await projectSections();
+      expect(sections[0]).toEqual({ id: 'analytics-project', status: 'ok', message: 'Analytics project: S (environment https://e)' });
+      expect(sections[1]).toMatchObject({ status: 'warn', message: expect.stringMatching(/^Background sessions are held/), hint: expect.stringContaining('codemie proxy connect --profile default') });
+    });
+
+    it('with neither a record nor a stored destination: says to run connect', async () => {
+      readConnectionRecord.mockResolvedValue(null);
+      const sections = await projectSections();
+      expect(sections).toEqual([{ id: 'analytics-project', status: 'warn', message: expect.stringContaining('run codemie proxy connect') }]);
     });
 
     it('warns when the profile has no analytics project', async () => {
@@ -198,21 +251,22 @@ describe('composeProxyDoctor', () => {
       expect(section).toMatchObject({ status: 'warn', message: expect.stringContaining("fall back to the folder's project") });
     });
 
-    it("reports no analytics project from the folder's profile when there is no proxy state and no record", async () => {
+    it("reports no analytics project from the folder's profile when there is no proxy state and no record: connect is named", async () => {
       readDaemonStatus.mockResolvedValue({ running: false, state: null });
+      readConnectionRecord.mockResolvedValue(null);
       coldStartTarget.mockResolvedValue(undefined);
       analyticsProjectOf.mockResolvedValue('P');
-      expect(await projectSections()).toEqual([]);
+      expect(await projectSections()).toEqual([{ id: 'analytics-project', status: 'warn', message: expect.stringContaining('run codemie proxy connect') }]);
+      expect(analyticsProjectOf).not.toHaveBeenCalled();
     });
 
-    it('names a consent for another project as covering the analytics project, with no warning', async () => {
+    it('folder consents for another project no longer cover the analytics project: a warning with the grant command (AC9)', async () => {
       coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
       analyticsProjectOf.mockResolvedValue('P');
       currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
       listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
-      const sections = await projectSections();
-      expect(sections.some((section) => section.status === 'warn')).toBe(false);
-      expect(sections.some((section) => section.message === 'Consent for /work/repo (granted for project epm-cdme) covers the analytics project P')).toBe(true);
+      const consent = (await projectSections()).find((section) => section.message.startsWith('Consent for project P'));
+      expect(consent).toMatchObject({ status: 'warn', hint: expect.stringContaining('codemie proxy analytics consent grant') });
     });
   });
 

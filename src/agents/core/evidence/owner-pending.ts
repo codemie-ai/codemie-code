@@ -77,6 +77,25 @@ export async function hasPendingOwnerSession(sessionId: string): Promise<boolean
   return false;
 }
 
+/**
+ * How many sessions have batches held under one binding (a login fingerprint or a destination segment, as the queue
+ * names its folder: `fpDirName`). An unreadable entry counts as a session of its own. 0 without the folder. Never throws.
+ */
+export async function countPendingOwnerSessions(binding: string): Promise<number> {
+  const dir = join(pendingOwnerDir(), fpDirName(binding));
+  const sessions = new Set<string>();
+  for (const file of await readdir(dir).catch(() => [] as string[])) {
+    if (!entryFirstAt(file)) continue;
+    try {
+      const parsed = JSON.parse(await readFile(join(dir, file), 'utf-8')) as { session_id?: unknown };
+      sessions.add(typeof parsed.session_id === 'string' ? parsed.session_id : `?${file}`);
+    } catch {
+      sessions.add(`?${file}`);
+    }
+  }
+  return sessions.size;
+}
+
 /** Durable (tmp + rename) write. `true` only when the entry is on disk. Never throws. */
 export async function enqueuePendingOwner(
   entry: Omit<PendingOwnerEntry, 'v' | 'id' | 'first_at'>,

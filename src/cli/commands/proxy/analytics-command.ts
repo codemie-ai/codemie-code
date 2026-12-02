@@ -27,6 +27,7 @@ import { renderHint } from '@/utils/hint.js';
 import type { DoctorRemedies } from './doctor/plan.js';
 import { resolveCollection } from '../shared/analytics-collection/resolve.js';
 import { formatReportRows, type ReportRow } from './analytics-report.js';
+import { destinationRows } from './analytics-status.js';
 import {
   errorMessage,
   forEachTarget,
@@ -274,7 +275,8 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
           : { message: 'Consented folders:', items: consentedFolders.map((c) => (c.allFolders ? 'any repository' : `${c.folder} (${c.project})`)) };
     const sessionRow: ReportRow = { message: SESSION_ANALYTICS_NOTICE };
     const { lines } = await plan.deliveryHealth({ json: false });
-    console.log([...sections, [...formatReportRows([consentRow, sessionRow]), ...lines].join('\n')].join('\n\n'));
+    const destination = await destinationRows();
+    console.log([...sections, [...formatReportRows([...destination, consentRow, sessionRow]), ...lines].join('\n')].join('\n\n'));
     printNext('proxy analytics status');
   });
 }

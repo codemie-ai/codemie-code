@@ -1,8 +1,10 @@
 /**
- * What `proxy start|connect|restart|status` and `doctor` report about the analytics project: the CodeMie project OTLP
- * analytics sessions are attributed to (the proxy profile's, from its global record), a warning when it has none,
- * and the connected folders whose consent, granted for another project, now covers the analytics project
- * (`ConsentScope.proxyProject`). Nothing while no analytics connector is connected, or with no proxy target profile.
+ * What `proxy start|connect|restart|status`, `proxy analytics status` and `doctor` report about the background
+ * destination: the stored one by value (`proxy connect` saves it; the profile is the daemon's upstream only), else the
+ * proxy profile's analytics project with the note that the destination is not saved yet, else that `proxy connect` has
+ * to choose one. Then what waits: sessions held because no login is usable for the stored destination, the project's
+ * consent answer and the governed sessions waiting for one, and a running daemon from an older CLI (which does not know
+ * a stored "no"). Nothing while no analytics connector is connected, or in the local mode. Reporting only.
  */
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
@@ -10,14 +12,26 @@ import { logger } from '@/utils/logger.js';
 import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
+import { answerKeyOf, projectConsentPath, readAnswer } from '@/agents/core/evidence/project-consent.js';
+import { countPendingOwnerSessions } from '@/agents/core/evidence/owner-pending.js';
+import { resolveHookCredentials } from '@/agents/core/hook-credentials.js';
+import { summarizeSpoolDelivery } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
 import { rawProjectHeader } from '@/utils/header-value.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { countUnresolvedStarts } from '@/agents/core/evidence/unresolved-start.js';
+import {
+  readStoredDestination,
+  storedDestinationPath,
+  type StoredDestination,
+} from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
+import { isOlderDaemon, readConnectionRecord, readDaemonStatus, readState } from './daemon-manager.js';
+import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 
-const canon = (project: string): string => project.trim().toLowerCase();
+const CONNECT_COMMAND = 'codemie proxy connect';
 
 /** One finding of the report: `warn` for anything the user may want to act on, with the command that does it. */
 export interface AnalyticsProjectFinding {
@@ -27,30 +41,123 @@ export interface AnalyticsProjectFinding {
   fix?: { reason: string; command: string };
 }
 
+type Identity = { owner_hash: string; api_identity: string };
+
 /**
- * The findings for the analytics project of `opts.profile`, else of the proxy's target profile (`coldStartTarget`).
- * Empty for a local-mode daemon (no profile), with no analytics connector connected (no session is attributed, so
- * nothing to report and no credentials read) or on failure. Never throws.
+ * The findings about the background destination. `opts.profile` (the profile `proxy start|restart|connect` just used)
+ * names the profile only while no destination is stored; a stored destination is reported whatever profile is passed.
+ * Empty for a local-mode daemon, with no analytics connector connected (no session is attributed, so nothing to report
+ * and no credentials read) or on failure. Never throws.
  */
 export async function analyticsProjectFindings(opts: { profile?: string } = {}): Promise<AnalyticsProjectFinding[]> {
   try {
     if (!(await hasActiveAnalyticsConnector())) return [];
-    const target = opts.profile ? undefined : await coldStartTarget();
-    if (!opts.profile && !target) return [];
-    const profile = opts.profile ?? target?.profile;
-    const lookup = await lookUpProject(profile);
-    if (lookup.kind === 'failed') return [{ level: 'warn', message: unresolvedWarning(lookup.reason, await countUnresolvedStarts()) }];
-    const project = lookup.project;
-    const findings: AnalyticsProjectFinding[] = [
-      project
-        ? { level: 'ok', message: `Analytics project: ${project} (profile ${profile})` }
-        : { level: 'warn', message: noProjectWarning(profile) },
-    ];
-    if (project) findings.push(...(await carriedConsents(project)));
-    return findings;
+    const stored = await readStoredDestination();
+    const record = await readConnectionRecord();
+    let findings: AnalyticsProjectFinding[];
+    if (stored.kind === 'unreadable') {
+      findings = [await unreadableFinding()];
+    } else if (stored.kind === 'stored') {
+      findings = await storedFindings(stored.value, record?.profile);
+    } else if (record || opts.profile) {
+      findings = await recordFindings(opts.profile);
+    } else {
+      if ((await readState())?.mode === 'local') return [];
+      findings = [await noDestinationFinding()];
+    }
+    const older = await olderDaemonFinding();
+    return older ? [...findings, older] : findings;
   } catch (error) {
     logger.debug(`[analytics-project] report unavailable: ${error instanceof Error ? error.message : String(error)}`);
     return [];
+  }
+}
+
+const heldCount = (n: number): string => (n > 0 ? ` (${n} session(s) held)` : '');
+
+/** The stored destination cannot be read: named by its file, never replaced by a fallback project. */
+async function unreadableFinding(): Promise<AnalyticsProjectFinding> {
+  const held = await countPendingOwnerSessions(NO_DESTINATION_HOLD);
+  return {
+    level: 'warn',
+    message: `Background destination cannot be read (${storedDestinationPath()}); background sessions are held until it is saved again${heldCount(held)}`,
+    fix: { reason: 'save the destination again', command: CONNECT_COMMAND },
+  };
+}
+
+/** Neither a stored destination nor a connection record: background hooks hold their batches until connect runs. */
+async function noDestinationFinding(): Promise<AnalyticsProjectFinding> {
+  const held = await countPendingOwnerSessions(NO_DESTINATION_HOLD);
+  return {
+    level: 'warn',
+    message: `No background destination — run ${CONNECT_COMMAND} to choose one; background sessions are held until then${heldCount(held)}`,
+  };
+}
+
+/** The stored destination by value, a login not usable for it, then its consent. */
+async function storedFindings(stored: StoredDestination, profile: string | undefined): Promise<AnalyticsProjectFinding[]> {
+  const findings: AnalyticsProjectFinding[] = [
+    { level: 'ok', message: `Analytics project: ${stored.project} (environment ${stored.environmentUrl})` },
+  ];
+  // The hook's own login lookup for a stored destination (`usableLoginFor` on the stored login address).
+  if (!(await resolveHookCredentials())) {
+    const held = await countPendingOwnerSessions(spoolSegment(stored));
+    findings.push({
+      level: 'warn',
+      message: `Background sessions are held${heldCount(held)}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
+      fix: { reason: 'sign in and confirm the destination', command: `${CONNECT_COMMAND} --profile ${profile ?? '<profile>'}` },
+    });
+  }
+  let identity: Identity | null = null;
+  try {
+    const { owner_hash, api_identity } = answerKeyOf(stored);
+    identity = { owner_hash, api_identity };
+  } catch {
+    // An environment address that is not a URL keys no answer: only the held-for-consent count is reported
+  }
+  findings.push(...(await consentFindings(stored.project, identity)));
+  return findings;
+}
+
+/** A connection record and no stored destination (an upgraded home): the profile's project, as before, not saved yet. */
+async function recordFindings(explicitProfile: string | undefined): Promise<AnalyticsProjectFinding[]> {
+  const profile = explicitProfile ?? (await coldStartTarget())?.profile ?? (await readConnectionRecord())?.profile;
+  const notSaved: AnalyticsProjectFinding = {
+    level: 'warn',
+    message: `Background destination not saved yet — run ${CONNECT_COMMAND} to save it`,
+  };
+  const lookup = await lookUpProject(profile);
+  if (lookup.kind === 'failed') {
+    return [{ level: 'warn', message: unresolvedWarning(lookup.reason, await countUnresolvedStarts()) }, notSaved];
+  }
+  const project = lookup.project;
+  const findings: AnalyticsProjectFinding[] = [
+    project
+      ? { level: 'ok', message: `Analytics project: ${project} (profile ${profile})` }
+      : { level: 'warn', message: noProjectWarning(profile) },
+    notSaved,
+  ];
+  if (project) {
+    const identity = await currentEvidenceIdentity();
+    findings.push(...(await consentFindings(project, identity)));
+  }
+  return findings;
+}
+
+/** A running daemon started by an older CLI: it does not know a stored "no" and may send under an old folder agreement. */
+async function olderDaemonFinding(): Promise<AnalyticsProjectFinding | undefined> {
+  try {
+    const { running, state } = await readDaemonStatus();
+    if (!running || !state || !(await isOlderDaemon(state))) return undefined;
+    const version = state.version ? ` (${state.version})` : '';
+    return {
+      level: 'warn',
+      message: `The running proxy daemon was started by an older CLI${version}: it does not know a stored consent "no" and may still send under an old folder agreement`,
+      fix: { reason: 'replace it with this CLI\'s daemon', command: 'codemie proxy restart' },
+    };
+  } catch {
+    // A daemon whose liveness or version cannot be read is not named: the destination findings stand on their own.
+    return undefined;
   }
 }
 
@@ -104,23 +211,55 @@ function noProjectWarning(profile: string | undefined): string {
 }
 
 /**
- * One `ok` finding per folder the signed-in account connected for a project other than `project`: that consent covers
- * the proxy profile's analytics project too, so the user sees where its sessions now go. None when signed out; a
- * warning instead when the project is not a Latin-1 header value, which no consent covers.
+ * The consent of `project` for one owner and environment: its answer (`yes` / `no`); with none, an earlier "all
+ * folders" agreement in `work-consent.json` still counts, while folder-only entries no longer cover the project, so its
+ * governed sessions wait for consent. Then the governed sessions held for consent, with the command that answers. None
+ * of the answer lines without an identity (signed out); a warning instead when the project is not a Latin-1 header
+ * value, which no consent covers.
  */
-async function carriedConsents(project: string): Promise<AnalyticsProjectFinding[]> {
+async function consentFindings(project: string, identity: Identity | null): Promise<AnalyticsProjectFinding[]> {
   if (rawProjectHeader(project) === undefined) {
-    // No consent covers a project the backend cannot receive (`scopeMatches`): say so instead of listing folders
-    return [{ level: 'warn', message: `Analytics project ${project} is not Latin-1 text, so it cannot be sent and no folder consent covers it` }];
+    // No consent covers a project the backend cannot receive (`scopeMatches`): say so instead of an answer
+    return [{ level: 'warn', message: `Analytics project ${project} is not Latin-1 text, so it cannot be sent and no consent covers it` }];
   }
-  const identity = await currentEvidenceIdentity();
-  if (!identity) return [];
+  const grant = { reason: 'answer for the project', command: CONSENT_GRANT_COMMAND };
+  const findings: AnalyticsProjectFinding[] = [];
+  if (identity) findings.push(...(await answerFindings(project, identity, grant)));
+  const waiting = (await summarizeSpoolDelivery()).heldSessions?.['work_consent_required'] ?? 0;
+  if (waiting > 0) {
+    findings.push({ level: 'warn', message: `${waiting} governed session(s) waiting for consent`, fix: grant });
+  }
+  return findings;
+}
+
+async function answerFindings(
+  project: string,
+  identity: Identity,
+  grant: NonNullable<AnalyticsProjectFinding['fix']>
+): Promise<AnalyticsProjectFinding[]> {
+  const answer = await readAnswer({ ...identity, project });
+  if (answer === 'unreadable') {
+    return [{ level: 'warn', message: `Consent for project ${project}: unknown (${projectConsentPath()} cannot be read)` }];
+  }
+  if (answer !== 'none') {
+    return [{
+      level: 'ok',
+      message: answer.answer === 'yes'
+        ? `Consent for project ${project}: yes`
+        : `Consent for project ${project}: no — its governed sessions are not sent`,
+    }];
+  }
   const listed = await listConsents(identity);
   if (listed.kind !== 'ok') return [];
-  return listed.entries
-    .filter((entry) => !entry.all_folders && canon(entry.project) !== canon(project))
-    .map((entry) => ({
-      level: 'ok' as const,
-      message: `Consent for ${entry.folder} (granted for project ${entry.project}) covers the analytics project ${project}`,
-    }));
+  if (listed.entries.some((entry) => entry.all_folders)) {
+    return [{ level: 'ok', message: `Consent for project ${project}: the earlier "all folders" agreement, until the project is answered` }];
+  }
+  if (listed.entries.length > 0) {
+    return [{
+      level: 'warn',
+      message: `Consent for project ${project}: not answered; folder consents no longer cover it, so its governed sessions wait for consent`,
+      fix: grant,
+    }];
+  }
+  return [];
 }

@@ -37,7 +37,10 @@ async function collectStatusDelivery(): Promise<DeliveryHealth | null> {
   return collectDeliveryHealth(state, health.analytics);
 }
 
-/** The analytics-project line, the no-project warning, the connect hint and consent mismatches, as doctor sections. */
+/**
+ * The background destination (stored, not saved yet, or none) and what waits for it — sessions held for a login or for
+ * consent, a running older daemon — as doctor sections, each fix as the section's hint.
+ */
 async function analyticsProjectSections(): Promise<Sections> {
   return (await analyticsProjectFindings()).map(({ level, message, fix }) => ({
     id: 'analytics-project',

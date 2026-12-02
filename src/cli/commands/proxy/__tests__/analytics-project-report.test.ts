@@ -1,6 +1,8 @@
 /**
- * analyticsProjectLines(): the analytics-project line, the no-project warning, the connect hint and the folders whose consent
- * covers the analytics project; nothing without a connected analytics connector.
+ * analyticsProjectFindings(): what status, doctor and `proxy start` say about the background destination — the stored
+ * one by value, a home with only a connection record (not saved yet), one with neither (run connect), an unusable login
+ * (held, `connect --profile`), the project's consent answer and the governed sessions waiting for it, and a running
+ * older daemon. Nothing without a connected analytics connector.
  * @group unit
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +14,15 @@ const mocks = vi.hoisted(() => ({
   listConsents: vi.fn(),
   hasActiveAnalyticsConnector: vi.fn(),
   countUnresolvedStarts: vi.fn(),
+  readStoredDestination: vi.fn(),
+  readConnectionRecord: vi.fn(),
+  readState: vi.fn(),
+  readDaemonStatus: vi.fn(),
+  isOlderDaemon: vi.fn(),
+  resolveHookCredentials: vi.fn(),
+  readAnswer: vi.fn(),
+  countPendingOwnerSessions: vi.fn(),
+  summarizeSpoolDelivery: vi.fn(),
 }));
 vi.mock('@/agents/core/evidence/unresolved-start.js', () => ({ countUnresolvedStarts: mocks.countUnresolvedStarts }));
 vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
@@ -20,99 +31,209 @@ vi.mock('@/utils/config.js', () => ({ ConfigLoader: { analyticsProjectOf: mocks.
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: mocks.currentEvidenceIdentity }));
 vi.mock('@/agents/core/evidence/consent-store.js', () => ({ listConsents: mocks.listConsents, ALL_FOLDERS: '*' }));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readStoredDestination: mocks.readStoredDestination,
+  storedDestinationPath: () => '/home/.codemie/analytics-destination.json',
+}));
+vi.mock('../daemon-manager.js', () => ({
+  readConnectionRecord: mocks.readConnectionRecord,
+  readState: mocks.readState,
+  readDaemonStatus: mocks.readDaemonStatus,
+  isOlderDaemon: mocks.isOlderDaemon,
+}));
+vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: mocks.resolveHookCredentials }));
+vi.mock('@/agents/core/evidence/project-consent.js', () => ({
+  readAnswer: mocks.readAnswer,
+  projectConsentPath: () => '/home/.codemie/project-consent.json',
+  answerKeyOf: (d: { project: string }) => ({ owner_hash: 'o', api_identity: 'a', project: d.project }),
+}));
+vi.mock('@/agents/core/evidence/owner-pending.js', () => ({ countPendingOwnerSessions: mocks.countPendingOwnerSessions }));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', () => ({
+  summarizeSpoolDelivery: mocks.summarizeSpoolDelivery,
+}));
 
 const { analyticsProjectFindings, analyticsProjectLines } = await import('../analytics-project-report.js');
 const { ConfigurationError } = await import('@/utils/errors.js');
+const { spoolSegment, NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
 
 const own = { owner_hash: 'o', api_identity: 'a' };
 const entry = (folder: string, project: string, extra: Record<string, unknown> = {}) => ({ ...own, folder, project, id: 'x', ...extra });
+const STORED = { project: 'S', environmentUrl: 'https://codemie.example.com', owner: 'me@example.com', loginUrl: 'https://codemie.example.com', savedAt: 1 };
+const RECORD = { profile: 'work' };
 
-describe('analyticsProjectLines', () => {
+describe('analyticsProjectFindings: no destination stored (an upgraded home)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'none' });
+    mocks.readConnectionRecord.mockResolvedValue(RECORD);
+    mocks.readState.mockResolvedValue(null);
+    mocks.readDaemonStatus.mockResolvedValue({ running: false, state: null });
+    mocks.isOlderDaemon.mockResolvedValue(false);
     mocks.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: {} });
     mocks.analyticsProjectOf.mockImplementation(async (name: string) => (name === 'work' ? 'P' : undefined));
     mocks.currentEvidenceIdentity.mockResolvedValue(own);
     mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
     mocks.hasActiveAnalyticsConnector.mockResolvedValue(true);
     mocks.countUnresolvedStarts.mockResolvedValue(0);
+    mocks.readAnswer.mockResolvedValue('none');
+    mocks.countPendingOwnerSessions.mockResolvedValue(0);
+    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
+  });
+
+  it("with a connection record: the profile's project and that the destination is not saved yet (AC18)", async () => {
+    const lines = await analyticsProjectLines();
+    expect(lines[0]).toBe('Analytics project: P (profile work)');
+    expect(lines[1]).toContain('destination not saved yet — run codemie proxy connect');
+    expect(lines).toHaveLength(2);
+  });
+
+  it('an explicit profile is reported instead of the target', async () => {
+    mocks.analyticsProjectOf.mockResolvedValue('Q');
+    expect((await analyticsProjectLines({ profile: 'other' }))[0]).toBe('Analytics project: Q (profile other)');
+    expect(mocks.analyticsProjectOf).toHaveBeenCalledWith('other');
   });
 
   it('an unreadable or unparsable global config is reported as an unknown project, with the session starts held for it', async () => {
     mocks.analyticsProjectOf.mockRejectedValue(new ConfigurationError('Global config does not parse'));
     mocks.countUnresolvedStarts.mockResolvedValue(2);
     const findings = await analyticsProjectFindings();
-    expect(findings).toEqual([{ level: 'warn', message: expect.stringMatching(/^Analytics project: unknown \(Global config does not parse\).*2 session start\(s\) held/) }]);
-    expect(mocks.listConsents).not.toHaveBeenCalled();
-
-    mocks.countUnresolvedStarts.mockResolvedValue(0);
-    expect((await analyticsProjectLines())[0]).not.toMatch(/held/);
-  });
-
-  it('with no analytics connector connected, reports nothing and reads no credentials', async () => {
-    mocks.hasActiveAnalyticsConnector.mockResolvedValue(false);
-    mocks.analyticsProjectOf.mockResolvedValue(undefined);
-    expect(await analyticsProjectLines()).toEqual([]);
-    expect(mocks.currentEvidenceIdentity).not.toHaveBeenCalled();
-  });
-
-  it('a project that is not Latin-1 text is a warning, not a list of covering folders', async () => {
-    mocks.analyticsProjectOf.mockResolvedValue('Проєкт');
-    mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('/work/repo', 'epm-cdme')] });
-    const findings = await analyticsProjectFindings();
-    expect(findings[1]).toMatchObject({ level: 'warn', message: expect.stringMatching(/not Latin-1 .* no folder consent covers it/) });
-    expect(findings).toHaveLength(2);
+    expect(findings[0]).toEqual({ level: 'warn', message: expect.stringMatching(/^Analytics project: unknown \(Global config does not parse\).*2 session start\(s\) held/) });
     expect(mocks.listConsents).not.toHaveBeenCalled();
   });
 
-  it("prints the proxy profile's analytics project", async () => {
-    expect(await analyticsProjectLines()).toEqual(['Analytics project: P (profile work)']);
-    expect(mocks.analyticsProjectOf).toHaveBeenCalledWith('work');
-  });
-
-  it('an explicit profile is reported instead of the target', async () => {
-    mocks.analyticsProjectOf.mockResolvedValue('Q');
-    expect(await analyticsProjectLines({ profile: 'other' })).toEqual(['Analytics project: Q (profile other)']);
-    expect(mocks.analyticsProjectOf).toHaveBeenCalledWith('other');
-  });
-
-  it("warns that sessions fall back to the folder's project when the profile has none (a repo-only profile included)", async () => {
+  it("warns that sessions fall back to the folder's project when the profile has none", async () => {
     mocks.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
     const lines = await analyticsProjectLines();
-    expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/profile repo-only/);
     expect(lines[0]).toMatch(/fall back to the folder's project/);
   });
 
-  it("with no proxy state and no connection record, there is no target profile: the folder's active profile is not reported", async () => {
+  it('with neither a record nor a stored destination: says to run connect and counts the held batches (AC18)', async () => {
+    mocks.readConnectionRecord.mockResolvedValue(null);
     mocks.coldStartTarget.mockResolvedValue(undefined);
-    expect(await analyticsProjectLines()).toEqual([]);
+    mocks.countPendingOwnerSessions.mockResolvedValue(3);
+    const lines = await analyticsProjectLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('run codemie proxy connect');
+    expect(lines[0]).toContain('3 session(s) held');
+    expect(lines[0]).not.toMatch(/Analytics project/);
+    expect(mocks.countPendingOwnerSessions).toHaveBeenCalledWith(NO_DESTINATION_HOLD);
     expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();
   });
 
-  it('names a consented folder whose project differs as covering the analytics project; matching and all-folders entries are quiet', async () => {
-    mocks.listConsents.mockResolvedValue({
-      kind: 'ok',
-      entries: [entry('/work/repo', 'epm-cdme'), entry('/work/mine', 'p'), entry('*', '*', { all_folders: true })],
-    });
-    const findings = await analyticsProjectFindings();
-    expect(findings).toHaveLength(2);
-    expect(findings[1]).toEqual({
-      level: 'ok',
-      message: 'Consent for /work/repo (granted for project epm-cdme) covers the analytics project P',
-    });
-    expect(mocks.listConsents).toHaveBeenCalledWith(own);
+  it('a local-mode daemon state reports nothing', async () => {
+    mocks.readConnectionRecord.mockResolvedValue(null);
+    mocks.coldStartTarget.mockResolvedValue(undefined);
+    mocks.readState.mockResolvedValue({ mode: 'local' });
+    expect(await analyticsProjectLines()).toEqual([]);
   });
 
-  it('signed out or local mode: no consent lines, and a local-mode daemon reports nothing', async () => {
-    mocks.currentEvidenceIdentity.mockResolvedValue(null);
-    expect(await analyticsProjectLines()).toEqual(['Analytics project: P (profile work)']);
-    mocks.coldStartTarget.mockResolvedValue(undefined);
+  it('with no analytics connector connected, reports nothing and reads no credentials', async () => {
+    mocks.hasActiveAnalyticsConnector.mockResolvedValue(false);
     expect(await analyticsProjectLines()).toEqual([]);
+    expect(mocks.currentEvidenceIdentity).not.toHaveBeenCalled();
+    expect(mocks.readStoredDestination).not.toHaveBeenCalled();
+  });
+
+  it('folder-only consents no longer cover the project: governed sessions wait for consent, with the grant command (AC9)', async () => {
+    mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('/work/repo', 'epm-cdme'), entry('/work/mine', 'p')] });
+    const findings = await analyticsProjectFindings();
+    const consent = findings.find((f) => f.message.startsWith('Consent for project P'));
+    expect(consent).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy analytics consent grant' } });
+    expect(consent?.message).toMatch(/wait for consent/);
+    expect(findings.some((f) => /covers the analytics project/.test(f.message))).toBe(false);
+  });
+
+  it('an old all-folders agreement counts only while the project has no answer', async () => {
+    mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('*', '*', { all_folders: true })] });
+    let consent = (await analyticsProjectFindings()).find((f) => f.message.startsWith('Consent for project P'));
+    expect(consent).toMatchObject({ level: 'ok', message: expect.stringMatching(/all folders/) });
+
+    mocks.readAnswer.mockResolvedValue({ ...own, project: 'P', answer: 'no', id: '0'.repeat(16), answered_at: 1 });
+    consent = (await analyticsProjectFindings()).find((f) => f.message.startsWith('Consent for project P'));
+    expect(consent?.message).toMatch(/^Consent for project P: no/);
+  });
+
+  it('governed sessions held for consent: their count and the grant command (AC9)', async () => {
+    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, heldSessions: { work_consent_required: 2 } });
+    const lines = await analyticsProjectLines();
+    expect(lines.some((l) => l.includes('2 governed session(s) waiting for consent') && l.includes('codemie proxy analytics consent grant'))).toBe(true);
+  });
+
+  it('a project that is not Latin-1 text is a warning, not a consent line', async () => {
+    mocks.analyticsProjectOf.mockResolvedValue('Проєкт');
+    const findings = await analyticsProjectFindings();
+    expect(findings.some((f) => f.level === 'warn' && /not Latin-1/.test(f.message))).toBe(true);
+    expect(mocks.listConsents).not.toHaveBeenCalled();
   });
 
   it('never throws', async () => {
     mocks.coldStartTarget.mockRejectedValue(new Error('boom'));
     expect(await analyticsProjectLines()).toEqual([]);
+  });
+});
+
+describe('analyticsProjectFindings: a stored destination', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: STORED });
+    mocks.readConnectionRecord.mockResolvedValue(RECORD);
+    mocks.readState.mockResolvedValue(null);
+    mocks.readDaemonStatus.mockResolvedValue({ running: false, state: null });
+    mocks.isOlderDaemon.mockResolvedValue(false);
+    mocks.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: {} });
+    mocks.analyticsProjectOf.mockResolvedValue('P');
+    mocks.hasActiveAnalyticsConnector.mockResolvedValue(true);
+    mocks.resolveHookCredentials.mockResolvedValue({ apiUrl: STORED.environmentUrl, email: STORED.owner });
+    mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
+    mocks.readAnswer.mockResolvedValue({ ...own, project: 'S', answer: 'yes', id: '0'.repeat(16), answered_at: 1 });
+    mocks.countPendingOwnerSessions.mockResolvedValue(0);
+    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
+  });
+
+  it('shows the stored project and environment, whatever profile is passed (AC1, AC18)', async () => {
+    const lines = await analyticsProjectLines({ profile: 'other' });
+    expect(lines[0]).toBe('Analytics project: S (environment https://codemie.example.com)');
+    expect(lines).toContain('Consent for project S: yes');
+    expect(lines.some((l) => /not saved yet/.test(l))).toBe(false);
+    expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();
+  });
+
+  it("consent is read for the stored destination's own owner and environment, not the signed-in profile's", async () => {
+    mocks.readAnswer.mockResolvedValue('none');
+    mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('/work/repo', 'x')] });
+    const findings = await analyticsProjectFindings();
+    expect(mocks.readAnswer).toHaveBeenCalledWith({ ...own, project: 'S' });
+    expect(mocks.listConsents).toHaveBeenCalledWith(own);
+    expect(mocks.currentEvidenceIdentity).not.toHaveBeenCalled();
+    expect(findings.find((f) => f.message.startsWith('Consent for project S'))).toMatchObject({ level: 'warn' });
+  });
+
+  it('a login not usable for the destination: sessions are held, with the connect --profile fix (AC1)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.countPendingOwnerSessions.mockResolvedValue(4);
+    const findings = await analyticsProjectFindings();
+    const held = findings.find((f) => /held/.test(f.message));
+    expect(held).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy connect --profile work' } });
+    expect(held?.message).toContain('4 session(s)');
+    expect(mocks.countPendingOwnerSessions).toHaveBeenCalledWith(spoolSegment(STORED));
+  });
+
+  it('an unreadable stored destination names its file and shows no fallback project', async () => {
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'unreadable' });
+    const lines = await analyticsProjectLines();
+    expect(lines[0]).toContain('/home/.codemie/analytics-destination.json');
+    expect(lines[0]).toContain('codemie proxy connect');
+    expect(lines.some((l) => /Analytics project: /.test(l))).toBe(false);
+    expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();
+  });
+
+  it('names a running daemon started by an older CLI (it does not know a stored "no")', async () => {
+    mocks.readDaemonStatus.mockResolvedValue({ running: true, state: { version: '0.1.0' } });
+    mocks.isOlderDaemon.mockResolvedValue(true);
+    const findings = await analyticsProjectFindings();
+    const older = findings.find((f) => /older CLI/.test(f.message));
+    expect(older).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy restart' } });
+    expect(older?.message).toMatch(/stored consent "no"/);
   });
 });

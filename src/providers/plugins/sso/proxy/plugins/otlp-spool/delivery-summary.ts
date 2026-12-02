@@ -53,6 +53,8 @@ export interface SpoolDeliverySummary {
   heldBytes?: number;
   /** `heldBytes` split by the session hold reason (the values sum to `heldBytes`). Absent when nothing is held. */
   heldByReason?: Record<string, number>;
+  /** How many sessions make up `heldBytes`, by the same hold reasons. Absent when nothing is held. */
+  heldSessions?: Record<string, number>;
   /** The spool could not be read completely, so `pendingBytes` may be too low. */
   incomplete?: boolean;
   /** A session with pending data is held because the analytics endpoint does not match the credential identity. */
@@ -144,7 +146,7 @@ async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary
     mismatchHeld,
     classificationStalled,
     organizationEncodingStalled,
-    ...(heldBytes > 0 ? { heldBytes, heldByReason: { [holdReason]: heldBytes } } : {}),
+    ...(heldBytes > 0 ? { heldBytes, heldByReason: { [holdReason]: heldBytes }, heldSessions: { [holdReason]: 1 } } : {}),
     ...(sendFailure ? { sendFailure } : {}),
     ...(latestDrop ? { latestDrop } : {}),
   };
@@ -173,6 +175,9 @@ export async function summarizeSpoolDelivery(): Promise<SpoolDeliverySummary> {
         if (s.heldBytes) summary.heldBytes = (summary.heldBytes ?? 0) + s.heldBytes;
         for (const [reason, bytes] of Object.entries(s.heldByReason ?? {})) {
           summary.heldByReason = { ...summary.heldByReason, [reason]: (summary.heldByReason?.[reason] ?? 0) + bytes };
+        }
+        for (const [reason, count] of Object.entries(s.heldSessions ?? {})) {
+          summary.heldSessions = { ...summary.heldSessions, [reason]: (summary.heldSessions?.[reason] ?? 0) + count };
         }
         summary.mismatchHeld ||= s.mismatchHeld;
         const sendFailure = earlier(summary.sendFailure, s.sendFailure);

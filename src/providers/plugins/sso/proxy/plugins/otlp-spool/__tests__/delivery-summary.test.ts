@@ -100,7 +100,7 @@ describe('summarizeSpoolDelivery', () => {
       s.holds = { session: { reason: 'publication_stopped', since: 1 } };
       s.delivery = { hooks: failure(0, 100, 1000, 'request_error') };
     });
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 120, heldBytes: 120, heldByReason: { publication_stopped: 120 }, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 120, heldBytes: 120, heldByReason: { publication_stopped: 120 }, heldSessions: { publication_stopped: 1 }, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('counts the bytes of sessions held as a whole, across sessions, as held', async () => {
@@ -119,6 +119,7 @@ describe('summarizeSpoolDelivery', () => {
     await session('healthy', { hooks: 500 });
     const summary = await summarizeSpoolDelivery();
     expect(summary.heldByReason).toEqual({ work_consent_required: 55, publication_stopped: 100 });
+    expect(summary.heldSessions).toEqual({ work_consent_required: 2, publication_stopped: 1 });
     expect(summary.heldBytes).toBe(155);
   });
 
