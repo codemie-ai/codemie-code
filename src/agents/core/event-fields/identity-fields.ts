@@ -286,11 +286,6 @@ async function configFileIsReadable(file: string): Promise<boolean> {
   }
 }
 
-function isGlobalConfigFile(dir: string): boolean {
-  const norm = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return norm(path.join(dir, '.codemie', 'codemie-cli.config.json')) === norm(getCodemiePath('codemie-cli.config.json'));
-}
-
 /** The profile config the hook resolves for `cwd` (same walk as the project lookup); undefined on failure. */
 export async function loadHookConfig(
   cwd: string,
@@ -354,14 +349,14 @@ async function gitWorktreeRoot(startDir: string): Promise<string | undefined> {
  * The local `.codemie` config dir for `startDir`: `startDir` itself when it has one, else the nearest ancestor
  * that has one up to and including the Git worktree root. The walk never leaves the worktree, and outside a
  * worktree only `startDir` is considered, so a config planted in a parent or shared directory is never picked up.
- * `startDir` itself is returned when none qualifies. An ancestor whose `.codemie` config is the global config file
- * is not a local override.
+ * `startDir` itself is returned when none qualifies. A directory whose `.codemie` config is the global config file
+ * is not a local override (`hasLocalConfig` is false for it).
  */
 export async function findNearestConfigDir(startDir: string): Promise<string> {
   const root = await gitWorktreeRoot(startDir);
   let dir = startDir;
   for (;;) {
-    if (await ConfigLoader.hasLocalConfig(dir) && (dir === startDir || !isGlobalConfigFile(dir))) {
+    if (await ConfigLoader.hasLocalConfig(dir)) {
       return dir;
     }
     if (dir === root || !root) return startDir;
