@@ -6,6 +6,7 @@ import { getSdkClient, outputJson } from './utils/cli-utils.js';
 import { handleHostedError } from './hosted/errors.js';
 import { addDeployCommand } from './hosted/deploy.js';
 import { addDownloadCommand } from './hosted/download.js';
+import { addWriteCommands } from './hosted/write-commands.js';
 import {
   getAppDetails,
   listHostedApps,
@@ -160,6 +161,7 @@ export function createHostedAppsSubcommand(): Command {
 
   addDownloadCommand(cmd);
   addDeployCommand(cmd);
+  addWriteCommands(cmd);
 
   return cmd;
 }

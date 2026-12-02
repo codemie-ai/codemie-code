@@ -6,6 +6,7 @@ import type {
   HostedApplicationValidationReport,
   HostedApplicationVersion,
 } from 'codemie-sdk';
+import { getUserProfile } from './users.js';
 
 export interface HostedAppRow {
   id: string;
@@ -76,4 +77,77 @@ export async function getAppDetails(
     details.validation = await svc.getVersionValidation(appId, versionId, undefined);
   }
   return details;
+}
+
+export interface OpenUpload {
+  app_id: string;
+  version_id: string;
+  created_at: string | null;
+}
+
+/**
+ * Uploads that are still open (version state `uploading`). Without an app id
+ * these are the uploads on the caller's own apps; with one, that app's.
+ */
+export async function listOpenUploads(client: CodeMieClient, appId?: string): Promise<OpenUpload[]> {
+  const svc = client.hostedApplications;
+  const appIds: string[] = [];
+  if (appId) {
+    appIds.push(appId);
+  } else {
+    let cursor: string | undefined;
+    do {
+      const page = await svc.listApplications({
+        scope: 'mine',
+        version_state: 'uploading',
+        ...(cursor ? { cursor } : {}),
+      });
+      appIds.push(...page.items.map((a) => a.id));
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+  }
+
+  const uploads: OpenUpload[] = [];
+  for (const id of appIds) {
+    let cursor: string | undefined;
+    do {
+      const page = await svc.listVersions(id, cursor ? { cursor } : undefined);
+      for (const v of page.items) {
+        if (v.validation_state === 'uploading') {
+          uploads.push({ app_id: id, version_id: v.id, created_at: v.created_at ?? null });
+        }
+      }
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+  }
+  return uploads;
+}
+
+/**
+ * Whether the caller created the app. Undefined when either lookup fails, so
+ * the refusal text falls back to its plain wording.
+ */
+export async function callerCreatedApp(client: CodeMieClient, appId: string): Promise<boolean | undefined> {
+  try {
+    const [app, me] = await Promise.all([client.hostedApplications.getApplication(appId), getUserProfile(client)]);
+    const creator = app.created_by?.id;
+    if (!creator || !me.user_id) return undefined;
+    return creator === me.user_id;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Refusal context for an error on an app; looks up the creator only for the upload limit. */
+export async function hostedErrorContext(
+  client: CodeMieClient,
+  appId: string,
+  error: unknown,
+): Promise<{ appId: string; callerCreatedApp?: boolean }> {
+  const ctx: { appId: string; callerCreatedApp?: boolean } = { appId };
+  if ((error as { code?: unknown } | null)?.code === 'UPLOAD_CONCURRENCY_LIMIT') {
+    const created = await callerCreatedApp(client, appId);
+    if (created !== undefined) ctx.callerCreatedApp = created;
+  }
+  return ctx;
 }
