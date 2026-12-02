@@ -262,6 +262,17 @@ describe('connectDesktop managed MCP list (ported from writeDesktopConfig)', () 
     expect(record?.oauthDowngradeCount).toBe(1);
   });
 
+  it('logs the managed server count and the defaults an org entry displaced, so a composed list can be read from the daemon log (:1086 diagnostic)', async () => {
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    h.fetchCatalog.mockResolvedValue([canonical('Notion', 'https://mcp.notion.com/mcp/', { auth: 'none' })]);
+
+    await h.connect();
+
+    const record = info.mock.calls.find(([message]) => typeof message === 'string' && /managed MCP list/i.test(message))?.[1] as Record<string, unknown> | undefined;
+    expect(record?.managedMcpServerCount).toBe((await h.writtenServers()).length);
+    expect(record?.displacedDefaults).toEqual(['Notion']);
+  });
+
   it('does not warn about a downgrade when a backend entry only reuses a default name at another endpoint (:1464)', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     h.fetchCatalog.mockResolvedValue([canonical('notion', 'https://mcp.internal.corp/notion', { auth: 'none' })]);

@@ -250,6 +250,7 @@ interface Composition {
   managed: ManagedMcpServerEntry[];
   composed: ComposeResult;
   orgFetchSucceeded: boolean;
+  displacedDefaults: string[];
 }
 
 /** Steps 5-6 groundwork: the managed set (defaults narrowed on a failed fetch, none when the stored list is unreadable, merged with the org catalog) and the composed profile. */
@@ -278,7 +279,7 @@ function composeProfile(
     { org: (org ?? []).map(asRecord), bundled: bundled.map(asRecord) },
     existingShape
   );
-  return { managed, composed, orgFetchSucceeded };
+  return { managed, composed, orgFetchSucceeded, displacedDefaults };
 }
 
 /**
@@ -394,11 +395,12 @@ function markerLossLine(lost: string[]): string {
   return `Not importing plugin marketplaces: ${lost.join(', ')}. Desktop will remove the plugins installed from them when it restarts.`;
 }
 
-function logApplied(profileId: string, composed: ComposeResult): void {
+function logApplied(profileId: string, composed: ComposeResult, mcp: { managedMcpServerCount: number; displacedDefaults: string[] }): void {
   logger.info(
     '[proxy] Claude Desktop CodeMie profile applied',
     ...sanitizeLogArgs({ profileId, imported: composed.imported, collisionCount: composed.collisions.length })
   );
+  logger.info('[proxy] Claude Desktop managed MCP list written', ...sanitizeLogArgs(mcp));
 }
 
 interface Chosen {
@@ -483,7 +485,7 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   if (choice.cancelled) return { ...result, status: 'cancelled' };
 
   // 6. Warn, then apply
-  const { managed, composed: first, orgFetchSucceeded } = composeProfile(source, choice.accepted, org, existing?.shape);
+  const { managed, composed: first, orgFetchSucceeded, displacedDefaults } = composeProfile(source, choice.accepted, org, existing?.shape);
   if (first.markerLossWarning.length > 0) warn(markerLossLine(first.markerLossWarning));
   const marker = getManagedMcpStatePath();
   // The history is the marker's record of this CodeMie profile; an untied record applies only to a profile CodeMie wrote.
@@ -506,6 +508,6 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   result.configPath = join(library.libDir, `${applied.profileId}.json`);
   if (applied.switchedFrom !== undefined) result.switchedFrom = applied.switchedFrom;
   result.report = reportLines(applied.profileId, source === null ? null : { label: labelOf(source.name, source.id) }, composed, composed.collisions);
-  logApplied(applied.profileId, composed);
+  logApplied(applied.profileId, composed, { managedMcpServerCount: reconciled.servers.length, displacedDefaults });
   return result;
 }
