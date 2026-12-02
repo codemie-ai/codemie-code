@@ -28,7 +28,15 @@ const HOUR = 60 * 60 * 1000;
 const HOST = 'https://codemie.example.com';
 // The fixture's own timestamps are around 2026-11-26; the record starts before them
 const RECORD_START = Date.parse('2026-11-26T00:00:00Z');
-const DEAD_PID = 999_999;
+
+// A pid verified dead at runtime: walk down from a large value until the kernel reports ESRCH
+function findDeadPid(): number {
+  for (let pid = 4_194_000; pid > 1_000; pid--) {
+    try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return pid; }
+  }
+  throw new Error('no dead pid found');
+}
+const DEAD_PID = findDeadPid();
 
 const { reconcileOtherSessions } = await import('@/agents/core/session/stale-session-reconciliation.js');
 const { processStartedAt } = await import('@/utils/processes.js');
@@ -111,6 +119,12 @@ describe('hard-killed claude-acp record at the next start', () => {
   it('finalizes it as completed with 7 added / 2 removed, counted once over a second pass', async () => {
     strandedRecord(SESSION_ID, cwd);
     placeTranscript('acp.jsonl');
+
+    // Stranded state before reconcile: record still active, no metrics written
+    const stranded = JSON.parse(readFileSync(join(sessionsDir, `${SESSION_ID}.json`), 'utf-8'));
+    expect(stranded.status).toBe('active');
+    expect(existsSync(join(sessionsDir, `${SESSION_ID}_metrics.jsonl`))).toBe(false);
+    expect(existsSync(join(sessionsDir, `completed_${SESSION_ID}.json`))).toBe(false);
 
     await startPass();
 
