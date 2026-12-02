@@ -36,6 +36,7 @@ vi.mock('@/utils/config.js', () => ({
     loadSkillsByScope: vi.fn(),
     saveSkillsToProjectConfig: vi.fn(),
     getConfigLocationLabel: vi.fn(),
+    hasLocalScope: vi.fn(),
   },
 }));
 
@@ -119,6 +120,7 @@ describe('setupSkillsHeadless', () => {
     vi.mocked(ConfigLoader.loadSkillsByScope).mockResolvedValue([]);
     vi.mocked(ConfigLoader.saveSkillsToProjectConfig).mockResolvedValue(undefined);
     vi.mocked(ConfigLoader.getConfigLocationLabel).mockReturnValue('Global (~/.codemie/)');
+    vi.mocked(ConfigLoader.hasLocalScope).mockResolvedValue(true);
     vi.mocked(getAuthenticatedClient).mockResolvedValue({} as any);
     vi.mocked(createSkillDataFetcher).mockReturnValue({
       fetchSkills: vi.fn(),
@@ -182,6 +184,17 @@ describe('setupSkillsHeadless', () => {
     expect(setRawModeSpy).not.toHaveBeenCalled();
 
     logSpy.mockRestore();
+  });
+
+  it('rejects --scope local with a ConfigurationError when no local scope exists here', async () => {
+    vi.mocked(ConfigLoader.hasLocalScope).mockResolvedValue(false);
+    const { setupSkillsHeadless } = await import('../index.js');
+
+    const error: unknown = await setupSkillsHeadless({ ...fullOptions, skill: 'skill-1', scope: 'local' }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ConfigurationError);
+    expect((error as Error).message).toContain('Local scope is unavailable');
+    expect(getAuthenticatedClient).not.toHaveBeenCalled();
   });
 
   async function expectConfigurationError(

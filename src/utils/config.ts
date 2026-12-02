@@ -225,8 +225,11 @@ export class ConfigLoader {
   }
 
   static getConfigLocationLabel(scope: StorageScope, workingDir: string): string {
-    return scope === StorageScope.LOCAL
-      ? path.join(workingDir, this.LOCAL_CONFIG)
+    const localPath = path.join(workingDir, this.LOCAL_CONFIG);
+    // At the global file there is no local scope: name the global file, not a "local" path.
+    const isGlobalFile = path.resolve(localPath).toLowerCase() === path.resolve(this.GLOBAL_CONFIG).toLowerCase();
+    return scope === StorageScope.LOCAL && !isGlobalFile
+      ? localPath
       : `global (${this.GLOBAL_CONFIG})`;
   }
 

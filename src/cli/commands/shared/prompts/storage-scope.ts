@@ -7,12 +7,15 @@ export interface StorageScopeOptions {
   localNote?: string;
   /** Warnings shown below the prompt on every render */
   notices?: string[];
+  /** False when the local config path is the global config file: only Global is offered. Default true. */
+  localAvailable?: boolean;
 }
 
 export async function promptStorageScope({
   title = 'Where would you like to save configuration?',
   localNote = 'Project-scoped configuration will override global ones for this repository.',
   notices = [],
+  localAvailable = true,
 }: StorageScopeOptions = {}): Promise<StorageScope> {
   const ANSI = {
     CLEAR_SCREEN: '\x1B[2J\x1B[H',
@@ -28,7 +31,9 @@ export async function promptStorageScope({
     CTRL_C: '\x03',
   } as const;
 
-  const choices = [StorageScope.GLOBAL, StorageScope.LOCAL] as const;
+  const choices: readonly StorageScope[] = localAvailable
+    ? [StorageScope.GLOBAL, StorageScope.LOCAL]
+    : [StorageScope.GLOBAL];
   let selectedIndex = 0;
 
   function renderUI(): string {
@@ -55,7 +60,7 @@ export async function promptStorageScope({
     lines.push('');
     lines.push(chalk.dim('  ↑↓ Navigate   Enter Confirm'));
 
-    if (selectedIndex === 1) {
+    if (choices[selectedIndex] === StorageScope.LOCAL) {
       lines.push('');
       lines.push(chalk.dim(`  ${localNote}`));
     }
