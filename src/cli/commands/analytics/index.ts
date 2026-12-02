@@ -233,9 +233,13 @@ function createSyncInstallCommand(): Command {
         process.exitCode = 1;
         return;
       }
-      const { collection, note } = resolved;
+      const { collection, note, profileLine } = resolved;
       if (note !== undefined) console.log(note);
       process.exitCode = await runInstall(options, createRealInstallDeps(collection.install));
+      // The line says the local mode was turned on: print it only when the saved settings hold it.
+      if (profileLine !== undefined && (await loadSyncSettings().catch(() => null))?.local === true) {
+        console.log(profileLine);
+      }
     });
 }
 

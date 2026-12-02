@@ -562,6 +562,7 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
 
   afterEach(async () => {
     log.mockRestore();
+    vi.doUnmock('../../proxy/client-targets.js');
     process.exitCode = undefined;
     const { tearDownHome } = await import('../../shared/analytics-collection/__tests__/stand.js');
     await tearDownHome(home);
@@ -603,9 +604,21 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     return hasClaudeCodeOtlpEntries();
   }
 
+  /**
+   * The local install's own Claude Code entries read as a connected client when the settings do not say local; these
+   * cases stage a machine whose connections are gone, so no client reads as connected.
+   */
+  function noConnectedClients(): void {
+    vi.doMock('../../proxy/client-targets.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../proxy/client-targets.js')>()),
+      readClientTargetStates: vi.fn(async () => []),
+    }));
+  }
+
   const printed = (): string[] => log.mock.calls.map((call) => String(call[0]));
 
   it('no profile and settings {} → removes the local part and the settings, the local summary', async () => {
+    noConnectedClients();
     await stageLocalMachine();
     writeFileSync(syncSettings(), '{}');
 
@@ -619,6 +632,7 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
   });
 
   it('no profile, no settings file and a sync job of this home found → it is removed and named', async () => {
+    noConnectedClients();
     await stageLocalMachine();
     const actual = await vi.importActual<typeof import('../sync/uninstall.js')>('../sync/uninstall.js');
     const removed: string[] = [];
@@ -648,6 +662,7 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
   });
 
   it('no profile and no settings file → the same removal, the local summary with no settings line', async () => {
+    noConnectedClients();
     await stageLocalMachine();
 
     await parse(['sync', 'uninstall']);

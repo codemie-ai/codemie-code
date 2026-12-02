@@ -85,7 +85,8 @@ async function mayTry(deps: LocalSwitchDeps): Promise<{ raw: string | null; sett
   if (!includeExternalFor(settings.includeExternal, deps.platform)) return null;
 
   const resolved = await settle(deps.resolveInstall(settings), 'the border check');
-  if (resolved === 'failed' || resolved.value.note !== undefined) return null;
+  // A profile keeps its own condition here until the switch reads the border itself.
+  if (resolved === 'failed' || resolved.value.note !== undefined || resolved.value.profileLine !== undefined) return null;
   const email = await settle(deps.loadUserEmail(), 'reading the CLI config email');
   if (email === 'failed' || (email.value !== undefined && email.value !== '')) return null;
   const record = await settle(deps.readConnectionRecord(), 'reading the proxy connection record');

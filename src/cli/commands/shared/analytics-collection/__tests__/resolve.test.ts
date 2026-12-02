@@ -32,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await tearDownHome(home);
+  vi.doUnmock('../../../proxy/client-targets.js');
 });
 
 const settingsPath = (): string => join(home, 'analytics-sync.json');
@@ -131,26 +132,59 @@ describe('resolveInstallCollection', () => {
     expect(await resolved(null)).toEqual({ kind: 'local' });
   });
 
-  it('a legacy single-provider config → backend, the note names its profile', async () => {
-    writeConfig({ provider: 'openai', baseUrl: 'https://api.example.invalid', model: 'gpt' });
+  const PROFILE_LINE =
+    'Local analytics mode turned on: sessions are now gathered into the local folder; earlier versions installed the ' +
+    'report job only on a machine with a CodeMie CLI profile. To go back, run `codemie analytics sync uninstall`.';
 
-    expect(await resolved(null)).toEqual({
-      kind: 'backend',
-      note:
-        'Local analytics mode not turned on: this machine has a CodeMie CLI profile (default). To turn it on, delete the ' +
-        'profile and run this command again.',
-    });
+  /** The client targets `readClientTargetStates` answers: [label, connected, error?]. */
+  function stubClients(...states: Array<[string, boolean, string?]>): void {
+    vi.doMock('../../../proxy/client-targets.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../proxy/client-targets.js')>()),
+      readClientTargetStates: vi.fn(async () =>
+        states.map(([label, connected, error]) => ({ target: { label }, connected, ...(error !== undefined && { error }) })) as never
+      ),
+    }));
+  }
+
+  it('a legacy single-provider config and no connected client → local, with the profile line', async () => {
+    writeConfig({ provider: 'openai', baseUrl: 'https://api.example.invalid', model: 'gpt' });
+    stubClients(['Claude Code', false]);
+    const { resolveInstallCollection } = await import('../resolve.js');
+
+    const result = await resolveInstallCollection(null);
+
+    expect(result.profileLine).toBe(PROFILE_LINE);
+    expect(result.note).toBeUndefined();
+    expect(await resolved(null)).toEqual({ kind: 'local' });
   });
 
-  it('one profile → backend, the note names it', async () => {
+  it('one profile and no connected client → local, with the profile line', async () => {
     writeConfig({ version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } } });
+    stubClients(['Claude Code', false]);
+    const { resolveInstallCollection } = await import('../resolve.js');
+
+    expect((await resolveInstallCollection(null)).profileLine).toBe(PROFILE_LINE);
+  });
+
+  it('a profile on a machine installed local → no profile line', async () => {
+    writeConfig({ version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } } });
+    const { resolveInstallCollection } = await import('../resolve.js');
+
+    expect((await resolveInstallCollection(LOCAL_SETTINGS)).profileLine).toBeUndefined();
+  });
+
+  it('a connected client, with or without a profile → backend, the note names the clients', async () => {
+    writeConfig({ version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } } });
+    stubClients(['Claude Code', true], ['Codex', false], ['Gemini CLI', false, 'boom']);
 
     expect(await resolved(null)).toEqual({
       kind: 'backend',
       note:
-        'Local analytics mode not turned on: this machine has a CodeMie CLI profile (work). To turn it on, delete the ' +
-        'profile and run this command again.',
+        'Local analytics mode not turned on: this machine is connected to a CodeMie project (Claude Code, Gemini CLI). ' +
+        'To turn it on, run `codemie proxy disconnect`, then this command again.',
     });
+    const { resolveInstallCollection } = await import('../resolve.js');
+    expect((await resolveInstallCollection(null)).profileLine).toBeUndefined();
   });
 
   it('a config file that does not parse → throws, naming the file alone and nothing of its text', async () => {
@@ -174,29 +208,15 @@ describe('resolveInstallCollection', () => {
     return error as Error;
   }
 
-  it('settings installed local, and a profile added since → rejects, naming the profile and the uninstall', async () => {
-    writeConfig({ version: 2, activeProfile: 'work', profiles: { work: { name: 'work', provider: 'ai-run-sso' } } });
+  it('settings installed local never read the connectors and never throw over them', async () => {
+    const readClientTargetStates = vi.fn(async () => {
+      throw new Error('connectors read');
+    });
+    vi.doMock('../../../proxy/client-targets.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../proxy/client-targets.js')>()), readClientTargetStates }));
 
-    const { message } = await refusal(LOCAL_SETTINGS);
-
-    expect(message).toBe(
-      'This machine runs the local analytics mode and has a CodeMie CLI profile (work). Delete the profile, ' +
-        'or run `codemie analytics sync uninstall` to leave the local mode.'
-    );
-    expect(message).not.toContain('proxy disconnect');
-  });
-
-  it('settings installed local and a live daemon with an upstream → rejects, naming the proxy and the uninstall', async () => {
-    await writeLiveState(home, { port: 4321, targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso', profile: 'p' });
-
-    const { message } = await refusal(LOCAL_SETTINGS);
-
-    expect(message).toBe(
-      'This machine runs the local analytics mode and a CodeMie proxy is running on it (http://127.0.0.1:4321), started ' +
-        "from a project's own CodeMie config. Delete that project's profile (run `codemie profile delete` in the project) " +
-        'and stop the proxy (`codemie proxy stop`), or run `codemie analytics sync uninstall` to leave the local mode.'
-    );
-    expect(message).not.toContain('proxy disconnect');
+    expect(await resolved(LOCAL_SETTINGS)).toEqual({ kind: 'local' });
+    expect(readClientTargetStates).not.toHaveBeenCalled();
   });
 
   it('settings installed local, no profile and a live local daemon → local', async () => {
@@ -213,7 +233,7 @@ describe('resolveInstallCollection', () => {
     );
   });
 
-  it('a connection record, a dead daemon\'s state with an upstream and an active connector, with no profile → local', async () => {
+  it('a connection record, a dead daemon\'s state with an upstream and an active connector, with no profile → backend, the connector is a connection', async () => {
     writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: 'work', updatedAt: '' }));
     writeFileSync(stateFile(home), JSON.stringify({
       pid: 999_999_999, port: 4001, url: 'http://127.0.0.1:4001', profile: 'work', gatewayKey: 'k',
@@ -222,19 +242,14 @@ describe('resolveInstallCollection', () => {
     const { writeCopilotConnectorScope } = await import('@/agents/core/copilot-connector-scope.js');
     await writeCopilotConnectorScope('copilot-cli-otlp', { enabled: true, scope: 'user' });
 
-    expect(await resolved(null)).toEqual({ kind: 'local' });
+    expect((await resolved(null)).kind).toBe('backend');
   });
 
-  it('no profile and a live daemon with an upstream → backend, the note names the proxy', async () => {
+  it('a live daemon with an upstream and no connected client → local', async () => {
     await writeLiveState(home, { port: 4321, targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso', profile: 'p' });
+    stubClients(['Claude Code', false]);
 
-    expect(await resolved(null)).toEqual({
-      kind: 'backend',
-      note:
-        'Local analytics mode not turned on: a CodeMie proxy is running on this machine (http://127.0.0.1:4321), started ' +
-        "from a project's own CodeMie config. To turn it on, delete that project's profile (run `codemie profile delete` " +
-        'in the project), stop the proxy (`codemie proxy stop`) and run this command again.',
-    });
+    expect(await resolved(null)).toEqual({ kind: 'local' });
   });
 
   it('no profile and a live local daemon → local', async () => {
@@ -274,9 +289,9 @@ describe('resolveUninstallCollection', () => {
     ['settings {} and the exclusion marks', {}, undefined, undefined, 'marks', 'local'],
     ['no settings and the local spool', undefined, undefined, undefined, 'spool', 'local'],
     ['settings {} and a live local daemon', {}, undefined, { mode: 'local' }, undefined, 'local'],
-    ['settings {}, the local spool and a profile', {}, PROFILE, undefined, 'spool', 'backend'],
-    ["settings {}, the local spool and a legacy single-provider config", {}, LEGACY, undefined, 'spool', 'backend'],
-    ['settings {}, the local spool and a live daemon with an upstream', {}, undefined, UPSTREAM, 'spool', 'backend'],
+    ['settings {}, the local spool and a profile', {}, PROFILE, undefined, 'spool', 'local'],
+    ["settings {}, the local spool and a legacy single-provider config", {}, LEGACY, undefined, 'spool', 'local'],
+    ['settings {}, the local spool and a live daemon with an upstream', {}, undefined, UPSTREAM, 'spool', 'local'],
     ['settings {}, the local spool and a config that is not JSON', {}, '{ not json', undefined, 'spool', 'backend'],
     ['settings with local: true and a profile, no trace', LOCAL_SETTINGS, PROFILE, undefined, undefined, 'local'],
     ['settings that are not JSON', '{not json', undefined, undefined, undefined, 'backend'],
@@ -286,6 +301,24 @@ describe('resolveUninstallCollection', () => {
     if (config !== undefined) writeConfig(config);
     if (daemon !== undefined) await writeLiveState(home, daemon);
     if (trace !== undefined) stageTrace(trace);
+    const { resolveUninstallCollection } = await import('../resolve.js');
+    const { LocalExportSource } = await sources();
+
+    const collection = await resolveUninstallCollection();
+
+    expect(collection.exportSource() instanceof (LocalExportSource as never) ? 'local' : 'backend').toBe(expected);
+  });
+
+  it.each([
+    ['a connected client and the local spool', true, 'backend'],
+    ['no connected client and the local spool', false, 'local'],
+  ] as const)('settings {} and %s → %s', async (_name, connected, expected) => {
+    writeSettings({});
+    stageTrace('spool');
+    vi.doMock('../../../proxy/client-targets.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../proxy/client-targets.js')>()),
+      readClientTargetStates: vi.fn(async () => [{ target: { label: 'Claude Code' }, connected }]),
+    }));
     const { resolveUninstallCollection } = await import('../resolve.js');
     const { LocalExportSource } = await sources();
 
