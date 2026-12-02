@@ -1637,58 +1637,67 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     });
   });
 
-  describe('--include-personal-subscriptions and the work-consent question', () => {
-    const HINT_USER = '  To send analytics from personal Claude subscriptions in any repository later, run: codemie proxy analytics consent grant --all (applies to new sessions only)';
-    const HINT_PROJECT = '  To send analytics from personal Claude subscriptions in this repository later, run in the repository: codemie proxy analytics consent grant (applies to new sessions only)';
+  describe('--include-personal-subscriptions and the consent question (per project)', () => {
+    const NOT_REPORTED = '  Analytics from personal Claude subscriptions are not reported for this project — run: codemie proxy analytics consent grant';
+    /** The destination a connect on profile `p` saves, and the answer key it owns. */
+    const destination = { project: 'proj', environmentUrl: HAPPY_LOGIN.apiUrl, owner: HAPPY_LOGIN.email };
 
     const printedLines = (): string[] => console_.log().mock.calls.map(([message]) => stripAnsi(String(message)));
+    const notices = (): string => stderrSpy.mock.calls.map(([m]) => stripAnsi(String(m))).join('');
     async function run(opts: ConnectOptions): Promise<void> {
       await withFreshDaemon();
       const { connectTargets } = await import('../connect-orchestrator.js');
       await connectTargets(opts);
     }
+    const answerKey = async () => (await import('@/agents/core/evidence/project-consent.js')).answerKeyOf(destination);
+    const storeAnswer = async (answer: 'yes' | 'no'): Promise<void> => {
+      const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      await writeAnswer(await answerKey(), answer);
+    };
     const mocks = async () => ({
       record: vi.mocked((await import('../connect-consent.js')).recordConnectConsent),
       prompt: vi.mocked((await import('../prompts/analytics-confirmation.js')).promptAnalyticsConfirmation),
       write: vi.mocked((await import('../connectors/claude-code-otlp.js')).writeClaudeCodeOtlpConfig),
     });
 
-    it.each([
-      [undefined, 'user'],
-      ['user', 'user'],
-      ['project', 'project'],
-    ] as const)('flag with --yes (scope %s) records the %s consent once, after the writer succeeded, with no prompt and no hint', async (scope, recorded) => {
+    let stderrSpy: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    });
+    afterEach(() => {
+      stderrSpy.mockRestore();
+    });
+
+    it.each([undefined, 'user', 'project'] as const)('flag with --yes (scope %s) records a yes for the destination once, after the writer, with no prompt', async (scope) => {
       await run({ targets: { claudeCodeOtlp: true }, yes: true, includePersonalSubscriptions: true, scope });
       const { record, prompt, write } = await mocks();
 
       expect(prompt).not.toHaveBeenCalled();
       expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith(recorded, 'p');
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
       expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
-      expect(printedLines()).not.toContain(HINT_USER);
-      expect(printedLines()).not.toContain(HINT_PROJECT);
+      expect(printedLines()).not.toContain(NOT_REPORTED);
     });
 
-    it('without the flag, --yes asks nothing, records nothing and prints no hint (d)', async () => {
+    it('without the flag, --yes asks nothing and records nothing', async () => {
       await run({ targets: { claudeCodeOtlp: true }, yes: true });
       const { record, prompt } = await mocks();
 
       expect(prompt).not.toHaveBeenCalled();
       expect(record).not.toHaveBeenCalled();
-      expect(printedLines()).not.toContain(HINT_USER);
     });
 
     it.each([
       ['user', undefined],
       ['project', 'project'],
-    ] as const)('interactive without the flag (%s scope) puts the consent question to the prompt', async (scope, given) => {
+    ] as const)('interactive, no answer stored (%s scope): the consent question is put', async (scope, given) => {
       await run({ targets: { claudeCodeOtlp: true }, scope: given });
       const { prompt } = await mocks();
 
       expect(prompt.mock.calls[0][0]).toEqual(expect.objectContaining({ workConsentQuestion: { scope } }));
     });
 
-    it('Confirm on the question records the consent; no hint', async () => {
+    it('Confirm on the question records a yes', async () => {
       await withFreshDaemon();
       const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
       vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('enable-with-consent');
@@ -1698,25 +1707,65 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       const { record } = await mocks();
       expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith('user', 'p');
-      expect(printedLines()).not.toContain(HINT_USER);
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
     });
 
-    it.each([
-      [undefined, HINT_USER],
-      ['project', HINT_PROJECT],
-    ] as const)('Decline on the question (scope %s) records nothing and prints the hint after the configured line', async (scope, hint) => {
+    it.each([undefined, 'project'] as const)('Decline on the question (scope %s) records a no after the configured line', async (scope) => {
       await run({ targets: { claudeCodeOtlp: true }, scope });
-      const { record } = await mocks();
+      const { record, write } = await mocks();
 
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
+    });
+
+    it('a stored no: an interactive connect does not ask, wires the hooks and prints the not-reported line with grant (AC6)', async () => {
+      await storeAnswer('no');
+      await run({ targets: { claudeCodeOtlp: true } });
+      const { record, prompt, write } = await mocks();
+
+      expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(write).toHaveBeenCalledTimes(1);
       expect(record).not.toHaveBeenCalled();
       const lines = printedLines();
       const configured = lines.findIndex((line) => line.includes('Claude Code Analytics configured successfully'));
       expect(configured).toBeGreaterThan(-1);
-      expect(lines.indexOf(hint)).toBeGreaterThan(configured);
+      expect(lines.indexOf(NOT_REPORTED)).toBeGreaterThan(configured);
     });
 
-    it('a declined main question records nothing and prints no hint', async () => {
+    it.each([false, true])('a stored no stands against the flag (--yes %s): nothing recorded, the notice names the no and grant (AC7)', async (yes) => {
+      await storeAnswer('no');
+      await run({ targets: { claudeCodeOtlp: true }, yes, includePersonalSubscriptions: true });
+      const { record, write } = await mocks();
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(record).not.toHaveBeenCalled();
+      expect(notices()).toContain('"no"');
+      expect(notices()).toContain('codemie proxy analytics consent grant');
+    });
+
+    it('a stored yes: no question, nothing recorded, no not-reported line', async () => {
+      await storeAnswer('yes');
+      await run({ targets: { claudeCodeOtlp: true } });
+      const { record, prompt } = await mocks();
+
+      expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(record).not.toHaveBeenCalled();
+      expect(printedLines()).not.toContain(NOT_REPORTED);
+    });
+
+    it.each([false, true])('an old all-folders agreement and no answer: a yes is written without asking (--yes %s)', async (yes) => {
+      const { connectAllFolders } = await import('@/agents/core/evidence/consent-store.js');
+      const { owner_hash, api_identity } = await answerKey();
+      await connectAllFolders({ owner_hash, api_identity });
+      await run({ targets: { claudeCodeOtlp: true }, yes });
+      const { record, prompt } = await mocks();
+
+      if (!yes) expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+    });
+
+    it('a declined main question records nothing', async () => {
       await withFreshDaemon();
       const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
       vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
@@ -1727,52 +1776,24 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       const { record, write } = await mocks();
       expect(record).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
-      expect(printedLines()).not.toContain(HINT_USER);
       expect(printedLines()).toContain('Claude Code analytics was not enabled.');
     });
 
-    it('with the flag and no --yes the question is not asked, the consent is recorded, no hint', async () => {
+    it('with the flag and no --yes the question is not asked and a yes is recorded', async () => {
       await run({ targets: { claudeCodeOtlp: true }, includePersonalSubscriptions: true });
       const { record, prompt } = await mocks();
 
       expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
-      expect(record).toHaveBeenCalledTimes(1);
-      expect(printedLines()).not.toContain(HINT_USER);
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
     });
 
-    it('project scope whose project does not resolve: no question without the flag', async () => {
-      const { resolveConsentProject } = await import('../consent-project.js');
-      await withFreshDaemon();
-      vi.mocked(resolveConsentProject).mockRejectedValue(new Error('No CodeMie project resolved'));
-      const { connectTargets } = await import('../connect-orchestrator.js');
-
-      await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project' });
-
-      const { prompt, record } = await mocks();
-      expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
-      expect(record).not.toHaveBeenCalled();
-      expect(printedLines()).not.toContain(HINT_PROJECT);
+    it('--scope project prints the plain notice that consent covers the whole project (AC11)', async () => {
+      await run({ targets: { claudeCodeOtlp: true }, yes: true, profile: 'p', scope: 'project' });
+      expect(notices()).toContain('whole project');
+      expect(notices()).not.toContain('Deprecated');
     });
 
-    it('project scope whose project does not resolve: the flag fails before anything is started or written', async () => {
-      const { resolveConsentProject } = await import('../consent-project.js');
-      const { ConfigurationError } = await import('../../../../utils/errors.js');
-      await withFreshDaemon();
-      vi.mocked(resolveConsentProject).mockRejectedValue(new ConfigurationError('No CodeMie project resolved for this folder.'));
-      const { spawnDaemon } = await import('../daemon-spawn.js');
-      const { connectTargets } = await import('../connect-orchestrator.js');
-
-      await expect(
-        connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project', yes: true, includePersonalSubscriptions: true }),
-      ).rejects.toThrow('process.exit:1');
-
-      const { record, write } = await mocks();
-      expect(spawnDaemon).not.toHaveBeenCalled();
-      expect(write).not.toHaveBeenCalled();
-      expect(record).not.toHaveBeenCalled();
-    });
-
-    it('a failed Claude Code writer records nothing and prints no hint', async () => {
+    it('a failed Claude Code writer records nothing', async () => {
       await withFreshDaemon();
       const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
       vi.mocked(writeClaudeCodeOtlpConfig).mockRejectedValueOnce(new Error('settings are read-only'));
@@ -4976,6 +4997,34 @@ describe('connectTargets — the stored background destination (background-desti
 
     expect(vi.mocked(ConfigLoader.load)).toHaveBeenCalledWith(expect.anything(), { name: 'p' });
     expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+  });
+
+  it.each([false, true])('a connect with no background connector (--vscode, --yes %s) neither chooses nor saves a destination', async (yes) => {
+    await setupHappyMocks();
+    vi.doMock('inquirer', () => ({ default: { prompt: vi.fn(async () => { throw new Error('no prompt expected'); }) } }));
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+      [{ name: 'p', profile: { provider: 'ai-run-sso' } }, { name: 'q', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+    );
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState() as Awaited<ReturnType<typeof spawnDaemon>>);
+    const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+    vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    try {
+      await connectTargets({ targets: { vscode: true }, yes });
+    } finally {
+      stderr.mockRestore();
+    }
+
+    expect(writeVsCodeLanguageModelsConfig).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(0);
+    expect(existsSync(destinationFile())).toBe(false);
+    expect(stderr.mock.calls.map(([m]) => String(m)).join('')).not.toContain('Deprecated');
   });
 
   it('the destination is saved before the work consent is recorded', async () => {

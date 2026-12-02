@@ -47,7 +47,7 @@ function printResults(results: HoldReleaseResult[]): number {
     if (r.outcome !== 'released') console.log(chalk.yellow(`  Not released: ${r.sessionId}: ${notReleasedText(r)}`));
   }
   if (results.some((r) => r.reason === 'work_consent_required' && r.detail === 'no_consent')) {
-    console.log(renderHint({ reason: 'grant the consent from the session folder (or with --all) first, then run this again', command: 'codemie proxy analytics consent grant' }));
+    console.log(renderHint({ reason: 'grant the consent for the project first (one answer, valid in every folder), then run this again', command: 'codemie proxy analytics consent grant' }));
   }
   return released;
 }

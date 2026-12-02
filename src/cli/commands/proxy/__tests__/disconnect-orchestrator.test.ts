@@ -219,6 +219,33 @@ describe('disconnectTargets', () => {
 
     expect(process.exitCode).toBe(1);
   });
+
+  it('keeps the stored background destination and the consent answers byte for byte (AC12)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'disconnect-records-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeStoredDestination, storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      const { answerKeyOf, projectConsentPath, writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      const destination = { project: 'proj', environmentUrl: 'https://api.example.com', owner: 'u@example.com', loginUrl: 'https://api.example.com' };
+      await writeStoredDestination(destination);
+      await writeAnswer(answerKeyOf(destination), 'no');
+      const { readFile } = await import('node:fs/promises');
+      const before = [await readFile(storedDestinationPath()), await readFile(projectConsentPath())];
+      vi.doMock('../connectors/claude-code-otlp.js', () => ({
+        removeClaudeCodeOtlpConfig: vi.fn().mockResolvedValue({ removed: true, path: '/home/u/.claude/settings.json', mode: 'full' }),
+      }));
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: { claudeCodeOtlp: true } });
+
+      expect(await readFile(storedDestinationPath())).toEqual(before[0]);
+      expect(await readFile(projectConsentPath())).toEqual(before[1]);
+    } finally {
+      vi.unstubAllEnvs();
+      await (await import('@/utils/logger.js')).logger.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
 
 describe('disconnectTargets — the analytics aggregates', () => {

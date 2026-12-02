@@ -61,12 +61,14 @@ import {
   writeCodexDesktopConfig,
 } from './connectors/codex-desktop.js';
 import { confirmClaudeCodeOtlp, runClaudeCodeOtlp, type ClaudeCodeOtlpAgreement, type ClaudeCodeOtlpDisplay } from './claude-code-otlp-flow.js';
-import { printEnableLaterHint, recordConnectConsent } from './connect-consent.js';
+import { printStoredNoLine, recordConnectConsent } from './connect-consent.js';
+import { answerKeyOf, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
 import { writeCopilotChatOtlpConfig } from './connectors/copilot-chat-otlp.js';
 import { writeCopilotCliOtlpConfig } from './connectors/copilot-cli-otlp.js';
 import { isOmpExtensionInstalled, writeOmpExtension } from './connectors/omp.js';
 import { CLIENT_CONFIGS, type ClientConfig } from './analytics-delivery-lines.js';
 import {
+  ANALYTICS_AGGREGATES,
   aggregateConnectExamples,
   aggregateFlagOf,
   aggregateListRows,
@@ -106,10 +108,16 @@ import {
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
-import { printSessionAnalyticsNotice } from './session-analytics-notice.js';
+import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import { writeStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { chooseConnectProfile, confirmConnectDestination, type ConnectDestination } from './connect-destination.js';
+import {
+  chooseConnectProfile,
+  confirmConnectDestination,
+  resolveSsoProxyConfig,
+  type ConnectDestination,
+  type ConnectProfileChoice,
+} from './connect-destination.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -1089,6 +1097,18 @@ const PROFILE_SOURCE_LABELS: Record<ConnectDestination['profileSource'], string>
 };
 
 /**
+ * The background connectors: the targets the analytics aggregates set (Claude Code, the VS Code Claude Code extension,
+ * Claude Desktop, Copilot Chat and Copilot CLI), whose sessions the proxy daemon collects. A connect with one of them
+ * chooses, confirms and saves the background destination; one without (VS Code BYOK, Codex Desktop, oh-my-pi) runs on
+ * its profile as before and saves none.
+ */
+const BACKGROUND_CONNECTORS: ReadonlySet<AnalyticsMember> = new Set(ANALYTICS_AGGREGATES.flatMap((aggregate) => aggregate.members));
+
+export function hasBackgroundConnector(targets: ConnectTargets): boolean {
+  return [...BACKGROUND_CONNECTORS].some((member) => targets[member]);
+}
+
+/**
  * Configure every requested target over a single daemon lifecycle. Bare invocation
  * (no target flag) prints the target list and returns without side effects. A member of an aggregate given whose
  * application is not found is dropped before any check made for it; when none is left, one line and nothing else. Claude
@@ -1125,6 +1145,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   warnIgnoredAnalyticsFlags(targets, opts.scope, Boolean(opts.yes), Boolean(opts.includePersonalSubscriptions));
   // A project scope narrows only the sessions the connector tracks; CodeMie-inference launches are always reported.
   if (opts.scope === 'project' && ANALYTICS_TARGETS.some((t) => targets[t.key])) printSessionAnalyticsNotice();
+  // `--scope project` keeps limiting the folders; the consent answer is per project, valid in every folder.
+  if (opts.scope === 'project' && targets.claudeCodeOtlp) printPlainNotice(SCOPE_PROJECT_CONSENT_NOTICE);
   // Coalesced only after the ignored-flag checks above, which need to see an omitted --scope.
   const scope: AllowlistScope = opts.scope ?? 'user';
 
@@ -1154,7 +1176,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
-  let connectDestination: ConnectDestination;
+  /** The destination this connect saves; none for a connect without a background connector. */
+  let connectDestination: ConnectDestination | undefined;
+  /** The consent answer key: the destination's project, environment and owner (its owner owns the answer). */
+  let answerKey: AnswerKey | undefined;
   /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
   let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
@@ -1174,9 +1199,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       }));
     }
 
-    // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
+    // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here. Only a connect
+    // with a background connector chooses (and later saves) the destination; any other runs on its profile as before.
     const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
-    const resolved = await chooseConnectProfile(destinationOptions);
+    const background = hasBackgroundConnector(activeTargets);
+    const resolved: ConnectProfileChoice | Awaited<ReturnType<typeof resolveSsoProxyConfig>> = background
+      ? await chooseConnectProfile(destinationOptions)
+      : await resolveSsoProxyConfig(opts.profile, label, commandExample);
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1221,9 +1250,11 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     );
 
     // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
-    const confirmedDestination = await confirmConnectDestination(resolved, destinationOptions);
-    if (!confirmedDestination) return failBeforeDispatch();
-    connectDestination = confirmedDestination;
+    if ('stored' in resolved) {
+      const confirmedDestination = await confirmConnectDestination(resolved, destinationOptions);
+      if (!confirmedDestination) return failBeforeDispatch();
+      connectDestination = confirmedDestination;
+    }
 
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
@@ -1236,12 +1267,15 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       { silent: Boolean(opts.yes), insiders, desktopConfigFile }
     );
 
-    if (activeTargets.claudeCodeOtlp && otlpDisplay) {
+    if (activeTargets.claudeCodeOtlp && otlpDisplay && connectDestination) {
+      const key = answerKeyOf(connectDestination.destination);
+      answerKey = key;
       const confirmed = await confirmClaudeCodeOtlp(
         scope,
         Boolean(opts.overwrite),
         Boolean(opts.yes),
         otlpDisplay,
+        key,
         Boolean(opts.includePersonalSubscriptions),
       ).catch((error: unknown) => failAggregateInvalidProjectList(error, members, results, () => {
         // The list is checked before the prompt opens, so the prompt never named the profile.
@@ -1277,14 +1311,14 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // The record is written after wiring succeeds (below), not at spawn time; the lock is
     // released before the targets are written.
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
-      await buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort(), connectDestination.destination),
+      await buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort(), connectDestination?.destination),
       config,
       // A replaced destination restarts the daemon: the match compares the project only, not the environment or login.
-      Boolean(opts.restartDaemon) || connectDestination.replaced,
+      Boolean(opts.restartDaemon) || Boolean(connectDestination?.replaced),
       verbose,
       false,
       false,
-      connectDestination.destination
+      connectDestination?.destination
     ));
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
@@ -1302,12 +1336,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   }
 
   // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
-  let destinationSaved = !connectDestination.changed;
+  const savedDestination = connectDestination;
+  let destinationSaved = !savedDestination?.changed;
   const saveDestination = async (): Promise<void> => {
-    if (destinationSaved) return;
+    if (destinationSaved || !savedDestination) return;
     destinationSaved = true;
     try {
-      await writeStoredDestination(connectDestination.destination);
+      await writeStoredDestination(savedDestination.destination);
     } catch (error) {
       results.push({ label: 'Background destination', ok: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -1356,11 +1391,11 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     const r = await runIfScopeUnchanged(target, scopeBaselines, analyticsWriters[target.key]);
     results.push(r);
     memberOk.set(target.key, r.ok);
-    // The consent is recorded only once Claude Code settings are written; a denied question leaves the way to grant it later.
+    // The answer is recorded only once Claude Code settings are written (a "no" too); a stored "no" is said with the grant command.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
       await saveDestination();
-      if (agreement.workConsent) results.push(await recordConnectConsent(scope, profile));
-      else if (agreement.deniedQuestion) printEnableLaterHint(scope);
+      if (agreement.answer && answerKey) results.push(await recordConnectConsent(answerKey, agreement.answer));
+      else if (agreement.storedNo) printStoredNoLine();
     }
   }
   for (const member of notFound) {

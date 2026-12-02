@@ -285,8 +285,8 @@ describe('promptAnalyticsConfirmation', () => {
     };
 
     it.each([
-      ['project', "Include analytics from personal Claude subscriptions in this repository?"],
-      ['user', "Include analytics from personal Claude subscriptions in any repository?"],
+      ['project', "Include analytics from personal Claude subscriptions for this project, in every folder?"],
+      ['user', "Include analytics from personal Claude subscriptions for this project, in every folder?"],
     ] as const)('asks the unchanged main question first, then a Confirm / Decline list for %s scope, Confirm preselected', async (scope, text) => {
       answers(true, true);
 
