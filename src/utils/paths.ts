@@ -261,6 +261,21 @@ export async function isSamePathResolved(a: string, b: string): Promise<boolean>
 }
 
 /**
+ * Whether two paths are the same file on disk, by device and inode. Unlike {@link isSamePathResolved} this also
+ * sees a hard link, whose path differs from the original even after `realpath`. False when either file cannot be
+ * read, and when a filesystem reports no usable inode (`0`, as some Windows volumes do), so it never matches by guess.
+ */
+export async function isSameFile(a: string, b: string): Promise<boolean> {
+  try {
+    const { stat } = await import('fs/promises');
+    const [sa, sb] = await Promise.all([stat(a), stat(b)]);
+    return sa.ino !== 0 && sb.ino !== 0 && sa.ino === sb.ino && sa.dev === sb.dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Synchronous twin of {@link isSamePathResolved}, for callers that cannot await (display labels).
  * Same semantics: both sides go through `realpath.native`, and a side that cannot be resolved keeps its raw path.
  */
