@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setUpHome, tearDownHome } from '../../shared/analytics-collection/__tests__/stand.js';
 
@@ -23,26 +23,17 @@ const h = vi.hoisted(() => {
           : value,
       ])
     );
-  return {
-    resolveError: undefined as Error | undefined,
-    spawned,
-    childProcessStandIn,
-    // Every probe the summary needs passes: npm, the AWS CLI and the scheduled job with existing paths.
-    allPass: false,
-    jobEntry: '',
-  };
+  return { resolveError: undefined as Error | undefined, spawned, childProcessStandIn };
 });
 
 vi.mock('node:child_process', async (importOriginal) => h.childProcessStandIn(await importOriginal()));
 vi.mock('child_process', async (importOriginal) => h.childProcessStandIn(await importOriginal()));
-// Every probe of the machine finds nothing, unless a test makes npm and the AWS CLI pass.
+// Every probe of the machine finds nothing.
 vi.mock('@/utils/processes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/processes.js')>()),
-  exec: vi.fn(async (command: string) => {
-    if (h.allPass && command === 'aws') return { code: 0, stdout: 'aws-cli/2.0.0', stderr: '' };
+  exec: vi.fn(async () => {
     throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
   }),
-  getVersion: vi.fn(async () => (h.allPass ? '10.0.0' : null)),
   commandExists: vi.fn(async () => false),
   getCommandPath: vi.fn(async () => null),
   getCommandMatches: vi.fn(async () => []),
@@ -62,23 +53,6 @@ vi.mock('@/workflows/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/workflows/index.js')>()),
   detectVCSProvider: vi.fn(() => ({ isGitRepo: false })),
 }));
-// The scheduler as it is, unless a test makes the job registered with a Node and CLI that exist.
-vi.mock('@/cli/commands/analytics/sync/scheduler/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/cli/commands/analytics/sync/scheduler/index.js')>();
-  return {
-    ...actual,
-    createScheduler: (...args: Parameters<typeof actual.createScheduler>) => {
-      const real = actual.createScheduler(...args);
-      if (!h.allPass) return real;
-      return {
-        ...real,
-        query: async () => 'enabled' as const,
-        exists: async () => 'present' as const,
-        command: async () => ({ node: process.execPath, entry: h.jobEntry, args: [], env: {} }),
-      };
-    },
-  };
-});
 // The resolver as it is, unless a test makes it reject.
 vi.mock('@/cli/commands/shared/analytics-collection/resolve.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/cli/commands/shared/analytics-collection/resolve.js')>();
@@ -108,8 +82,6 @@ beforeEach(() => {
   // The working folder is the home: a project config of the folder the tests run in holds no profile here.
   vi.spyOn(process, 'cwd').mockReturnValue(home);
   h.resolveError = undefined;
-  h.allPass = false;
-  h.jobEntry = '';
   h.spawned.length = 0;
   printed = [];
   exitCodes = [];
@@ -138,16 +110,11 @@ async function doctor(): Promise<string> {
   return printed.join('\n');
 }
 
-// eslint-disable-next-line no-control-regex
-const plain = (output: string): string => output.replace(/\x1b\[[0-9;]*m/g, '');
-
-/** The output up to the proxy check, the last check, without the Active Profile section, its colours dropped. */
-function otherSections(output: string): string {
-  const text = plain(output);
-  const beforeProxy = text.slice(0, text.indexOf('\nProxy:\n'));
-  const profileStart = beforeProxy.indexOf('\nActive Profile:\n');
-  const profileEnd = beforeProxy.indexOf('\nJWT', profileStart);
-  return beforeProxy.slice(0, profileStart) + beforeProxy.slice(profileEnd);
+/** The output up to the proxy check, the last check, its colours dropped: every other check's own lines. */
+function beforeProxy(output: string): string {
+  // eslint-disable-next-line no-control-regex
+  const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
+  return plain.slice(0, plain.indexOf('\nProxy:\n'));
 }
 
 describe('createDoctorCommand', () => {
@@ -166,42 +133,17 @@ describe('createDoctorCommand', () => {
 
   it('a collection that does not resolve fails the proxy check alone, and the other checks run', async () => {
     writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify(SETTINGS));
-    const resolvedOutput = await doctor();
-    const resolved = otherSections(resolvedOutput);
+    const resolved = beforeProxy(await doctor());
     printed.length = 0;
     exitCodes.length = 0;
     h.resolveError = new Error('settings unreadable');
 
     const output = await doctor();
 
-    expect(plain(resolvedOutput)).toContain('No CLI profile: this machine is in the local analytics mode');
-    expect(plain(resolvedOutput)).not.toContain('No configuration found');
-    expect(plain(output)).toContain('No configuration found');
     expect(output).toContain('Proxy check failed: settings unreadable');
     for (const name of OTHER_CHECKS) expect(resolved).toContain(`\n${name}:\n`);
-    expect(otherSections(output)).toBe(resolved);
+    expect(beforeProxy(output)).toBe(resolved);
     expect(exitCodes).toEqual([1]);
     expect(h.spawned).toEqual([]);
-  });
-
-  it('on a machine in the local mode with nothing else wrong exits 0', async () => {
-    writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify(SETTINGS));
-    mkdirSync(join(home, 'analytics', 'sessions'), { recursive: true });
-    h.jobEntry = join(home, 'codemie.js');
-    writeFileSync(h.jobEntry, '');
-    h.allPass = true;
-
-    const output = await doctor();
-
-    expect(plain(output), output).toContain('✓ All checks passed!');
-    expect(exitCodes).toEqual([]);
-  });
-
-  it('on a machine in the local mode names no command the mode refuses', async () => {
-    writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify(SETTINGS));
-
-    const output = plain(await doctor());
-
-    for (const command of ['codemie setup', 'proxy connect', 'proxy disconnect']) expect(output).not.toContain(command);
   });
 });

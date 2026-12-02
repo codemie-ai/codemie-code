@@ -19,7 +19,7 @@ import {
   type FolderStream,
 } from './analytics-folder-paths.js';
 import { isSessionExcluded } from './analytics-exclusion-mark.js';
-import { encodeHookRecord, addLineId, decodeHookRecord, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
+import { encodeHookRecord, addLineId, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
 import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
 import { createStatus, readStatus, writeStatus } from './session-status.js';
@@ -352,22 +352,4 @@ export async function resolveMarkers(): Promise<void> {
     await cutToLengths(sessionId, marker);
     await unlink(markerPath(sessionId));
   }
-}
-
-/**
- * The `type`, `timestamp` and `event_id` of each hook record in the session's hooks file of the analytics folder; a
- * line that does not decode is skipped, a file that is missing or cannot be read answers none. Takes no session lock;
- * never throws.
- */
-export async function readFolderHookRecords(sessionId: string): Promise<Record<string, unknown>[]> {
-  let text: string;
-  try {
-    text = await readFile(folderPath(sessionId, 'hooks'), 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
-    }
-    return [];
-  }
-  return text.split('\n').flatMap((line) => decodeHookRecord(line) ?? []);
 }

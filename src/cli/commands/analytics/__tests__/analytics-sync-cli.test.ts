@@ -21,7 +21,6 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Command } from 'commander';
-import type { LocalSwitchOutcome } from '../../shared/analytics-collection/local-switch.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,24 +48,9 @@ vi.mock('../sync/status.js', () => ({
 
 const runSyncMock = vi.fn();
 const realSyncDepsMock = vi.fn();
-const emitRunLineMock = vi.hoisted(() => vi.fn());
-vi.mock('../sync/run-sync.js', async (importOriginal) => {
-  emitRunLineMock.mockImplementation((await importOriginal<typeof import('../sync/run-sync.js')>()).emitRunLine);
-  return {
-    runSync: (...a: unknown[]) => runSyncMock(...a),
-    realSyncDeps: (...a: unknown[]) => realSyncDepsMock(...a),
-    emitRunLine: (...a: unknown[]) => emitRunLineMock(...a),
-  };
-});
-
-// The dispatch cases run with the real HOME: the real one-time switch never runs here.
-const switchToLocalOnceMock = vi.fn(async (): Promise<LocalSwitchOutcome | null> => null);
-const SWITCH_MODULE = '../../shared/analytics-collection/local-switch.js';
-const switchModuleMock = (): { switchToLocalOnce: () => Promise<LocalSwitchOutcome | null> } => ({
-  switchToLocalOnce: () => switchToLocalOnceMock(),
-});
-vi.mock('../../shared/analytics-collection/local-switch.js', () => ({
-  switchToLocalOnce: () => switchToLocalOnceMock(),
+vi.mock('../sync/run-sync.js', () => ({
+  runSync: (...a: unknown[]) => runSyncMock(...a),
+  realSyncDeps: (...a: unknown[]) => realSyncDepsMock(...a),
 }));
 
 const runUninstallMock = vi.fn();
@@ -308,48 +292,14 @@ describe('analytics sync CLI wiring — subcommand dispatch', () => {
 
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
     expect(process.exitCode).toBe(0);
-    expect(switchToLocalOnceMock).not.toHaveBeenCalled();
-    expect(emitRunLineMock).not.toHaveBeenCalled();
   });
 
   it('"sync run --scheduled" is accepted (no "unexpected argument") and still reaches runSync', async () => {
     runSyncMock.mockResolvedValue(0);
     await parse(['sync', 'run', '--scheduled']);
 
-    expect(switchToLocalOnceMock).toHaveBeenCalled();
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
     expect(process.exitCode).toBe(0);
-    expect(emitRunLineMock).not.toHaveBeenCalled();
-  });
-
-  it('"sync run --scheduled" with a switch that rejects still reaches runSync and logs no line of the switch', async () => {
-    runSyncMock.mockResolvedValue(0);
-    switchToLocalOnceMock.mockRejectedValueOnce(new Error('the switch broke'));
-    await parse(['sync', 'run', '--scheduled']);
-
-    expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
-    expect(process.exitCode).toBe(0);
-    expect(emitRunLineMock).not.toHaveBeenCalled();
-  });
-
-  it('"sync run --scheduled" with a switch module that cannot be loaded still reaches runSync', async () => {
-    runSyncMock.mockResolvedValue(0);
-    // A mock registered anew is the one way to make the module's next load throw: a factory's answer is kept.
-    vi.doMock(SWITCH_MODULE, () => {
-      throw new Error('the switch module cannot be loaded');
-    });
-    vi.resetModules();
-    try {
-      await parse(['sync', 'run', '--scheduled']);
-    } finally {
-      vi.doMock(SWITCH_MODULE, switchModuleMock);
-      vi.resetModules();
-    }
-
-    expect(switchToLocalOnceMock).not.toHaveBeenCalled();
-    expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
-    expect(process.exitCode).toBe(0);
-    expect(emitRunLineMock).not.toHaveBeenCalled();
   });
 
   it('sets a non-zero exitCode when runSync fails', async () => {
@@ -407,68 +357,6 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     expect(collection.exportSource()).toBeInstanceOf(LocalExportSource);
   });
 
-  it('"sync run --scheduled" after a switch: the collection resolved after it, its line printed and logged before the run\'s own', async () => {
-    switchToLocalOnceMock.mockImplementationOnce(async () => {
-      writeLocalSettings();
-      return { outcome: 'ok', text: 'local analytics mode turned on: Clients set up:   Claude Code' };
-    });
-    const lines: string[] = [];
-    const logged: string[] = [];
-    realSyncDepsMock.mockImplementationOnce(() => ({
-      now: () => new Date('2026-12-01T03:00:00.000Z'),
-      print: (line: string) => lines.push(line),
-      appendLog: async (line: string) => {
-        logged.push(line);
-      },
-    }));
-    runSyncMock.mockImplementationOnce(async (deps: { print(line: string): void }) => {
-      deps.print('the run\'s own line');
-      return 0;
-    });
-
-    await parse(['sync', 'run', '--scheduled']);
-
-    const { LocalExportSource } = await import('../../shared/analytics-collection/local.js');
-    const collection = realSyncDepsMock.mock.calls[0][0] as { exportSource(): unknown };
-    expect(collection.exportSource()).toBeInstanceOf(LocalExportSource);
-    expect(lines).toEqual([
-      '2026-12-01T03:00:00.000Z ok local analytics mode turned on: Clients set up:   Claude Code',
-      'the run\'s own line',
-    ]);
-    expect(logged).toEqual(['2026-12-01T03:00:00.000Z ok local analytics mode turned on: Clients set up:   Claude Code']);
-    expect(emitRunLineMock).toHaveBeenCalledOnce();
-    expect(process.exitCode).toBe(0);
-  });
-
-  it('"sync run --scheduled" after a switch that failed: its warn line printed and logged before the run\'s own', async () => {
-    switchToLocalOnceMock.mockImplementationOnce(async () => ({
-      outcome: 'warn',
-      text: 'local analytics mode not turned on: Install failed: x',
-    }));
-    const lines: string[] = [];
-    const logged: string[] = [];
-    realSyncDepsMock.mockImplementationOnce(() => ({
-      now: () => new Date('2026-12-01T03:00:00.000Z'),
-      print: (line: string) => lines.push(line),
-      appendLog: async (line: string) => {
-        logged.push(line);
-      },
-    }));
-    runSyncMock.mockImplementationOnce(async (deps: { print(line: string): void }) => {
-      deps.print('the run\'s own line');
-      return 0;
-    });
-
-    await parse(['sync', 'run', '--scheduled']);
-
-    expect(lines).toEqual([
-      '2026-12-01T03:00:00.000Z warn local analytics mode not turned on: Install failed: x',
-      'the run\'s own line',
-    ]);
-    expect(logged).toEqual(['2026-12-01T03:00:00.000Z warn local analytics mode not turned on: Install failed: x']);
-    expect(process.exitCode).toBe(0);
-  });
-
   it('"sync uninstall" runs the local teardown: the local spool is removed before the install', async () => {
     writeLocalSettings();
     mkdirSync(join(home, 'analytics', 'spool'), { recursive: true });
@@ -483,19 +371,12 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     expect(spoolAtRemoval).toBe(false);
   });
 
-  it('"sync status" passes the local mode line and the sync email', async () => {
+  it('"sync status" passes the local mode line', async () => {
     writeLocalSettings();
     await parse(['sync', 'status']);
 
-    const statusLines = createRealStatusDepsMock.mock.calls[0][0] as (context: {
-      job: { command(): Promise<null> };
-      settings: object;
-      resolveIdentity(): Promise<string>;
-    }) => Promise<string[]>;
-    expect(await statusLines({ job: { command: async () => null }, settings: {}, resolveIdentity: async () => 'jane.doe@x.com' })).toEqual([
-      `Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`,
-      '  Sync email:            jane.doe@x.com',
-    ]);
+    const statusLines = createRealStatusDepsMock.mock.calls[0][0] as () => string[];
+    expect(statusLines()).toEqual([`Mode: local — delivers the OTLP files of ${join(home, 'analytics', 'sessions')} beside the JSON report`]);
   });
 
   it('"sync install" with no settings and no profile hands createRealInstallDeps the local plan that stands down with no client', async () => {
@@ -530,15 +411,8 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     '  The OS job and the sync settings were removed.',
     '  The last-sent markers (webhook and git) and the run log were kept.',
   ];
-  const LOCAL_SETTINGS_ONLY = [
-    'Analytics sync uninstalled.',
-    '  No OS job of analytics sync was found.',
-    '  The sync settings were removed.',
-    '  The last-sent markers (webhook and git) and the run log were kept.',
-  ];
   const LOCAL_PART_ONLY = [
     'Analytics sync uninstalled.',
-    '  No OS job of analytics sync was found.',
     '  The last-sent markers (webhook and git) and the run log were kept.',
   ];
   let home: string;
@@ -551,11 +425,10 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     vi.resetModules();
     const actual = await vi.importActual<typeof import('../sync/uninstall.js')>('../sync/uninstall.js');
     runUninstallMock.mockImplementation(actual.runUninstall);
-    // The OS scheduler is the boundary: no job of this name is registered on the stand, and no sync job is found.
-    createRealUninstallDepsMock.mockImplementation((...args: Parameters<typeof actual.createRealUninstallDeps>) => ({
-      ...actual.createRealUninstallDeps(...args),
+    // The OS scheduler is the boundary: no job of this name is registered on the stand.
+    createRealUninstallDepsMock.mockImplementation((teardown: Parameters<typeof actual.createRealUninstallDeps>[0]) => ({
+      ...actual.createRealUninstallDeps(teardown),
       schedulerFor: () => ({ unregister: async () => false }),
-      findSyncJobs: async () => [],
     }));
     log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
@@ -605,7 +478,7 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
 
   const printed = (): string[] => log.mock.calls.map((call) => String(call[0]));
 
-  it('no profile and settings {} → removes the local part and the settings, the local summary', async () => {
+  it('no profile and settings {} → removes the local part and the settings, the uninstalled lines', async () => {
     await stageLocalMachine();
     writeFileSync(syncSettings(), '{}');
 
@@ -615,39 +488,10 @@ describe('analytics sync CLI wiring — "sync uninstall" past the border, by the
     expect(await claudeHooksLeft()).toBe(false);
     expect(existsSync(spool())).toBe(false);
     expect(existsSync(syncSettings())).toBe(false);
-    expect(printed()).toEqual(LOCAL_SETTINGS_ONLY);
+    expect(printed()).toEqual(UNINSTALLED);
   });
 
-  it('no profile, no settings file and a sync job of this home found → it is removed and named', async () => {
-    await stageLocalMachine();
-    const actual = await vi.importActual<typeof import('../sync/uninstall.js')>('../sync/uninstall.js');
-    const removed: string[] = [];
-    createRealUninstallDepsMock.mockImplementation((...args: Parameters<typeof actual.createRealUninstallDeps>) => ({
-      ...actual.createRealUninstallDeps(...args),
-      schedulerFor: (name: string) => ({
-        unregister: async () => {
-          removed.push(name);
-          return name === 'orphan-sync';
-        },
-      }),
-      findSyncJobs: async () => [{
-        name: 'orphan-sync',
-        command: { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js', args: ['analytics', 'sync', 'run', '--scheduled'], env: { CODEMIE_HOME: home } },
-      }],
-    }));
-
-    await parse(['sync', 'uninstall']);
-
-    expect(process.exitCode).toBe(0);
-    expect(removed).toEqual(['orphan-sync']);
-    expect(printed()).toEqual([
-      'Analytics sync uninstalled.',
-      '  The OS job orphan-sync was removed.',
-      '  The last-sent markers (webhook and git) and the run log were kept.',
-    ]);
-  });
-
-  it('no profile and no settings file → the same removal, the local summary with no settings line', async () => {
+  it('no profile and no settings file → the same removal, the uninstalled lines with no job-and-settings line', async () => {
     await stageLocalMachine();
 
     await parse(['sync', 'uninstall']);

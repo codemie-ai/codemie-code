@@ -28,7 +28,6 @@ import { addProjectPath, removeProjectPath } from '@/agents/core/project-allowli
 import { getCopilotHome } from '@/agents/plugins/copilot-cli/copilot-cli.paths.js';
 import { CLI_HOOK_EVENT_NAMES, COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
 import { removeFileThroughLink, writeAtomically } from './vscode.js';
-import { processHookRuntime, type HookRuntime } from './hook-runtime.js';
 
 export const CLI_HOOK_TIMEOUT_SECONDS = 30;
 const CLI_HOOK_FILE_NAME = 'codemie-copilot-cli-hooks.json';
@@ -37,8 +36,6 @@ export interface WriteCopilotCliOtlpOptions {
   scope?: 'user' | 'project';
   /** With no `scope`: an enabled project-scope record is written back as it is, anything else is scope `user`. */
   keepProjectList?: boolean;
-  /** The Node and the environment the hook entries carry; this process's own by default. */
-  runtime?: HookRuntime;
 }
 
 export interface WriteCopilotCliOtlpResult {
@@ -60,46 +57,34 @@ export interface RemoveCopilotCliOtlpResult {
   allowlist?: string[];
 }
 
-/** The Copilot CLI home this connector's hooks file is built from. */
-export function copilotCliHome(): string {
-  return getCopilotHome();
-}
-
 export function getCopilotCliHookFilePath(): string {
   return join(getCopilotHome(), 'hooks', CLI_HOOK_FILE_NAME);
 }
 
-/**
- * Absolute `node` + script path per event, so the hook runner's PATH doesn't matter; `env` only when the runtime
- * carries a variable.
- */
-function resolveHookEntry(eventName: string, runtime: HookRuntime): Record<string, unknown> {
+/** Absolute `node` + script path per event, so the hook runner's PATH doesn't matter. */
+function resolveHookEntry(eventName: string): { exec: string; args: string[]; timeoutSec: number } {
   // dist/cli/commands/proxy/connectors/copilot-cli-otlp.js -> ../../../../../bin/codemie.js (repo root's bin/)
   const cliEntry = join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
   return {
-    exec: runtime.node,
+    exec: process.execPath,
     args: [cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName],
     timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
-    ...(Object.keys(runtime.env).length > 0 ? { env: runtime.env } : {}),
   };
 }
 
 /**
- * The Node and the `bin/codemie.js` the Copilot CLI hook file's codemie entries run (the first entry whose `args` are
- * `[<script>, 'hook', …]`: its `exec`, `null` when not a string, and `args[0]`), or null: no file, an unreadable one,
- * no such entry. Never throws, writes nothing.
+ * The `bin/codemie.js` the Copilot CLI hook file's codemie entries run (the first entry whose `args` are
+ * `[<script>, 'hook', …]`), or null: no file, an unreadable one, no such entry. Never throws, writes nothing.
  */
-export async function readCopilotCliHookCommand(): Promise<{ node: string | null; script: string } | null> {
+export async function readCopilotCliHookInstall(): Promise<string | null> {
   try {
     const parsed = JSON.parse(await readFile(getCopilotCliHookFilePath(), 'utf-8')) as { hooks?: unknown };
     const hooks = parsed.hooks;
     if (!hooks || typeof hooks !== 'object') return null;
     for (const entries of Object.values(hooks)) {
       for (const entry of Array.isArray(entries) ? entries : []) {
-        const { args, exec } = (entry ?? {}) as { args?: unknown; exec?: unknown };
-        if (Array.isArray(args) && typeof args[0] === 'string' && args[1] === 'hook') {
-          return { node: typeof exec === 'string' ? exec : null, script: args[0] };
-        }
+        const args: unknown = (entry as { args?: unknown } | null)?.args;
+        if (Array.isArray(args) && typeof args[0] === 'string' && args[1] === 'hook') return args[0];
       }
     }
     return null;
@@ -109,19 +94,11 @@ export async function readCopilotCliHookCommand(): Promise<{ node: string | null
   }
 }
 
-/**
- * The `bin/codemie.js` the Copilot CLI hook file's codemie entries run ({@link readCopilotCliHookCommand}'s script),
- * or null. Never throws, writes nothing.
- */
-export async function readCopilotCliHookInstall(): Promise<string | null> {
-  return (await readCopilotCliHookCommand())?.script ?? null;
-}
-
 /** Copilot CLI hook config: `version` must be the literal 1 and events live under `hooks`. */
-export function buildHookFileContent(runtime: HookRuntime = processHookRuntime()): Record<string, unknown> {
+export function buildHookFileContent(): Record<string, unknown> {
   const hooks: Record<string, unknown> = {};
   for (const eventName of CLI_HOOK_EVENT_NAMES) {
-    hooks[eventName] = [resolveHookEntry(eventName, runtime)];
+    hooks[eventName] = [resolveHookEntry(eventName)];
   }
   return { version: 1, hooks };
 }
@@ -146,7 +123,7 @@ export async function writeCopilotCliOtlpConfig(
 ): Promise<WriteCopilotCliOtlpResult> {
   const hookFilePath = getCopilotCliHookFilePath();
 
-  await writeAtomically(hookFilePath, `${JSON.stringify(buildHookFileContent(opts.runtime), null, 2)}\n`);
+  await writeAtomically(hookFilePath, `${JSON.stringify(buildHookFileContent(), null, 2)}\n`);
 
   const scope = await resolveScope(opts);
   await writeCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME, scope);

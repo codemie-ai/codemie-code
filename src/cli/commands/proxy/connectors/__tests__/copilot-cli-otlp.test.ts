@@ -22,7 +22,6 @@ import {
   buildHookFileContent,
   getCopilotCliHookFilePath,
   hasCopilotCliOtlpHooks,
-  readCopilotCliHookCommand,
   readCopilotCliHookInstall,
   removeCopilotCliOtlpConfig,
   writeCopilotCliOtlpConfig,
@@ -47,21 +46,6 @@ describe('buildHookFileContent', () => {
       expect(entries[0].exec).toBe(process.execPath);
       expect(entries[0].args.slice(1)).toEqual(['hook', '--agent', 'copilot-cli-otlp', '--event', eventName]);
       expect(entries[0].timeoutSec).toBe(CLI_HOOK_TIMEOUT_SECONDS);
-    }
-  });
-
-  it('with a runtime: each entry runs its Node and carries its env', () => {
-    const withRuntime = buildHookFileContent({ node: '/opt/node/bin/node', env: { CODEMIE_HOME: '/data/codemie' } }) as {
-      hooks: Record<string, unknown[]>;
-    };
-    const cliEntry = join(getDirname(import.meta.url), '../../../../../../bin/codemie.js');
-    for (const eventName of CLI_HOOK_EVENT_NAMES) {
-      expect(withRuntime.hooks[eventName]).toEqual([{
-        exec: '/opt/node/bin/node',
-        args: [cliEntry, 'hook', '--agent', 'copilot-cli-otlp', '--event', eventName],
-        timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
-        env: { CODEMIE_HOME: '/data/codemie' },
-      }]);
     }
   });
 
@@ -121,29 +105,6 @@ describe('copilot-cli-otlp connector (temp COPILOT_HOME / CODEMIE_HOME)', () => 
 
     await writeFile(getCopilotCliHookFilePath(), '{ not json');
     await expect(readCopilotCliHookInstall()).resolves.toBeNull();
-  });
-
-  it('with no runtime writes the entries of base: the running Node, no env key', async () => {
-    await writeCopilotCliOtlpConfig({ scope: 'user' });
-
-    const cliEntry = join(getDirname(import.meta.url), '../../../../../../bin/codemie.js');
-    expect(JSON.parse(await readFile(getCopilotCliHookFilePath(), 'utf-8'))).toEqual({
-      version: 1,
-      hooks: Object.fromEntries(CLI_HOOK_EVENT_NAMES.map((eventName) => [eventName, [{
-        exec: process.execPath,
-        args: [cliEntry, 'hook', '--agent', 'copilot-cli-otlp', '--event', eventName],
-        timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
-      }]])),
-    });
-  });
-
-  it('reads back the Node and the script of a hook file written with a runtime', async () => {
-    await writeCopilotCliOtlpConfig({ scope: 'user', runtime: { node: '/opt/node/bin/node', env: { CODEMIE_HOME: '/data/codemie' } } });
-
-    await expect(readCopilotCliHookCommand()).resolves.toEqual({
-      node: '/opt/node/bin/node',
-      script: join(getDirname(import.meta.url), '../../../../../../bin/codemie.js'),
-    });
   });
 
   it('writes the hook file under $COPILOT_HOME/hooks and records a user-scope connector', async () => {

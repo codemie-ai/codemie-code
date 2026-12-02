@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   addLineId,
-  decodeHookRecord,
   encodeHookRecord,
   hookRecordEventId,
   lineIdOf,
@@ -161,27 +160,6 @@ describe('hookRecordEventId', () => {
     expect(hookRecordEventId(encodeHookRecord({ type: 't' }, { nowMs: NOW })!)).toBeUndefined();
     expect(hookRecordEventId('{"resourceSpans":[{"resource":{},"scopeSpans":[]}]}')).toBeUndefined();
     expect(hookRecordEventId('not json')).toBeUndefined();
-  });
-});
-
-describe('decodeHookRecord', () => {
-  it('answers the type, timestamp and event_id an encoded record carries', () => {
-    const event = { type: 'agent.session.end', timestamp: '2026-10-20T06:25:05.000Z', event_id: 'e-1', session_id: 's-1' };
-
-    expect(decodeHookRecord(encodeHookRecord(event, { nowMs: NOW, lineId: 'f:1' })!)).toEqual({
-      type: 'agent.session.end',
-      timestamp: '2026-10-20T06:25:05.000Z',
-      event_id: 'e-1',
-    });
-    expect(decodeHookRecord(encodeHookRecord({ type: 't', timestamp: 'x' }, { nowMs: NOW })!)).toEqual({ type: 't', timestamp: 'x' });
-  });
-
-  it('a torn line, a line that is no hook record → null', () => {
-    const line = encodeHookRecord({ type: 't', timestamp: 'x', event_id: 'e' }, { nowMs: NOW })!;
-
-    expect(decodeHookRecord(line.slice(0, line.length / 2))).toBeNull();
-    expect(decodeHookRecord('{"resourceSpans":[{"resource":{},"scopeSpans":[]}]}')).toBeNull();
-    expect(decodeHookRecord('')).toBeNull();
   });
 });
 

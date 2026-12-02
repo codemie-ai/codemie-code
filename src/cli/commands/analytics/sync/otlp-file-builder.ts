@@ -2,12 +2,10 @@
  * The files `codemie analytics sync` delivers on a machine in the local mode: the analytics folder's sessions whose
  * newest line was written inside the window, as gzipped OTLP JSON Lines files no larger than the export cap.
  */
-import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
-import { getInstallationId } from '@/utils/config.js';
 import { ExportTooLargeError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -107,15 +105,10 @@ async function packFiles(pieces: Buffer[], cap: number): Promise<Buffer[]> {
  * one gzip stream of whole lines each, no larger than `cap`; a session that does not fit a file alone is cut at a line.
  * A session with one line above the cap is left out whole and named in `leftOut`; a session whose file cannot be read
  * is left out for this run and named in `warning`; the others are built either way. A folder that cannot be listed
- * throws. `null` when nothing was built or left out. The files are named after the email's slug and a hash of the
- * lowercased email and `installationId`, so two developers whose emails share a slug, or two machines of one developer,
- * never write one name; an id that cannot be read throws.
+ * throws. `null` when nothing was built or left out.
  */
 export class OtlpFolderSource implements ExportSource {
-  constructor(
-    private readonly cap: number = MAX_EXPORT_BYTES,
-    private readonly installationId: () => Promise<string> = getInstallationId
-  ) {}
+  constructor(private readonly cap: number = MAX_EXPORT_BYTES) {}
 
   async build(input: Parameters<ExportSource['build']>[0]): Promise<SyncFiles | null> {
     const { window, email, now } = input;
@@ -143,7 +136,7 @@ export class OtlpFolderSource implements ExportSource {
     if (pieces.length === 0 && leftOut.length === 0 && notRead.length === 0) return null;
     const files = pieces.length === 0 ? [] : await packFiles(pieces, this.cap);
 
-    const base = `codemie-analytics-${emailSlug(email.toLowerCase())}-${await this.nameHash(email)}-${formatUtcDate(now)}`;
+    const base = `codemie-analytics-${emailSlug(email.toLowerCase())}-${formatUtcDate(now)}`;
     const width = Math.max(2, String(files.length).length);
     const part = (k: number) => `part-${String(k).padStart(width, '0')}-of-${String(files.length).padStart(width, '0')}.`;
     const reports: SyncFiles = files.map((bytes, i) => ({
@@ -154,12 +147,6 @@ export class OtlpFolderSource implements ExportSource {
     if (notRead.length > 0) reports.warning = leftOutText(notRead, ', the marker stays and the next run tries them again');
     if (leftOut.length > 0) reports.leftOut = leftOutText(leftOut, '');
     return reports;
-  }
-
-  /** The first 8 hex digits of SHA-256 of the lowercased email, a line feed and the installation id; the id's error is thrown. */
-  private async nameHash(email: string): Promise<string> {
-    const input = `${email.toLowerCase()}\n${await this.installationId()}`;
-    return createHash('sha256').update(input).digest('hex').slice(0, 8);
   }
 
   /**

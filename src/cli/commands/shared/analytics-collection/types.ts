@@ -4,7 +4,6 @@
  */
 import type { CollectionPolicy } from '@/agents/core/types.js';
 import type { ExportSource, SyncSettings } from '../../analytics/sync/types.js';
-import type { FoundSyncJob, JobCommand, Scheduler } from '../../analytics/sync/scheduler/index.js';
 import type { DoctorPlan } from '../../proxy/doctor/plan.js';
 import type { ProxyStartOptions } from '../../proxy/start.js';
 import type { ProxyRestartOptions } from '../../proxy/restart.js';
@@ -24,53 +23,16 @@ export interface InstallStep {
 }
 
 export interface InstallPlan {
-  /** The steps for the settings the install is about to write; `resolveNode` gives the Node they record. */
-  steps(settings: SyncSettings, resolveNode: () => Promise<string>): InstallStep[];
-  /**
-   * The command the mode's job runs, given the install's own command; `resolveNode` gives the Node it records;
-   * `stoodDown` — the plan's conclusion stood down.
-   */
-  jobCommand(cmd: JobCommand, resolveNode: () => Promise<string>, stoodDown: boolean): Promise<JobCommand>;
-  /** Settings fields the mode adds, given the job's command; `stoodDown` — the plan's conclusion stood down. */
-  settingsExtras(job: { node: string; entry: string }, stoodDown: boolean): Partial<SyncSettings>;
+  /** The steps for the settings the install is about to write. */
+  steps(settings: SyncSettings): InstallStep[];
+  /** Settings fields the mode adds, given the job's command. */
+  settingsExtras(job: { node: string; entry: string }): Partial<SyncSettings>;
   /**
    * The summary lines of the steps' outcomes, or the failure that ends the install. `standDown` — the plan asks for
-   * none of its changes: the install undoes the plan's steps, saves of the plan's settings only what its
-   * `settingsExtras` answers for a stand-down, and prints the summary; `undoFailed` is what the install prints instead
-   * when a step of the plan could not be undone.
+   * none of its changes: the install undoes the plan's steps and saves none of the plan's settings, and prints the
+   * summary; `undoFailed` is what the install prints instead when a step of the plan could not be undone.
    */
-  conclude(outcomes: StepOutcome[]): {
-    summary: string[];
-    failure?: string;
-    standDown?: { undoFailed: string };
-    /** A client found on the machine could not be set up. */
-    partial?: true;
-  };
-}
-
-export type { FoundSyncJob };
-
-/** A job name the uninstall asks to remove; `seen` — the search found a job of that name. */
-export interface AskedJob {
-  name: string;
-  seen: boolean;
-}
-
-export interface UninstallPlan {
-  /** The names of the jobs to unregister, given the loaded settings and the search of the sync jobs. */
-  jobNames(settings: SyncSettings | null, find: () => Promise<FoundSyncJob[]>): Promise<AskedJob[]>;
-  /** The summary lines of what was removed: `jobs` — the names unregistered; `settings` — the settings file deleted. */
-  summary(removed: { asked: AskedJob[]; jobs: string[]; settings: boolean }): string[];
-}
-
-/**
- * What `sync status` hands the mode's status lines: `job` — the scheduler of the saved name; `settings` — the loaded
- * sync settings; `resolveIdentity` — the sync email, rejecting when there is none.
- */
-export interface StatusContext {
-  job: Scheduler;
-  settings: SyncSettings;
-  resolveIdentity(): Promise<string>;
+  conclude(outcomes: StepOutcome[]): { summary: string[]; failure?: string; standDown?: { undoFailed: string } };
 }
 
 export interface AnalyticsCollection {
@@ -81,17 +43,16 @@ export interface AnalyticsCollection {
   /** The files the daily sync delivers. */
   exportSource(): ExportSource;
   install: InstallPlan;
-  uninstall: UninstallPlan;
   /**
    * The mode's own removal around the uninstall's: it calls `removeInstall` once, and answers whether its own removal
    * took anything away.
    */
   teardown(removeInstall: () => Promise<void>): Promise<boolean>;
   /** The lines `sync status` prints after its first line. */
-  statusLines(context: StatusContext): string[] | Promise<string[]>;
+  statusLines(): string[];
   doctor: DoctorPlan;
-  /** Refuses a command the mode does not allow — a `proxy` command, an agent's launch, `codemie setup`; returns when it may run. */
-  guardProxyCommand(name: 'connect' | 'disconnect' | 'launch' | 'setup'): void;
+  /** Refuses a `proxy` command the mode does not allow; returns when it may run. */
+  guardProxyCommand(name: 'connect' | 'disconnect'): void;
   /** What `proxy start` and `proxy restart` do. */
   daemon: {
     start(opts: ProxyStartOptions): Promise<void>;

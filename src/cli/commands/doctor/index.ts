@@ -105,7 +105,7 @@ export function createDoctorCommand(): Command {
         new PythonCheck(),
         new UvCheck(),
         new AwsCliCheck(),
-        new AIConfigCheck(doctorPlan),
+        new AIConfigCheck(),
         new JWTAuthCheck(),
         new AgentsCheck(),
         new WorkflowsCheck(),

@@ -48,7 +48,6 @@ import {
   getCopilotChatHookFilePath,
   getVsCodeChatSettingsPath,
   hasCopilotChatOtlpHooks,
-  readCopilotChatHookCommand,
   readCopilotChatHookInstall,
   removeCopilotChatOtlpConfig,
   writeCopilotChatOtlpConfig,
@@ -114,32 +113,6 @@ describe('copilot-chat-otlp connector', () => {
 
     await writeFile(getCopilotChatHookFilePath(), '{ not json');
     await expect(readCopilotChatHookInstall()).resolves.toBeNull();
-  });
-
-  it('with no runtime writes the entries of base: the running Node in the command, no env key', async () => {
-    await writeSettingsRaw('{}');
-    const result = await writeCopilotChatOtlpConfig({ scope: 'user' });
-
-    const cliEntry = join(getDirname(import.meta.url), '../../../../../../bin/codemie.js');
-    const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(cliEntry)} hook --agent copilot-chat-otlp`;
-    const hookFile = JSON.parse(await readFile(result.hookFilePath, 'utf-8')) as { hooks: Record<string, unknown[]> };
-    for (const entries of Object.values(hookFile.hooks)) {
-      expect(entries).toEqual([{ type: 'command', command, timeout: 30 }]);
-    }
-  });
-
-  it('with a runtime: the command runs its Node and every entry carries its env; the reader answers that Node and the script', async () => {
-    await writeSettingsRaw('{}');
-    const node = join(testDir, 'node dir', 'node');
-    const result = await writeCopilotChatOtlpConfig({ scope: 'user', runtime: { node, env: { CODEMIE_HOME: '/data/codemie' } } });
-
-    const cliEntry = join(getDirname(import.meta.url), '../../../../../../bin/codemie.js');
-    const command = `${JSON.stringify(node)} ${JSON.stringify(cliEntry)} hook --agent copilot-chat-otlp`;
-    const hookFile = JSON.parse(await readFile(result.hookFilePath, 'utf-8')) as { hooks: Record<string, unknown[]> };
-    for (const entries of Object.values(hookFile.hooks)) {
-      expect(entries).toEqual([{ type: 'command', command, timeout: 30, env: { CODEMIE_HOME: '/data/codemie' } }]);
-    }
-    await expect(readCopilotChatHookCommand()).resolves.toEqual({ node, script: cliEntry });
   });
 
   async function writeHookCommand(command: string): Promise<void> {

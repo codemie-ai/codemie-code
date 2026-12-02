@@ -1,7 +1,6 @@
 /**
  * The proxy diagnosis of a machine in the local mode: no sign-in, upstream or delivery section — there is no CodeMie
- * backend — and one `local` section: the analytics folder, the scheduled job, the Copilot hooks' Node and CLI, the
- * clients found and not set up, and the last delivery per target. No
+ * backend — and one `local` section: the analytics folder, the scheduled job and the last delivery per target. No
  * hint names `proxy connect` or `proxy disconnect`, which the local mode refuses.
  */
 import { existsSync } from 'node:fs';
@@ -14,19 +13,15 @@ import {
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import type { TargetId } from '../../analytics/sync/run-sync.js';
-import { resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
+import { resolveSchedulerName } from '../../analytics/sync/scheduler/index.js';
 import { endedWithWarning, lastRunText, parseLastRun, readMarkerState, type StatusDeps } from '../../analytics/sync/status.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
-import { readCopilotChatHookCommand } from '../../proxy/connectors/copilot-chat-otlp.js';
-import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-otlp.js';
 import { PROXY_DOCTOR_GROUPS, type ProxyDoctorGroup } from '../../proxy/doctor/groups.js';
 import type { DoctorPlan, DoctorRemedies } from '../../proxy/doctor/plan.js';
 import { guarded, type Sections } from '../../proxy/doctor/sections.js';
-import { clientsNotSetUp } from './local-install.js';
 
 const INSTALL_COMMAND = 'codemie analytics sync install';
 const REINSTALL_HINT = `Run \`${INSTALL_COMMAND}\` again.`;
-const FIX_THEN_REINSTALL_HINT = `Fix that, then run \`${INSTALL_COMMAND}\` again.`;
 const RUN_HINT = 'Run `codemie analytics sync run` to try again.';
 const MARKER_HINT = 'Remove the delivery marker (`analytics-last-sent*` in the CodeMie home); the next delivery writes it again.';
 
@@ -86,56 +81,23 @@ async function folderRows(): Promise<Sections> {
   }];
 }
 
-/**
- * The Node and entry of the scheduled job: those of its registered command when it reads back; else, for a job that is
- * present but cannot be read, the `localJob` the install saved; else `null`.
- */
-export async function jobPaths(job: Scheduler, settings: SyncSettings): Promise<{ node: string; entry: string } | null> {
-  const cmd = await job.command();
-  if (cmd !== null) return cmd;
-  if (settings.localJob !== undefined && (await job.exists()) === 'present') return settings.localJob;
-  return null;
-}
-
-/** Of a job's Node and entry, those that do not exist; none for no paths. */
-export function missingJobPaths(paths: { node: string; entry: string } | null): string[] {
-  return paths === null ? [] : [paths.node, paths.entry].filter((path) => !existsSync(path));
-}
-
-/** The doctor row of one missing path of the scheduled job's command. */
-export function missingJobPathRow(path: string): { id: 'local'; status: 'error'; message: string; hint: string } {
-  return { id: 'local', status: 'error', message: `The scheduled job points at a missing Node or CLI (${path})`, hint: REINSTALL_HINT };
-}
-
-/** The scheduled job of the saved name, and the Node and CLI it runs (`jobPaths`). */
+/** The scheduled job of the saved name, and the Node and CLI its command was frozen with. */
 async function jobRows(settings: SyncSettings, status: StatusDeps): Promise<Sections> {
   const name = resolveSchedulerName(settings, process.platform);
-  const job = status.schedulerFor(name);
-  const rows: Sections = (await job.query()) === 'enabled'
+  const rows: Sections = (await status.schedulerFor(name).query()) === 'enabled'
     ? [{ id: 'local', status: 'ok', message: `Scheduled job ${name}: enabled` }]
     : [{ id: 'local', status: 'error', message: `Scheduled job ${name}: not registered or disabled`, hint: REINSTALL_HINT }];
-  rows.push(...missingJobPaths(await jobPaths(job, settings)).map(missingJobPathRow));
+  for (const path of [settings.localJob?.node, settings.localJob?.entry]) {
+    if (path !== undefined && !existsSync(path)) {
+      rows.push({
+        id: 'local',
+        status: 'error',
+        message: `The scheduled job points at a missing Node or CLI (${path})`,
+        hint: REINSTALL_HINT,
+      });
+    }
+  }
   return rows;
-}
-
-/** One row per missing Node or CLI of the Copilot CLI and Copilot Chat hooks; none for a client with no hook file. */
-async function hookRows(): Promise<Sections> {
-  const hooks = [
-    { label: 'Copilot CLI', command: await readCopilotCliHookCommand() },
-    { label: 'Copilot Chat', command: await readCopilotChatHookCommand() },
-  ];
-  return hooks.flatMap(({ label, command }) =>
-    command === null
-      ? []
-      : [command.node, command.script]
-        .filter((path): path is string => path !== null && !existsSync(path))
-        .map((path) => ({
-          id: 'local' as const,
-          status: 'error' as const,
-          message: `The ${label} hook points at a missing Node or CLI (${path})`,
-          hint: REINSTALL_HINT,
-        }))
-  );
 }
 
 function targetsOf(settings: SyncSettings): TargetId[] {
@@ -180,29 +142,13 @@ async function installedSettings(status: StatusDeps): Promise<SyncSettings> {
   return settings;
 }
 
-/** The folder, job and hook rows, the ones `proxy analytics status` shows as its delivery health. */
+/** The folder and job rows, the ones `proxy analytics status` shows as its delivery health. */
 async function folderAndJobRows(status: StatusDeps): Promise<Sections> {
-  return [...(await folderRows()), ...(await jobRows(await installedSettings(status), status)), ...(await hookRows())];
+  return [...(await folderRows()), ...(await jobRows(await installedSettings(status), status))];
 }
 
-/**
- * One warning per client found on this machine and not set up for the local mode, with its reason when it has one; a
- * reason lies in the client's own config, which the install run again does not change, so its row asks to fix it first.
- */
-async function notSetUpRows(notSetUp: typeof clientsNotSetUp): Promise<Sections> {
-  return (await notSetUp()).map(({ label, reason }) => ({
-    id: 'local' as const,
-    status: 'warn' as const,
-    message: `${label} is on this machine and is not set up for the local mode${reason !== undefined ? `: ${reason}` : ''}`,
-    hint: reason !== undefined ? FIX_THEN_REINSTALL_HINT : REINSTALL_HINT,
-  }));
-}
-
-/**
- * The local mode's `DoctorPlan`; `status` gives the settings, the scheduler, the run log and the markers, `notSetUp`
- * the clients found and not set up.
- */
-export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotSetUp = clientsNotSetUp): DoctorPlan {
+/** The local mode's `DoctorPlan`; `status` gives the settings, the scheduler, the run log and the markers. */
+export function localDoctorPlan(status: StatusDeps): DoctorPlan {
   return {
     remedies: LOCAL_REMEDIES,
     authSections: async () => [],
@@ -210,7 +156,6 @@ export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotS
     extraSections: () =>
       guarded('local', 'Local analytics', async () => [
         ...(await folderAndJobRows(status)),
-        ...(await notSetUpRows(notSetUp)),
         ...(await deliveryRows(await installedSettings(status), status)),
       ]),
     groups: LOCAL_GROUPS,
@@ -226,6 +171,5 @@ export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotS
         lines: plain.map((row) => (row.hint ? `${row.message} — ${row.hint}` : row.message)),
       };
     },
-    noProfileRow: () => ({ status: 'info', message: 'No CLI profile: this machine is in the local analytics mode' }),
   };
 }

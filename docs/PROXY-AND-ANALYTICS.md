@@ -12,7 +12,7 @@ How the `codemie proxy` and `codemie analytics` commands fit together, which one
 | Collection controls | `codemie proxy analytics enable`, `disable`, `include`, `exclude`, `status` | Turn collection on or off everywhere (`enable`/`disable`) or for the current project (`include`/`exclude`) while the hooks stay installed. |
 | Consent | `codemie proxy analytics consent grant`, `revoke`, `list`; `codemie proxy analytics resend` | Allow or stop collection from work folders that are not part of a CodeMie project. `resend` sends what was held before the consent was granted. |
 | Reports | `codemie analytics [--export] [-o] [--open] [--include-external <windows\|always\|never>]` | Read your own usage: sessions, tokens, cost, tools. The JSON export (`--export json`) is deprecated. |
-| Team sync | `codemie analytics sync bootstrap`, `install`, `status`, `run`, `uninstall` | Deliver this machine's reports one way to a team webhook and/or git repository on a daily schedule. On a machine with no CLI profile where it finds Claude Code, Copilot CLI or Copilot Chat, `install` — or, once, the scheduled run of an install made by a CLI that had no local mode — turns on the local mode: a local proxy gathers the analytics and the job delivers an OTLP file beside the report, or several no larger than 70 MB each. |
+| Team sync | `codemie analytics sync bootstrap`, `install`, `status`, `run`, `uninstall` | Deliver this machine's reports one way to a team webhook and/or git repository on a daily schedule. On a machine with no CLI profile where it finds Claude Code, Copilot CLI or Copilot Chat, `install` turns on the local mode: a local proxy gathers the analytics and the job delivers an OTLP file beside the report, or several no larger than 70 MB each. |
 
 How they relate: `connect` sets a client or connector up, `doctor` and `clients` tell you its state, the `analytics` controls under `proxy` decide whether data is collected, and `codemie analytics` reads what was collected. `disconnect` removes a setup; `disable` and `exclude` only pause collection.
 
@@ -54,7 +54,7 @@ codemie proxy doctor --verbose
 
 `doctor` prints one heading per section — Daemon, Authentication and upstream, Clients, Analytics connectors, Analytics delivery, Claude Desktop collection, Environment — each with at least one line (`ok` or `info` when there is nothing to report), the command that fixes each finding, and a closing count such as `2 warnings, 0 errors`. It exits 1 only on an error. `--json` carries every section for scripts.
 
-On a machine in the local mode there is no Authentication and upstream and no Analytics delivery section; a `Local analytics` section shows the analytics folder (its sessions and the newest one), the scheduled job, a warning for each client that is on the machine and not set up for the mode, and the last delivery per target. A stopped proxy is started by `codemie proxy start` or by the next Claude Code or Copilot event. With `--include-external never` the local mode gathers nothing.
+On a machine in the local mode there is no Authentication and upstream and no Analytics delivery section; a `Local analytics` section shows the analytics folder (its sessions and the newest one), the scheduled job and the last delivery per target. A stopped proxy is started by `codemie proxy start` or by the next Claude Code or Copilot event. With `--include-external never` the local mode gathers nothing.
 
 ### Exclude and re-include a project
 

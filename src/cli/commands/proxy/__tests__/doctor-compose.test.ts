@@ -667,7 +667,6 @@ describe('composeProxyDoctor', () => {
     let home: string;
     let settings: Record<string, unknown>;
     let jobState: 'enabled' | 'disabled';
-    let jobCommand: { node: string; entry: string; args: string[]; env: Record<string, string> } | null;
     let marker: Date | null;
     let unreadableMarker: string | undefined;
     let runLog: string;
@@ -679,7 +678,6 @@ describe('composeProxyDoctor', () => {
       const { tmpdir } = await import('node:os');
       home = await mkdtemp(join(tmpdir(), 'doctor-local-'));
       vi.stubEnv('CODEMIE_HOME', home);
-      vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
       await writeFile(join(home, 'node'), '');
       await writeFile(join(home, 'codemie.js'), '');
       settings = {
@@ -692,7 +690,6 @@ describe('composeProxyDoctor', () => {
         localJob: { node: join(home, 'node'), entry: join(home, 'codemie.js') },
       };
       jobState = 'enabled';
-      jobCommand = { node: join(home, 'node'), entry: join(home, 'codemie.js'), args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
       marker = new Date('2026-11-21T03:00:05.000Z');
       unreadableMarker = undefined;
       runLog = '2026-11-21T03:00:05.000Z ok sent codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512 target=webhook';
@@ -717,7 +714,7 @@ describe('composeProxyDoctor', () => {
       }
     }
 
-    async function localPlan(notSetUp: Array<{ label: string; reason?: string }> = []) {
+    async function localPlan() {
       const { localDoctorPlan } = await import('../../shared/analytics-collection/local-doctor.js');
       return localDoctorPlan({
         loadSettings: async () => {
@@ -730,7 +727,6 @@ describe('composeProxyDoctor', () => {
           unregister: async () => false,
           query: async () => (name === JOB ? jobState : 'disabled'),
           exists: async () => 'present' as const,
-          command: async () => (name === JOB ? jobCommand : null),
         }),
         readLog: async () => runLog,
         readMarker: async (target: string) => {
@@ -740,13 +736,12 @@ describe('composeProxyDoctor', () => {
         now: () => new Date('2026-11-22T00:00:00.000Z'),
         print: () => undefined,
         modeLines: () => [],
-        resolveIdentity: async () => 'jane.doe@x.com',
-      }, async () => notSetUp);
+      });
     }
 
-    async function composeLocal(authProbe = true, notSetUp: Array<{ label: string; reason?: string }> = []) {
+    async function composeLocal(authProbe = true) {
       const { composeProxyDoctor } = await import('../doctor/compose.js');
-      return composeProxyDoctor({ authProbe, verbose: false, plan: await localPlan(notSetUp) });
+      return composeProxyDoctor({ authProbe, verbose: false, plan: await localPlan() });
     }
 
     const localRows = (report: { sections: Array<{ id: string; status: string; message: string; hint?: string }> }) =>
@@ -783,7 +778,7 @@ describe('composeProxyDoctor', () => {
       const { join } = await import('node:path');
       jobState = 'disabled';
       marker = null;
-      jobCommand = { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js'), args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
+      settings = { ...settings, localJob: { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js') } };
       const hint = 'Run `codemie analytics sync install` again.';
 
       expect(localRows(await composeLocal())).toEqual([
@@ -793,22 +788,6 @@ describe('composeProxyDoctor', () => {
         { status: 'info', message: 'Last run (webhook): 2026-11-21T03:00:05.000Z — sent (codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512)' },
         { status: 'info', message: 'Nothing delivered yet to webhook' },
       ]);
-    });
-
-    it('a client found and not set up is one local warning, and the report has that one warning and no error', async () => {
-      const { summaryLine } = await import('../doctor/command.js');
-      await sessionsFolder(['s1.hooks.jsonl']);
-      const clean = await composeLocal();
-
-      const report = await composeLocal(true, [{ label: 'Claude Code' }]);
-
-      expect(localRows(report)).toContainEqual({
-        status: 'warn',
-        message: 'Claude Code is on this machine and is not set up for the local mode',
-        hint: 'Run `codemie analytics sync install` again.',
-      });
-      expect(summaryLine(clean)).toBe('0 warnings, 0 errors');
-      expect(summaryLine(report)).toBe('1 warning, 0 errors');
     });
 
     it('a last run that failed warns with the run hint', async () => {
@@ -936,7 +915,6 @@ describe('composeProxyDoctor', () => {
       reports.push(await composeLocal());
       clientConnected.mockResolvedValue(true);
       reports.push(await composeLocal());
-      reports.push(await composeLocal(true, [{ label: 'Claude Code', reason: 'its settings already set CODEMIE_HOME' }]));
 
       const hints = reports.flatMap((report) => report.sections.map((s) => s.hint ?? ''));
       expect(hints.filter((hint) => hint.includes('codemie analytics sync install')).length).toBeGreaterThan(0);

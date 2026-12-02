@@ -259,43 +259,6 @@ describe('recoverMissingSessionEnds', () => {
     expect((await spooled()).filter((e) => e['type'] === 'agent.session.end').map((e) => e['timestamp'])).toEqual([at(5_000), at(70_000)]);
   });
 
-  describe('the records kept elsewhere (moreRecords)', () => {
-    /** The session's records after a recovery, then its spool removed, as a move into the analytics folder leaves it. */
-    async function movedRecords(): Promise<Record<string, unknown>[]> {
-      await spool([hook('agent.session.start', 0)]);
-      await writeTranscript(runLines(0, 5_000));
-      await recover();
-      const records = await spooled();
-      await rm(join(dir, 'codemie', 'proxy', 'otlp-spool'), { recursive: true, force: true });
-      return records;
-    }
-
-    it('a recovered end among them and an empty spool → the late end of that run is skipped', async () => {
-      const moved = await movedRecords();
-
-      const skip = lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [hook('agent.session.end', 4_900)], async () => moved);
-
-      expect(await skip?.()).toBe(true);
-    });
-
-    it('a resume start in the spool → that run\'s own end is not skipped', async () => {
-      const moved = await movedRecords();
-      await spool([hook('agent.session.start', 60_000, { source: 'resume' })]);
-
-      const skip = lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [hook('agent.session.end', 70_000)], async () => moved);
-
-      expect(await skip?.()).toBe(false);
-    });
-
-    it('none of them (an unreadable folder file) and an empty spool → not skipped', async () => {
-      await movedRecords();
-
-      const skip = lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [hook('agent.session.end', 4_900)], async () => []);
-
-      expect(await skip?.()).toBe(false);
-    });
-  });
-
   it('a resume start that lands before the recovery append (after the old shutdown) does not drop the old run\'s end', async () => {
     await spool([hook('agent.session.start', 0)]);
     await writeTranscript(runLines(0, 5_000));

@@ -239,20 +239,18 @@ function runEndedOrSuperseded(records: Record<string, unknown>[], startMs: numbe
 
 /**
  * For the hook-ingest append: a batch made only of `agent.session.end` events that a recovered end already
- * covers is skipped (decided under the session lock, so it cannot race the recovery's own append). The records
- * looked at are the spool's followed by `moreRecords()` (the session's records kept elsewhere, none by default).
+ * covers is skipped (decided under the session lock, so it cannot race the recovery's own append).
  * `undefined` = nothing to check, append as usual.
  */
 export function lateSessionEndSkip(
   agentName: string,
   sessionId: string,
-  events: Record<string, unknown>[],
-  moreRecords: () => Promise<Record<string, unknown>[]> = async () => []
+  events: Record<string, unknown>[]
 ): (() => Promise<boolean>) | undefined {
   if (agentName !== COPILOT_CLI_OTLP_AGENT || events.length === 0) return undefined;
   if (!events.every((e) => typeof e === 'object' && e !== null && e['type'] === SESSION_END_TYPE)) return undefined;
   return async () => {
-    const records = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
+    const records = await readHookRecordsLocked(sessionId);
     if (!records.some((record) => record['type'] === SESSION_END_TYPE &&
       record['event_id'] === recoveredEndId(sessionId, String(record['timestamp'])))) return false;
     const windows = Number.isFinite(runStartAt(records, Infinity))

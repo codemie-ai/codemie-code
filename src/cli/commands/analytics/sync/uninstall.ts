@@ -7,9 +7,8 @@
  * for the git target) and the run log are never touched — removing delivery is not the same
  * as forgetting history, and a later re-install should not re-send or duplicate what was
  * already sent. Every side effect is injected via {@link UninstallDeps} so tests run without
- * touching the real scheduler or filesystem. The mode's uninstall plan names the jobs to remove,
- * before anything is removed, and the summary lines of what was; the job and settings removal runs
- * inside the mode's `teardown`, which calls it once; a teardown that throws before that leaves both.
+ * touching the real scheduler or filesystem. The job and settings removal runs inside the
+ * mode's `teardown`, which calls it once; a teardown that throws before that leaves both.
  *
  * `runUninstall` never throws and never calls `process.exit`.
  */
@@ -18,9 +17,8 @@ import { rm, stat } from 'fs/promises';
 
 import { deleteSyncSettings, loadSyncSettings } from './config-store.js';
 import { errorMessage } from './redact.js';
-import { createRealSchedulerDeps, createScheduler, findSyncJobs } from './scheduler/index.js';
+import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from './scheduler/index.js';
 import type { Scheduler } from './scheduler/index.js';
-import type { AskedJob, FoundSyncJob, UninstallPlan } from '../../shared/analytics-collection/types.js';
 import type { SyncSettings } from './types.js';
 import { gitWorkingCopyPath } from './targets/git-target.js';
 
@@ -43,25 +41,18 @@ export interface UninstallDeps {
   /** The mode's own removal around the uninstall's: it calls the given removal once, and answers whether its own
    * removal took anything away. */
   teardown(removeInstall: () => Promise<void>): Promise<boolean>;
-  /** The mode's names of the jobs to remove and its summary lines. */
-  plan: UninstallPlan;
-  /** The user's jobs of analytics sync, found by their command; the plan calls it when it needs it. */
-  findSyncJobs(): Promise<FoundSyncJob[]>;
 }
 
 export async function runUninstall(deps: UninstallDeps): Promise<number> {
-  const jobs: string[] = [];
+  let unregistered = false;
   let deleted = false;
   let workingCopyRemoved: boolean;
   let tornDown: boolean;
-  let asked: AskedJob[];
   try {
     const settings = await deps.loadSettings();
-    asked = await deps.plan.jobNames(settings, () => deps.findSyncJobs());
+    const name = resolveSchedulerName(settings ?? {}, process.platform);
     tornDown = await deps.teardown(async () => {
-      for (const { name } of asked) {
-        if (await deps.schedulerFor(name).unregister()) jobs.push(name);
-      }
+      unregistered = await deps.schedulerFor(name).unregister();
       deleted = await deps.deleteSettings();
     });
     workingCopyRemoved = await deps.removeWorkingCopy();
@@ -72,33 +63,27 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     return 1;
   }
 
-  // A job the search found and could not remove is no "nothing to remove": the summary names it.
-  if (jobs.length === 0 && !asked.some((job) => job.seen) && !deleted && !workingCopyRemoved && !tornDown) {
+  if (!unregistered && !deleted && !workingCopyRemoved && !tornDown) {
     deps.print('Nothing to remove: analytics sync is not installed.');
     return 0;
   }
 
-  // A job the search found and could not remove fails the uninstall: the job still runs.
-  const jobLeft = asked.some((job) => job.seen && !jobs.includes(job.name));
-  deps.print(jobLeft ? 'Analytics sync uninstalled, but an OS job could not be removed.' : 'Analytics sync uninstalled.');
-  for (const line of deps.plan.summary({ asked, jobs, settings: deleted })) {
-    deps.print(line);
+  deps.print('Analytics sync uninstalled.');
+  if (unregistered || deleted) {
+    deps.print('  The OS job and the sync settings were removed.');
   }
   if (workingCopyRemoved) {
     deps.print('  The local git working copy was removed.');
   }
   deps.print('  The last-sent markers (webhook and git) and the run log were kept.');
-  return jobLeft ? 1 : 0;
+  return 0;
 }
 
-/** Real dependencies for `runUninstall`: the real scheduler, its search of the sync jobs and the
- * settings store, the git target's working-copy removal, `console.log`, and the mode's `teardown`
- * and uninstall `plan`. */
-export function createRealUninstallDeps(teardown: UninstallDeps['teardown'], plan: UninstallPlan): UninstallDeps {
+/** Real dependencies for `runUninstall`: the real scheduler and settings store, the git
+ * target's working-copy removal, `console.log`, and the mode's `teardown`. */
+export function createRealUninstallDeps(teardown: UninstallDeps['teardown']): UninstallDeps {
   return {
     teardown,
-    plan,
-    findSyncJobs: () => findSyncJobs(createRealSchedulerDeps()),
     loadSettings: () => loadSyncSettings(),
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
     deleteSettings: () => deleteSyncSettings(),
