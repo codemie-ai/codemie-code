@@ -43,6 +43,7 @@
 
 import type { AgentMetadata, AgentConfig } from '../../core/types.js';
 import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
+import { classifyWithPredicate } from '../../core/model-classify.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
 import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionInstaller.js';
 import type { HookProcessingConfig } from '../../../cli/commands/hook.js';
@@ -55,6 +56,7 @@ import { computeActiveDuration } from './codex.active-duration.js';
 import { SessionStore } from '../../core/session/SessionStore.js';
 import {
   assertExplicitCodexModelAllowed,
+  filterAvailableModelsToProfile,
   isCodexCompatibleModelName,
   resolveCodexModel,
 } from './codex-models.js';
@@ -149,6 +151,7 @@ export const CodexPluginMetadata: AgentMetadata = {
   },
   supportedProviders: ['ai-run-sso', 'bearer-auth', 'litellm', 'ollama'],
   blockedModelPatterns: [],
+  classifyModel: (id, ctx) => classifyWithPredicate(isCodexCompatibleModelName, id, ctx),
   recommendedModels: ['gpt-5.5', 'gpt-5.4', 'gpt-5.3-codex', 'gpt-5.2-codex'],
 
   ssoConfig: {
@@ -547,7 +550,8 @@ export class CodexPlugin extends BaseAgentAdapter {
           ids.unshift(env.CODEMIE_MODEL);
         }
         if (ids.length > 0) {
-          env.CODEMIE_CODEX_AVAILABLE_MODELS = ids.join(',');
+          const filteredIds = filterAvailableModelsToProfile(ids, env);
+          env.CODEMIE_CODEX_AVAILABLE_MODELS = filteredIds.join(',');
         }
       } catch (error) {
         logger.debug('[codex] Failed to list Ollama models; keeping configured model only', error);
@@ -564,7 +568,7 @@ export class CodexPlugin extends BaseAgentAdapter {
         );
       }
 
-      env.CODEMIE_CODEX_AVAILABLE_MODELS = env.CODEMIE_MODEL;
+      env.CODEMIE_CODEX_AVAILABLE_MODELS = filterAvailableModelsToProfile([env.CODEMIE_MODEL], env).join(',');
       await super.setupProxy(env);
       return;
     }
@@ -572,7 +576,7 @@ export class CodexPlugin extends BaseAgentAdapter {
     const resolution = await resolveCodexModel(env);
 
     env.CODEMIE_MODEL = resolution.selectedModel;
-    env.CODEMIE_CODEX_AVAILABLE_MODELS = resolution.availableModels.join(',');
+    env.CODEMIE_CODEX_AVAILABLE_MODELS = filterAvailableModelsToProfile(resolution.availableModels, env).join(',');
     if (resolution.catalogPath) {
       env.CODEMIE_CODEX_MODEL_CATALOG_JSON = resolution.catalogPath;
     }
