@@ -45,7 +45,7 @@ Deploy prints the app id as soon as the app exists and the version id as soon as
 
 If the Bash tool still moves the command to the background at its limit, do not stop it and do not deploy again: stopping sends SIGTERM, which cancels an upload that is still transferring. Read its output when it finishes.
 
-**6. Check the result.** Read `status` in the `--json` result (`app_id`, `version_id`, `status`, `other_sites`, `links`):
+**6. Check the result.** Read `status` in the `--json` result (`app_id`, `version_id`, `status`, `link`, `other_sites`, `links`). `link` is the app's page in the CodeMie UI, null when the platform publishes none; it shows the live version, so before activation it does not show this one:
 
 | status | Meaning and next step |
 |---|---|
@@ -53,6 +53,7 @@ If the Bash tool still moves the command to the background at its limit, do not 
 | `failed`, `rejected` | Validation refused it. Run `get <app-id> --version <version-id>` to read the report, fix the page, build and deploy again with `--app`. |
 | `canceled` | The version was canceled. Deploy again with `--app <app-id>`. |
 | `awaiting_configuration` | Roots and entries are listed. Rerun `deploy --app <app-id> --version <version-id> --site-root <dir> --entry <file>` with the user's choice. |
+| `refused` | The input breaks a limit or a platform rule, named in `refusals`. Nothing was uploaded; fix the input and deploy again. |
 | `timeout`, `interrupted`, `error` | Outcome unclear. Do not deploy again yet; run `get`, then `activate` (below). |
 
 Exit codes: 0 ok, 1 failure, refusal or timeout, 130 interrupted.

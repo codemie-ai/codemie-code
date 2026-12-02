@@ -35,17 +35,27 @@ export function externalLoads(html) {
 
 /**
  * What a page needs to run from a hosted app, which only answers for its own origin: everything
- * `externalLoads` finds, plus the absolute `http(s)`, `ws(s)` or `//` URLs that inline scripts pass
- * to `fetch`, `.open`, `WebSocket`, `EventSource`, `sendBeacon` and `import(`. A relative URL such
- * as `fetch("/api")` stays on the page's own origin and does not count.
+ * `externalLoads` finds, plus the absolute `http(s)`, `ws(s)` or `//` URLs written literally into
+ * inline scripts where they are passed to `fetch`, `.open`, `WebSocket`, `EventSource`, `sendBeacon`,
+ * `import(`, `new Worker` or `new SharedWorker`, named by a static `import`/`export … from`, or
+ * assigned to a `.src`. A relative URL such as `fetch("/api")` stays on the page's own origin and
+ * does not count. A URL a script builds or keeps in a variable is not found: the check reads the
+ * page, it does not run it.
  */
 export function hostedLoads(html) {
   const { hosts, files } = externalLoads(html);
-  const call = /(?:\bfetch|\.open|\bWebSocket|\bEventSource|\bsendBeacon|\bimport)\s*\(\s*(?:["'`][A-Za-z]+["'`]\s*,\s*)?["'`]((?:https?:|wss?:)?\/\/[^"'`\s)]+)/gi;
+  const url = String.raw`["'\`]((?:https?:|wss?:)?\/\/[^"'\`\s)]+)`;
+  const patterns = [
+    new RegExp(String.raw`(?:\bfetch|\.open|\bWebSocket|\bEventSource|\bsendBeacon|\bimport|\b(?:Shared)?Worker)\s*\(\s*(?:["'\`][A-Za-z]+["'\`]\s*,\s*)?${url}`, 'gi'),
+    new RegExp(String.raw`\b(?:import|export)\s*[\w$*{},\s]*?\bfrom\s*${url}|\bimport\s*${url}`, 'g'),
+    new RegExp(String.raw`\.src\s*=\s*${url}`, 'g'),
+  ];
   for (const [, body] of html.matchAll(/<script\b(?![^>]*\ssrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi)) {
-    for (const m of body.matchAll(call)) {
-      const host = m[1].replace(/^(?:https?:|wss?:)?\/\//i, '').split(/[/?#]/)[0];
-      hosts.set(host, (hosts.get(host) || 0) + 1);
+    for (const re of patterns) {
+      for (const m of body.matchAll(re)) {
+        const host = (m[1] ?? m[2]).replace(/^(?:https?:|wss?:)?\/\//i, '').split(/[/?#]/)[0];
+        hosts.set(host, (hosts.get(host) || 0) + 1);
+      }
     }
   }
   return { hosts, files };

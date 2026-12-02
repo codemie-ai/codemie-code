@@ -39,6 +39,27 @@ describe('hostedLoads', () => {
     expect([...hosts.keys()].sort()).toEqual(['beacon.test', 'esm.test', 'ws.test', 'xhr.test']);
   });
 
+  it('counts static imports, workers and sources written into inline scripts as absolute URLs', () => {
+    const { hosts } = hostedLoads(
+      `<script type="module">import { a } from "https://esm.test/a.js"; import 'https://side.test/s.js'; export * from "//re.test/x.js";</script>` +
+        `<script>new Worker('https://worker.test/w.js'); new SharedWorker("https://shared.test/s.js"); new Image().src = 'https://pixel.test/p.gif'; el.src="//img.test/i.png";</script>`,
+    );
+    expect([...hosts.keys()].sort()).toEqual([
+      'esm.test',
+      'img.test',
+      'pixel.test',
+      're.test',
+      'shared.test',
+      'side.test',
+      'worker.test',
+    ]);
+  });
+
+  it('leaves relative static imports, workers and sources alone', () => {
+    const { hosts } = hostedLoads(`<script type="module">import x from "./x.js"; img.src = "/a.png"; new Worker('w.js');</script>`);
+    expect(hosts.size).toBe(0);
+  });
+
   it('keeps what externalLoads finds', () => {
     const { hosts } = hostedLoads('<script src="https://cdn.test/a.js"></script>');
     expect(hosts.has('cdn.test')).toBe(true);

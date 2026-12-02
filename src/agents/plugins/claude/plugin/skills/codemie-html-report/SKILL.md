@@ -194,9 +194,11 @@ the slop scan on the page as written, and prints whether the built page is self-
 source stays small: fix in it and run the same command again; tell the user both files.
 `--position bottom` moves the toolbar for a page with a sticky header. `--cdn` loads the fonts
 and Chart.js from CDNs instead, only for a page served from a website. A page for a hosted app is
-built with `--hosted`, never `--cdn`: it exits 2 with "Not ready for hosting" when the page loads
-from another site or file, including an absolute URL in a `fetch` or `WebSocket` call in an inline
-script. To publish it, follow `codemie-sdk` `examples/hosted-apps.md`.
+built with `--hosted`, never `--cdn`: it exits 2 with "Not ready for hosting" when it finds a load
+from another site or file in the page: in its tags and CSS, or as an absolute URL written literally
+into an inline script (`fetch`, `WebSocket`, `import`, `new Worker`, `.src =`). It reads the page and
+does not run it, so a URL a script builds or keeps in a variable is not found; keep such URLs on the
+page's own address. To publish it, follow `codemie-sdk` `examples/hosted-apps.md`.
 
 - **Exit 0**: ready. **Exit 2**: a high finding, a medium look finding in the page's own
   markup or styles, or, for a deck, a "Fix:" line from the slide or layout check

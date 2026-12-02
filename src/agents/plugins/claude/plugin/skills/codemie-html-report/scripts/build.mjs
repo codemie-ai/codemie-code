@@ -22,8 +22,10 @@
  * again; the slop scan then reads the page as written, so its line numbers point into it.
  * --cdn loads the fonts and Chart.js from CDNs instead of embedding them: a smaller file for a page
  * served from a website, which then needs a network connection. --no-layout skips step 6.
- * --hosted checks a page meant for a hosted app: any host or file it loads, including an absolute URL
- * an inline script passes to fetch, WebSocket and the like, prints "Not ready for hosting" and exits 2.
+ * --hosted checks a page meant for a hosted app: a host or file it loads, found in its tags and CSS and
+ * in the absolute URLs written literally into its inline scripts (fetch, WebSocket, import, new Worker,
+ * .src = and the like), prints "Not ready for hosting" and exits 2. A URL a script builds or keeps in a
+ * variable is not found: the check reads the page, it does not run it.
  * It cannot be combined with --cdn. CHROME_PATH names the browser for step 6 when it is not in a usual place.
  *
  * Every step is idempotent: after fixing a finding, run it again.
