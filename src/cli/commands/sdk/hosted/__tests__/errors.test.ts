@@ -44,7 +44,7 @@ describe('describeHostedRefusal', () => {
       undefined,
       'refuses hosted-app changes from CodeMie Code (CSRF_REJECTED)',
     ],
-    ['not a manager', new NotManagerError('x'), undefined, 'manager'],
+    ['not a manager', new NotManagerError('x'), undefined, 'Only a manager of this app can do this: its creator, an admin of its project or a platform admin'],
     ['not downloadable', new VersionNotDownloadableError('x'), undefined, 'cannot be downloaded'],
     ['no live version', new NoLiveVersionError('x'), undefined, 'no live version'],
     [

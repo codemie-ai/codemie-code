@@ -8,6 +8,7 @@ import { addDeployCommand } from './hosted/deploy.js';
 import { addDownloadCommand } from './hosted/download.js';
 import { addWriteCommands } from './hosted/write-commands.js';
 import {
+  VIEW_ONLY_NOTE,
   getAppDetails,
   listHostedApps,
   type HostedAppDetails,
@@ -83,6 +84,7 @@ function printAppRows(res: { items: HostedAppRow[]; next_cursor: string | null }
     { header: 'Name', width: 28, getValue: (a) => a.name },
     { header: 'Project', width: 18, getValue: (a) => optional(a.project) },
     { header: 'Creator', width: 18, getValue: (a) => optional(a.creator) },
+    { header: 'Access', width: 8, getValue: (a) => a.access },
     {
       header: 'Active version',
       width: 40,
@@ -149,6 +151,7 @@ function printAppDetails(details: HostedAppDetails): void {
     { label: 'Project', value: optional(app.project) },
     { label: 'Creator', value: optional(app.created_by?.name ?? app.created_by?.username) },
     { label: 'Active version', value: optional(app.active_version_id) },
+    { label: 'Your access', value: details.access === 'manage' ? 'manage' : 'view only' },
     { label: 'Etag', value: optional(details.etag) },
   ]);
   // On its own line, not in a table cell, which would cut it short.
@@ -165,6 +168,9 @@ function printAppDetails(details: HostedAppDetails): void {
   if (details.validation) {
     console.log(chalk.bold('\nValidation report'));
     console.log(JSON.stringify(details.validation, null, 2));
+  }
+  if (details.access === 'view') {
+    console.log(chalk.dim(`\n${VIEW_ONLY_NOTE}`));
   }
 }
 

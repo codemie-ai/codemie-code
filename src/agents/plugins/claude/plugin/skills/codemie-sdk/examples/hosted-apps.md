@@ -21,6 +21,8 @@ codemie sdk hosted-apps list --scope mine --search "<text>" --json
 codemie sdk hosted-apps list --scope project --search "<text>" --json
 ```
 
+Every command runs as the signed-in user, and each row's `access` is what that user may do: `manage` (deploy a new version, activate, update, delete, download) or `view`. Offer only `manage` apps for a new version. For a `view` app, tell the user they can open it but only its creator, an admin of its project or a platform admin can change it, and offer a new app instead. Apps shared with the user by name are in `--scope shared` (always `view`).
+
 **3. Confirm a new app's details.** For a new app, ask the user to confirm the name, description and project before deploying (see Project Clarification in `SKILL.md`). All three are required.
 
 **4. Dry run.** Nothing is uploaded; the command checks the input and scans it for other sites:

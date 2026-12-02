@@ -12,6 +12,7 @@ import {
   VersionNotDownloadableError,
 } from 'codemie-sdk';
 import { SIGN_IN_MESSAGE, handleSdkError } from '@/cli/commands/sdk/utils/cli-utils.js';
+import { MANAGERS_ONLY } from '@/cli/commands/sdk/services/hosted-apps.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 
@@ -43,7 +44,7 @@ function uploadLimitMessage(ctx: HostedRefusalContext): string {
 export function describeHostedRefusal(error: unknown, ctx: HostedRefusalContext = {}): string | null {
   // Subclasses of HostedAppNotFoundError first.
   if (error instanceof NotManagerError) {
-    return 'You are not a manager of this app, so you cannot do this.';
+    return MANAGERS_ONLY;
   }
   if (error instanceof VersionNotDownloadableError) {
     return 'This version cannot be downloaded: it has no stored artifact.';

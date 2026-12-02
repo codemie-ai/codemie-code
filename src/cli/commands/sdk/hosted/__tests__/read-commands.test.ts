@@ -33,7 +33,9 @@ const app = {
   has_active_version: true,
   active_version_id: 'v1',
   etag: 'W/"7"',
+  user_abilities: ['read', 'write', 'delete'],
 };
+const viewerApp = { ...app, user_abilities: ['read'] };
 
 async function run(args: string[]): Promise<unknown> {
   const out: string[] = [];
@@ -71,7 +73,7 @@ describe('hosted-apps read commands', () => {
       }),
     );
     expect(res.items[0]).toEqual(
-      expect.objectContaining({ id: 'app-1', name: 'My App', project: 'proj', creator: 'Ann', active_version_id: 'v1' }),
+      expect.objectContaining({ id: 'app-1', name: 'My App', project: 'proj', creator: 'Ann', active_version_id: 'v1', access: 'manage' }),
     );
     expect(res.next_cursor).toBe('c2');
   });
@@ -123,6 +125,40 @@ describe('hosted-apps read commands', () => {
     const res = (await run(['get', 'app-1', '--json'])) as { versions: Array<{ id: string }> };
     expect(res.versions.map((v) => v.id)).toEqual(['v2', 'v1']);
     expect(svc.listVersions).toHaveBeenNthCalledWith(2, 'app-1', { cursor: 'page-2' });
+  });
+
+  it('list marks an app the caller can only view', async () => {
+    svc.listApplications.mockResolvedValue({ items: [viewerApp], next_cursor: null });
+    const res = (await run(['list', '--scope', 'shared', '--json'])) as { items: Array<Record<string, unknown>> };
+    expect(res.items[0]).toEqual(expect.objectContaining({ id: 'app-1', access: 'view' }));
+  });
+
+  it('get shows a viewer the app and its link without asking for the managers-only versions', async () => {
+    svc.getApplication.mockResolvedValue(viewerApp);
+    const res = (await run(['get', 'app-1', '--json'])) as Record<string, unknown>;
+    expect(handleHostedError).not.toHaveBeenCalled();
+    expect(svc.listVersions).not.toHaveBeenCalled();
+    expect(res).toEqual(
+      expect.objectContaining({ access: 'view', versions: [], link: 'https://ui.test/apps/app-1/view', etag: 'W/"7"' }),
+    );
+  });
+
+  it('get tells a viewer in plain text that only managers see versions', async () => {
+    svc.getApplication.mockResolvedValue(viewerApp);
+    const out: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a) => void out.push(a.join(' ')));
+    await createHostedAppsSubcommand().parseAsync(['get', 'app-1'], { from: 'user' });
+    const text = out.join('\n');
+    expect(text).toContain('view only');
+    expect(text).toContain('Its versions, and any change to it, are for its managers: its creator, an admin of its project or a platform admin.');
+  });
+
+  it('get --version by a viewer is refused with who can see version reports', async () => {
+    svc.getApplication.mockResolvedValue(viewerApp);
+    await expect(run(['get', 'app-1', '--version', 'v1', '--json'])).rejects.toThrow('hosted-error-handled');
+    const [error] = handleHostedError.mock.calls[0] as unknown as [Error];
+    expect(error.message).toContain('its versions are shown to its managers only: its creator, an admin of its project or a platform admin');
+    expect(svc.getVersionValidation).not.toHaveBeenCalled();
   });
 
   it('get --version adds validation', async () => {

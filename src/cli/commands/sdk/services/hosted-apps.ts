@@ -7,7 +7,28 @@ import type {
   HostedApplicationValidationReport,
   HostedApplicationVersion,
 } from 'codemie-sdk';
+import { ConfigurationError } from '@/utils/errors.js';
 import { getUserProfile } from './users.js';
+
+/** What the caller may do with an app: change it, or only view it. */
+export type HostedAppAccess = 'manage' | 'view';
+
+/** The managers of an app: who may change it, and who sees its versions. */
+const MANAGERS = 'its creator, an admin of its project or a platform admin';
+
+/** The refusal of a change the caller may not make. */
+export const MANAGERS_ONLY = `Only a manager of this app can do this: ${MANAGERS}.`;
+
+/** What `get` tells a caller who can only view the app. */
+export const VIEW_ONLY_NOTE = `You can view this app and open its link. Its versions, and any change to it, are for its managers: ${MANAGERS}.`;
+
+/**
+ * The caller's access to an app, from the abilities the platform computed for this caller: `manage`
+ * (deploy, activate, update, delete, download the original) or `view`.
+ */
+export function accessOf(app: Pick<HostedApplication, 'user_abilities'>): HostedAppAccess {
+  return Array.isArray(app.user_abilities) && app.user_abilities.includes('write') ? 'manage' : 'view';
+}
 
 export interface HostedAppRow {
   id: string;
@@ -16,11 +37,14 @@ export interface HostedAppRow {
   creator: string | null;
   active_version_id: string | null;
   has_active_version: boolean;
+  access: HostedAppAccess;
 }
 
 export interface HostedAppDetails {
   app: HostedApplication;
   etag: string | null;
+  access: HostedAppAccess;
+  /** Every version; empty for a viewer, since the platform shows versions to managers only. */
   versions: HostedApplicationVersion[];
   validation?: HostedApplicationValidationReport;
   link: string | null;
@@ -52,6 +76,7 @@ export function toAppRow(app: HostedApplication): HostedAppRow {
     creator: app.created_by?.name ?? app.created_by?.username ?? null,
     active_version_id: app.active_version_id ?? null,
     has_active_version: app.has_active_version,
+    access: accessOf(app),
   };
 }
 
@@ -99,14 +124,16 @@ async function allVersions(svc: HostedApplicationService, appId: string): Promis
 }
 
 /**
- * An app with its etag, all its versions and its link, plus the validation report of `versionId` when given.
+ * An app with its etag, the caller's access and its link; for a manager also all its versions, plus the
+ * validation report of `versionId` when given. The platform shows versions to managers only, so a viewer
+ * gets the app without them.
  *
  * @param client - An authenticated SDK client
  * @param appId - The app to read
- * @param versionId - A version whose validation report to add
+ * @param versionId - A version whose validation report to add (managers only)
  * @returns The details `get` prints and outputs under --json; `link` is null when the capabilities read fails
- * @throws The SDK's hosted error (ApiError or a HostedAppError subclass) when the app, its versions or the
- *   report cannot be read
+ * @throws ConfigurationError when a viewer asks for a version report; the SDK's hosted error (ApiError or a
+ *   HostedAppError subclass) when the app, its versions or the report cannot be read
  */
 export async function getAppDetails(
   client: CodeMieClient,
@@ -114,15 +141,16 @@ export async function getAppDetails(
   versionId?: string,
 ): Promise<HostedAppDetails> {
   const svc = client.hostedApplications;
-  const [app, versions, link] = await Promise.all([
-    svc.getApplication(appId),
-    allVersions(svc, appId),
-    appLinkOrNull(svc, appId),
-  ]);
+  const [app, link] = await Promise.all([svc.getApplication(appId), appLinkOrNull(svc, appId)]);
+  const access = accessOf(app);
+  if (access === 'view' && versionId) {
+    throw new ConfigurationError(`You can view this app, but its versions are shown to its managers only: ${MANAGERS}.`);
+  }
   const details: HostedAppDetails = {
     app,
     etag: app.etag ?? null,
-    versions,
+    access,
+    versions: access === 'manage' ? await allVersions(svc, appId) : [],
     link,
   };
   if (versionId) {
