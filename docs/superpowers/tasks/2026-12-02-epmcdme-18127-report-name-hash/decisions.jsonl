@@ -1,0 +1,2 @@
+{"ts":"2026-12-02T07:03:50Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"request-changes","rationale":"The review approved with three advisory findings (CR-001, CR-002, CR-003); all three are fixed in a follow-up commit before the merge.","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-02T07:03:50Z","gate_id":"code-review.check","mode":"hitl","verdict":{"decision":"approve","rationale":"approve (the owner of the change, 2026-12-02)","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
