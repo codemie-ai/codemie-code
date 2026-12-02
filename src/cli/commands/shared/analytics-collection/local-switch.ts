@@ -15,7 +15,7 @@ import type { SyncSettings } from '../../analytics/sync/types.js';
 import { isMemberFound } from '../../proxy/analytics-clients.js';
 import { readConnectionRecord, readState, type DaemonState, type ProxyConnectionRecord } from '../../proxy/daemon-manager.js';
 import { standingDownLocalInstallPlanWith, type ClientLookup } from './local-install.js';
-import { resolveInstallCollection } from './resolve.js';
+import { readBorderFacts, switchMayTry, type BorderFacts } from './border.js';
 
 export interface LocalSwitchDeps {
   readSettingsRaw(): Promise<string | null>;
@@ -25,7 +25,8 @@ export interface LocalSwitchDeps {
   readConnectionRecord(): Promise<ProxyConnectionRecord | null>;
   readState(): Promise<DaemonState | null>;
   writeSettings(settings: SyncSettings): Promise<void>;
-  resolveInstall: typeof resolveInstallCollection;
+  /** The border facts, given the settings already installed. */
+  readBorder(previous: SyncSettings | null): Promise<BorderFacts>;
   applyPlan: typeof applyPlanSteps;
   /** The lookup of a client the plan asks. */
   found: ClientLookup;
@@ -54,7 +55,7 @@ const realDeps: LocalSwitchDeps = {
   readConnectionRecord: () => readConnectionRecord(),
   readState: () => readState(),
   writeSettings: (settings) => writeSyncSettings(settings),
-  resolveInstall: resolveInstallCollection,
+  readBorder: (previous) => readBorderFacts(previous),
   applyPlan: applyPlanSteps,
   found: foundByMemberOrHome,
   platform: process.platform,
@@ -84,9 +85,8 @@ async function mayTry(deps: LocalSwitchDeps): Promise<{ raw: string | null; sett
   // A stored value outside the three policies answers `undefined`: the local policy would gather nothing.
   if (!includeExternalFor(settings.includeExternal, deps.platform)) return null;
 
-  const resolved = await settle(deps.resolveInstall(settings), 'the border check');
-  // A profile keeps its own condition here until the switch reads the border itself.
-  if (resolved === 'failed' || resolved.value.note !== undefined || resolved.value.profileLine !== undefined) return null;
+  const border = await settle(deps.readBorder(settings), 'the border check');
+  if (border === 'failed' || !switchMayTry(border.value)) return null;
   const email = await settle(deps.loadUserEmail(), 'reading the CLI config email');
   if (email === 'failed' || (email.value !== undefined && email.value !== '')) return null;
   const record = await settle(deps.readConnectionRecord(), 'reading the proxy connection record');

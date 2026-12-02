@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, relative } from 'node:path';
 import { SyncConfigError } from '@/utils/errors.js';
 import type { SyncSettings } from '../../../analytics/sync/types.js';
+import type { BorderFacts } from '../border.js';
 import type { LocalSwitchDeps, LocalSwitchOutcome } from '../local-switch.js';
 import { setUpHome, spawnedArgs, stateFile, tearDownHome, writeLiveState } from './stand.js';
 
@@ -36,6 +37,7 @@ const SETTINGS: SyncSettings = {
   includeExternal: 'always',
   at: '03:00',
 };
+const NO_BORDER: BorderFacts = { local: false, profiles: [], connectors: [] };
 const NOT_TURNED_ON =
   '  Local mode:       not turned on — no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered';
 
@@ -74,7 +76,7 @@ function fakeDeps(overrides: Partial<LocalSwitchDeps> = {}, settings: unknown = 
       events.push('write');
       written.push(value);
     },
-    resolveInstall: async () => ({ collection: {} as never }),
+    readBorder: async () => NO_BORDER,
     applyPlan: async (_planDeps, value) => {
       events.push('plan');
       planSettings.push(value);
@@ -106,8 +108,9 @@ describe('switchToLocalOnce — the conditions', () => {
   it.each<[string, Partial<LocalSwitchDeps>]>([
     ['a load that rejects', { loadSettings: async () => Promise.reject(new SyncConfigError('not valid JSON')) }],
     ['a raw read that rejects', { readSettingsRaw: async () => Promise.reject(new Error('EACCES')) }],
-    ['a border', { resolveInstall: async () => ({ collection: {} as never, note: 'Local analytics mode not turned on: a profile' }) }],
-    ['a SyncConfigError from the border check', { resolveInstall: async () => Promise.reject(new SyncConfigError('not valid JSON')) }],
+    ['a CLI profile and no connection', { readBorder: async () => ({ ...NO_BORDER, profiles: ['work'] }) }],
+    ['a connected client', { readBorder: async () => ({ ...NO_BORDER, connectors: ['Claude Code'] }) }],
+    ['a SyncConfigError from the border read', { readBorder: async () => Promise.reject(new SyncConfigError('not valid JSON')) }],
     ['a userEmail in the global config', { loadUserEmail: async () => 'dev@example.com' }],
     ['a loadUserEmail that rejects', { loadUserEmail: async () => Promise.reject(new Error('boom')) }],
     ['a connection record with a profile', { readConnectionRecord: async () => ({ version: 1, profile: 'work', updatedAt: '' }) }],
