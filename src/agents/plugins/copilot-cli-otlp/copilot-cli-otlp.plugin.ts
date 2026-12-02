@@ -119,8 +119,8 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
       pinned: process.env[PINNED_NATIVE_SESSION_ENV] === input.sessionId,
       freshStart: isFreshStart(input.codemieEventName, input.source),
     });
-    // Only a CodeMie-proven session is recorded (and its project pinned); every other session keeps the unrecorded path.
-    return evidenceInputs ? { cwd: input.cwd, prompt, sessionId: input.sessionId, evidenceInputs } : { cwd: input.cwd, prompt };
+    // Only a CodeMie-proven session is recorded; every other session keeps the unrecorded path. Both pin the session's project.
+    return evidenceInputs ? { cwd: input.cwd, prompt, sessionId: input.sessionId, evidenceInputs } : { cwd: input.cwd, prompt, sessionId: input.sessionId };
   }
 
   /**

@@ -195,6 +195,34 @@ export function parseHookEnvelope(
   }
 }
 
+/**
+ * The `type`, `timestamp` and `event_id` of one encoded hook record — the inverse of `encodeHookRecord` for those three
+ * fields; a `timestamp` that was a number or a boolean comes back as its text, a missing one as `''`. `null` for a line
+ * that does not parse or holds no `event_type`. Never throws.
+ */
+export function decodeHookRecord(line: string): { type: string; timestamp: string; event_id?: string } | null {
+  let attributes: unknown;
+  try {
+    const parsed = JSON.parse(line) as {
+      resourceLogs?: { scopeLogs?: { logRecords?: { attributes?: unknown }[] }[] }[];
+    };
+    attributes = parsed?.resourceLogs?.[0]?.scopeLogs?.[0]?.logRecords?.[0]?.attributes;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(attributes)) return null;
+  const scalar = (key: string): string | undefined => {
+    const entry: unknown = attributes.find((a: unknown) => isObject(a) && a['key'] === key);
+    const value = isObject(entry) && isObject(entry['value']) ? entry['value'] : {};
+    const scalarValue = value['stringValue'] ?? value['intValue'] ?? value['doubleValue'] ?? value['boolValue'];
+    return ['string', 'number', 'boolean'].includes(typeof scalarValue) ? String(scalarValue) : undefined;
+  };
+  const type = scalar(EVENT_TYPE_KEY);
+  if (type === undefined) return null;
+  const eventId = scalar('event_id');
+  return { type, timestamp: scalar('timestamp') ?? '', ...(eventId !== undefined && { event_id: eventId }) };
+}
+
 /** The `event_id` of one encoded hook record; `undefined` for a line without one or one that does not parse. */
 export function hookRecordEventId(line: string): string | undefined {
   try {

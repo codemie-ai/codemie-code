@@ -36,6 +36,12 @@ export interface DoctorPlan {
    * unguarded, so a plan builds its sections under `guarded`, each with its own section id.
    */
   extraSections(): Promise<Sections>;
+  /**
+   * The analytics-project sections (id `analytics-project`) `proxy status` prints for a stopped daemon; for a running one
+   * it takes them from the composition, which runs them inside `extraSections`. Absent: the mode attributes no analytics
+   * project (the local mode). Never rejects.
+   */
+  analyticsProjectSections?(): Promise<Sections>;
   /** The display groups, in order. */
   groups: readonly ProxyDoctorGroup[];
   /** What the daemon's running line names after its pid. */
@@ -51,4 +57,6 @@ export interface DoctorPlan {
    * without, the `lines` its text report ends with.
    */
   deliveryHealth(opts: { json: boolean }): Promise<{ json?: unknown; lines: string[] }>;
+  /** The row `codemie doctor` shows when the CLI has no profile; an `error` fails its check. */
+  noProfileRow(): { status: 'error' | 'info'; message: string; hint?: string };
 }

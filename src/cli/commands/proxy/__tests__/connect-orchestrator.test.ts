@@ -23,6 +23,7 @@ vi.mock('../../../../utils/config.js', () => ({
     loadLocalConfigProfile: vi.fn(),
     loadGlobalConfigProfile: vi.fn(),
     resolveProfileIdentity: vi.fn(),
+    analyticsProjectOf: vi.fn(),
   },
 }));
 vi.mock('../../../../providers/index.js', () => ({
@@ -165,6 +166,8 @@ vi.mock('../analytics-connectors.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../analytics-connectors.js')>();
   return {
     ...actual,
+    // The analytics-project report needs a connected connector; nothing else in connect reads this
+    hasActiveAnalyticsConnector: vi.fn(async () => true),
     ANALYTICS_CONNECTORS: actual.ANALYTICS_CONNECTORS.map((entry) => ({
       ...entry,
       readScope: vi.fn(async () => {
@@ -1357,6 +1360,33 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001 });
     });
 
+    it("a connect that wired something prints the daemon profile's analytics project, or the no-project warning", async () => {
+      await setupHappyMocks();
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      // eslint-disable-next-line no-control-regex -- strips chalk colours
+      const printed = (): string[] => log.mock.calls.map((call) => String(call[0]).replace(/\u001b\[[0-9;]*m/g, ''));
+
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      await connectTargets({ targets: { claudeDesktop: true } });
+      expect(printed()).toContain(`Analytics project: P (profile ${matching.profile})`);
+      expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith(matching.profile);
+
+      log.mockClear();
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce(undefined);
+      await connectTargets({ targets: { claudeDesktop: true } });
+      expect(printed().some((line) => line.startsWith('Analytics project: none') && line.includes("fall back to the folder's project"))).toBe(true);
+      log.mockRestore();
+    });
+
     it('a fresh spawn defers the write to after wiring (spawnDaemon told not to write)', async () => {
       await withFreshDaemon();
       const { writeConnectionRecord } = await import('../daemon-manager.js');
@@ -1601,7 +1631,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(prompt).not.toHaveBeenCalled();
       expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith(recorded);
+      expect(record).toHaveBeenCalledWith(recorded, 'p');
       expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
       expect(printedLines()).not.toContain(HINT_USER);
       expect(printedLines()).not.toContain(HINT_PROJECT);
@@ -1636,7 +1666,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       const { record } = await mocks();
       expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith('user');
+      expect(record).toHaveBeenCalledWith('user', 'p');
       expect(printedLines()).not.toContain(HINT_USER);
     });
 

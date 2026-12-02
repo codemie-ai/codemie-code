@@ -6,7 +6,7 @@
  * the job command -> snapshot the previous install -> the mode's plan steps (undone, last first,
  * on a failure from here on) -> unregister any existing job (collector's or a previous CLI
  * install's — same job identities, see `./scheduler/generators.ts`) -> write settings with the
- * plan's extras -> register the job -> print the summary with the plan's lines.
+ * plan's extras -> register the job with the command the plan names -> print the summary with the plan's lines.
  * Every side effect is injected via {@link InstallDeps} so tests run without touching the
  * real scheduler, filesystem or a terminal.
  *
@@ -27,6 +27,7 @@ import { rm } from 'fs/promises';
 import { ConfigLoader } from '@/utils/config.js';
 import { SyncGitError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
+import { resolveRecordedNode } from '@/utils/processes.js';
 
 import {
   deleteSyncSettings,
@@ -85,6 +86,8 @@ export interface InstallDeps {
   /** Whether the standalone collector's clone is still present (`~/.codemie/codemie-onboarding`). */
   collectorDirExists(): boolean;
   resolveJobCommand(): Promise<JobCommand>;
+  /** The Node a mode's plan records in the job and the hooks of one install (`resolveRecordedNode`). */
+  resolveRecordedNode(): Promise<string>;
   /** Prompt-free test push of a placeholder file into the configured git target, proving
    * push access BEFORE anything is unregistered/written/registered. Only called when
    * `settings.git` is set. Real deps: `new GitTarget(git, email, createGitRunner()).testPush()`. */
@@ -143,6 +146,10 @@ function printSummary(
   if (registerResult.lingerWarning) {
     deps.print('');
     deps.print(`Warning: ${redactSecrets(registerResult.lingerWarning)}`);
+  }
+  if (registerResult.envWarning) {
+    deps.print('');
+    deps.print(`Warning: ${redactSecrets(registerResult.envWarning)}`);
   }
 }
 
@@ -355,14 +362,26 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
+  // The steps and the job of one install record the Node of one resolution.
+  let recordedNode: Promise<string> | undefined;
+  const resolveNodeOnce = (): Promise<string> => (recordedNode ??= deps.resolveRecordedNode());
+
   const previous = await snapshotPreviousInstall(deps);
-  const planRun = await applyPlanSteps(deps, settings);
+  const planRun = await applyPlanSteps({ ...deps, resolveRecordedNode: resolveNodeOnce }, settings);
   if (planRun === null) {
     return 1;
   }
 
-  const extras = planRun.stoodDown ? {} : deps.plan.settingsExtras(cmd);
-  const registerResult = await replaceJob(deps, { ...settings, ...extras }, cmd, previous);
+  let job: JobCommand;
+  try {
+    job = await deps.plan.jobCommand(cmd, resolveNodeOnce, planRun.stoodDown);
+  } catch (err) {
+    printFailure(deps, err);
+    await undoSteps(deps, planRun.applied);
+    return 1;
+  }
+  const extras = deps.plan.settingsExtras(job, planRun.stoodDown);
+  const registerResult = await replaceJob(deps, { ...settings, ...extras }, job, previous);
   if (registerResult === null) {
     await undoSteps(deps, planRun.applied);
     return 1;
@@ -433,6 +452,7 @@ export function createRealInstallDeps(plan: InstallPlan): InstallDeps {
     saveUserEmail: (email: string) => ConfigLoader.saveUserEmail(email),
     collectorDirExists: () => existsSync(getCodemiePath('codemie-onboarding')),
     resolveJobCommand,
+    resolveRecordedNode,
     testGitPush: (git: GitSettings, email: string) => new GitTarget(git, email, createGitRunner()).testPush(),
     removeWorkingCopy: () => rm(gitWorkingCopyPath(), { recursive: true, force: true }),
     print: (line: string): void => {

@@ -50,9 +50,12 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
   }
 
   protected extractHookContext(hookInput: CopilotChatHookInput): OtlpHookContext {
+    // The session id pins the session's analytics project (no evidence inputs: nothing is stamped).
+    const sessionId = this.sessionIdOf(hookInput);
     return {
       cwd: typeof hookInput.cwd === 'string' ? hookInput.cwd : '',
       prompt: hookInput.hook_event_name === 'UserPromptSubmit' ? hookInput.prompt : undefined,
+      ...(sessionId ? { sessionId } : {}),
     };
   }
 

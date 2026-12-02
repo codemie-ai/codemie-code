@@ -285,3 +285,42 @@ describe('consent-store: all-folders entry', () => {
     expect(await disconnectAllFolders(owner)).toBe(0);
   });
 });
+
+describe('consent-store: a proxy profile analytics project (proxyProject)', () => {
+  const proxy = { ...scope, project: 'Proxy-P', proxyProject: true };
+
+  it('a folder entry for another project covers it, only in that folder and only for the same owner and backend', async () => {
+    await connectFolder(scope, work);
+    expect(await resolveConsent({ ...proxy, proxyProject: false }, work)).toBeUndefined();
+    const ref = await resolveConsent(proxy, join(work, 'sub', 'deep'));
+    expect(ref).toBe(await resolveConsent(scope, work));
+    expect(await resolveConsent(proxy, join(home, 'moved'))).toBeUndefined();
+    expect(await lookupConsent(proxy, undefined)).toEqual({ kind: 'none' });
+    expect(await resolveConsent({ ...proxy, owner_hash: 'p'.repeat(64) }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...proxy, api_identity: 'https://other.example.com' }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...proxy, project: ' ' }, work)).toBeUndefined();
+  });
+
+  it('a frozen reference keeps holding for the proxy project and stops once the folder is disconnected', async () => {
+    await connectFolder(scope, work);
+    const ref = (await resolveConsent(proxy, work))!;
+    expect(await consentHolds(ref, proxy, join(work, 'sub'))).toBe(true);
+    expect(await consentHolds(ref, { ...proxy, proxyProject: false }, work)).toBe(false);
+    expect(await consentHolds(ref, proxy, join(home, 'moved'))).toBe(false);
+    await disconnectFolder(scope, work);
+    expect(await consentHolds(ref, proxy, work)).toBe(false);
+  });
+
+  it("prefers the folder entry for the proxy project itself over one for another project", async () => {
+    await connectFolder(scope, work);
+    await connectFolder({ ...scope, project: 'Proxy-P' }, join(work, 'sub'));
+    const own = await resolveConsent({ ...scope, project: 'Proxy-P' }, join(work, 'sub'));
+    expect(await resolveConsent(proxy, join(work, 'sub', 'deep'))).toBe(own);
+  });
+
+  it('a folder entry for another project never covers a proxy project whose name is not Latin-1', async () => {
+    await connectFolder(scope, work);
+    expect(await resolveConsent({ ...proxy, project: 'Проект' }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...proxy, project: 'Projekt-é' }, work)).toBeTruthy();
+  });
+});

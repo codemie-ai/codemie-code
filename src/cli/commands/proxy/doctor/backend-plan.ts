@@ -12,6 +12,8 @@ import { resumeNote } from '../analytics-hints.js';
 import { deliverySections } from './delivery-sections.js';
 import { PROXY_DOCTOR_GROUPS } from './groups.js';
 import type { DoctorPlan, DoctorRemedies } from './plan.js';
+import type { Sections } from './sections.js';
+import { analyticsProjectFindings } from '../analytics-project-report.js';
 
 const connect = (flags?: string): string => (flags ? `codemie proxy connect ${flags}` : 'codemie proxy connect');
 
@@ -35,6 +37,16 @@ async function collectStatusDelivery(): Promise<DeliveryHealth | null> {
   return collectDeliveryHealth(state, health.analytics);
 }
 
+/** The analytics-project line, the no-project warning, the connect hint and consent mismatches, as doctor sections. */
+async function analyticsProjectSections(): Promise<Sections> {
+  return (await analyticsProjectFindings()).map(({ level, message, fix }) => ({
+    id: 'analytics-project',
+    status: level === 'ok' ? 'ok' : 'warn',
+    message,
+    ...(fix ? { hint: renderHint(fix) } : {}),
+  }));
+}
+
 const NEXT_STEP_OUTCOME: Record<'stop' | 'status', { path: string; outcome?: string }> = {
   stop: { path: 'proxy stop' },
   status: { path: 'proxy status', outcome: 'stopped' },
@@ -46,7 +58,8 @@ export const backendDoctorPlan: DoctorPlan = {
   authSections: async (state, reply, authProbe) =>
     (await import('./compose.js')).authSections(state, reply, authProbe, BACKEND_REMEDIES),
   deliverySections: (state, reply) => deliverySections(state, reply),
-  extraSections: async () => [],
+  extraSections: async () => analyticsProjectSections(),
+  analyticsProjectSections,
   groups: PROXY_DOCTOR_GROUPS,
   daemonLabel: (state: DaemonState) => `profile ${state.profile}`,
   nextSteps: (command) => {
@@ -64,4 +77,9 @@ export const backendDoctorPlan: DoctorPlan = {
     json
       ? { json: await collectStatusDelivery(), lines: [] }
       : { lines: [renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' })] },
+  noProfileRow: () => ({
+    status: 'error',
+    message: 'No configuration found',
+    hint: renderHint({ reason: 'Not configured', command: 'codemie setup' }),
+  }),
 };

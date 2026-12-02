@@ -30,6 +30,7 @@ import {
   writeProjectReductionFlag,
 } from '../../utils/analytics-reduction-setting.js';
 import { isClaudeCodeOtlpOnProtobuf } from './proxy/connectors/claude-code-otlp.js';
+import { refuseOnLocalMachine } from './shared/analytics-collection/refuse.js';
 
 /**
  * Global profile record for a setup result. A subscription profile whose owner
@@ -62,6 +63,7 @@ export function createSetupCommand(): Command {
           console.log(chalk.dim(`Debug logs: ${logFilePath}\n`));
         }
       }
+      await refuseOnLocalMachine('setup');
 
       try {
         await runSetupWizard(options.force);

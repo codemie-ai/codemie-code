@@ -44,6 +44,13 @@ export interface ConsentScope {
   owner_hash: string;
   api_identity: string;
   project: string;
+  /**
+   * `project` is the proxy profile's analytics project (the record's `po: 'p'`, a `proxy`-origin pin), the destination
+   * the user chose with `codemie proxy connect --profile`, not the folder's. A folder entry then covers it whatever
+   * project it was granted for, as the all-folders entry covers every project: the consent is for the folder's
+   * personal-subscription sessions, and their destination is the user's own choice.
+   */
+  proxyProject?: boolean;
 }
 
 type Loaded = { kind: 'ok'; entries: ConsentEntry[] } | { kind: 'unreadable' };
@@ -99,8 +106,17 @@ async function save(entries: ConsentEntry[]): Promise<void> {
   await atomicReplace(consentStorePath(), JSON.stringify({ version: STORE_VERSION, entries }, null, 2));
 }
 
+/**
+ * Whether the entry grants consent for the scope's project: its own project, or any project for the all-folders entry
+ * and, for a proxy-profile project, a folder entry. An entry granted for another project never covers a project whose
+ * name cannot travel as a raw header (a frozen reference would stop the session at send time; a grant for such a
+ * project is refused too).
+ */
 const scopeMatches = (e: ConsentEntry, s: ConsentScope): boolean =>
-  e.owner_hash === s.owner_hash && e.api_identity === s.api_identity && (e.all_folders === true || sameProject(e.project, s.project));
+  e.owner_hash === s.owner_hash &&
+  e.api_identity === s.api_identity &&
+  ((e.all_folders !== true && sameProject(e.project, s.project)) ||
+    ((e.all_folders === true || s.proxyProject === true) && rawProjectHeader(s.project) !== undefined));
 
 /** The all-folders entry covers every folder; any other entry covers its folder and the folders below it. */
 const coversFolder = (e: ConsentEntry, canonicalCwd: string): boolean => e.all_folders === true || isPathInside(canonicalCwd, e.folder);
@@ -119,16 +135,14 @@ export async function lookupConsent(scope: ConsentScope, cwd: string | undefined
     const store = await load();
     if (store.kind !== 'ok') return { kind: 'unknown' };
     const canonicalCwd = cwd === undefined ? undefined : await canonicalizePath(cwd);
-    // The all-folders entry never covers a project whose name cannot travel as a raw header: a frozen reference there
-    // would stop the session at send time, and a folder grant for such a project is refused too.
     const covering = store.entries.filter(
-      (e) =>
-        scopeMatches(e, scope) &&
-        (canonicalCwd === undefined ? e.all_folders === true : coversFolder(e, canonicalCwd)) &&
-        (e.all_folders !== true || rawProjectHeader(scope.project) !== undefined)
+      (e) => scopeMatches(e, scope) && (canonicalCwd === undefined ? e.all_folders === true : coversFolder(e, canonicalCwd))
     );
-    // A folder-bound entry wins over the all-folders one.
-    const entry = covering.find((e) => e.all_folders !== true) ?? covering[0];
+    // A folder-bound entry for the project wins, then one for another project (a proxy-profile project), then all-folders.
+    const entry =
+      covering.find((e) => e.all_folders !== true && sameProject(e.project, scope.project)) ??
+      covering.find((e) => e.all_folders !== true) ??
+      covering[0];
     if (!entry) return { kind: 'none' };
     return { kind: 'found', ref: consentRef(entry), ...(typeof entry.connected_at === 'number' && { connectedAt: entry.connected_at }) };
   } catch {

@@ -19,6 +19,7 @@ import {
   shouldWriteConnectionRecord,
   spawnForProfile,
 } from './launch-daemon.js';
+import { printAnalyticsProject } from './analytics-project-report.js';
 
 export interface ProxyRestartOptions {
   profile?: string;
@@ -185,4 +186,5 @@ export async function restartProxy(opts: ProxyRestartOptions): Promise<void> {
     return run();
   });
   await moveClientsToNamedKeys(restarted, new Map());
+  await printAnalyticsProject({ profile: restarted.profile });
 }
