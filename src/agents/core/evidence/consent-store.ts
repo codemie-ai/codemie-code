@@ -8,11 +8,18 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { canonicalizePath, comparable, isPathInside } from '@/agents/core/project-allowlist.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { atomicReplace } from './record-store.js';
+import { answerRef, readAnswer, type ConsentAnswer } from './project-consent.js';
 
 /*
- * Explicit work consent: user-local, revocable, never in a repo, profile or workspace config. One entry per
- * (owner, backend, canonical folder, project). Unreadable or unknown-version store = no consent.
- * Written only by the explicit connect action; removed by disconnect.
+ * Explicit work consent: user-local, revocable, never in a repo, profile or workspace config. Two sources, one rule:
+ * 1. The answers record (`project-consent.ts`): one yes or no per project + environment + owner, valid in every
+ *    folder. An answer there always wins, and a stored no is checked before any entry below. An unreadable answers
+ *    file is unknown, never a yes.
+ * 2. This store (`work-consent.json`, the older CLIs' format), read only while the key has no answer: one entry per
+ *    (owner, backend, canonical folder, project), or the all-folders entry. For the chosen project (`proxyProject`)
+ *    only the all-folders entry counts; for any other project the entries count as they always did.
+ * Unreadable or unknown-version store = no consent. Written only by the explicit connect action; removed by
+ * disconnect. The lookups never write either file.
  */
 
 const STORE_VERSION = 1;
@@ -46,9 +53,8 @@ export interface ConsentScope {
   project: string;
   /**
    * `project` is the proxy profile's analytics project (the record's `po: 'p'`, a `proxy`-origin pin), the destination
-   * the user chose with `codemie proxy connect --profile`, not the folder's. A folder entry then covers it whatever
-   * project it was granted for, as the all-folders entry covers every project: the consent is for the folder's
-   * personal-subscription sessions, and their destination is the user's own choice.
+   * the user chose with `codemie proxy connect`, not the folder's. Consent for it is per project: the answers record,
+   * else (no answer yet) the all-folders entry. Folder entries never count for it.
    */
   proxyProject?: boolean;
 }
@@ -107,16 +113,21 @@ async function save(entries: ConsentEntry[]): Promise<void> {
 }
 
 /**
- * Whether the entry grants consent for the scope's project: its own project, or any project for the all-folders entry
- * and, for a proxy-profile project, a folder entry. An entry granted for another project never covers a project whose
+ * Whether the entry grants consent for the scope's project: a folder entry for its own project (never for a
+ * proxy-profile project), or the all-folders entry for any project. The all-folders entry never covers a project whose
  * name cannot travel as a raw header (a frozen reference would stop the session at send time; a grant for such a
  * project is refused too).
  */
 const scopeMatches = (e: ConsentEntry, s: ConsentScope): boolean =>
   e.owner_hash === s.owner_hash &&
   e.api_identity === s.api_identity &&
-  ((e.all_folders !== true && sameProject(e.project, s.project)) ||
-    ((e.all_folders === true || s.proxyProject === true) && rawProjectHeader(s.project) !== undefined));
+  (e.all_folders === true
+    ? rawProjectHeader(s.project) !== undefined
+    : s.proxyProject !== true && sameProject(e.project, s.project));
+
+/** The scope's answer in the answers record: an answer, `none`, or `unreadable`. */
+const answerFor = (s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadable'> =>
+  readAnswer({ owner_hash: s.owner_hash, api_identity: s.api_identity, project: s.project });
 
 /** The all-folders entry covers every folder; any other entry covers its folder and the folders below it. */
 const coversFolder = (e: ConsentEntry, canonicalCwd: string): boolean => e.all_folders === true || isPathInside(canonicalCwd, e.folder);
@@ -125,24 +136,25 @@ const coversFolder = (e: ConsentEntry, canonicalCwd: string): boolean => e.all_f
 export type ConsentLookup = { kind: 'found'; ref: string; connectedAt?: number } | { kind: 'none' } | { kind: 'unknown' };
 
 /**
- * The entry that grants consent for this owner, backend, project and folder (the folder or an ancestor of it is
- * connected): `found`, `none` when no entry grants it, `unknown` when the store or the folder could not be read.
- * Without `cwd` (the session's folder is not known) only the all-folders entry can grant it. Never throws.
+ * The consent for this owner, backend, project and folder. An answer in the answers record wins (a yes is `found` in
+ * any folder, a no is `none`); without one, the entry that grants it (the folder or an ancestor of it is connected):
+ * `found`, `none` when no entry grants it, `unknown` when either store or the folder could not be read. Without `cwd`
+ * (the session's folder is not known) only the all-folders entry can grant it. Never throws.
  */
 export async function lookupConsent(scope: ConsentScope, cwd: string | undefined): Promise<ConsentLookup> {
   if (!scope.project.trim()) return { kind: 'none' };
   try {
+    const answer = await answerFor(scope);
+    if (answer === 'unreadable') return { kind: 'unknown' };
+    if (answer !== 'none') return answer.answer === 'yes' ? { kind: 'found', ref: answerRef(answer), connectedAt: answer.answered_at } : { kind: 'none' };
     const store = await load();
     if (store.kind !== 'ok') return { kind: 'unknown' };
     const canonicalCwd = cwd === undefined ? undefined : await canonicalizePath(cwd);
     const covering = store.entries.filter(
       (e) => scopeMatches(e, scope) && (canonicalCwd === undefined ? e.all_folders === true : coversFolder(e, canonicalCwd))
     );
-    // A folder-bound entry for the project wins, then one for another project (a proxy-profile project), then all-folders.
-    const entry =
-      covering.find((e) => e.all_folders !== true && sameProject(e.project, scope.project)) ??
-      covering.find((e) => e.all_folders !== true) ??
-      covering[0];
+    // A folder-bound entry for the project wins, then the all-folders entry.
+    const entry = covering.find((e) => e.all_folders !== true) ?? covering[0];
     if (!entry) return { kind: 'none' };
     return { kind: 'found', ref: consentRef(entry), ...(typeof entry.connected_at === 'number' && { connectedAt: entry.connected_at }) };
   } catch {
@@ -160,12 +172,17 @@ export async function resolveConsent(scope: ConsentScope, cwd: string): Promise<
 }
 
 /**
- * Whether the entry a record froze is still connected for this scope (and, with `cwd`, still covers that folder):
- * `holds`, `revoked`, or `unknown` when the store or the folder could not be read. Never throws.
+ * Whether the consent a record froze is still in force for this scope. With an answer in the answers record only that
+ * answer counts: a yes holds for its own reference (any folder), a no revokes every reference. Without one, whether
+ * the entry is still connected (and, with `cwd`, still covers that folder). `holds`, `revoked`, or `unknown` when
+ * either store or the folder could not be read. Never throws.
  */
 export async function consentStatus(ref: string, scope: ConsentScope, cwd?: string): Promise<'holds' | 'revoked' | 'unknown'> {
   if (!scope.project.trim()) return 'revoked';
   try {
+    const answer = await answerFor(scope);
+    if (answer === 'unreadable') return 'unknown';
+    if (answer !== 'none') return answer.answer === 'yes' && answerRef(answer) === ref ? 'holds' : 'revoked';
     const store = await load();
     if (store.kind !== 'ok') return 'unknown';
     const canonicalCwd = cwd === undefined ? undefined : await canonicalizePath(cwd);

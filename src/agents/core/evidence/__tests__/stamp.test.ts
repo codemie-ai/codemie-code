@@ -61,21 +61,27 @@ describe('stampEvidence — project origin', () => {
     expect(mocks.resolveProfileIdentity).not.toHaveBeenCalled();
   });
 
-  it("freezes a folder consent granted for the folder's project when the project is the proxy profile's", async () => {
+  it('a folder consent does not cover the proxy profile project; a yes answer for that project is frozen, a no is not', async () => {
     const { mkdirSync } = await import('node:fs');
     const { connectFolder } = await import('../consent-store.js');
+    const { writeAnswer } = await import('../project-consent.js');
     const { apiIdentity, ownerHash } = await import('../api-identity.js');
     const repo = join(home, 'repo');
     mkdirSync(repo);
-    await connectFolder({ owner_hash: ownerHash('dev@example.com'), api_identity: apiIdentity('https://analytics.example.com'), project: 'epm-cdme' }, repo);
+    const owner = { owner_hash: ownerHash('dev@example.com'), api_identity: apiIdentity('https://analytics.example.com') };
+    await connectFolder({ ...owner, project: 'epm-cdme' }, repo);
 
     mocks.resolveAnalyticsProject.mockResolvedValue({ project: 'P', origin: 'proxy' });
+    const folderOnly = await stampEvidence({ cwd: repo, sessionId: 's-proxy-folder' } as never, inputs);
+    expect(folderOnly.ok && folderOnly.record.consent_ref).toBeFalsy();
+
+    await writeAnswer({ ...owner, project: 'P' }, 'yes');
     const proxy = await stampEvidence({ cwd: repo, sessionId: 's-proxy-consent' } as never, inputs);
     expect(proxy.ok && proxy.record.consent_ref).toMatch(/^[0-9a-f]{16}$/);
 
-    mocks.resolveAnalyticsProject.mockResolvedValue({ project: 'P' });
-    const env = await stampEvidence({ cwd: repo, sessionId: 's-env-consent' } as never, inputs);
-    expect(env.ok && env.record.consent_ref).toBeFalsy();
+    await writeAnswer({ ...owner, project: 'P' }, 'no');
+    const refused = await stampEvidence({ cwd: repo, sessionId: 's-proxy-no' } as never, inputs);
+    expect(refused.ok && refused.record.consent_ref).toBeFalsy();
   });
 
   it('an unresolved project (failed proxy lookup) creates no record; the next hook, once the lookup works, stamps the proxy project', async () => {

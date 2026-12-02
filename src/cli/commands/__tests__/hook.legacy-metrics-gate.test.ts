@@ -52,7 +52,7 @@ const { deliverSession, isDeliveryDone } = await import('../hook/delivery.js');
 const { getSessionMetricsPath } = await import('@/agents/core/session/session-config.js');
 const { SessionStore } = await import('@/agents/core/session/SessionStore.js');
 const { getCodemiePath } = await import('@/utils/paths.js');
-const { consentStorePath, connectFolder, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { consentStorePath, connectAllFolders, connectFolder, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
 const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice } = await import('@/agents/core/evidence/stop-marker.js');
 const { writeAccepted } = await import('@/agents/core/evidence/accepted-marker.js');
@@ -359,7 +359,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
 
     it('freezes the analytics project, and once the OTLP side is accepted for it start and end are POSTed to it', async () => {
       const nativeId = 'agent-17054-proxy-a';
-      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'proxy-p');
 
       const sessionId = await runProxySession(nativeId);
@@ -373,7 +373,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
 
     it("an acceptance for the launcher's project alone publishes nothing: the gate waits for the project the record is stamped with", async () => {
       const nativeId = 'agent-17054-proxy-b';
-      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'test321');
 
       const sessionId = await runProxySession(nativeId);
@@ -388,7 +388,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
 
     it('the usage metrics name the analytics project too, not the launcher project', async () => {
       const nativeId = 'agent-17054-proxy-usage';
-      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'proxy-p');
 
       await runProxySession(nativeId, async () => {}, true);
@@ -404,7 +404,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
         session_id: nativeId, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
         project: 'test321', project_source: 'profile', api_identity: IDENTITY.api_identity, owner_hash: IDENTITY.owner_hash,
       } as never);
-      await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'test321');
 
       const sessionId = await runProxySession(nativeId, async () => {}, true);
@@ -417,9 +417,20 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
       expect(metricCalls().every((m) => m.project === 'test321')).toBe(true);
     });
 
-    it("a folder consent granted for the launcher's project covers the proxy profile's analytics project", async () => {
-      const nativeId = 'agent-17054-proxy-c';
+    it("a folder consent granted for the launcher's project does not cover the proxy profile's analytics project", async () => {
+      const nativeId = 'agent-17054-proxy-folder-only';
       await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
+      await acceptFor(nativeId, 'proxy-p');
+
+      const sessionId = await runProxySession(nativeId);
+
+      expect(metricCalls()).toEqual([]);
+      expect(await endMetricSkipped(sessionId)).toBe('no-work-consent');
+    });
+
+    it("an all-folders consent covers the proxy profile's analytics project", async () => {
+      const nativeId = 'agent-17054-proxy-c';
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'proxy-p');
 
       const sessionId = await runProxySession(nativeId);
