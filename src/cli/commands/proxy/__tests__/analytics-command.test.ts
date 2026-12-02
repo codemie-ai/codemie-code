@@ -448,11 +448,11 @@ describe('createProxyAnalyticsCommand', () => {
       expect(output).not.toContain('Claude:');
     });
 
-    it('lists every connected tool in --json, after the delivery, with consentedFolders last', async () => {
+    it('lists every connected tool in --json, after the delivery, then consentedFolders and the sessions', async () => {
       mockActiveConnectors(['claude-code-otlp', 'copilot-chat-otlp']);
       await runCommand(['status', '--json']);
       const parsed = JSON.parse(logSpy.mock.calls[0][0] as string);
-      expect(Object.keys(parsed)).toEqual(['delivery', 'connectors', 'consentedFolders']);
+      expect(Object.keys(parsed)).toEqual(['delivery', 'connectors', 'consentedFolders', 'sessions']);
       expect(parsed.connectors.map((c: { connector: string }) => c.connector)).toEqual([
         'claude-code-otlp',
         'copilot-chat-otlp',

@@ -46,6 +46,7 @@ import { addConsentCommands } from './analytics-consent-command.js';
 import { addResendCommand } from './analytics-resend-command.js';
 import { vendorFlag } from './flag-list.js';
 import { printSessionAnalyticsNotice, SESSION_ANALYTICS_NOTICE } from './session-analytics-notice.js';
+import { renderSessionLines } from './session-lines.js';
 
 export { resolveAnalyticsConnector, selectTargetConnectors, type TargetSelection } from './analytics-targets.js';
 
@@ -258,12 +259,14 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
     const statuses = await Promise.all(shown.map(async (entry) => ({ entry, status: await entry.collect() })));
     const plan = (await resolveCollection()).doctor;
     const consentedFolders = await readConsentedFolders();
+    // Every session the queue still holds, whatever the daemon's state and with no connector connected.
+    const sessionReport = await plan.sessionLines();
     if (opts.json) {
       // Delivery stays in the JSON for scripts (null unless a connector is connected and the daemon runs);
-      // the text report leaves it to `proxy doctor`.
+      // the text report leaves it to `proxy doctor`. `sessions` carries the lines only, never the doctor details.
       const delivery = (await hasActiveAnalyticsConnector()) ? (await plan.deliveryHealth({ json: true })).json : null;
       const connectors = statuses.map(({ entry, status }) => ({ ...status, connector: entry.id }));
-      console.log(JSON.stringify({ delivery, connectors, consentedFolders }, null, 2));
+      console.log(JSON.stringify({ delivery, connectors, consentedFolders, sessions: sessionReport.lines }, null, 2));
       return;
     }
     const sections = await Promise.all(statuses.map(({ entry, status }) => entry.format(status, plan.remedies)));
@@ -276,7 +279,10 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
     const sessionRow: ReportRow = { message: SESSION_ANALYTICS_NOTICE };
     const { lines } = await plan.deliveryHealth({ json: false });
     const destination = await destinationRows();
-    console.log([...sections, [...formatReportRows([...destination, consentRow, sessionRow]), ...lines].join('\n')].join('\n\n'));
+    const sessionRows: ReportRow[] = renderSessionLines(sessionReport, { doctor: false }).map((message) => ({ message }));
+    console.log(
+      [...sections, [...formatReportRows([...destination, ...sessionRows, consentRow, sessionRow]), ...lines].join('\n')].join('\n\n')
+    );
     printNext('proxy analytics status');
   });
 }

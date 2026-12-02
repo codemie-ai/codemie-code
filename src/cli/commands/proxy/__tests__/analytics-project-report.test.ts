@@ -24,7 +24,9 @@ const mocks = vi.hoisted(() => ({
   countPendingOwnerSessions: vi.fn(),
   summarizeSpoolDelivery: vi.fn(),
   listSsoProfileNames: vi.fn(),
+  projectSessionLines: vi.fn(),
 }));
+vi.mock('../session-lines.js', () => ({ projectSessionLines: mocks.projectSessionLines }));
 vi.mock('../connect-destination.js', () => ({ listSsoProfileNames: mocks.listSsoProfileNames }));
 vi.mock('@/agents/core/evidence/unresolved-start.js', () => ({ countUnresolvedStarts: mocks.countUnresolvedStarts }));
 vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
@@ -56,12 +58,15 @@ vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', 
 
 const { analyticsProjectFindings, analyticsProjectLines } = await import('../analytics-project-report.js');
 const { ConfigurationError } = await import('@/utils/errors.js');
-const { spoolSegment, NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
 
 const own = { owner_hash: 'o', api_identity: 'a' };
 const entry = (folder: string, project: string, extra: Record<string, unknown> = {}) => ({ ...own, folder, project, id: 'x', ...extra });
 const STORED = { project: 'S', environmentUrl: 'https://codemie.example.com', owner: 'me@example.com', loginUrl: 'https://codemie.example.com', savedAt: 1 };
 const RECORD = { profile: 'work' };
+/** A session line of `projectSessionLines()`; only its state matters to the counts. */
+const sessionLine = (id: string, state: string, extra: Record<string, unknown> = {}) =>
+  ({ id, mode: 'project', project: 'S', environment: STORED.environmentUrl, lastDeliveryAt: null, state, ...extra });
+const withLines = (...lines: Array<ReturnType<typeof sessionLine>>) => ({ lines, olderDaemon: false });
 
 describe('analyticsProjectFindings: no destination stored (an upgraded home)', () => {
   beforeEach(() => {
@@ -80,6 +85,7 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
     mocks.readAnswer.mockResolvedValue('none');
     mocks.countPendingOwnerSessions.mockResolvedValue(0);
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
+    mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
   });
 
   it("with a connection record: the profile's project and that the destination is not saved yet (AC18)", async () => {
@@ -113,13 +119,14 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
   it('with neither a record nor a stored destination: says to run connect and counts the held batches (AC18)', async () => {
     mocks.readConnectionRecord.mockResolvedValue(null);
     mocks.coldStartTarget.mockResolvedValue(undefined);
-    mocks.countPendingOwnerSessions.mockResolvedValue(3);
+    mocks.projectSessionLines.mockResolvedValue(withLines(
+      sessionLine('a', 'waiting_login'), sessionLine('b', 'waiting_login'), sessionLine('c', 'waiting_login'), sessionLine('d', 'not_sent')
+    ));
     const lines = await analyticsProjectLines();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('run codemie proxy connect');
     expect(lines[0]).toContain('3 session(s) held');
     expect(lines[0]).not.toMatch(/Analytics project/);
-    expect(mocks.countPendingOwnerSessions).toHaveBeenCalledWith(NO_DESTINATION_HOLD);
     expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();
   });
 
@@ -157,7 +164,7 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
   });
 
   it('governed sessions held for consent: their count and the grant command (AC9)', async () => {
-    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 10, heldSessions: { work_consent_required: 2 } });
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_consent'), sessionLine('b', 'waiting_consent')));
     const lines = await analyticsProjectLines();
     expect(lines.some((l) => l.includes('2 governed session(s) waiting for consent') && l.includes('codemie proxy analytics consent grant'))).toBe(true);
   });
@@ -191,6 +198,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.readAnswer.mockResolvedValue({ ...own, project: 'S', answer: 'yes', id: '0'.repeat(16), answered_at: 1 });
     mocks.countPendingOwnerSessions.mockResolvedValue(0);
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
+    mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
     mocks.listSsoProfileNames.mockResolvedValue(['work']);
   });
 
@@ -214,12 +222,27 @@ describe('analyticsProjectFindings: a stored destination', () => {
 
   it('a login not usable for the destination: sessions are held, with the connect --profile fix (AC1)', async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
-    mocks.countPendingOwnerSessions.mockResolvedValue(4);
+    mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login'))));
     const findings = await analyticsProjectFindings();
     const held = findings.find((f) => /held/.test(f.message));
     expect(held).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy connect --profile work' } });
     expect(held?.message).toContain('4 session(s)');
-    expect(mocks.countPendingOwnerSessions).toHaveBeenCalledWith(spoolSegment(STORED));
+  });
+
+  it('the held totals equal the counts of the session lines by state: one root, one segment and one pending session (AC1)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.readAnswer.mockResolvedValue('none');
+    // The old sources disagree on purpose: the totals must come from the lines alone.
+    mocks.countPendingOwnerSessions.mockResolvedValue(7);
+    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 1, heldSessions: { work_consent_required: 9 } });
+    mocks.projectSessionLines.mockResolvedValue(withLines(
+      sessionLine('pending', 'waiting_login', { command: 'codemie proxy connect' }),
+      sessionLine('root', 'waiting_consent', { environmentIsCurrent: true, reason: 'work_consent_required' }),
+      sessionLine('segment', 'waiting_consent', { environment: 'https://other.example.com', reason: 'work_consent_required' }),
+    ));
+    const findings = await analyticsProjectFindings();
+    expect(findings.find((f) => /Background sessions are held/.test(f.message))?.message).toContain('(1 session(s) held)');
+    expect(findings.find((f) => /waiting for consent$/.test(f.message))?.message).toBe('2 governed session(s) waiting for consent');
   });
 
   it.each([
@@ -242,7 +265,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
   });
 
   it('sessions waiting for consent after a stored yes are pointed at resend, not at grant (AC9)', async () => {
-    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 1, heldSessions: { work_consent_required: 2 } });
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_consent'), sessionLine('b', 'waiting_consent')));
     const waiting = (await analyticsProjectFindings()).find((f) => /waiting for consent/.test(f.message));
     expect(waiting).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy analytics resend' } });
   });
@@ -252,7 +275,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
     ['no answer', undefined],
   ])('sessions waiting for consent with %s are pointed at grant (AC9)', async (_label, answer) => {
     mocks.readAnswer.mockResolvedValue(answer ? { ...own, project: 'S', id: '0'.repeat(16), answered_at: 1, ...answer } : 'none');
-    mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 1, heldSessions: { work_consent_required: 2 } });
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_consent'), sessionLine('b', 'waiting_consent')));
     const waiting = (await analyticsProjectFindings()).find((f) => /waiting for consent/.test(f.message));
     expect(waiting?.fix?.command).toBe('codemie proxy analytics consent grant');
   });

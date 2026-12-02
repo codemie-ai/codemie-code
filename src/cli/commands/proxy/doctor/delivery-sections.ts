@@ -7,6 +7,8 @@ import type { LatestDrop } from '@/providers/plugins/sso/proxy/plugins/otlp-spoo
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
 import type { DaemonState } from '../daemon-manager.js';
 import { collectDeliveryHealth, DELIVERY_REASONS, unknownHint, type DeliveryHealth } from '../delivery-health.js';
+import { sessionCountsByState } from '../analytics-project-report.js';
+import type { SessionReport, SessionStateId } from '../session-state.js';
 import { DOCTOR_COMMAND, type Sections } from './sections.js';
 
 function formatBytes(bytes: number): string {
@@ -32,18 +34,28 @@ function formatTime(ms: number): string {
   return `${date} ${time} ${offset}`;
 }
 
-/** A session hold reason a user can act on: what is held and the command that releases it. */
+/** A session hold reason a user can act on: what is held, the command that releases it, and the state its sessions show. */
 export interface HoldReasonEntry {
   text: string;
   fix: string;
+  /** The state of the session lines held for this reason; their number is the row's session count. */
+  state?: SessionStateId;
 }
 
 /** Hold reasons with a remedy, keyed by the session hold reason; a held reason missing here is listed as `On hold` with its size and no `Fix`. */
 export const HOLD_REASONS: Record<string, HoldReasonEntry> = {
   work_consent_required: {
     text: 'personal Claude subscription sessions need work consent',
-    fix: 'codemie proxy analytics consent grant, then codemie proxy analytics resend (run in this repository, or add --all to grant for every repository)',
+    fix: 'codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
+    state: 'waiting_consent',
   },
+};
+
+type StateCounts = Partial<Record<SessionStateId, number>>;
+
+const sessionCount = (entry: HoldReasonEntry, counts: StateCounts): string => {
+  const count = entry.state ? (counts[entry.state] ?? 0) : 0;
+  return count > 0 ? ` (${count} session(s))` : '';
 };
 
 /** The indent of a hint under its line in `HealthCheckFormatter.printDetail`; the hint mechanism carries one line only. */
@@ -51,16 +63,22 @@ const HOLD_LINE_INDENT = '      ';
 
 /**
  * An amount that could not be read is `unknown`, never `none`. The part held in sessions not sent for now is named after
- * it, followed by an `On hold` / `Fix` pair for each held reason that has a remedy, indented like a hint.
+ * it, followed by an `On hold` / `Fix` pair for each held reason that has a remedy, indented like a hint; the `On hold`
+ * line counts the session lines in that reason's state.
  */
-function unsentDataMessage(pendingBytes: number | undefined, heldBytes?: number, heldByReason?: Record<string, number>): string {
+function unsentDataMessage(
+  pendingBytes: number | undefined,
+  heldBytes: number | undefined,
+  heldByReason: Record<string, number> | undefined,
+  counts: StateCounts
+): string {
   if (pendingBytes === undefined) return 'Unsent data: unknown';
   if (pendingBytes <= 0) return 'Unsent data: none';
   const held = heldBytes ? `, ${formatBytes(heldBytes)} of it on hold` : '';
   const heldReasons = Object.entries(heldByReason ?? {}).filter(([, bytes]) => bytes > 0);
   const remedied = Object.entries(HOLD_REASONS)
     .filter(([reason]) => heldReasons.some(([held]) => held === reason))
-    .flatMap(([, entry]) => [`${HOLD_LINE_INDENT}On hold: ${entry.text}`, `${HOLD_LINE_INDENT}Fix: ${entry.fix}`]);
+    .flatMap(([, entry]) => [`${HOLD_LINE_INDENT}On hold: ${entry.text}${sessionCount(entry, counts)}`, `${HOLD_LINE_INDENT}Fix: ${entry.fix}`]);
   const unexplained = heldReasons
     .filter(([reason]) => !(reason in HOLD_REASONS))
     .map(([reason, bytes]) => `${HOLD_LINE_INDENT}On hold: ${reason.replace(/_/g, ' ')} (${formatBytes(bytes)})`);
@@ -95,10 +113,10 @@ function dropSection(drop: LatestDrop): Sections[number] {
 }
 
 /** The facts under the verdict: unsent data, the next retry and its error, the newest drop. */
-function deliveryDetails(health: DeliveryHealth): Sections {
+function deliveryDetails(health: DeliveryHealth, counts: StateCounts): Sections {
   const details: Sections = [];
   if (!health.incomplete) {
-    details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason) });
+    details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason, counts) });
   }
   if (health.sendFailure) {
     // The daemon retries on its next tick, so a time that has come reads as due, never as a past date.
@@ -129,7 +147,22 @@ function verdict(health: DeliveryHealth): Sections[number] {
   return { id: 'delivery', status: 'info', message: `Analytics delivery: unknown (${unknownHint(health)})` };
 }
 
-export async function deliverySections(state: DaemonState, reply: AnalyticsHealthReply | undefined): Promise<Sections> {
+/** Whether an `On hold` row with a remedy will print, so its session count is worth reading. */
+function holdsRemediedReason(health: DeliveryHealth): boolean {
+  return !health.incomplete && (health.pendingBytes ?? 0) > 0 &&
+    Object.entries(health.heldByReason ?? {}).some(([reason, bytes]) => bytes > 0 && HOLD_REASONS[reason]?.state !== undefined);
+}
+
+/**
+ * The delivery verdict and its facts. Byte amounts come from the daemon's delivery health; the session counts of the
+ * `On hold` rows from `sessionLines` (the plan's per-session lines), read only when such a row prints.
+ */
+export async function deliverySections(
+  state: DaemonState,
+  reply: AnalyticsHealthReply | undefined,
+  sessionLines: () => Promise<SessionReport>
+): Promise<Sections> {
   const health = await collectDeliveryHealth(state, reply);
-  return [verdict(health), ...deliveryDetails(health)];
+  const counts = holdsRemediedReason(health) ? sessionCountsByState((await sessionLines()).lines) : {};
+  return [verdict(health), ...deliveryDetails(health, counts)];
 }

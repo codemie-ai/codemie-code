@@ -57,6 +57,7 @@ import type { DoctorPlan, DoctorRemedies } from './plan.js';
  * - `connectors`: analytics connectors' scope and collection preferences
  * - `cli-path`: an older CodeMie CLI first on PATH
  * - `local`: the local mode's analytics folder, its scheduled job and its deliveries
+ * - `sessions`: one line per session the queue (or, in the local mode, the folder) still holds; a listing, not a verdict
  * - `verbose`: a failure while gathering the `--verbose` detail
  */
 export type ProxyDoctorSectionId =
@@ -395,13 +396,22 @@ function emptyGroupSection(id: ProxyDoctorSectionId, sections: Sections, ctx: Fi
   }
 }
 
-/** Adds one `ok`/`info` line to every display group no check reported on, so each group always renders. */
+/** Sections that list items rather than report on their group: they never stand for the group's own line. */
+const LISTING_IDS: readonly ProxyDoctorSectionId[] = ['sessions'];
+
+/**
+ * Adds one `ok`/`info` line to every display group no check reported on, so each group always renders; placed before
+ * the group's listing sections, if any.
+ */
 function fillEmptyGroups(sections: Sections, ctx: FillContext, groups: readonly ProxyDoctorGroup[]): Sections {
   const filled = [...sections];
   for (const group of groups) {
-    if (filled.some((s) => group.ids.includes(s.id))) continue;
+    if (filled.some((s) => group.ids.includes(s.id) && !LISTING_IDS.includes(s.id))) continue;
     const line = emptyGroupSection(group.ids[0], filled, ctx);
-    if (line) filled.push(line);
+    if (!line) continue;
+    const listed = filled.findIndex((s) => group.ids.includes(s.id));
+    if (listed === -1) filled.push(line);
+    else filled.splice(listed, 0, line);
   }
   return filled;
 }

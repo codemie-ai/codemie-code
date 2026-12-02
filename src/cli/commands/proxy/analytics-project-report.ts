@@ -4,7 +4,8 @@
  * proxy profile's analytics project with the note that the destination is not saved yet, else that `proxy connect` has
  * to choose one. Then what waits: sessions held because no login is usable for the stored destination, the project's
  * consent answer and the governed sessions waiting for one, and a running daemon from an older CLI (which does not know
- * a stored "no"). Nothing while no analytics connector is connected, or in the local mode. Reporting only.
+ * a stored "no"). The held session counts are the counts of the per-session lines (`projectSessionLines`) by state.
+ * Nothing while no analytics connector is connected, or in the local mode. Reporting only.
  */
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
@@ -13,9 +14,7 @@ import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { answerKeyOf, projectConsentPath, readAnswer } from '@/agents/core/evidence/project-consent.js';
-import { countPendingOwnerSessions } from '@/agents/core/evidence/owner-pending.js';
 import { resolveHookCredentials } from '@/agents/core/hook-credentials.js';
-import { summarizeSpoolDelivery } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
 import { rawProjectHeader } from '@/utils/header-value.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { countUnresolvedStarts } from '@/agents/core/evidence/unresolved-start.js';
@@ -24,13 +23,14 @@ import {
   storedDestinationPath,
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import { isOlderDaemon, readConnectionRecord, readDaemonStatus, readState } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { listSsoProfileNames } from './connect-destination.js';
+import { projectSessionLines } from './session-lines.js';
+import type { SessionLine, SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 
 const CONNECT_COMMAND = 'codemie proxy connect';
@@ -45,6 +45,26 @@ export interface AnalyticsProjectFinding {
 
 type Identity = { owner_hash: string; api_identity: string };
 
+/** How many lines are in each state; a state no line is in is absent. */
+export function sessionCountsByState(lines: readonly SessionLine[]): Partial<Record<SessionStateId, number>> {
+  const counts: Partial<Record<SessionStateId, number>> = {};
+  for (const { state } of lines) {
+    if (state) counts[state] = (counts[state] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/** The number of listed sessions in one state; the session lines are read once, on first use. */
+type HeldCount = (state: SessionStateId) => Promise<number>;
+
+function heldCounter(): HeldCount {
+  let counts: Promise<Partial<Record<SessionStateId, number>>> | undefined;
+  return async (state) => {
+    counts ??= projectSessionLines().then(({ lines }) => sessionCountsByState(lines));
+    return (await counts)[state] ?? 0;
+  };
+}
+
 /**
  * The findings about the background destination. `opts.profile` (the profile `proxy start|restart|connect` just used)
  * names the profile only while no destination is stored; a stored destination is reported whatever profile is passed.
@@ -56,16 +76,17 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
     if (!(await hasActiveAnalyticsConnector())) return [];
     const stored = await readStoredDestination();
     const record = await readConnectionRecord();
+    const held = heldCounter();
     let findings: AnalyticsProjectFinding[];
     if (stored.kind === 'unreadable') {
-      findings = [await unreadableFinding()];
+      findings = [await unreadableFinding(held)];
     } else if (stored.kind === 'stored') {
-      findings = await storedFindings(stored.value, record?.profile);
+      findings = await storedFindings(stored.value, record?.profile, held);
     } else if (record || opts.profile) {
-      findings = await recordFindings(opts.profile);
+      findings = await recordFindings(opts.profile, held);
     } else {
       if ((await readState())?.mode === 'local') return [];
-      findings = [await noDestinationFinding()];
+      findings = [await noDestinationFinding(held)];
     }
     const older = await olderDaemonFinding();
     return older ? [...findings, older] : findings;
@@ -78,35 +99,32 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
 const heldCount = (n: number): string => (n > 0 ? ` (${n} session(s) held)` : '');
 
 /** The stored destination cannot be read: named by its file, never replaced by a fallback project. */
-async function unreadableFinding(): Promise<AnalyticsProjectFinding> {
-  const held = await countPendingOwnerSessions(NO_DESTINATION_HOLD);
+async function unreadableFinding(held: HeldCount): Promise<AnalyticsProjectFinding> {
   return {
     level: 'warn',
-    message: `Background destination cannot be read (${storedDestinationPath()}); background sessions are held until it is saved again${heldCount(held)}`,
+    message: `Background destination cannot be read (${storedDestinationPath()}); background sessions are held until it is saved again${heldCount(await held('waiting_login'))}`,
     fix: { reason: 'save the destination again', command: CONNECT_COMMAND },
   };
 }
 
 /** Neither a stored destination nor a connection record: background hooks hold their batches until connect runs. */
-async function noDestinationFinding(): Promise<AnalyticsProjectFinding> {
-  const held = await countPendingOwnerSessions(NO_DESTINATION_HOLD);
+async function noDestinationFinding(held: HeldCount): Promise<AnalyticsProjectFinding> {
   return {
     level: 'warn',
-    message: `No background destination — run ${CONNECT_COMMAND} to choose one; background sessions are held until then${heldCount(held)}`,
+    message: `No background destination — run ${CONNECT_COMMAND} to choose one; background sessions are held until then${heldCount(await held('waiting_login'))}`,
   };
 }
 
 /** The stored destination by value, a login not usable for it, then its consent. */
-async function storedFindings(stored: StoredDestination, profile: string | undefined): Promise<AnalyticsProjectFinding[]> {
+async function storedFindings(stored: StoredDestination, profile: string | undefined, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
   const findings: AnalyticsProjectFinding[] = [
     { level: 'ok', message: `Analytics project: ${stored.project} (environment ${stored.environmentUrl})` },
   ];
   // The hook's own login lookup for a stored destination (`usableLoginFor` on the stored login address).
   if (!(await resolveHookCredentials())) {
-    const held = await countPendingOwnerSessions(spoolSegment(stored));
     findings.push({
       level: 'warn',
-      message: `Background sessions are held${heldCount(held)}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
+      message: `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
       fix: { reason: 'sign in and confirm the destination', command: `${CONNECT_COMMAND} --profile ${await connectableProfile(profile)}` },
     });
   }
@@ -117,7 +135,7 @@ async function storedFindings(stored: StoredDestination, profile: string | undef
   } catch {
     // An environment address that is not a URL keys no answer: only the held-for-consent count is reported
   }
-  findings.push(...(await consentFindings(stored.project, identity)));
+  findings.push(...(await consentFindings(stored.project, identity, held)));
   return findings;
 }
 
@@ -137,7 +155,7 @@ async function connectableProfile(recorded: string | undefined): Promise<string>
 }
 
 /** A connection record and no stored destination (an upgraded home): the profile's project, as before, not saved yet. */
-async function recordFindings(explicitProfile: string | undefined): Promise<AnalyticsProjectFinding[]> {
+async function recordFindings(explicitProfile: string | undefined, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
   const profile = explicitProfile ?? (await coldStartTarget())?.profile ?? (await readConnectionRecord())?.profile;
   const notSaved: AnalyticsProjectFinding = {
     level: 'warn',
@@ -156,7 +174,7 @@ async function recordFindings(explicitProfile: string | undefined): Promise<Anal
   ];
   if (project) {
     const identity = await currentEvidenceIdentity();
-    findings.push(...(await consentFindings(project, identity)));
+    findings.push(...(await consentFindings(project, identity, held)));
   }
   return findings;
 }
@@ -236,7 +254,7 @@ function noProjectWarning(profile: string | undefined): string {
  * without an identity (signed out); a warning instead when the project is not a Latin-1 header value, which no consent
  * covers.
  */
-async function consentFindings(project: string, identity: Identity | null): Promise<AnalyticsProjectFinding[]> {
+async function consentFindings(project: string, identity: Identity | null, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
   if (rawProjectHeader(project) === undefined) {
     // No consent covers a project the backend cannot receive (`scopeMatches`): say so instead of an answer
     return [{ level: 'warn', message: `Analytics project ${project} is not Latin-1 text, so it cannot be sent and no consent covers it` }];
@@ -244,7 +262,7 @@ async function consentFindings(project: string, identity: Identity | null): Prom
   const grant = { reason: 'answer for the project', command: CONSENT_GRANT_COMMAND };
   const answer = identity ? await answerFindings(project, identity, grant) : { findings: [], consented: false };
   const findings: AnalyticsProjectFinding[] = [...answer.findings];
-  const waiting = (await summarizeSpoolDelivery()).heldSessions?.['work_consent_required'] ?? 0;
+  const waiting = await held('waiting_consent');
   if (waiting > 0) {
     const fix = answer.consented ? { reason: 'send the held sessions', command: RESEND_COMMAND } : grant;
     findings.push({ level: 'warn', message: `${waiting} governed session(s) waiting for consent`, fix });

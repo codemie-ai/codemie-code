@@ -340,6 +340,80 @@ describe('analytics-status', () => {
     });
   });
 
+  describe('showStatus: the per-session lines', () => {
+    const REPORT = {
+      lines: [
+        {
+          id: 's-consent',
+          mode: 'project' as const,
+          project: 'P',
+          environment: 'https://codemie.example.com',
+          environmentIsCurrent: true as const,
+          lastDeliveryAt: null,
+          state: 'waiting_consent' as const,
+          reason: 'work_consent_required',
+          command: 'codemie proxy analytics consent grant',
+        },
+      ],
+      olderDaemon: false,
+      doctorDetails: { 's-consent': 'then run codemie proxy analytics resend once a yes stands' },
+    };
+    let logSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      vi.stubEnv('CODEMIE_HOME', join(tempDir, '.codemie'));
+      logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(async () => {
+      await (await import('@/utils/logger.js')).logger.close();
+      vi.doUnmock('../session-lines.js');
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+
+    function mockSessionReport(report: typeof REPORT): void {
+      vi.doMock('../session-lines.js', async () => ({
+        ...(await vi.importActual<typeof import('../session-lines.js')>('../session-lines.js')),
+        projectSessionLines: async () => report,
+      }));
+    }
+
+    async function runStatus(args: string[]): Promise<string> {
+      const { createProxyAnalyticsCommand } = await import('../analytics-command.js');
+      await createProxyAnalyticsCommand().parseAsync(['status', ...args], { from: 'user' });
+      return stripVTControlCharacters(logSpy.mock.calls.map((call) => String(call[0])).join('\n'));
+    }
+
+    it('--json carries sessions: [] with the daemon stopped and no connector, after the earlier keys, which are unchanged', async () => {
+      const out = await runStatus(['--json']);
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      const parsed = JSON.parse(out) as Record<string, unknown>;
+      expect(Object.keys(parsed)).toEqual(['delivery', 'connectors', 'consentedFolders', 'sessions']);
+      expect(parsed.sessions).toEqual([]);
+      const { delivery, connectors, consentedFolders } = parsed;
+      const before = JSON.stringify({ delivery, connectors, consentedFolders }, null, 2);
+      expect(out.startsWith(before.slice(0, -2))).toBe(true);
+    });
+
+    it('--json sessions is exactly the report lines, never the doctor details', async () => {
+      mockSessionReport(REPORT);
+      const parsed = JSON.parse(await runStatus(['--json'])) as Record<string, unknown>;
+      expect(parsed.sessions).toEqual(REPORT.lines);
+      expect(JSON.stringify(parsed)).not.toContain('once a yes stands');
+    });
+
+    it('text prints each session with its state and command, without the doctor detail', async () => {
+      mockSessionReport(REPORT);
+      const out = await runStatus([]);
+      expect(out).toContain(
+        's-consent · P · https://codemie.example.com (current destination) · no delivery recorded · Waiting for consent — run: codemie proxy analytics consent grant'
+      );
+      expect(out).not.toContain('once a yes stands');
+    });
+  });
+
   describe('destinationRows', () => {
     afterEach(() => {
       vi.doUnmock('../analytics-project-report.js');

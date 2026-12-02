@@ -14,7 +14,7 @@ import { PROXY_DOCTOR_GROUPS } from './groups.js';
 import type { DoctorPlan, DoctorRemedies } from './plan.js';
 import type { Sections } from './sections.js';
 import { analyticsProjectFindings } from '../analytics-project-report.js';
-import { projectSessionLines } from '../session-lines.js';
+import { projectSessionLines, renderSessionLines } from '../session-lines.js';
 
 const connect = (flags?: string): string => (flags ? `codemie proxy connect ${flags}` : 'codemie proxy connect');
 
@@ -51,6 +51,12 @@ async function analyticsProjectSections(): Promise<Sections> {
   }));
 }
 
+/** Every session the queue still holds, one `sessions` line each, with the doctor-only details. Never rejects. */
+async function sessionSections(): Promise<Sections> {
+  const report = await projectSessionLines();
+  return renderSessionLines(report, { doctor: true }).map((message) => ({ id: 'sessions' as const, status: 'info' as const, message }));
+}
+
 const NEXT_STEP_OUTCOME: Record<'stop' | 'status', { path: string; outcome?: string }> = {
   stop: { path: 'proxy stop' },
   status: { path: 'proxy status', outcome: 'stopped' },
@@ -61,8 +67,9 @@ export const backendDoctorPlan: DoctorPlan = {
   // Loaded on use: the composition's module reads the health-check timeouts on load.
   authSections: async (state, reply, authProbe) =>
     (await import('./compose.js')).authSections(state, reply, authProbe, BACKEND_REMEDIES),
-  deliverySections: (state, reply) => deliverySections(state, reply),
-  extraSections: async () => analyticsProjectSections(),
+  deliverySections: (state, reply) => deliverySections(state, reply, () => backendDoctorPlan.sessionLines()),
+  // `proxy status` prints the `analytics-project` sections only, so the session lines stay in the doctor
+  extraSections: async () => [...(await analyticsProjectSections()), ...(await sessionSections())],
   analyticsProjectSections,
   groups: PROXY_DOCTOR_GROUPS,
   daemonLabel: (state: DaemonState) => `profile ${state.profile}`,

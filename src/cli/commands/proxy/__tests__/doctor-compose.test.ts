@@ -30,6 +30,13 @@ vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', 
   summarizeSpoolDelivery: async () => ({ pendingBytes: 0 }),
 }));
 
+/** The project mode's per-session lines: none unless a test says otherwise (never read from the machine's own spool). */
+const projectSessionLines = vi.fn();
+vi.mock('../session-lines.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../session-lines.js')>()),
+  projectSessionLines: () => projectSessionLines(),
+}));
+
 const collectClientNotices = vi.fn();
 const collectDesktopCollection = vi.fn();
 vi.mock('../analytics-delivery-lines.js', () => ({
@@ -207,10 +214,52 @@ describe('composeProxyDoctor', () => {
     resolveHookCredentials.mockResolvedValue({ apiUrl: 'https://e', email: 'me@example.com' });
     currentEvidenceIdentity.mockResolvedValue(null);
     listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
+    projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  describe('the per-session lines', () => {
+    const line = (id: string, state: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id, mode: 'project', project: 'P', environment: 'https://e', lastDeliveryAt: null, state, ...extra,
+    });
+    const REPORT = {
+      lines: [
+        line('s-consent', 'waiting_consent', { reason: 'work_consent_required', command: 'codemie proxy analytics consent grant' }),
+        line('s-held', 'not_sent', { reason: 'stamp_pending' }),
+      ],
+      olderDaemon: false,
+      doctorDetails: { 's-consent': 'then run codemie proxy analytics resend once a yes stands', 's-held': 'stamp_pending' },
+    };
+
+    it('the analytics section lists every session with its state, command and doctor detail', async () => {
+      projectSessionLines.mockResolvedValue(REPORT);
+      const { renderSessionLines } = await import('../session-lines.js');
+
+      const sessions = (await compose()).sections.filter((s) => s.id === 'sessions');
+
+      expect(sessions.map((s) => s.message)).toEqual(renderSessionLines(REPORT as never, { doctor: true }));
+      expect(sessions.every((s) => s.status === 'info')).toBe(true);
+      expect(sessions[0].message).toContain('Waiting for consent — run: codemie proxy analytics consent grant (then run codemie proxy analytics resend once a yes stands)');
+      expect(sessions[1].message).toContain('Not sent yet (stamp_pending)');
+    });
+
+    it('lists them with the daemon stopped too, after the delivery line of the group', async () => {
+      readDaemonStatus.mockResolvedValue({ running: false, state: null });
+      projectSessionLines.mockResolvedValue(REPORT);
+
+      const ids = (await compose()).sections.map((s) => s.id).filter((id) => id === 'delivery' || id === 'sessions');
+
+      expect(ids).toEqual(['delivery', 'sessions', 'sessions']);
+    });
+
+    it('the sessions print in the analytics delivery group, and in one group only for each plan', async () => {
+      const { backendDoctorPlan } = await import('../doctor/backend-plan.js');
+      const holding = backendDoctorPlan.groups.filter((group) => group.ids.includes('sessions'));
+      expect(holding.map((group) => group.title)).toEqual(['Analytics delivery']);
+    });
   });
 
   describe('the analytics project', () => {
@@ -663,9 +712,19 @@ describe('composeProxyDoctor', () => {
         [
           'Unsent data: 16.26 KB (all sessions on this machine), 16.26 KB of it on hold',
           '      On hold: personal Claude subscription sessions need work consent',
-          '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend (run in this repository, or add --all to grant for every repository)',
+          '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
         ].join('\n'),
       ]);
+    });
+
+    it('counts the sessions of a reason from the session lines, by their state', async () => {
+      const waiting = { mode: 'project', project: 'P', environment: null, lastDeliveryAt: null, state: 'waiting_consent' };
+      projectSessionLines.mockResolvedValue({
+        lines: [{ ...waiting, id: 'a' }, { ...waiting, id: 'b' }, { ...waiting, id: 'c', state: 'not_sent' }],
+        olderDaemon: false,
+      });
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650, heldBytes: 16650, heldByReason: { work_consent_required: 16650 } });
+      expect((await unsent())[0].split('\n')[1]).toBe('      On hold: personal Claude subscription sessions need work consent (2 session(s))');
     });
 
     it('adds one block per reason, in table order', async () => {
@@ -682,7 +741,7 @@ describe('composeProxyDoctor', () => {
           [
             'Unsent data: 20.00 KB (all sessions on this machine), 20.00 KB of it on hold',
             '      On hold: personal Claude subscription sessions need work consent',
-            '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend (run in this repository, or add --all to grant for every repository)',
+            '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
             '      On hold: second reason text',
             '      Fix: second fix text',
           ].join('\n'),
