@@ -18,13 +18,19 @@ describe('encodeClaudeProjectDir', () => {
     expect(encodeClaudeProjectDir('/Users/jane_doe/dev/my-repo')).toBe('-Users-jane-doe-dev-my-repo');
   });
 
-  it('encodes from the realpath when the cwd is reached through a symlink', () => {
+  it('encodes from the realpath when the cwd is reached through a symlink', (ctx) => {
     const base = mkdtempSync(join(tmpdir(), 'enc.proj-'));
     try {
       const real = join(base, 'real.dir');
       mkdirSync(real);
       const link = join(base, 'link');
-      symlinkSync(real, link);
+      try {
+        symlinkSync(real, link);
+      } catch (error) {
+        // Windows without the symlink privilege cannot create one
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') ctx.skip();
+        throw error;
+      }
       const expected = realpathSync(real).replace(/[^a-zA-Z0-9]/g, '-');
       expect(encodeClaudeProjectDir(link)).toBe(expected);
     } finally {
