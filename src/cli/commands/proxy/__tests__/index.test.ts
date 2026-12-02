@@ -848,7 +848,7 @@ describe('proxy start', () => {
 
     const spawned = vi.mocked(spawnDaemon).mock.calls[0][0];
     const state = { ...spawned, url: 'http://127.0.0.1:4001', gatewayKey: 'local-key', startedAt: '' };
-    expect(daemonMatchesRequest(state, buildRequestedConfig('p', config, undefined, 4001))).toBe(true);
+    expect(daemonMatchesRequest(state, await buildRequestedConfig('p', config, undefined, 4001))).toBe(true);
   });
 
   it('keeps explicit profile selection', async () => {
@@ -879,6 +879,47 @@ describe('proxy start', () => {
 
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'custom' });
     expect(ConfigLoader.getActiveProfileName).not.toHaveBeenCalled();
+  });
+
+  it('--profile other chooses the upstream only: the stored destination is unchanged and gives the analytics values (AC1)', async () => {
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { createProxyCommand } = await import('../index.js');
+
+    await writeStoredDestination({
+      project: 'X-proj', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://x.example.com',
+    });
+    const storedFile = join(clientHome, 'background-destination.json');
+    const before = await readFile(storedFile, 'utf-8');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(ConfigLoader.load).mockResolvedValue({
+      name: 'other',
+      provider: 'ai-run-sso',
+      baseUrl: 'https://other.example.com/api',
+      codeMieUrl: 'https://other.example.com',
+      codeMieProject: 'other-proj',
+      ssoConfig: { apiUrl: 'https://other.example.com/code-assistant-api' },
+    } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
+      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+    } as unknown as typeof CodeMieSSO);
+    vi.mocked(spawnDaemon).mockResolvedValue({
+      url: 'http://127.0.0.1:4001', profile: 'other', port: 4001, gatewayKey: 'local-key', startedAt: new Date().toISOString(),
+    });
+
+    await createProxyCommand().parseAsync(['start', '--profile', 'other'], { from: 'user' });
+
+    expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toMatchObject({
+      profile: 'other',
+      targetUrl: 'https://other.example.com/api',
+      project: 'X-proj',
+      syncApiUrl: 'https://x.example.com/code-assistant-api',
+      syncCodeMieUrl: 'https://x.example.com',
+    });
+    expect(await readFile(storedFile, 'utf-8')).toBe(before);
   });
 
   it('starts with no identity on Desktop\'s gateway port while Claude Desktop is connected and nothing else names a port', async () => {
@@ -2778,6 +2819,29 @@ describe('proxy restart', () => {
     consoleLogSpy.mockRestore();
     consoleErrorSpy.mockRestore();
     exitSpy.mockRestore();
+  });
+
+  describe('--profile other with a stored destination (AC1)', () => {
+    const STORED = {
+      project: 'X-proj', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://x.example.com',
+    };
+    const FROM_X = { project: 'X-proj', syncApiUrl: 'https://x.example.com/code-assistant-api', syncCodeMieUrl: 'https://x.example.com' };
+
+    it.each([
+      ['a running daemon', true],
+      ['no daemon running', false],
+    ])('%s: spawns on the other profile with the stored analytics values and writes no destination', async (_label, running) => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+      const storedFile = join(clientHome, 'background-destination.json');
+      const before = await readFile(storedFile, 'utf-8');
+      const { spawner, command } = await setup(running ? { running: true, state: runningState } : { running: false, state: null }, 4001, 'other');
+
+      await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
+
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'other', ...FROM_X });
+      expect(await readFile(storedFile, 'utf-8')).toBe(before);
+    });
   });
 
   it('re-spawns a running daemon with its port, key and model, no identity, and the profile\'s current project (AC12)', async () => {

@@ -23,6 +23,7 @@ import {
 } from './connect-orchestrator.js';
 import { isRestartableState, startFromState } from './otlp-cold-start.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 
 export interface ProxyStartOptions {
   port?: string;
@@ -52,11 +53,13 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   const config = await ConfigLoader.load(process.cwd(), profileName ? { name: profileName } : undefined);
   const profile = config.name ?? 'default';
   const projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
+  // `--profile` chooses the upstream only: the analytics project and sync URLs are the stored destination's.
+  const analytics = await daemonAnalyticsOf(config);
 
   const requestedDaemon: RequestedDaemonConfig = {
     profile,
     port: requestedPort,
-    project: config.codeMieProject,
+    project: analytics.project,
     provider: config.provider ?? 'ai-run-sso',
     targetUrl: config.baseUrl,
   };
@@ -109,6 +112,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     }
 
     const daemonState = await spawnForProfile(prepared, profile, {
+      ...analytics,
       port: requestedPort,
       projectBinding,
       writeRecord: await shouldWriteConnectionRecord(opts.profile),

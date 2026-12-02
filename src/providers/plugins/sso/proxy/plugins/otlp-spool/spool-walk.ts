@@ -4,6 +4,8 @@
  */
 import { isJWTCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
 import type { ProxyConfig } from '../../proxy-types.js';
+import { usableLoginFor } from '@/agents/core/destination-login.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { listSessionIds, withSpoolSegment } from './spool-paths.js';
 
 /**
@@ -24,6 +26,28 @@ export async function ownSpoolSegment(
   // daemon has no sync API URL), so a daemon of the same owner on the same environment walks the same segment.
   const environmentUrl = config?.syncApiUrl?.trim() || credentials.apiUrl?.trim();
   return environmentUrl && owner.trim() ? spoolSegment({ environmentUrl, owner: owner.trim() }) : undefined;
+}
+
+/**
+ * The login a proxy may forward with. A session proxy (its config carries its destination) and a background daemon with
+ * no stored destination forward with `credentials` as before. A background daemon with a stored destination
+ * (`proxy connect`) forwards only with a login usable for it — its environment's API identity and its owner
+ * (`usableLoginFor`, the hook's check) — and with none while the stored record is unreadable: `undefined` then, and
+ * nothing is sent. Never throws.
+ */
+export async function forwardingLogin(
+  config: Pick<ProxyConfig, 'analyticsDestination'> | undefined,
+  credentials: SSOCredentials | JWTCredentials | undefined
+): Promise<SSOCredentials | JWTCredentials | undefined> {
+  if (!credentials || config?.analyticsDestination) return credentials;
+  try {
+    const stored = await readStoredDestination();
+    if (stored.kind === 'none') return credentials;
+    if (stored.kind === 'unreadable' || isJWTCredentials(credentials)) return undefined;
+    return (await usableLoginFor(credentials, stored.value)) ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

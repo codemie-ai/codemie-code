@@ -108,6 +108,8 @@ import {
 } from './connect-scope-preflight.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
 import { printSessionAnalyticsNotice } from './session-analytics-notice.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -316,7 +318,9 @@ export function normalizeDaemonModel(model: string | undefined): string | undefi
 
 /**
  * Strict daemon match — the single reconciled matcher used for every target (spec §3.2): profile, port and
- * project, and provider, target URL and model when requested. The daemon serves every client, so no client
+ * project, and provider, target URL and model when requested. The requested project is the daemon's analytics project
+ * (`buildRequestedConfig` → `daemonAnalyticsOf`: the stored destination's when one is stored), never the profile's own
+ * when a destination is stored. The daemon serves every client, so no client
  * type is compared.
  */
 export function daemonMatchesRequest(
@@ -640,7 +644,8 @@ export async function ensureDaemon(
   restartDaemon?: boolean,
   verbose?: boolean,
   writeRecord = true,
-  adoptLive = false
+  adoptLive = false,
+  destination?: Omit<StoredDestination, 'savedAt'>
 ): Promise<{ state: DaemonState; startedInThisRun: boolean }> {
   let { running, state } = await checkStatus();
   if (adoptLive && running && state) {
@@ -684,16 +689,17 @@ export async function ensureDaemon(
   let startedInThisRun = false;
   if (!running || !state) {
     logger.status(`Starting proxy (profile: ${config.name ?? 'default'})...`);
+    const analytics = await daemonAnalyticsOf(config, destination);
     state = await spawnDaemon({
       targetUrl: config.baseUrl as string,
       provider: config.provider ?? 'ai-run-sso',
       profile: config.name ?? 'default',
       ...(normalizeDaemonModel(config.model) ? { model: normalizeDaemonModel(config.model) } : {}),
       port: requested.port,
-      project: config.codeMieProject,
+      project: analytics.project,
       ...(requested.projectBinding ? { projectBinding: requested.projectBinding } : {}),
-      syncApiUrl: config.ssoConfig?.apiUrl,
-      syncCodeMieUrl: config.codeMieUrl,
+      syncApiUrl: analytics.syncApiUrl,
+      syncCodeMieUrl: analytics.syncCodeMieUrl,
       writeRecord,
       recordPort: writeRecord,
     });
@@ -706,16 +712,22 @@ export async function ensureDaemon(
 
 export type LoadedConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
-export function buildRequestedConfig(
+/**
+ * What a daemon for `profile` must run with: the profile's upstream, and the analytics project of `daemonAnalyticsOf`
+ * (the `destination` connect is saving, else the stored one, else the profile's). Throws `ConfigurationError` when the
+ * stored destination is unreadable.
+ */
+export async function buildRequestedConfig(
   profile: string,
   config: LoadedConfig,
   projectBinding: ProjectBindingState | undefined,
-  port: number
-): RequestedDaemonConfig {
+  port: number,
+  destination?: Omit<StoredDestination, 'savedAt'>
+): Promise<RequestedDaemonConfig> {
   return {
     profile,
     port,
-    project: config.codeMieProject,
+    project: (await daemonAnalyticsOf(config, destination)).project,
     projectBinding,
     provider: config.provider ?? 'ai-run-sso',
     targetUrl: config.baseUrl,
@@ -1324,7 +1336,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // The record is written after wiring succeeds (below), not at spawn time; the lock is
     // released before the targets are written.
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
-      buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
+      await buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
       config,
       Boolean(opts.restartDaemon),
       verbose,

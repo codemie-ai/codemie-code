@@ -4009,6 +4009,90 @@ describe('ensureOtlpProxy', () => {
 
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
+
+  describe('the stored background destination drives the daemon\'s analytics values (background-destination-consent)', () => {
+    /** Destination X, saved by an earlier connect; the profile the daemon runs on (Y) names another project and environment. */
+    const STORED = {
+      project: 'X-proj',
+      environmentUrl: 'https://x-env.example.com/code-assistant-api',
+      owner: 'x@example.com',
+      loginUrl: 'https://x-env.example.com',
+    };
+    const FROM_X = {
+      project: 'X-proj',
+      syncApiUrl: 'https://x-env.example.com/code-assistant-api',
+      syncCodeMieUrl: 'https://x-env.example.com',
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('CODEMIE_HOME', clientHome);
+    });
+
+    async function storeX(): Promise<void> {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+    }
+
+    it('ensureDaemon for profile Y spawns with X\'s project, sync API URL and sync CodeMie URL', async () => {
+      await storeX();
+      const s = await arrange();
+      const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
+      const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
+
+      await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false);
+
+      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', ...FROM_X });
+    });
+
+    it('does not restart a daemon running with X\'s project when the profile\'s own project differs', async () => {
+      await storeX();
+      const s = await arrange();
+      const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true } as Awaited<ReturnType<typeof checkProxyHealth>>);
+      const running = matchingDesktopState({ project: 'X-proj', ...FROM_X });
+      vi.mocked(s.daemon.checkStatus).mockResolvedValue({ running: true, state: running as never });
+      const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
+      expect(config.codeMieProject).toBe('proj');
+
+      await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false);
+
+      expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
+    });
+
+    it('a hook cold start on the recorded profile spawns with X\'s values', async () => {
+      await storeX();
+      const s = await arrange();
+
+      await s.ensureOtlpProxy(AGENT);
+
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', ...FROM_X });
+    });
+
+    it('a start from a dead daemon\'s state takes X\'s values over the state\'s', async () => {
+      await storeX();
+      const s = await arrange();
+      vi.mocked(s.daemon.readState).mockResolvedValue(daemonState({
+        pid: 9999999, targetUrl: 'https://t2', provider: 'x', project: 'B', syncApiUrl: 'https://s2', syncCodeMieUrl: 'https://c2',
+      }) as Awaited<ReturnType<typeof s.daemon.readState>>);
+
+      await s.ensureOtlpProxy(AGENT);
+
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ targetUrl: 'https://t2', ...FROM_X });
+    });
+
+    it('an unreadable stored destination: the hook cold start starts nothing and does not throw', async () => {
+      await writeFile(join(clientHome, 'background-destination.json'), '{broken');
+      const s = await arrange();
+
+      await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
+
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
+      expectNoConsoleNoExit();
+    });
+  });
 });
 
 describe('runCodexDesktop', () => {

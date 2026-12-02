@@ -74,8 +74,15 @@ describe('proxy analytics resend', () => {
     await run();
     expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn) });
 
-    // The daemon's own sync API URL names the environment when it has one.
+    // The background destination's environment wins over the daemon's own sync API URL (a daemon started on another
+    // profile's upstream does not move it).
     readStateMock.mockResolvedValue({ pid: 1, startedAt: '', port: 1, syncApiUrl: 'https://sync.example.com/api' });
+    releaseMock.mockClear();
+    await run();
+    expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn) });
+
+    // A destination with no environment: the daemon's sync API URL names it.
+    backgroundDestinationMock.mockResolvedValue({ ...signedIn, environmentUrl: '' });
     releaseMock.mockClear();
     await run();
     expect(releaseMock).toHaveBeenCalledWith(id, {

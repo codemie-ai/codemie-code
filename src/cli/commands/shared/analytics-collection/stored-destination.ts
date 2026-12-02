@@ -27,7 +27,8 @@ export type StoredDestinationRead = { kind: 'stored'; value: StoredDestination }
 
 const STRING_KEYS = ['project', 'environmentUrl', 'owner', 'loginUrl'] as const;
 
-function storePath(): string {
+/** The stored destination's file, for messages that name it. */
+export function storedDestinationPath(): string {
   return getCodemiePath('background-destination.json');
 }
 
@@ -45,7 +46,7 @@ function validRecord(v: unknown): v is StoredDestination & { version: number } {
 export async function readStoredDestination(): Promise<StoredDestinationRead> {
   let raw: string;
   try {
-    raw = await readFile(storePath(), 'utf-8');
+    raw = await readFile(storedDestinationPath(), 'utf-8');
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'none' } : { kind: 'unreadable' };
   }
@@ -61,7 +62,7 @@ export async function readStoredDestination(): Promise<StoredDestinationRead> {
 
 /** Replaces the stored destination. Refuses to overwrite an unreadable or unknown-version file. Only caller: proxy connect. */
 export async function writeStoredDestination(value: Omit<StoredDestination, 'savedAt'>): Promise<void> {
-  const path = storePath();
+  const path = storedDestinationPath();
   await mkdir(dirname(path), { recursive: true });
   const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
   if (!lock) throw new ConfigurationError('The background destination store is busy and was not changed. Retry in a moment.');

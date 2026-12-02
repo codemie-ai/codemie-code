@@ -53,12 +53,12 @@ function printResults(results: HoldReleaseResult[]): number {
 }
 
 /**
- * The destination segment of the signed-in login: its owner on the daemon's environment (else the login's own). None
- * when either is unknown: then only the spool root is walked.
+ * The destination segment of the background destination (`backgroundDestination`: the stored one first): its owner on
+ * its environment, else on the daemon's sync API URL. None when either is unknown: then only the spool root is walked.
  */
 async function signedInSegment(): Promise<string | undefined> {
   const destination = await backgroundDestination();
-  const environmentUrl = (await readState())?.syncApiUrl?.trim() || destination?.environmentUrl;
+  const environmentUrl = destination?.environmentUrl?.trim() || (await readState())?.syncApiUrl?.trim();
   const owner = destination?.owner;
   return environmentUrl && owner ? spoolSegment({ environmentUrl, owner }) : undefined;
 }

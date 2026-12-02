@@ -33,7 +33,11 @@ vi.mock('@/agents/registry.js', () => ({
 const processSessionTickMock = vi.fn(async (_sessionId: string, _creds: unknown, _options?: { final?: boolean }) => {});
 vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: processSessionTickMock }));
 const walkSpoolMock = vi.fn(async (_segment: string | undefined, visit: (ids: string[]) => Promise<void>) => visit(['s1']));
-vi.mock('../otlp-spool/spool-walk.js', () => ({ walkSpool: walkSpoolMock, ownSpoolSegment: vi.fn(async () => undefined) }));
+vi.mock('../otlp-spool/spool-walk.js', () => ({
+  walkSpool: walkSpoolMock,
+  ownSpoolSegment: vi.fn(async () => undefined),
+  forwardingLogin: vi.fn(async (_config: unknown, creds: unknown) => creds),
+}));
 vi.mock('../otlp-spool/owner-pending-replay.js', () => ({ processPendingOwner: vi.fn(async () => {}) }));
 vi.mock('../../../../../core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn(async (creds: unknown) => creds) }));
 vi.mock('../otlp-spool/auth-state.js', async (importOriginal) => ({

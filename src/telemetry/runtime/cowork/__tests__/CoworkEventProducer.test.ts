@@ -422,6 +422,45 @@ describe('CoworkEventProducer.run', () => {
     expect(warnings()).toHaveLength(1);
   });
 
+  describe('with a stored background destination (background-destination-consent)', () => {
+    const STORED = {
+      project: 'stored-project', environmentUrl: 'https://api.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://api.example.com',
+    };
+
+    it('stamps the session with the stored project, not the daemon profile\'s', async () => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      const written = events();
+      expect(written.length).toBeGreaterThan(0);
+      expect(new Set(written.map((event) => event['codemie_project_name']))).toEqual(new Set(['stored-project']));
+    });
+
+    it('appends nothing while the stored destination is unreadable: no fallback to the profile', async () => {
+      writeFileSync(join(codemieHome, 'background-destination.json'), '{broken');
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(events()).toEqual([]);
+      expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`))).toBe(false);
+    });
+
+    it.each([
+      ['enabled: false', () => JSON.stringify({ enabled: false })],
+      ['the working directory under excludedProjects', () => JSON.stringify({ excludedProjects: [home] })],
+    ])('still produces nothing with %s (AC14)', async (_case, preferences) => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+      writeFileSync(join(codemieHome, 'claude-analytics.json'), preferences());
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(existsSync(spoolPath())).toBe(false);
+    });
+  });
+
   it('appends nothing and saves no cursor while the local config cannot be loaded, and appends the full set once after it is fixed', async () => {
     withoutAnalyticsProject();
     const [session] = await discoverClaudeDesktopSessions(LAST_LINE_MS - DAY_MS);

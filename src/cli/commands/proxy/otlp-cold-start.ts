@@ -29,6 +29,8 @@ import {
 } from './connect-orchestrator.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '../../../agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import { readStoredDestination, storedDestinationPath } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 /**
  * Claude Code's hook events whose time belongs to other work (the sign-in wait, the transcript work): on them, in
@@ -59,13 +61,20 @@ export async function modelFromState(state: DaemonState): Promise<string | undef
 /**
  * Replaces the daemon from its own state, with everything it ran with — profile, provider, target and sync URLs,
  * project and binding, gateway key — and the state's model, else the global profile's of the state's name, on
- * `port`; no config of the working directory is read. The stopped daemon deletes its own state file, so the state
+ * `port`. The project and sync URLs are the stored destination's when one is stored (`daemonAnalyticsOf`; an unreadable
+ * one throws before anything is stopped). No config of the working directory is read. The stopped daemon deletes its own state file, so the state
  * is written back before the spawn: a start cut between the two leaves the state of a dead daemon, from which the
  * next start comes back. The record gets nothing but its port.
  * Called under the daemon lock.
  */
 export async function startFromState(state: RestartableState, port: number): Promise<DaemonState> {
   const model = await modelFromState(state);
+  // The analytics values are the stored destination's when one is stored; the state's own otherwise.
+  const analytics = await daemonAnalyticsOf({
+    codeMieProject: state.project,
+    ssoConfig: { apiUrl: state.syncApiUrl },
+    codeMieUrl: state.syncCodeMieUrl,
+  });
   await stopDaemon();
   await writeState(state);
   const started = await spawnDaemon({
@@ -75,10 +84,10 @@ export async function startFromState(state: RestartableState, port: number): Pro
     port,
     gatewayKey: state.gatewayKey,
     ...(model ? { model } : {}),
-    ...(state.project ? { project: state.project } : {}),
+    ...(analytics.project ? { project: analytics.project } : {}),
     ...(state.projectBinding ? { projectBinding: state.projectBinding } : {}),
-    syncApiUrl: state.syncApiUrl,
-    syncCodeMieUrl: state.syncCodeMieUrl,
+    syncApiUrl: analytics.syncApiUrl,
+    syncCodeMieUrl: analytics.syncCodeMieUrl,
     writeRecord: false,
   });
   await refreshClaudeCodeOtlpEndpoint(started);
@@ -151,7 +160,7 @@ async function startDaemon(
   port: number,
   stopOlder: boolean
 ): Promise<void> {
-  const requested = buildRequestedConfig(name, config, projectBinding, port);
+  const requested = await buildRequestedConfig(name, config, projectBinding, port);
   if (stopOlder) await stopDaemon();
   const { state: live, startedInThisRun } = await ensureDaemon(requested, config, false, false, true, true);
   if (!startedInThisRun) await seedConnectionRecord(live);
@@ -184,6 +193,11 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
   await withDaemonLock(DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
     const state = await readState();
     if (await adoptLiveDaemon(state, acceptOlder)) return;
+    // An unreadable stored destination gives no analytics values: nothing starts and the hook holds its batch.
+    if ((await readStoredDestination()).kind === 'unreadable') {
+      logger.warn(`[ensureOtlpProxy] proxy not started: the background destination record is unreadable (${storedDestinationPath()})`);
+      return;
+    }
     const port = await requestedDaemonPort();
     // The one target order (cold-start-target.ts), on the state read under the lock.
     const target = await startTargetOf(state);

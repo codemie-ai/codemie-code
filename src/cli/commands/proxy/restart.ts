@@ -20,6 +20,7 @@ import {
   spawnForProfile,
 } from './launch-daemon.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 
 export interface ProxyRestartOptions {
   profile?: string;
@@ -41,10 +42,12 @@ async function prepareStopped(opts: ProxyRestartOptions): Promise<() => Promise<
   const config = await ConfigLoader.load(process.cwd(), profileName ? { name: profileName } : undefined);
   const profile = config.name ?? 'default';
   const projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
+  // `--profile` chooses the upstream only: the analytics project and sync URLs are the stored destination's.
+  const analytics = await daemonAnalyticsOf(config);
   const prepared = await prepareDaemonLaunch(config, profile);
   const writeRecord = await shouldWriteConnectionRecord(opts.profile);
   return async () => {
-    const daemonState = await spawnForProfile(prepared, profile, { port, projectBinding, writeRecord });
+    const daemonState = await spawnForProfile(prepared, profile, { ...analytics, port, projectBinding, writeRecord });
     printRestarted(daemonState);
     return daemonState;
   };
@@ -121,7 +124,10 @@ async function prepareRunning(state: DaemonState, opts: ProxyRestartOptions): Pr
   const config = await ConfigLoader.load(process.cwd(), { name: opts.profile ?? state.profile });
   const profile = config.name ?? opts.profile ?? state.profile;
   const resolvedBinding = await reportDaemonProfileIdentity(config, 'proxy');
-  const { project, projectBinding } = restartProject(state, opts, config.codeMieProject, resolvedBinding);
+  const restarted = restartProject(state, opts, config.codeMieProject, resolvedBinding);
+  const { projectBinding } = restarted;
+  // The stored destination's analytics values when one is stored; without one, the project `restartProject` keeps.
+  const analytics = await daemonAnalyticsOf({ ...config, codeMieProject: restarted.project });
   const prepared = await prepareDaemonLaunch(config, profile);
   // `--profile`: the new profile's own model, never the old one, which its tenant may not serve. Otherwise the state's
   // model, else the global profile's of the state's name, else the loaded config's.
@@ -136,7 +142,7 @@ async function prepareRunning(state: DaemonState, opts: ProxyRestartOptions): Pr
         port: state.port,
         gatewayKey: state.gatewayKey,
         model,
-        project,
+        ...analytics,
         projectBinding,
         // Written below, only once the port check has passed: a rolled-back restart leaves no record.
         writeRecord: false,

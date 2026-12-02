@@ -38,6 +38,7 @@ import { getClaudeDesktopLocalSessionsRoot } from '@/telemetry/clients/claude-de
 import type { LocalTelemetryDiscoveredSession } from '@/telemetry/runtime/types.js';
 import { getCurrentCliVersion } from '@/utils/cli-updater.js';
 import { ConfigLoader } from '@/utils/config.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { AnalyticsSourceError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
@@ -387,11 +388,19 @@ export class CoworkEventProducer {
   }
 
   /**
-   * The daemon profile's analytics project (its global record only, `ConfigLoader.analyticsProjectOf`; the profile comes
-   * from the spawn args, never from the daemon's state file), else the existing working-directory, config and
-   * profile-fallback rules, plus where the project came from.
+   * The stored background destination's project (`proxy connect`) when one is stored; an unreadable one fails the
+   * lookup (retried, nothing appended: never a fallback). With none stored, the daemon profile's analytics project (its
+   * global record only, `ConfigLoader.analyticsProjectOf`; the profile comes from the spawn args, never from the
+   * daemon's state file), else the existing working-directory, config and profile-fallback rules, plus where the project
+   * came from.
    */
   private async resolveProject(workingDirectory: string): Promise<CoworkAttribution> {
+    const stored = await readStoredDestination();
+    if (stored.kind === 'unreadable') throw new AnalyticsSourceError('The background destination record is unreadable; retrying before pinning or appending');
+    if (stored.kind === 'stored') {
+      if (!stored.value.project) throw new AnalyticsSourceError('Session project is unresolved; retrying before pinning or appending');
+      return { project: stored.value.project, projectSource: 'profile' };
+    }
     const profile = this.options.profile;
     const analyticsProject = await ConfigLoader.analyticsProjectOf(profile);
     if (analyticsProject) return { project: analyticsProject, projectSource: 'profile' };

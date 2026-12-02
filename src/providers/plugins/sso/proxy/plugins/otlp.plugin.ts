@@ -7,7 +7,7 @@ import { withVerifiedOwner } from '../../../../core/credential-owner.js';
 import { logger } from '../../../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../../../utils/security.js';
 import { proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool-paths.js';
-import { ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
+import { forwardingLogin, ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
 import { processSessionTick, type SessionTickOptions } from './otlp-spool/tick-processor.js';
@@ -240,8 +240,10 @@ class OtlpInterceptor implements ProxyInterceptor {
   private async tick(options: SessionTickOptions = {}): Promise<void> {
     await this.refreshCredentialsIfStale(true);
 
-    // Same owner the hook stamps with: the forwarder's evidence key must match it.
-    const creds = this.credentials && (await withVerifiedOwner(this.credentials));
+    // Same owner the hook stamps with: the forwarder's evidence key must match it. A background daemon forwards only
+    // with a login usable for the stored destination; with none, nothing is sent and held batches stay held.
+    const verified = this.credentials && (await withVerifiedOwner(this.credentials));
+    const creds = await forwardingLogin(this.config, verified);
     if (!creds) {
       await processPendingOwner(undefined); // still expires held hook events
       return;
