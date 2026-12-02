@@ -21,6 +21,13 @@ vi.mock('@/utils/paths.js', async () => {
 vi.mock('@/utils/project-root.js', () => ({ resolveProjectRoot: () => work }));
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn() }));
+vi.mock('../daemon-manager.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readState: daemon.readState,
+  isDaemonAlive: daemon.isDaemonAlive,
+}));
+
 
 const destination = { project: 'Proj-A', environmentUrl: 'https://api.example.com', owner: 'u@example.com', loginUrl: 'https://api.example.com' };
 
@@ -41,6 +48,8 @@ describe('consent grant / revoke / list actions', () => {
     id = { owner_hash, api_identity };
     identityMock.mockReset().mockResolvedValue(id);
     promptMock.mockReset();
+    daemon.readState.mockReset().mockResolvedValue(null);
+    daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});
     stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -77,6 +86,23 @@ describe('consent grant / revoke / list actions', () => {
   const seedFolder = async (folder: string, project = 'Proj-A') => {
     const { connectFolder } = await import('@/agents/core/evidence/consent-store.js');
     await connectFolder({ ...id, project }, folder);
+  };
+  /** A held governed background session of `project` at the spool root (record, hold, hooks bytes). */
+  const seedHeld = async (sessionId: string, project: string, ident: { api_identity: string; owner_hash: string }): Promise<() => Promise<boolean>> => {
+    const rs = await import('@/agents/core/evidence/record-store.js');
+    const paths = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
+    const statusMod = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
+    const key = rs.recordKey(ident.api_identity, ident.owner_hash, sessionId);
+    await rs.createOrRead(key, {
+      session_id: sessionId, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', project,
+      project_source: 'none', api_identity: ident.api_identity, owner_hash: ident.owner_hash, funding_route: 'subscription', negotiate_publication: true, collection_generation: 0,
+    });
+    await mkdir(paths.spoolRoot(), { recursive: true });
+    await writeFile(paths.streamFile(sessionId, 'hooks'), `{"session_id":"${sessionId}"}\n`);
+    const status = statusMod.createStatus();
+    status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
+    await statusMod.writeStatus(sessionId, status);
+    return async () => (await readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
   };
   const seedAllFolders = async () => {
     const { connectAllFolders } = await import('@/agents/core/evidence/consent-store.js');
@@ -224,6 +250,26 @@ describe('consent grant / revoke / list actions', () => {
       expect(process.exitCode).toBe(0);
       expect(await answerOf()).toBe('no');
       expect(said(out)).toContain('not reported');
+    });
+
+    it('with no daemon running it stops and deletes the held governed sessions of the project', async () => {
+      const held = await seedHeld('held-1', 'proj-a', id);
+      const other = await seedHeld('other-1', 'Proj-B', id);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(0);
+      expect(await answerOf()).toBe('no');
+      expect(await held()).toBe(false);
+      expect(await other()).toBe(true);
+    });
+
+    it('with a daemon alive it only records the no; the daemon\'s next tick deletes', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      const held = await seedHeld('held-1', 'Proj-A', id);
+      await run(['consent', 'revoke', '--all']);
+      expect(process.exitCode).toBe(0);
+      expect(await answerOf()).toBe('no');
+      expect(await held()).toBe(true);
     });
 
     it('--all with a path is rejected and nothing changes', async () => {

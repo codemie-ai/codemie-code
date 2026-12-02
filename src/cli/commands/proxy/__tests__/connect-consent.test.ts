@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import stripAnsi from 'strip-ansi';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +16,13 @@ vi.mock('@/utils/paths.js', async () => {
   return { ...actual, getCodemiePath: (...p: string[]) => join(tempDir, ...p), resolveHomeDir: (r = '') => join(tempDir, 'home', r) };
 });
 
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn() }));
+vi.mock('../daemon-manager.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readState: daemon.readState,
+  isDaemonAlive: daemon.isDaemonAlive,
+}));
+
 const destination = { project: 'Secret-Project-Name', environmentUrl: 'https://api.example.com', owner: 'u@example.com' };
 
 describe('connect consent step', () => {
@@ -24,6 +31,8 @@ describe('connect consent step', () => {
   beforeEach(async () => {
     tempDir = await realpath(await mkdtemp(join(tmpdir(), 'codemie-connect-consent-')));
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    daemon.readState.mockReset().mockResolvedValue(null);
+    daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
   });
   afterEach(async () => {
     await (await import('@/utils/logger.js')).logger.close();
@@ -39,6 +48,24 @@ describe('connect consent step', () => {
     return readFile(projectConsentPath(), 'utf-8').then((s) => (JSON.parse(s) as { answers: Array<Record<string, unknown>> }).answers, () => []);
   };
   const workConsentFile = (): string => join(tempDir, 'work-consent.json');
+
+  /** A held governed background session of `project` at the spool root (record, hold, hooks bytes). */
+  const seedHeld = async (sessionId: string, project: string, ident: { api_identity: string; owner_hash: string }): Promise<() => Promise<boolean>> => {
+    const rs = await import('@/agents/core/evidence/record-store.js');
+    const paths = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
+    const statusMod = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
+    const key = rs.recordKey(ident.api_identity, ident.owner_hash, sessionId);
+    await rs.createOrRead(key, {
+      session_id: sessionId, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', project,
+      project_source: 'none', api_identity: ident.api_identity, owner_hash: ident.owner_hash, funding_route: 'subscription', negotiate_publication: true, collection_generation: 0,
+    });
+    await mkdir(paths.spoolRoot(), { recursive: true });
+    await writeFile(paths.streamFile(sessionId, 'hooks'), `{"session_id":"${sessionId}"}\n`);
+    const status = statusMod.createStatus();
+    status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
+    await statusMod.writeStatus(sessionId, status);
+    return async () => (await readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
+  };
 
   describe('recordConnectConsent', () => {
     it('a yes is written for the destination\'s key and the line names neither project nor folder', async () => {
@@ -65,6 +92,34 @@ describe('connect consent step', () => {
       expect(printed()).toEqual([
         '  Analytics from personal Claude subscriptions are not reported for this project — run: codemie proxy analytics consent grant',
       ]);
+    });
+
+    it('a no stops and deletes the held governed sessions of that project when no daemon runs; others are kept', async () => {
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const k = await key();
+      const held = await seedHeld('held-1', 'secret-project-name', k);
+      const other = await seedHeld('other-1', 'Other-Project', k);
+
+      expect((await recordConnectConsent(k, 'no')).ok).toBe(true);
+
+      expect(await held()).toBe(false);
+      expect(await other()).toBe(true);
+      const rs = await import('@/agents/core/evidence/record-store.js');
+      const { isStopped } = await import('@/agents/core/evidence/stop-marker.js');
+      expect(await isStopped(rs.recordKey(k.api_identity, k.owner_hash, 'held-1'))).toBe(true);
+    });
+
+    it('with a daemon alive a no only records the answer; the held sessions are left to its next tick', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const k = await key();
+      const held = await seedHeld('held-1', 'Secret-Project-Name', k);
+
+      expect((await recordConnectConsent(k, 'no')).ok).toBe(true);
+
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+      expect(await held()).toBe(true);
     });
 
     it('a write that fails (unreadable record) is a failed result naming the command, the file untouched', async () => {

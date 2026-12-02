@@ -37,6 +37,7 @@ import { isPreEpoch, readOrCreateEpoch, sessionBirthMs } from './epoch.js';
 import { classifySession, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
+import { applyRefusals } from './consent-refusal.js';
 
 type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
 
@@ -216,6 +217,19 @@ export interface SessionTickOptions {
 /** A session-end event is in the hooks spool (the caller holds the session lock). */
 async function hooksSpoolHasEnd(sessionId: string): Promise<boolean> {
   return (await readHookRecordsLocked(sessionId)).some((record) => record['type'] === 'agent.session.end');
+}
+
+/**
+ * A background daemon's consent-refusal step, run each tick before the session walk and the owner-pending replay
+ * (the hold release): the stored "no" answers of the forwarding login's owner and environment stop and delete the
+ * held governed sessions they cover (`consent-refusal.ts`). No identity: nothing. Returns how many were deleted.
+ */
+export async function applyConsentRefusals(
+  credentials: SSOCredentials | JWTCredentials,
+  segment: string | undefined
+): Promise<number> {
+  const identity = forwarderIdentity(credentials);
+  return identity ? applyRefusals(identity, segment ? { segment } : {}) : 0;
 }
 
 export async function processSessionTick(

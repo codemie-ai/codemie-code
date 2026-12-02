@@ -10,7 +10,7 @@ import { proxySpoolRoot, useSpoolRoot } from './otlp-spool/spool-paths.js';
 import { forwardingLogin, ownSpoolSegment, walkSpool } from './otlp-spool/spool-walk.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
-import { processSessionTick, type SessionTickOptions } from './otlp-spool/tick-processor.js';
+import { applyConsentRefusals, processSessionTick, type SessionTickOptions } from './otlp-spool/tick-processor.js';
 import { recordStampLoss } from './otlp-spool/spool-io.js';
 import { createOtlpIntake, type OtlpIntake } from './otlp-intake.js';
 import { hookEventProjectNames } from './otlp-spool/session-project.js';
@@ -248,6 +248,10 @@ class OtlpInterceptor implements ProxyInterceptor {
       await processPendingOwner(undefined); // still expires held hook events
       return;
     }
+
+    // A stored consent "no" stops and deletes the held governed background sessions it covers, before anything of
+    // them is ticked or a held batch is replayed. A background daemon's job only: a session proxy's sessions are kept.
+    if (!this.config?.analyticsDestination) await applyConsentRefusals(creds, await this.ownSegment(creds));
 
     // The spool root, then this proxy's own destination segment; no other segment is walked.
     await walkSpool(await this.ownSegment(creds), async (sessionIds) => {

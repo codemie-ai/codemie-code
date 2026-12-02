@@ -11,7 +11,11 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { renderHint } from '@/utils/hint.js';
 import { readAnswer, writeAnswer, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
+import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
+import { backgroundDestination, spoolSegment } from '../shared/analytics-collection/destination.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
+import { isDaemonAlive, readState } from './daemon-manager.js';
+import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
 /** The label of the consent step in the connect summary. */
@@ -50,9 +54,50 @@ export function printStoredNoLine(): void {
   console.log(`  ${renderHint({ reason: 'Analytics from personal Claude subscriptions are not reported for this project', command: CONSENT_GRANT_COMMAND })}`);
 }
 
+const daemonAlive = async (): Promise<boolean> => {
+  const state = await readState();
+  return state !== null && (await isDaemonAlive(state));
+};
+
+/**
+ * The segment of the background destination when it is `key`'s environment and owner: its sessions without a
+ * destination record and its held batches are background ones. Undefined otherwise (the spool root only).
+ */
+async function refusalSegment(key: AnswerKey): Promise<string | undefined> {
+  const destination = await backgroundDestination();
+  if (!destination?.environmentUrl.trim() || !destination.owner.trim()) return undefined;
+  try {
+    const same = apiIdentity(destination.environmentUrl) === key.api_identity && ownerHash(destination.owner) === key.owner_hash;
+    return same ? spoolSegment(destination) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Applies a just-stored "no" for `key` to what is already held: with no daemon alive, the held governed background
+ * sessions it covers are stopped and deleted here, under the daemon lock so no daemon starts meanwhile; with a daemon
+ * alive only the answer stands and the daemon's next tick does the same. Best effort: a failure is logged, and the
+ * next daemon tick applies the answer.
+ */
+export async function applyRefusalWithoutDaemon(key: AnswerKey): Promise<void> {
+  try {
+    if (await daemonAlive()) return;
+    const segment = await refusalSegment(key);
+    await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
+      if (await daemonAlive()) return;
+      const { applyRefusals } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js');
+      await applyRefusals({ owner_hash: key.owner_hash, api_identity: key.api_identity }, segment ? { segment } : {});
+    });
+  } catch (error) {
+    logger.debug('[proxy] Held sessions of the refused project were not deleted now; the daemon does it on its next tick',
+      ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
 /**
  * Records `answer` for `key` (the destination connect saved). Runs once Claude Code settings are written. A "no" is the
- * decline of the consent question; the deletion of what it refuses is wired here, on the "no" path, by the refusal step.
+ * decline of the consent question: what it refuses is stopped and deleted (`applyRefusalWithoutDaemon`).
  * A failure is reported in the returned result rather than thrown, with the command that records the answer afterwards.
  */
 export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no'): Promise<TargetResult> {
@@ -63,6 +108,7 @@ export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no')
       console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     } else {
       printStoredNoLine();
+      await applyRefusalWithoutDaemon(key);
     }
     return { label: WORK_CONSENT_LABEL, ok: true };
   } catch (error) {

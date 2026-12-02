@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginContext } from '../types.js';
 
-const m = vi.hoisted(() => ({ userInfo: vi.fn(), tick: vi.fn(), stored: null as unknown }));
+const m = vi.hoisted(() => ({ userInfo: vi.fn(), tick: vi.fn(), refusals: vi.fn(), stored: null as unknown }));
 
 vi.mock('../otlp-spool/auth-state.js', () => ({
   areCredentialsStale: () => false,
@@ -24,7 +24,7 @@ vi.mock('../otlp-spool/spool-paths.js', async (orig) => {
   // One root session; a segment lists none (a replayed session is sent by a later tick).
   return { ...actual, listSessionIds: async () => (actual.currentSpoolSegment() ? [] : ['sess-root']) };
 });
-vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick }));
+vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick, applyConsentRefusals: m.refusals }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (orig) => ({
   ...(await orig<object>()),
   fetchCodeMieUserInfo: m.userInfo,
@@ -61,6 +61,7 @@ beforeEach(async () => {
   m.userInfo.mockReset().mockImplementation(async (_api: string, cookies: Record<string, string>) =>
     user(cookies._oauth2_proxy === 'A' ? 'a@example.com' : 'b@example.com'));
   m.tick.mockReset().mockResolvedValue(undefined);
+  m.refusals.mockReset().mockResolvedValue(0);
   m.stored = null;
   const { useSpoolRoot, proxySpoolRoot } = await import('../otlp-spool/spool-paths.js');
   useSpoolRoot(proxySpoolRoot());
@@ -92,6 +93,30 @@ describe('the background daemon\'s forwarding login and the stored destination',
     writeFileSync(join(home, 'background-destination.json'), '{broken');
     await (await daemonWith(login('A'))).tick();
     expect(m.tick).not.toHaveBeenCalled();
+  });
+
+  it('applies stored consent refusals with its forwarding login and own segment, before any session is ticked', async () => {
+    await storeX();
+    const order: string[] = [];
+    m.refusals.mockImplementation(async () => { order.push('refusals'); return 0; });
+    m.tick.mockImplementation(async () => { order.push('tick'); });
+    await (await daemonWith(login('A'))).tick();
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    expect(m.refusals).toHaveBeenCalledWith(expect.objectContaining({ apiUrl: API }), spoolSegment(STORED));
+    expect(order).toEqual(['refusals', 'tick']);
+  });
+
+  it('applies no refusal without a usable login, nor in a session proxy', async () => {
+    await storeX();
+    await (await daemonWith(login('B'))).tick();
+    expect(m.refusals).not.toHaveBeenCalled();
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    const sessionProxy = new OtlpPlugin().createInterceptor({
+      credentials: login('A'),
+      config: { targetApiUrl: API, analyticsDestination: { project: 'X-proj', environmentUrl: API, owner: 'a@example.com' } },
+    } as unknown as PluginContext);
+    await (sessionProxy as unknown as { tick: () => Promise<void> }).tick();
+    expect(m.refusals).not.toHaveBeenCalled();
   });
 
   it('with none stored forwards with its login as before', async () => {

@@ -31,7 +31,7 @@ vi.mock('@/agents/registry.js', () => ({
 
 // The stop path's final tick: walk, owner and per-session processing are stubbed (the route tests never reach them).
 const processSessionTickMock = vi.fn(async (_sessionId: string, _creds: unknown, _options?: { final?: boolean }) => {});
-vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: processSessionTickMock }));
+vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: processSessionTickMock, applyConsentRefusals: async () => 0 }));
 const walkSpoolMock = vi.fn(async (_segment: string | undefined, visit: (ids: string[]) => Promise<void>) => visit(['s1']));
 vi.mock('../otlp-spool/spool-walk.js', () => ({
   walkSpool: walkSpoolMock,
