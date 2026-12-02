@@ -32,3 +32,21 @@ export function externalLoads(html) {
   }
   return { hosts, files };
 }
+
+/**
+ * What a page needs to run from a hosted app, which only answers for its own origin: everything
+ * `externalLoads` finds, plus the absolute `http(s)`, `ws(s)` or `//` URLs that inline scripts pass
+ * to `fetch`, `.open`, `WebSocket`, `EventSource`, `sendBeacon` and `import(`. A relative URL such
+ * as `fetch("/api")` stays on the page's own origin and does not count.
+ */
+export function hostedLoads(html) {
+  const { hosts, files } = externalLoads(html);
+  const call = /(?:\bfetch|\.open|\bWebSocket|\bEventSource|\bsendBeacon|\bimport)\s*\(\s*(?:["'`][A-Za-z]+["'`]\s*,\s*)?["'`]((?:https?:|wss?:)?\/\/[^"'`\s)]+)/gi;
+  for (const [, body] of html.matchAll(/<script\b(?![^>]*\ssrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi)) {
+    for (const m of body.matchAll(call)) {
+      const host = m[1].replace(/^(?:https?:|wss?:)?\/\//i, '').split(/[/?#]/)[0];
+      hosts.set(host, (hosts.get(host) || 0) + 1);
+    }
+  }
+  return { hosts, files };
+}

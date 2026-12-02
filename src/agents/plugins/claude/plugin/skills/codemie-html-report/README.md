@@ -50,7 +50,7 @@ self-contained.
   English page or deck carries Geist and Geist Mono, 69 KB together, and a page in Polish or
   Ukrainian gets those subsets too. Each
   build prints whether the page is self-contained, counting a file loaded from beside the page as a dependency too. `--cdn` loads fonts and Chart.js from
-  CDNs instead, for a page served from a website.
+  CDNs instead, for a page served from a website. `--hosted` builds a page for a hosted app: it refuses any load from another site or file (an absolute URL in a `fetch` call included) with "Not ready for hosting", and cannot be combined with `--cdn`. To publish it, follow `codemie-sdk` `examples/hosted-apps.md`.
 - **Decks that present like slides.** Ask for a deck and the slides sit on a 1600 × 900 stage that
   scales to the window, one at a time, with section markers, footers, page numbers, backup slides,
   `#4` links to a slide, and one slide per page when printed or saved as PDF. The skill plans the
