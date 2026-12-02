@@ -2,7 +2,8 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { liveDelivery } from './delivery-state.js';
 import { listSessionIdsStrict, SPOOL_STREAMS, type SpoolStream } from './spool-paths.js';
-import { createStatus, readStatus, type SessionStatus } from './session-status.js';
+import { createStatus, readStatus, type DeliveryFailure, type SessionStatus } from './session-status.js';
+import type { DeliveryLossReason, HoldReason } from './session-project.js';
 import { readSpoolState } from './spool-state.js';
 
 /** How many sessions are inspected at once (bounds open file handles on a large spool). */
@@ -149,6 +150,45 @@ async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary
     ...(heldBytes > 0 ? { heldBytes, heldByReason: { [holdReason]: heldBytes }, heldSessions: { [holdReason]: 1 } } : {}),
     ...(sendFailure ? { sendFailure } : {}),
     ...(latestDrop ? { latestDrop } : {}),
+  };
+}
+
+/** What one session's spool files and status say about its delivery (see {@link sessionDeliveryFacts}). */
+export interface SessionDeliveryFacts {
+  /** Sum of unsent bytes (size - cursor) across the session's streams. */
+  unsentBytes: number;
+  /** The hold of the session as a whole. */
+  holdReason?: HoldReason;
+  /** The live failure record that retries first; absent while the session is held as a whole (it is not retried). */
+  failure?: { reason: DeliveryLossReason; detail?: string; nextAt: number };
+  /** The reason of the discard that ended the session's publication. */
+  endingDiscardReason?: string;
+  /** The project bound to the session. */
+  project?: string;
+  /** When the backend last accepted a batch of the session (epoch ms). */
+  lastDeliveryAt?: number;
+}
+
+/**
+ * The delivery facts of one session of the current spool segment (`withSpoolSegment`), by the same rules as
+ * {@link summarizeSpoolDelivery}. A session without a readable status answers its unsent bytes only. May throw on an
+ * unreadable spool; callers guard.
+ */
+export async function sessionDeliveryFacts(sessionId: string): Promise<SessionDeliveryFacts> {
+  const status = await readStatus(sessionId);
+  const spool = await readSpoolState(sessionId, status ?? createStatus());
+  const unsentBytes = SPOOL_STREAMS.reduce((sum, stream) => sum + Math.max(0, spool.streams[stream].size - spool.streams[stream].cursor), 0);
+  if (!status) return { unsentBytes };
+  const holdReason = status.holds?.session?.reason;
+  const live = holdReason ? [] : await Promise.all(SPOOL_STREAMS.map((stream) => liveDelivery(sessionId, status, stream)));
+  const failure = live.reduce<DeliveryFailure | undefined>((first, rec) => (rec && (!first || rec.nextAt < first.nextAt) ? rec : first), undefined);
+  return {
+    unsentBytes,
+    ...(holdReason && { holdReason }),
+    ...(failure && { failure: { reason: failure.reason, ...(failure.detail && { detail: failure.detail }), nextAt: failure.nextAt } }),
+    ...(status.endingDiscard && { endingDiscardReason: status.endingDiscard.reason }),
+    ...(status.project !== undefined && { project: status.project }),
+    ...(status.lastDeliveryAt !== undefined && { lastDeliveryAt: status.lastDeliveryAt }),
   };
 }
 

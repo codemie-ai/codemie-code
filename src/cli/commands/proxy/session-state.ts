@@ -42,6 +42,8 @@ export interface SessionLine {
 export interface SessionReport {
   lines: SessionLine[];
   olderDaemon: boolean;
+  /** Each line's doctor-only text (`SessionVerdict.doctorDetail`) by session id; kept beside `lines` so `--json` never carries it. */
+  doctorDetails?: Record<string, string>;
 }
 
 const CONNECT_COMMAND = 'codemie proxy connect';

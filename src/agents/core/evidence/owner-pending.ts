@@ -96,6 +96,27 @@ export async function countPendingOwnerSessions(binding: string): Promise<number
   return sessions.size;
 }
 
+/**
+ * Every readable entry of the queue with `binding`, the folder it is held under (`fpDirName` of its login fingerprint
+ * or destination segment). Unreadable entries are skipped; folders and files in name order. Never throws.
+ */
+export async function listPendingOwnerEntries(): Promise<Array<PendingOwnerEntry & { binding: string }>> {
+  const entries: Array<PendingOwnerEntry & { binding: string }> = [];
+  const dirs = (await readdir(pendingOwnerDir()).catch(() => [] as string[])).sort();
+  for (const binding of dirs) {
+    const files = (await readdir(join(pendingOwnerDir(), binding)).catch(() => [] as string[])).sort();
+    for (const file of files) {
+      if (!entryFirstAt(file)) continue;
+      try {
+        const parsed = JSON.parse(await readFile(join(pendingOwnerDir(), binding, file), 'utf-8')) as PendingOwnerEntry;
+        if (typeof parsed?.session_id !== 'string' || typeof parsed.fields !== 'object' || parsed.fields === null) continue;
+        entries.push({ ...parsed, binding });
+      } catch { /* unreadable entry: skipped */ }
+    }
+  }
+  return entries;
+}
+
 /** Durable (tmp + rename) write. `true` only when the entry is on disk. Never throws. */
 export async function enqueuePendingOwner(
   entry: Omit<PendingOwnerEntry, 'v' | 'id' | 'first_at'>,

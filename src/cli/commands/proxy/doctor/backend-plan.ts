@@ -14,6 +14,7 @@ import { PROXY_DOCTOR_GROUPS } from './groups.js';
 import type { DoctorPlan, DoctorRemedies } from './plan.js';
 import type { Sections } from './sections.js';
 import { analyticsProjectFindings } from '../analytics-project-report.js';
+import { projectSessionLines } from '../session-lines.js';
 
 const connect = (flags?: string): string => (flags ? `codemie proxy connect ${flags}` : 'codemie proxy connect');
 
@@ -80,6 +81,7 @@ export const backendDoctorPlan: DoctorPlan = {
     json
       ? { json: await collectStatusDelivery(), lines: [] }
       : { lines: [renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' })] },
+  sessionLines: projectSessionLines,
   noProfileRow: () => ({
     status: 'error',
     message: 'No configuration found',

@@ -226,6 +226,8 @@ export function localDoctorPlan(status: StatusDeps, notSetUp: typeof clientsNotS
         lines: plain.map((row) => (row.hint ? `${row.message} — ${row.hint}` : row.message)),
       };
     },
+    // The local folder's own lines come with the local producer; until then, none.
+    sessionLines: async () => ({ lines: [], olderDaemon: false }),
     noProfileRow: () => ({ status: 'info', message: 'No CLI profile: this machine is in the local analytics mode' }),
   };
 }

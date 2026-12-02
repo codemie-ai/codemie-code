@@ -71,7 +71,7 @@ vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.js', ()
 const { OtlpAgentAdapter } = await import('../../OtlpAgentAdapter.js');
 const { OtlpPlugin } = await import('@/providers/plugins/sso/proxy/plugins/otlp.plugin.js');
 const { OWNER_LOOKUP_COOLDOWN_MS } = await import('@/providers/core/credential-owner.js');
-const { pendingOwnerDir, OWNER_PENDING_MAX_BYTES } = await import('../owner-pending.js');
+const { pendingOwnerDir, OWNER_PENDING_MAX_BYTES, enqueuePendingOwner, listPendingOwnerEntries, fpDirName } = await import('../owner-pending.js');
 const { heldRetentionMs } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js');
 const { streamFile } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
 const { forwarderIdentity } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js');
@@ -370,5 +370,28 @@ describe('unchanged paths', () => {
     await hook(new HookAdapter());
     expect(pendingFiles()).toHaveLength(1);
     expect(sent).not.toHaveBeenCalled();
+  });
+});
+
+describe('listPendingOwnerEntries', () => {
+  const entry = (fp: string, session_id: string) => ({
+    fp, agentName: 'claude-code-otlp', api_identity: 'api', session_id,
+    fields: { project: 'P', project_source: 'profile' } as never, events: [{ n: 1 }],
+  });
+
+  it('answers nothing without a queue', async () => {
+    expect(await listPendingOwnerEntries()).toEqual([]);
+  });
+
+  it('answers every readable entry with the folder it is held under, skipping unreadable files', async () => {
+    const fpA = 'a'.repeat(40);
+    const fpB = 'dest-' + 'b'.repeat(32);
+    expect(await enqueuePendingOwner(entry(fpA, 's1'))).toBe(true);
+    expect(await enqueuePendingOwner(entry(fpB, 's2'))).toBe(true);
+    mkdirSync(join(pendingOwnerDir(), fpDirName(fpB)), { recursive: true });
+    writeFileSync(join(pendingOwnerDir(), fpDirName(fpB), '1800000000000-0123456789abcdef.json'), '{not json');
+    const listed = await listPendingOwnerEntries();
+    expect(listed.map((e) => [e.session_id, e.binding]).sort()).toEqual([['s1', fpDirName(fpA)], ['s2', fpDirName(fpB)]]);
+    expect(listed.find((e) => e.session_id === 's1')?.fields.project).toBe('P');
   });
 });

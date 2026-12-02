@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { summarizeSpoolDelivery } from '../delivery-summary.js';
+import { sessionDeliveryFacts, summarizeSpoolDelivery } from '../delivery-summary.js';
 import { createStatus, type SessionStatus } from '../session-status.js';
 import { spoolRoot, statusFile, streamFile, type SpoolStream } from '../spool-paths.js';
 
@@ -248,5 +248,67 @@ describe('summarizeSpoolDelivery', () => {
       s.lastLoss = { reason: 'delivery_failed', at: 3_000, bytes: 50 };
     });
     expect((await summarizeSpoolDelivery()).latestDrop).toEqual({ reason: 'delivery_failed', at: 3_000, local: true });
+  });
+});
+
+describe('sessionDeliveryFacts', () => {
+  let home: string;
+  let prev: string | undefined;
+
+  beforeEach(async () => {
+    prev = process.env.CODEMIE_HOME;
+    home = await mkdtemp(join(tmpdir(), 'otlp-session-facts-'));
+    process.env.CODEMIE_HOME = home;
+    await mkdir(spoolRoot(), { recursive: true });
+  });
+  afterEach(async () => {
+    if (prev === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = prev;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  async function session(id: string, sizes: Partial<Record<SpoolStream, number>>, patch: (status: SessionStatus) => void = () => undefined): Promise<void> {
+    for (const [stream, size] of Object.entries(sizes)) await writeFile(streamFile(id, stream as SpoolStream), 'x'.repeat(size));
+    const status = createStatus();
+    patch(status);
+    await writeFile(statusFile(id), JSON.stringify(status));
+  }
+
+  it('answers the unsent bytes of a session without a status', async () => {
+    await writeFile(streamFile('bare', 'hooks'), 'x'.repeat(12));
+    expect(await sessionDeliveryFacts('bare')).toEqual({ unsentBytes: 12 });
+  });
+
+  it('answers the hold reason, ending discard, project and last delivery of one session', async () => {
+    await session('held', { hooks: 10, logs: 5 }, (s) => {
+      s.cursors.hooks = 4;
+      s.holds = { session: { reason: 'work_consent_required', since: 1 } };
+      s.endingDiscard = { reason: 'session_project_conflict', stream: 'hooks', bytes: 3, at: 9 };
+      s.project = 'Proj';
+      s.lastDeliveryAt = 1_700;
+      s.delivery = { hooks: { reason: 'delivery_failed', since: 1, cursor: 4, end: 10, attempts: 1, nextAt: 5_000 } };
+    });
+    expect(await sessionDeliveryFacts('held')).toEqual({
+      unsentBytes: 11,
+      holdReason: 'work_consent_required',
+      endingDiscardReason: 'session_project_conflict',
+      project: 'Proj',
+      lastDeliveryAt: 1_700,
+    });
+  });
+
+  it('answers the live failure that retries first of a session held on no stream', async () => {
+    await session('failing', { hooks: 100, logs: 50 }, (s) => {
+      s.delivery = {
+        hooks: { reason: 'delivery_rejected', detail: 'http_413', since: 1, cursor: 0, end: 100, attempts: 1, nextAt: 3_000 },
+        logs: { reason: 'delivery_failed', since: 1, cursor: 0, end: 50, attempts: 1, nextAt: 2_000 },
+      };
+    });
+    expect((await sessionDeliveryFacts('failing')).failure).toEqual({ reason: 'delivery_failed', nextAt: 2_000 });
+  });
+
+  it('answers no unsent bytes for a drained session', async () => {
+    await session('done', { hooks: 10 }, (s) => { s.cursors.hooks = 10; });
+    expect(await sessionDeliveryFacts('done')).toEqual({ unsentBytes: 0 });
   });
 });

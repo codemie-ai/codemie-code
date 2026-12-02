@@ -4,6 +4,7 @@
  */
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
 import type { DaemonState } from '../daemon-manager.js';
+import type { SessionReport } from '../session-state.js';
 import type { ProxyDoctorGroup } from './groups.js';
 import type { Sections } from './sections.js';
 
@@ -57,6 +58,11 @@ export interface DoctorPlan {
    * without, the `lines` its text report ends with.
    */
   deliveryHealth(opts: { json: boolean }): Promise<{ json?: unknown; lines: string[] }>;
+  /**
+   * Every session the queue still holds, one line each, waiting sessions first (`renderSessionLines` prints them). Never
+   * rejects: an empty list on failure.
+   */
+  sessionLines(): Promise<SessionReport>;
   /** The row `codemie doctor` shows when the CLI has no profile; an `error` fails its check. */
   noProfileRow(): { status: 'error' | 'info'; message: string; hint?: string };
 }
