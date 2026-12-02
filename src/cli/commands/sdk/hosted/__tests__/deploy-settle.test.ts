@@ -230,6 +230,11 @@ describe('deploy ending', () => {
   let err: string[];
   const h = client.hostedApplications;
 
+  /** Let real I/O finish: poll with setImmediate, which the fake timers leave alone. */
+  async function until(condition: () => boolean): Promise<void> {
+    for (let i = 0; i < 2000 && !condition(); i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
   async function run(...args: string[]): Promise<{ stdout: string; stderr: string; exit?: number }> {
     let exit: number | undefined;
     try {
@@ -365,6 +370,64 @@ describe('deploy ending', () => {
     expect(res.stderr).toContain(GET_CMD);
     expect(res.stderr).toContain(ACTIVATE_CMD);
     expect(h.activate).not.toHaveBeenCalled();
+  });
+
+  it('bounds complete retries and the validation wait by one --timeout', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const busy = () => new HostedAppError('Busy', { statusCode: 429, code: 'VALIDATION_CONCURRENCY_LIMIT' });
+      h.completeVersion.mockRejectedValueOnce(busy()).mockRejectedValueOnce(busy());
+      h.waitForValidation.mockImplementation(
+        (_app: string, _version: string, options?: { timeout?: number }) =>
+          new Promise((_resolve, reject) => {
+            setTimeout(() => reject(new ValidationTimeoutError('did not settle')), (options?.timeout ?? 0) * 1000);
+          }),
+      );
+      const started = Date.now();
+
+      const pending = run('page.html', '--app', 'app-1', '--timeout', '12');
+      await until(() => h.completeVersion.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await until(() => h.waitForValidation.mock.calls.length === 1);
+
+      expect(h.completeVersion).toHaveBeenCalledTimes(3);
+      expect(h.waitForValidation.mock.calls[0].slice(0, 3)).toEqual(['app-1', 'v1', { timeout: 2 }]);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      const res = await pending;
+
+      expect(res.exit).toBe(1);
+      expect(Date.now() - started).toBe(12_000);
+      expect(res.stderr).toContain(GET_CMD);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports the timeout outcome, not a cancel, when complete succeeds with no time left', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const busy = () => new HostedAppError('Busy', { statusCode: 429, code: 'VALIDATION_CONCURRENCY_LIMIT' });
+      h.completeVersion.mockImplementationOnce(async () => {
+        throw busy();
+      });
+      h.completeVersion.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + 6_000);
+        return { state: 'queued' };
+      });
+      const pending = run('page.html', '--app', 'app-1', '--timeout', '5');
+      await until(() => h.completeVersion.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const res = await pending;
+
+      expect(res.exit).toBe(1);
+      expect(h.waitForValidation).not.toHaveBeenCalled();
+      expect(h.cancelVersion).not.toHaveBeenCalled();
+      expect(res.stderr).toContain(GET_CMD);
+      expect(res.stderr).toContain(ACTIVATE_CMD);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('exits 130 on a signal during the wait with the same commands and no cancel', async () => {

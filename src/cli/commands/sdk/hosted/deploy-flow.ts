@@ -52,13 +52,18 @@ export interface UploadRequest {
 }
 
 export type UploadOutcome =
-  | { status: 'queued'; appId: string; versionId: string }
+  | { status: 'queued'; appId: string; versionId: string; deadline: number }
   | { status: 'failed' | 'interrupted'; appId?: string; versionId?: string; error?: unknown; canceled: boolean };
 
 export interface SettleRequest {
   appId: string;
   versionId: string;
   timeoutSec: number;
+  /**
+   * When the whole deploy wait ends (epoch ms): the wait gets what is left of it. Absent (the `--version`
+   * path), the wait gets the full `timeoutSec`.
+   */
+  deadline?: number;
   /** Make the version live once it is accepted. */
   activate: boolean;
   /** With `entry`: configure a version that awaits a site root and entry choice before waiting. */
@@ -190,8 +195,10 @@ async function complete(
   sha256: string,
   versionEtag: string,
   signal: AbortSignal,
-): Promise<void> {
-  let deadline: number | undefined;
+): Promise<number> {
+  // One deadline for the whole deploy wait: it starts here and also bounds the validation wait.
+  const deadline = Date.now() + req.timeoutSec * 1000;
+  let announced = false;
   for (;;) {
     const options = { if_match: versionEtag, idempotency_key: randomUUID() };
     try {
@@ -205,11 +212,11 @@ async function complete(
           ),
         'complete',
       );
-      return;
+      return deadline;
     } catch (error) {
       if (platformCode(error) !== BUSY_CODE) throw error;
-      if (deadline === undefined) {
-        deadline = Date.now() + req.timeoutSec * 1000;
+      if (!announced) {
+        announced = true;
         deps.log(
           `Too many checks are running. Version ${started.version_id} is kept; trying again every ${req.pollSec} s for up to ${req.timeoutSec} s.`,
         );
@@ -289,10 +296,10 @@ export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: Ab
     const versionEtag = receipt.version_etag || started.version_etag;
     signal.throwIfAborted();
 
-    await complete(deps, req, targetApp, started, sha256, versionEtag, signal);
+    const deadline = await complete(deps, req, targetApp, started, sha256, versionEtag, signal);
     signal.throwIfAborted();
     queued = true;
-    return { status: 'queued', appId: targetApp, versionId };
+    return { status: 'queued', appId: targetApp, versionId, deadline };
   } catch (error) {
     if (!signal.aborted) {
       failure = error;
@@ -359,9 +366,10 @@ async function configure(deps: DeployDeps, req: SettleRequest, siteRoot: string,
 async function waitOrAbort(
   deps: DeployDeps,
   req: SettleRequest,
+  waitSec: number,
   signal: AbortSignal,
 ): Promise<HostedApplicationValidationOutcome | null> {
-  const waiting = deps.hosted.waitForValidation(req.appId, req.versionId, { timeout: req.timeoutSec });
+  const waiting = deps.hosted.waitForValidation(req.appId, req.versionId, { timeout: waitSec });
   // After an abort the wait is left behind; its later rejection is not a failure.
   waiting.catch(() => undefined);
   const aborted = whenAborted(signal);
@@ -374,7 +382,7 @@ async function waitOrAbort(
 
 /**
  * The ending of a deploy: configure the version when a site root and entry are given, wait for its
- * validation within `timeoutSec`, and activate it when it is accepted and `activate` is set. A signal
+ * validation within `timeoutSec` (or what is left of `deadline`), and activate it when it is accepted and `activate` is set. A signal
  * leaves the version as it is (no cancel, no activation). A timeout is an outcome; every other error of
  * the service propagates.
  */
@@ -386,10 +394,16 @@ export async function settleVersion(deps: DeployDeps, req: SettleRequest, signal
     if (signal.aborted) return { ...ids, status: 'interrupted' };
   }
 
-  deps.log(`Waiting up to ${req.timeoutSec} s for the checks of version ${req.versionId}...`);
+  // The wait gets what is left of the one deploy deadline; whole seconds, rounded up.
+  const waitSec = req.deadline === undefined ? req.timeoutSec : Math.ceil((req.deadline - Date.now()) / 1000);
+  if (waitSec <= 0) {
+    deps.log(`No time left to wait for the checks of version ${req.versionId}.`);
+    return { ...ids, status: 'timeout' };
+  }
+  deps.log(`Waiting up to ${waitSec} s for the checks of version ${req.versionId}...`);
   let settled: HostedApplicationValidationOutcome | null;
   try {
-    settled = await waitOrAbort(deps, req, signal);
+    settled = await waitOrAbort(deps, req, waitSec, signal);
   } catch (error) {
     if (error instanceof ValidationTimeoutError) return { ...ids, status: 'timeout' };
     throw error;

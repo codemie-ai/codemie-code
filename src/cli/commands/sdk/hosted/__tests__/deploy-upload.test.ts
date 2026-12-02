@@ -145,7 +145,7 @@ describe('runUpload', () => {
   it('emits app_id after create and version_id after start, both before the transfer', async () => {
     const outcome = await runUpload(deps(), request(), new AbortController().signal);
 
-    expect(outcome).toEqual({ status: 'queued', appId: 'app-1', versionId: 'v1' });
+    expect(outcome).toMatchObject({ status: 'queued', appId: 'app-1', versionId: 'v1' });
     expect(timeline).toEqual([
       'createApplication',
       'emit {"app_id":"app-1"}',
@@ -286,7 +286,7 @@ describe('runUpload', () => {
     const outcome = await pending;
 
     expect(fake.completeVersion).toHaveBeenCalledTimes(3);
-    expect(outcome).toEqual({ status: 'queued', appId: 'app-1', versionId: 'v1' });
+    expect(outcome).toMatchObject({ status: 'queued', appId: 'app-1', versionId: 'v1' });
     expect(fake.cancelVersion).not.toHaveBeenCalled();
   });
 

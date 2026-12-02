@@ -221,7 +221,7 @@ function reportSettled(outcome: SettleOutcome, end: DeployEnding): number {
 /** Wait for the version, configure or activate it as asked, and report; a service error keeps the version. */
 async function settleAndReport(
   deps: DeployDeps,
-  target: { appId: string; versionId: string },
+  target: { appId: string; versionId: string; deadline?: number },
   opts: DeployOptions,
   end: DeployEnding,
   signal: AbortSignal,
@@ -233,6 +233,7 @@ async function settleAndReport(
       {
         ...target,
         timeoutSec: end.timeoutSec,
+        // Set after an upload: the complete retries and the validation wait share one --timeout.
         activate: Boolean(opts.activate),
         // On an upload the site root and entry went to start as hints; only --version configures.
         siteRoot: opts.version ? opts.siteRoot : undefined,
@@ -311,7 +312,7 @@ export async function uploadAndReport(
   const controller = new AbortController();
   const release = trapDeploySignals(controller, onForcedExit);
   try {
-    let target: { appId: string; versionId: string };
+    let target: { appId: string; versionId: string; deadline?: number };
     if (opts.app && opts.version) {
       target = { appId: opts.app, versionId: opts.version };
     } else {
@@ -337,7 +338,7 @@ export async function uploadAndReport(
         controller.signal,
       );
       if (outcome.status !== 'queued') return reportOutcome(outcome, ids, checks, json);
-      target = { appId: outcome.appId, versionId: outcome.versionId };
+      target = { appId: outcome.appId, versionId: outcome.versionId, deadline: outcome.deadline };
     }
     phase = 'wait';
     return await settleAndReport(deps, target, opts, end, controller.signal);
