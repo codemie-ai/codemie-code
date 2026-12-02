@@ -4,6 +4,7 @@ import ora from 'ora';
 import type { HostedApplicationListParams } from 'codemie-sdk';
 import { getSdkClient, outputJson } from './utils/cli-utils.js';
 import { handleHostedError } from './hosted/errors.js';
+import { addDeployCommand } from './hosted/deploy.js';
 import { addDownloadCommand } from './hosted/download.js';
 import {
   getAppDetails,
@@ -158,6 +159,7 @@ export function createHostedAppsSubcommand(): Command {
     });
 
   addDownloadCommand(cmd);
+  addDeployCommand(cmd);
 
   return cmd;
 }

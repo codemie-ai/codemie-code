@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { externalLoads } from './external-loads.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -54,41 +55,6 @@ const run = (script, args) => {
   if (step.error) console.error(`${script} did not finish: ${step.error.code === 'ETIMEDOUT' ? 'it ran past three minutes' : step.error.message}.`);
   return step.status;
 };
-
-/**
- * What the page loads besides itself: scripts, styles, fonts, images, frames. `hosts` counts the
- * network hosts; `files` lists files read from beside the page, which break once the page is
- * sent on its own. Links, `data:` and in-page `#` references do not count.
- */
-function externalLoads(html) {
-  // Script bodies and CSS comments are text, not loads; the opening tags keep their attributes.
-  const markup = html.replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, '$1$2').replace(/\/\*[\s\S]*?\*\//g, '');
-  const patterns = [
-    /<(?:script|img|iframe|source|video|audio|embed|track|image|input)\b[^>]*?\s(?:src|srcset|href|xlink:href|poster)\s*=\s*["']?\s*([^\s"'>]+)/gi,
-    /<link\b(?=[^>]*\srel\s*=\s*["']?[^"'>]*\b(?:stylesheet|icon|preload|modulepreload|manifest)\b)[^>]*?\shref\s*=\s*["']?\s*([^\s"'>]+)/gi,
-    /@import\s+(?:url\(\s*)?["']?\s*([^\s"')]+)/gi,
-    /url\(\s*["']?\s*([^\s"')]+)/gi,
-  ];
-  const hosts = new Map();
-  const files = new Set();
-  const seen = new Set(); // @import url(…) matches two patterns; count each URL once
-  for (const re of patterns) {
-    for (const m of markup.matchAll(re)) {
-      const at = m.index + m[0].lastIndexOf(m[1]);
-      if (seen.has(at)) continue;
-      seen.add(at);
-      const ref = m[1];
-      if (/^(?:data|blob|about|javascript|mailto|tel):|^#|^\{|^\$/i.test(ref)) continue;
-      if (/^(?:https?:)?\/\//i.test(ref)) {
-        const host = ref.replace(/^(?:https?:)?\/\//i, '').split(/[/?#]/)[0];
-        hosts.set(host, (hosts.get(host) || 0) + 1);
-      } else {
-        files.add(ref.replace(/^file:\/\//i, ''));
-      }
-    }
-  }
-  return { hosts, files };
-}
 
 // Slides that exist in every generated deck and carry nothing: the whole title is one of these.
 const STOCK_SLIDE = /^(?:agenda|contents|table of contents|thank you|thanks|questions|any questions|q\s*&\s*a|key takeaways|takeaways|summary|executive summary|overview|introduction|about us|conclusions?|next steps|appendix|backup)$/i;
