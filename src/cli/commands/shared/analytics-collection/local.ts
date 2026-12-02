@@ -88,10 +88,11 @@ const localUninstallPlan: UninstallPlan = {
   },
 };
 
-/** The refusal of a command on a local machine; a launch also names `codemie proxy connect` as the step after the uninstall. */
-function refusal(name?: Parameters<AnalyticsCollection['guardProxyCommand']>[0]): ConfigurationError {
-  const text = 'This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first';
-  return new ConfigurationError(name === 'launch' ? `${text}, then \`codemie proxy connect\`.` : `${text}.`);
+/** The refusal of a command on a local machine. */
+function refusal(): ConfigurationError {
+  return new ConfigurationError(
+    'This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first.'
+  );
 }
 
 /** The sync settings, read again: whether the local mode is still installed. */
@@ -222,8 +223,8 @@ export function localCollection(settings: SyncSettings | null): AnalyticsCollect
     teardown,
     statusLines,
     doctor: localDoctorPlan(createRealStatusDeps(statusLines)),
-    guardProxyCommand: (name) => {
-      throw refusal(name);
+    guardProxyCommand: () => {
+      throw refusal();
     },
     daemon: {
       async start(opts) {

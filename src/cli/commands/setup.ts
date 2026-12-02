@@ -17,7 +17,6 @@ import { AgentRegistry } from '../../agents/registry.js';
 import type { VersionCompatibilityResult } from '../../agents/core/types.js';
 import { createAssistantsSetupCommand } from './assistants/setup/index.js';
 import { createSkillsSetupCommand } from './skills/setup/index.js';
-import { refuseOnLocalMachine } from './shared/analytics-collection/refuse.js';
 
 /**
  * Global profile record for a setup result. A subscription profile whose owner
@@ -50,8 +49,6 @@ export function createSetupCommand(): Command {
           console.log(chalk.dim(`Debug logs: ${logFilePath}\n`));
         }
       }
-      await refuseOnLocalMachine('setup');
-
       try {
         await runSetupWizard(options.force);
       } catch (error: unknown) {

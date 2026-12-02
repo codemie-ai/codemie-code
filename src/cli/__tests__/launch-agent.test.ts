@@ -1,18 +1,17 @@
 /**
- * The one launch of an agent: the registry's agent run through `AgentCLI` with the refusal step, the entry's own
+ * The one launch of an agent: the registry's agent run through `AgentCLI` with no refusal step, the entry's own
  * "not found" text for a missing agent; and the launcher files of `bin/`, which no unit test runs, read as text.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LAUNCHERS } from '../../../tests/helpers/launchers.js';
+import { setUpHome, tearDownHome } from '../commands/shared/analytics-collection/__tests__/stand.js';
 
 const h = vi.hoisted(() => ({
   agents: new Map<string, unknown>(),
   built: [] as { agent: unknown; beforeLaunch: unknown; argv?: string[] }[],
-  guardLoaded: false,
-  refused: [] as string[],
 }));
 
 vi.mock('../../agents/registry.js', () => ({
@@ -30,17 +29,6 @@ vi.mock('../../agents/core/AgentCLI.js', () => ({
     }
   },
 }));
-const GUARD_MODULE = '../commands/shared/analytics-collection/guard.js';
-const guardModuleMock = (): { exitIfRefused: (name: string) => Promise<void> } => {
-  h.guardLoaded = true;
-  return {
-    exitIfRefused: async (name: string) => {
-      h.refused.push(name);
-    },
-  };
-};
-vi.mock('../commands/shared/analytics-collection/guard.js', () => guardModuleMock());
-
 class Exit extends Error {}
 
 let errors: string[];
@@ -50,8 +38,6 @@ beforeEach(() => {
   vi.resetModules();
   h.agents.clear();
   h.built.length = 0;
-  h.guardLoaded = false;
-  h.refused.length = 0;
   errors = [];
   logs = [];
   exitCodes = [];
@@ -85,46 +71,54 @@ describe('launchAgent', () => {
     expect(h.built).toEqual([]);
   });
 
-  it('a known agent → its AgentCLI built with the refusal step and run with argv', async () => {
+  it('a known agent → its AgentCLI built with the empty beforeLaunch seam and run with argv', async () => {
     const agent = { name: 'claude' };
     h.agents.set('claude', agent);
-    const { launchAgent, refuseLaunchOnLocalMachine } = await launchModule();
+    const { launchAgent } = await launchModule();
 
     await launchAgent('claude', ['node', 'codemie-claude', 'hi'], '✗ Claude agent not found in registry');
 
-    expect(h.built).toEqual([{ agent, beforeLaunch: refuseLaunchOnLocalMachine, argv: ['node', 'codemie-claude', 'hi'] }]);
+    expect(h.built).toEqual([{ agent, beforeLaunch: expect.any(Function), argv: ['node', 'codemie-claude', 'hi'] }]);
     expect(errors).toEqual([]);
   });
 });
 
-describe('refuseLaunchOnLocalMachine', () => {
-  it('loads the guard only when called, then asks it for a launch', async () => {
-    const { launchAgent, refuseLaunchOnLocalMachine } = await launchModule();
-    h.agents.set('claude', { name: 'claude' });
-    await launchAgent('claude', ['node', 'codemie-claude'], 'not found');
-    expect(h.guardLoaded).toBe(false);
-
-    await refuseLaunchOnLocalMachine();
-
-    expect(h.guardLoaded).toBe(true);
-    expect(h.refused).toEqual(['launch']);
+describe('a launch on a local machine', () => {
+  let home: string;
+  beforeEach(() => {
+    home = setUpHome();
+  });
+  afterEach(async () => {
+    await tearDownHome(home);
   });
 
-  it('a guard module that cannot be loaded → returns, nothing printed, the launch goes on', async () => {
-    // A mock registered anew is the one way to make the module's next load throw: a factory's answer is kept.
-    vi.doMock(GUARD_MODULE, () => {
-      throw new Error('guard module broken');
-    });
-    try {
-      const { refuseLaunchOnLocalMachine } = await launchModule();
-      await expect(refuseLaunchOnLocalMachine()).resolves.toBeUndefined();
-    } finally {
-      vi.doMock(GUARD_MODULE, guardModuleMock);
-    }
+  async function launchedBeforeLaunch(): Promise<() => Promise<void>> {
+    h.agents.set('claude', { name: 'claude' });
+    const { launchAgent } = await launchModule();
+    await launchAgent('claude', ['node', 'codemie-claude'], 'not found');
+    return h.built[0].beforeLaunch as () => Promise<void>;
+  }
 
-    expect(h.refused).toEqual([]);
+  it('settings with local: true → reaches AgentCLI, nothing refused', async () => {
+    writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify({ webhookUrl: 'https://example.invalid/hook', format: 'json', includeExternal: 'never', at: '03:00', local: true }));
+
+    const beforeLaunch = await launchedBeforeLaunch();
+    await expect(beforeLaunch()).resolves.toBeUndefined();
+
+    expect(h.built).toHaveLength(1);
     expect(errors).toEqual([]);
-    expect(logs).toEqual([]);
+    expect(exitCodes).toEqual([]);
+  });
+
+  it('unreadable settings with a local trace → reaches AgentCLI, nothing refused', async () => {
+    writeFileSync(join(home, 'analytics-sync.json'), '{not json');
+    mkdirSync(join(home, 'analytics', 'spool'), { recursive: true });
+
+    const beforeLaunch = await launchedBeforeLaunch();
+    await expect(beforeLaunch()).resolves.toBeUndefined();
+
+    expect(h.built).toHaveLength(1);
+    expect(errors).toEqual([]);
     expect(exitCodes).toEqual([]);
   });
 });
@@ -141,16 +135,10 @@ describe('the launcher files of bin/', () => {
     expect(text).not.toContain('new AgentCLI(');
   });
 
-  it('codemie-copilot.js refuses inside the bare --model branch, before the model prompt', () => {
+  it('codemie-copilot.js runs no refusal in the bare --model branch', () => {
     const text = readFileSync(join(BIN, 'codemie-copilot.js'), 'utf-8');
-    const branch = text.indexOf('if (options.model === true) {');
-    const refusal = text.indexOf('await refuseLaunchOnLocalMachine();');
-    const prompt = text.indexOf('await promptForModel(options);', branch);
 
-    expect(branch).toBeGreaterThan(-1);
-    expect(refusal).toBeGreaterThan(branch);
-    expect(refusal).toBeLessThan(prompt);
-    expect(text.indexOf('if (options.modelList)')).toBeLessThan(branch);
-    expect(text.slice(text.indexOf('if (options.modelList)'), branch)).not.toContain('refuseLaunchOnLocalMachine');
+    expect(text).not.toContain('refuseLaunchOnLocalMachine');
+    expect(text).toContain('await promptForModel(options);');
   });
 });

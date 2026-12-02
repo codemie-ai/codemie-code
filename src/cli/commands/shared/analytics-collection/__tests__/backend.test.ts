@@ -62,8 +62,6 @@ describe('backendCollection', () => {
     expect(collection.statusLines({ job: {} as Scheduler, settings: {} as SyncSettings, resolveIdentity: async () => 'jane.doe@x.com' })).toEqual([]);
     expect(() => collection.guardProxyCommand('connect')).not.toThrow();
     expect(() => collection.guardProxyCommand('disconnect')).not.toThrow();
-    expect(() => collection.guardProxyCommand('launch')).not.toThrow();
-    expect(() => collection.guardProxyCommand('setup')).not.toThrow();
   });
 
   it('starts and restarts the daemon with the proxy commands', () => {

@@ -437,26 +437,24 @@ describe('localCollection', () => {
     expect(doctor.daemonLabel(state)).toBe('local analytics mode');
   });
 
-  it.each(['connect', 'disconnect', 'setup'] as const)('refuses %s, naming sync uninstall', async (name) => {
+  it('refuses disconnect, naming sync uninstall', async () => {
     const { ConfigurationError } = await import('@/utils/errors.js');
     const local = await collection();
 
-    expect(() => local.guardProxyCommand(name)).toThrow(ConfigurationError);
-    expect(() => local.guardProxyCommand(name)).toThrow(REFUSAL);
-  });
-
-  it('refuses a launch, naming sync uninstall and then proxy connect', async () => {
-    const { ConfigurationError } = await import('@/utils/errors.js');
-    const local = await collection();
-
-    expect(() => local.guardProxyCommand('launch')).toThrow(ConfigurationError);
-    expect(() => local.guardProxyCommand('launch')).toThrow(
-      'This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first, then `codemie proxy connect`.'
-    );
+    expect(() => local.guardProxyCommand('disconnect')).toThrow(ConfigurationError);
+    expect(() => local.guardProxyCommand('disconnect')).toThrow(REFUSAL);
   });
 });
 
 describe('localCollection.daemon', () => {
+  it.each(['start', 'restart'] as const)('%s with a profile refuses, naming sync uninstall', async (name) => {
+    const { ConfigurationError } = await import('@/utils/errors.js');
+    const { daemon } = await collection();
+
+    await expect(daemon[name]({ profile: 'work' })).rejects.toThrow(ConfigurationError);
+    await expect(daemon[name]({ profile: 'work' })).rejects.toThrow(REFUSAL);
+  });
+
   it('start with no daemon spawns the local one on the port given and prints its URL', async () => {
     await (await collection()).daemon.start({ port: '4555' });
 

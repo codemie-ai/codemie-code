@@ -9,7 +9,7 @@ import { mkdir, readFile, writeFile } from 'fs/promises';
 import { dirname } from 'path';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import { launchAgent, refuseLaunchOnLocalMachine } from '../dist/cli/launch-agent.js';
+import { launchAgent } from '../dist/cli/launch-agent.js';
 import {
   applySavedCopilotModel,
   loadCopilotLaunchEnv,
@@ -182,7 +182,6 @@ async function handleCopilotOnlyModelUx() {
   }
 
   if (options.model === true) {
-    await refuseLaunchOnLocalMachine();
     const model = await promptForModel(options);
     await saveSelectedModel(model);
     process.argv = replaceValuelessModelArg(process.argv, model);

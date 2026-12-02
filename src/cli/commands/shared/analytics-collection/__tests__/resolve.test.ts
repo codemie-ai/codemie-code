@@ -77,7 +77,7 @@ describe('resolveGuardCollection', () => {
   const refusal = (): string =>
     `The sync settings at ${settingsPath()} cannot be read, and this machine runs the local analytics mode of ` +
     '`codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.';
-  const NAMES = ['connect', 'disconnect', 'launch', 'setup'] as const;
+  const NAMES = ['connect', 'disconnect'] as const;
 
   it.each([
     ['a daemon state that says local', () => writeFileSync(stateFile(home), JSON.stringify({ pid: 999999, port: 4001, mode: 'local' }))],

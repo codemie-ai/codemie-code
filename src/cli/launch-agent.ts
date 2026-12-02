@@ -1,17 +1,13 @@
 /**
  * The one launch of an agent: every `codemie-<agent>` entry and `codemie --task` take the agent from the registry and
- * run its CLI here, with the refusal of a machine whose collection mode does not allow a launch.
+ * run its CLI here.
  */
 import { AgentCLI } from '../agents/core/AgentCLI.js';
 import { AgentRegistry } from '../agents/registry.js';
-import { refuseOnLocalMachine } from './commands/shared/analytics-collection/refuse.js';
 
-/**
- * Ends the process with the refusal when this machine's collection mode does not allow a launch; returns otherwise.
- * Never throws: a guard that cannot be loaded refuses nothing.
- */
-export async function refuseLaunchOnLocalMachine(): Promise<void> {
-  await refuseOnLocalMachine('launch');
+/** What runs first in every launch, before the agent's installed check; empty until a step is put here. */
+async function beforeLaunch(): Promise<void> {
+  // no step yet
 }
 
 /** Runs the agent `agentName` with `argv`; an agent the registry does not hold → `notFound` on stderr, exit 1. */
@@ -21,5 +17,5 @@ export async function launchAgent(agentName: string, argv: string[], notFound: s
     console.error(notFound);
     process.exit(1);
   }
-  await new AgentCLI(agent, refuseLaunchOnLocalMachine).run(argv);
+  await new AgentCLI(agent, beforeLaunch).run(argv);
 }

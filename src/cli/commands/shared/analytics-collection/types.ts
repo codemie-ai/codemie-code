@@ -96,8 +96,8 @@ export interface AnalyticsCollection {
   /** The lines `sync status` prints after its first line. */
   statusLines(context: StatusContext): string[] | Promise<string[]>;
   doctor: DoctorPlan;
-  /** Refuses a command the mode does not allow — a `proxy` command, an agent's launch, `codemie setup`; returns when it may run. */
-  guardProxyCommand(name: 'connect' | 'disconnect' | 'launch' | 'setup'): void;
+  /** Refuses a `proxy` command the mode does not allow; returns when it may run. */
+  guardProxyCommand(name: 'connect' | 'disconnect'): void;
   /** What `proxy start` and `proxy restart` do. */
   daemon: {
     start(opts: ProxyStartOptions): Promise<void>;
