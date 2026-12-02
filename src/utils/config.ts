@@ -92,6 +92,28 @@ interface LayerMerge extends LayeredResolution {
 
 const modelResolutions = new WeakMap<CodeMieConfigOptions, ModelResolution>();
 
+/** A version-2 local file without an active profile (e.g. workspace only) is `partial`. */
+/** True for a project file whose only keys are `version` and an `analytics` object: the flag writer's own output. */
+function isAnalyticsOnly(raw: Record<string, unknown>): boolean {
+  const { analytics, ...rest } = raw;
+  return typeof analytics === 'object' && analytics !== null && !Array.isArray(analytics) &&
+    Object.keys(rest).every((key) => key === 'version');
+}
+
+type LocalConfigKind = 'empty' | 'complete' | 'partial' | 'unrecognised';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasProfiles(value: unknown): value is Record<string, ProviderProfile> {
+  return isPlainObject(value) && Object.keys(value).length > 0;
+}
+
+function hasActiveProfile(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 type EnvValues = readonly (string | undefined)[];
 
 interface EnvLayerField {
@@ -641,8 +663,7 @@ export class ConfigLoader {
     workingDir: string,
     profileName?: string
   ): Promise<Partial<CodeMieConfigOptions>> {
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const rawConfig = await this.loadJsonConfig(localConfigPath);
+    const rawConfig = await this.loadLocalJsonConfig(workingDir);
 
     // Check if multi-provider config
     if (isMultiProviderConfig(rawConfig)) {
@@ -687,8 +708,7 @@ export class ConfigLoader {
       return explicitProfileName;
     }
 
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const localConfig = await this.loadJsonConfig(localConfigPath);
+    const localConfig = await this.loadLocalJsonConfig(workingDir);
 
     if (isMultiProviderConfig(localConfig) && localConfig.activeProfile) {
       return localConfig.activeProfile;
@@ -712,8 +732,7 @@ export class ConfigLoader {
     workingDir: string,
     selectedProfileName?: string
   ): Promise<string | undefined> {
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const localConfig = await this.loadJsonConfig(localConfigPath);
+    const localConfig = await this.loadLocalJsonConfig(workingDir);
 
     if (!isMultiProviderConfig(localConfig)) {
       return selectedProfileName;
@@ -797,6 +816,18 @@ export class ConfigLoader {
   }
 
   /**
+   * The project config as JSON. A version-2 file that names an active profile but has no
+   * `profiles` key reads as if it had `"profiles": {}`, so it selects that profile.
+   */
+  private static async loadLocalJsonConfig(workingDir: string): Promise<Partial<CodeMieConfigOptions>> {
+    const raw: unknown = await this.loadJsonConfig(path.join(workingDir, this.LOCAL_CONFIG));
+    if (isPlainObject(raw) && raw.version === 2 && hasActiveProfile(raw.activeProfile) && raw.profiles == null) {
+      return { ...raw, profiles: {} } as Partial<CodeMieConfigOptions>;
+    }
+    return raw as Partial<CodeMieConfigOptions>;
+  }
+
+  /**
    * Save configuration to global config file
    * Supports both legacy and multi-provider formats
    */
@@ -856,28 +887,34 @@ export class ConfigLoader {
 
   static async loadLocalMultiProviderConfig(workingDir: string): Promise<MultiProviderConfig> {
     const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const rawConfig = await this.loadJsonConfig(localConfigPath);
+    const rawConfig: unknown = await this.loadLocalJsonConfig(workingDir);
 
-    if (isMultiProviderConfig(rawConfig)) {
-      return rawConfig;
+    switch (this.classifyLocalConfig(rawConfig)) {
+      case 'complete':
+        return rawConfig as MultiProviderConfig;
+      case 'empty':
+        return { version: 2, activeProfile: 'default', profiles: {} };
+      case 'partial': {
+        const raw = rawConfig as Record<string, unknown>;
+        return {
+          ...raw,
+          version: 2,
+          profiles: isPlainObject(raw.profiles) ? (raw.profiles as Record<string, ProviderProfile>) : {},
+          activeProfile: hasActiveProfile(raw.activeProfile) ? raw.activeProfile : ''
+        };
+      }
+      default:
+        throw new ConfigurationError(`Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`);
     }
+  }
 
-    // A file written by `codemie setup` that holds only the analytics setting (EPMCDME-17748) has no
-    // profiles: read it as an empty config that keeps its `analytics` block.
-    const { analytics, ...rest } = rawConfig as Record<string, unknown>;
-    // `version` alone beside `analytics` is what the flag writer produces from a file that held only `version`.
-    if (Object.keys(rest).every((key) => key === 'version')) {
-      return {
-        version: 2,
-        activeProfile: 'default',
-        profiles: {},
-        ...(typeof analytics === 'object' && analytics !== null && !Array.isArray(analytics)
-          ? { analytics: analytics as MultiProviderConfig['analytics'] }
-          : {})
-      };
-    }
-
-    throw new ConfigurationError(`Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`);
+  private static classifyLocalConfig(raw: unknown): LocalConfigKind {
+    if (!isPlainObject(raw)) return 'unrecognised';
+    if (Object.keys(raw).length === 0) return 'empty';
+    if (isMultiProviderConfig(raw)) return 'complete';
+    if (raw.version === 2) return 'partial';
+    // A file written by `codemie setup` that holds only the analytics setting (EPMCDME-17748), with or without `version`.
+    return isAnalyticsOnly(raw) ? 'partial' : 'unrecognised';
   }
 
   /**
@@ -886,9 +923,30 @@ export class ConfigLoader {
    */
   static async saveLocalMultiProviderConfig(workingDir: string, config: MultiProviderConfig): Promise<void> {
     const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+    const onDisk: unknown = await this.loadJsonConfig(localConfigPath);
     const configDir = path.dirname(localConfigPath);
     await fs.mkdir(configDir, { recursive: true });
-    await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
+    await fs.writeFile(localConfigPath, JSON.stringify(this.omitPlaceholderKeys(onDisk, config), null, 2), 'utf-8');
+  }
+
+  /**
+   * Keeps a partial file partial: `profiles` / `activeProfile` that are still unset in
+   * `config` are written as they are on disk, or left out when the file has none.
+   */
+  private static omitPlaceholderKeys(onDisk: unknown, config: MultiProviderConfig): Record<string, unknown> {
+    const result: Record<string, unknown> = { ...config };
+    if (this.classifyLocalConfig(onDisk) !== 'partial') return result;
+
+    const disk = onDisk as Record<string, unknown>;
+    const unsetKeys = [
+      ...(hasProfiles(config.profiles) ? [] : ['profiles']),
+      ...(hasActiveProfile(config.activeProfile) ? [] : ['activeProfile'])
+    ];
+    for (const key of unsetKeys) {
+      if (key in disk) result[key] = disk[key];
+      else delete result[key];
+    }
+    return result;
   }
 
   /**
@@ -1123,7 +1181,7 @@ export class ConfigLoader {
     if (hasLocal) {
       // Update activeProfile in local config
       const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadJsonConfig(localConfigPath);
+      const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
         config.activeProfile = profileName;
@@ -1175,8 +1233,7 @@ export class ConfigLoader {
     let localActiveProfile: string | null = null;
 
     if (hasLocal) {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const localConfig = await this.loadJsonConfig(localConfigPath);
+      const localConfig = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(localConfig)) {
         localActiveProfile = localConfig.activeProfile;
@@ -1228,8 +1285,7 @@ export class ConfigLoader {
     const hasLocal = await this.hasLocalConfig(workingDir);
 
     if (hasLocal) {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const localConfig = await this.loadJsonConfig(localConfigPath);
+      const localConfig = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(localConfig) && localConfig.profiles[profileName]) {
         return localConfig.profiles[profileName] as ProviderProfile;
@@ -1243,8 +1299,8 @@ export class ConfigLoader {
 
   /**
    * Set fields on an existing profile in place, in the config that defines it: the local
-   * config when it has a profile by that name (the one {@link getProfile} reads first), else
-   * the global one. A field set to `undefined` is removed. Unlike {@link saveProfile}, this
+   * config when it is complete (has `activeProfile` and `profiles`) and has a profile by that
+   * name (the one {@link getProfile} reads first), else the global one. A field set to `undefined` is removed. Unlike {@link saveProfile}, this
    * touches only the given fields, so identity and workspace keys stay as they are.
    */
   static async updateProfile(
@@ -1260,8 +1316,9 @@ export class ConfigLoader {
       }
     };
 
-    if (await this.hasLocalConfig(workingDir)) {
-      const localConfig = await this.loadLocalMultiProviderConfig(workingDir);
+    const rawLocal: unknown = await this.loadLocalJsonConfig(workingDir);
+    if (this.classifyLocalConfig(rawLocal) === 'complete') {
+      const localConfig = rawLocal as MultiProviderConfig;
       const localProfile = localConfig.profiles[profileName];
       if (localProfile) {
         apply(localProfile);
@@ -1315,8 +1372,7 @@ export class ConfigLoader {
     const hasLocal = await this.hasLocalConfig(workingDir);
 
     if (hasLocal) {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadJsonConfig(localConfigPath);
+      const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
         return config.activeProfile || null;
