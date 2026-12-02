@@ -1310,6 +1310,20 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     expect(console_.log()).toHaveBeenCalledWith(expect.stringContaining('✓ VS Code'));
   });
 
+  it('prints a Claude Desktop connect error once, as the failure line', async () => {
+    await withFreshDaemon();
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('disk full'));
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    const lines = console_.log().mock.calls.map((call) => String(call[0]));
+    expect(lines.filter((line) => line.includes('disk full'))).toHaveLength(1);
+    expect(lines.some((line) => line.includes('Could not configure Claude Desktop'))).toBe(false);
+    expect(lines.some((line) => line.includes('✗ Claude Desktop'))).toBe(true);
+  });
+
   it('all targets fail and daemon was started this run → rollback (stopDaemon) and exit 1', async () => {
     await withFreshDaemon();
     const { stopDaemon } = await import('../daemon-manager.js');

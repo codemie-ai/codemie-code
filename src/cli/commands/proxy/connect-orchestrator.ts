@@ -852,7 +852,6 @@ async function runClaudeDesktop(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('[proxy] Failed to configure Claude Desktop', ...sanitizeLogArgs({ error: message }));
-    console.log(chalk.yellow(`  Could not configure Claude Desktop: ${message}`));
     return { label: 'Claude Desktop', ok: false, error: message };
   }
 }
