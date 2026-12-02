@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import type { CodeMieClient, HostedApplicationDownload } from 'codemie-sdk';
+import { HostedAppNotFoundError, type CodeMieClient, type HostedApplicationDownload } from 'codemie-sdk';
 import { getSdkClient, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
 import { describeHostedRefusal, handleHostedError } from './errors.js';
 import { CodeMieError, ConfigurationError, PathSecurityError } from '@/utils/errors.js';
@@ -18,6 +18,19 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml']);
 const ZIP_TYPES = new Set(['application/zip', 'application/x-zip-compressed', 'application/x-zip']);
 const TRAPPED_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+/** What a download prints when the CodeMie server has no download route yet. */
+export const DOWNLOAD_UNSUPPORTED_MESSAGE =
+  'This CodeMie server cannot download hosted apps yet: it has no download route. Ask your CodeMie administrator to update CodeMie.';
+
+/**
+ * A 404 the hosted API did not send: the hosted routes answer every 404 with an error code, so a 404
+ * without one (FastAPI's own "Not Found") means the server has no download route. The SDK's narrower
+ * classes (not a manager, no live version, not downloadable) keep their own messages.
+ */
+function isMissingDownloadRoute(error: unknown): boolean {
+  return error instanceof HostedAppNotFoundError && error.constructor === HostedAppNotFoundError && error.code === undefined;
+}
 /** Extensions a default download name may keep: the kinds a hosted app is uploaded as. */
 const ORIGINAL_EXTENSIONS = new Set(['.html', '.htm', '.zip']);
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -339,13 +352,22 @@ async function runDownload(appId: string, opts: DownloadCommandOptions): Promise
 
   if (!saved) {
     const interrupted = trap.interrupted ? 'Download interrupted. Nothing was saved.' : null;
+    const unsupported = !interrupted && isMissingDownloadRoute(failure) ? DOWNLOAD_UNSUPPORTED_MESSAGE : null;
     if (json) {
-      const error = interrupted ?? describeHostedRefusal(failure, { appId }) ?? (failure instanceof Error ? failure.message : String(failure));
+      const error =
+        interrupted ??
+        unsupported ??
+        describeHostedRefusal(failure, { appId }) ??
+        (failure instanceof Error ? failure.message : String(failure));
       outputJson({ app_id: appId, version_id: opts.version ?? null, path: null, bytes: null, error });
     }
     if (interrupted) {
       console.error(chalk.yellow(interrupted));
       process.exit(EXIT_INTERRUPTED);
+    }
+    if (unsupported) {
+      console.error(chalk.red(unsupported));
+      process.exit(1);
     }
     handleHostedError(failure, 'download hosted app', { appId });
   }

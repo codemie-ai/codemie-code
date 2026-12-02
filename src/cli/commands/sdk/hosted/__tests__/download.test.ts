@@ -21,7 +21,8 @@ vi.mock('ora', () => ({
   default: () => ({ start() { return this; }, stop() { return this; }, succeed() { return this; }, fail() { return this; } }),
 }));
 
-const { resolveDownloadTarget, saveDownload } = await import('../download.js');
+const { resolveDownloadTarget, saveDownload, DOWNLOAD_UNSUPPORTED_MESSAGE } = await import('../download.js');
+const { HostedAppNotFoundError } = await import('codemie-sdk');
 const { createHostedAppsSubcommand } = await import('../../hosted-apps.js');
 const { ConfigurationError, PathSecurityError } = await import('@/utils/errors.js');
 
@@ -326,6 +327,30 @@ describe('hosted-apps download command', () => {
       appId: 'app-1',
     });
     expect(await readFile(path.join(realWork, 'page.html'), 'utf8')).toBe('old');
+  });
+
+  it('says the server cannot download yet when its 404 carries no hosted error code', async () => {
+    svc.downloadOriginal.mockRejectedValue(new HostedAppNotFoundError('Not Found', { statusCode: 404 }));
+    const out: string[] = [];
+    const err: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a) => void out.push(a.join(' ')));
+    vi.spyOn(console, 'error').mockImplementation((...a) => void err.push(a.join(' ')));
+
+    await expect(
+      createHostedAppsSubcommand().parseAsync(['download', 'app-1', '--json'], { from: 'user' }),
+    ).rejects.toThrow('exit:1');
+
+    expect(handleHostedError).not.toHaveBeenCalled();
+    expect(JSON.parse(out.join('\n')).error).toBe(DOWNLOAD_UNSUPPORTED_MESSAGE);
+    expect(err.join('\n')).toContain(DOWNLOAD_UNSUPPORTED_MESSAGE);
+  });
+
+  it('keeps the plain refusal for a 404 with a hosted error code', async () => {
+    svc.downloadOriginal.mockRejectedValue(
+      new HostedAppNotFoundError('Application not found', { statusCode: 404, code: 'NOT_FOUND' }),
+    );
+    await expect(run(['download', 'app-1'])).rejects.toThrow('hosted-error-handled');
+    expect(handleHostedError).toHaveBeenCalledWith(expect.any(HostedAppNotFoundError), 'download hosted app', { appId: 'app-1' });
   });
 
   it('prints an error document naming the app and the version before the refusal under --json', async () => {

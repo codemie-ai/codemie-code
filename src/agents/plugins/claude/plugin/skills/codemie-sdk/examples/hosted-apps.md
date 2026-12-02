@@ -86,7 +86,9 @@ codemie sdk hosted-apps download <app-id>
 codemie sdk hosted-apps download <app-id> --version <version-id> --output ./original.html --force
 ```
 
-The download is the original upload and lands inside the working directory (`--output` takes a file or a directory; `--force` replaces an existing target).
+The download is the original upload and lands inside the working directory (`--output` takes a file or a directory; `--force` replaces an existing target). If it says the server cannot download hosted apps yet, the CodeMie instance is older than the download feature: tell the user, and ask for the source files instead.
+
+`--app` keeps the app's name, description and project; deploy refuses `--name`, `--description` or `--project` with it. Change the name or description with `update` (below).
 
 Rename or re-describe an app without a new version:
 
