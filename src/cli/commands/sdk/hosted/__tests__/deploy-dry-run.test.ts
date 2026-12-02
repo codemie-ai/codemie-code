@@ -158,6 +158,19 @@ describe('deploy --dry-run', () => {
     expect(res.stderr).toContain('--app');
   });
 
+  it.each([
+    ['--name', 'New name', 'hosted-apps update a1 --name'],
+    ['--description', 'New text', 'hosted-apps update a1 --description'],
+    ['--project', 'other-project', 'stays in the project it was created in'],
+  ])('refuses %s with --app before any request and says what to do instead', async (flag, value, hint) => {
+    await writeFile(path.join(dir, 'page.html'), '<p>x</p>');
+    const res = await run('page.html', '--app', 'a1', flag, value);
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain(`${flag} is for a new app`);
+    expect(res.stderr).toContain(hint);
+    expect(client.hostedApplications.capabilities).not.toHaveBeenCalled();
+  });
+
   it('refuses --dry-run together with --version before any request', async () => {
     const res = await run('--app', 'a1', '--version', 'v1', '--dry-run');
     expect(res.exit).toBe(1);

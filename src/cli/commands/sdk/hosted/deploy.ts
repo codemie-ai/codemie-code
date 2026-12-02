@@ -82,6 +82,16 @@ export function validateDeployOptions(argPath: string | undefined, opts: DeployO
   if (opts.timeout !== undefined && !(/^\d+$/.test(opts.timeout) && Number(opts.timeout) > 0)) {
     throw new ConfigurationError('--timeout must be a whole number of seconds above zero.');
   }
+  if (opts.app) {
+    const given = (['name', 'description', 'project'] as const).find((key) => opts[key] !== undefined);
+    if (given) {
+      const change =
+        given === 'project'
+          ? ' An app stays in the project it was created in.'
+          : ` To change it, run: ${HOSTED_CMD} update ${opts.app} --${given} <value>`;
+      throw new ConfigurationError(`--${given} is for a new app; --app adds a version to an existing app and keeps its details.${change}`);
+    }
+  }
   if (!opts.app && !opts.dryRun) {
     const missing = (['name', 'description', 'project'] as const).filter((key) => !opts[key]).map((key) => `--${key}`);
     if (missing.length > 0) {
@@ -273,7 +283,7 @@ async function settleAndReport(
       {
         ...target,
         timeoutSec: end.timeoutSec,
-        // Set after an upload: the complete retries and the validation wait share one --timeout.
+        // Set after an upload: the upload, the complete retries and the validation wait share one --timeout.
         activate: Boolean(opts.activate),
         siteRoot: site.root,
         entry: site.entry,
@@ -503,7 +513,7 @@ export function addDeployCommand(group: Command): void {
     .option('--entry <file>', 'Entry page inside the site root (index.html, or the listed dist/index.html)')
     .option('--spa', 'Serve the entry page for unknown paths')
     .option('--activate', 'Make the version live once it is ready')
-    .option('--timeout <seconds>', 'How long to wait for the checks', String(DEFAULT_TIMEOUT_SECONDS))
+    .option('--timeout <seconds>', 'How long the whole deploy may take: the upload, then the checks', String(DEFAULT_TIMEOUT_SECONDS))
     .option('--dry-run', 'Check the input and scan it for other sites; upload nothing')
     .option('--json', 'Output in JSON format')
     .action(async (argPath: string | undefined, opts: DeployOptions) => {

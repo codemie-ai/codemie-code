@@ -388,6 +388,74 @@ describe('runUpload', () => {
     expect(fake.cancelVersion).toHaveBeenCalledTimes(1);
   });
 
+  it('stops a transfer that outlasts timeoutSec, cancels the version and reports a timeout', async () => {
+    let body: Readable | undefined;
+    fake.uploadArtifact.mockImplementationOnce(async (...args: unknown[]) => {
+      body = args[2] as Readable;
+      return new Promise((_resolve, reject) => body!.on('close', () => reject(new Error('transfer torn down'))));
+    });
+    const pending = runUpload(deps(), request({ timeoutSec: 5 }), new AbortController().signal);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fake.cancelVersion).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.runAllTimersAsync();
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({ status: 'timeout', appId: 'app-1', versionId: 'v1', canceled: true });
+    expect(body?.destroyed).toBe(true);
+    expect(fake.completeVersion).not.toHaveBeenCalled();
+    expect(logs).toContain('The upload did not finish within 5 s.');
+    expect(logs.join('\n')).not.toContain('Interrupted');
+  });
+
+  it('gives the checks only what the upload left of timeoutSec', async () => {
+    fake.uploadArtifact.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      return RECEIPT;
+    });
+    const pending = runUpload(deps(), request({ timeoutSec: 10 }), new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const outcome = await pending;
+
+    expect(outcome.status).toBe('queued');
+    expect(outcome.status === 'queued' && outcome.deadline - Date.now()).toBe(7_000);
+  });
+
+  it('replays create once with the same idempotency key after a network failure, so one app is made', async () => {
+    fake.createApplication.mockImplementationOnce(async (_body: unknown, options: { idempotency_key: string }) => {
+      timeline.push('createApplication');
+      throw networkFailure(options.idempotency_key);
+    });
+
+    const outcome = await runUpload(deps(), request(), new AbortController().signal);
+
+    expect(outcome).toMatchObject({ status: 'queued', appId: 'app-1' });
+    expect(fake.createApplication).toHaveBeenCalledTimes(2);
+    const [first, second] = fake.createApplication.mock.calls.map((call) => (call[1] as { idempotency_key: string }).idempotency_key);
+    expect(second).toBe(first);
+    expect(emitted.filter((line) => line.includes('app_id'))).toHaveLength(1);
+  });
+
+  it('does not replay a local error that has an error code but is no network failure', async () => {
+    fake.startVersion.mockRejectedValueOnce(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+
+    const outcome = await runUpload(deps(), request({ app: { id: 'app-1' } }), new AbortController().signal);
+
+    expect(outcome).toMatchObject({ status: 'failed', appId: 'app-1' });
+    expect(fake.startVersion).toHaveBeenCalledTimes(1);
+    expect(logs.join('\n')).not.toContain('Network error');
+  });
+
+  it('still replays a start that hit a connection reset with no status', async () => {
+    fake.startVersion.mockRejectedValueOnce(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+
+    const outcome = await runUpload(deps(), request({ app: { id: 'app-1' } }), new AbortController().signal);
+
+    expect(outcome.status).toBe('queued');
+    expect(fake.startVersion).toHaveBeenCalledTimes(2);
+  });
+
   it('cancels on a signal during the VALIDATION_CONCURRENCY_LIMIT wait', async () => {
     fake.completeVersion.mockRejectedValue(new HostedAppError('Busy', { statusCode: 429, code: 'VALIDATION_CONCURRENCY_LIMIT' }));
     const controller = new AbortController();

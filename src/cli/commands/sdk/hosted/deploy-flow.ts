@@ -34,6 +34,8 @@ const TRANSFER_SETTLE_MS = 2_000;
 const BUSY_CODE = 'VALIDATION_CONCURRENCY_LIMIT';
 /** Refusals the SDK raises before sending anything: they carry no status, yet are no network failure. */
 const LOCAL_REFUSALS = [UnsupportedArtifactError, UploadTooLargeError, InvalidRequestError, NotManagerError];
+/** Node's codes for a request that got no answer; any other code (EACCES, ENOENT...) is a local failure. */
+const TRANSPORT_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN']);
 
 /** What the upload steps need from deploy; injected so tests drive them with a fake service and timers. */
 export interface DeployDeps {
@@ -63,7 +65,8 @@ export interface UploadRequest {
 export type UploadOutcome =
   | { status: 'queued'; appId: string; versionId: string; deadline: number }
   | {
-      status: 'failed' | 'interrupted';
+      /** `timeout`: `timeoutSec` ran out before the upload was complete. */
+      status: 'failed' | 'interrupted' | 'timeout';
       appId?: string;
       versionId?: string;
       error?: unknown;
@@ -116,7 +119,10 @@ function platformCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-/** A failure that got no HTTP answer: the SDK's response-less shape, or an error with no status at all. */
+/**
+ * A failure that got no HTTP answer: the SDK's response-less shape, or a plain error with no status that
+ * carries one of Node's transport codes.
+ */
 function isNetworkFailure(error: unknown): boolean {
   if (error instanceof ApiError) {
     const status = error.statusCode;
@@ -125,7 +131,8 @@ function isNetworkFailure(error: unknown): boolean {
   }
   if (!(error instanceof Error)) return false;
   const { status, statusCode, response } = error as Error & { status?: unknown; statusCode?: unknown; response?: unknown };
-  return status === undefined && statusCode === undefined && response === undefined && platformCode(error) !== undefined;
+  const code = platformCode(error);
+  return status === undefined && statusCode === undefined && response === undefined && code !== undefined && TRANSPORT_CODES.has(code);
 }
 
 /** One plain line for a failure; never the idempotency key. */
@@ -191,7 +198,43 @@ async function pause(deps: DeployDeps, ms: number, signal: AbortSignal): Promise
   signal.throwIfAborted();
 }
 
-/** Run a start or complete step; a network failure replays it once, with the same options (and key). */
+/** The upload's signal: see {@link uploadSignal}. */
+interface UploadSignal {
+  signal: AbortSignal;
+  /** Whether the timer, not a user signal, aborted it. */
+  timedOut(): boolean;
+  /** Stop the timer; the signal then aborts only on a user signal. */
+  stopTimer(): void;
+  /** Stop the timer and drop the listener on the user signal. */
+  dispose(): void;
+}
+
+/** One signal for the upload: it aborts on `outer` (a user signal) or once `ms` have passed. */
+function uploadSignal(outer: AbortSignal, ms: number): UploadSignal {
+  const controller = new AbortController();
+  let expired = false;
+  const timer = setTimeout(() => {
+    if (controller.signal.aborted) return;
+    expired = true;
+    controller.abort(new Error(`The upload did not finish within ${ms / 1000} s`));
+  }, ms);
+  // The upload's own requests keep the process alive; this timer alone must not.
+  timer.unref?.();
+  const onAbort = (): void => controller.abort(outer.reason);
+  if (outer.aborted) onAbort();
+  else outer.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    timedOut: () => expired,
+    stopTimer: () => clearTimeout(timer),
+    dispose: () => {
+      clearTimeout(timer);
+      outer.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+/** Run a create, start or complete step; a network failure replays it once, with the same options (and key). */
 async function withReplay<T>(step: () => Promise<T>, what: string): Promise<T> {
   try {
     return await step();
@@ -238,7 +281,10 @@ async function transfer(
   }
 }
 
-/** Complete the upload; the "wait for a running check" refusal keeps the version and retries every poll. */
+/**
+ * Complete the upload; the "wait for a running check" refusal keeps the version and retries every poll
+ * until `deadline`, the end of the deploy's one --timeout, which then also bounds the validation wait.
+ */
 async function complete(
   deps: DeployDeps,
   req: UploadRequest,
@@ -247,9 +293,8 @@ async function complete(
   sha256: string,
   versionEtag: string,
   signal: AbortSignal,
-): Promise<number> {
-  // One deadline for the whole deploy wait: it starts here and also bounds the validation wait.
-  const deadline = Date.now() + req.timeoutSec * 1000;
+  deadline: number,
+): Promise<void> {
   let announced = false;
   for (;;) {
     const options = { if_match: versionEtag, idempotency_key: randomUUID() };
@@ -264,13 +309,13 @@ async function complete(
           ),
         'complete',
       );
-      return deadline;
+      return;
     } catch (error) {
       if (platformCode(error) !== BUSY_CODE) throw error;
       if (!announced) {
         announced = true;
         deps.log(
-          `Too many checks are running. Version ${started.version_id} is kept; trying again every ${req.pollSec} s for up to ${req.timeoutSec} s.`,
+          `Too many checks are running. Version ${started.version_id} is kept; trying again every ${req.pollSec} s until the ${req.timeoutSec} s timeout.`,
         );
       }
       const left = deadline - Date.now();
@@ -368,17 +413,27 @@ function startVersion(
   return withReplay(() => deps.hosted.startVersion(appId, startRequest, startOptions), 'start');
 }
 
-/** Create the app when asked, then start, transfer and complete a version, recording each id in `progress`. */
+/** Create the app; a network failure replays the create once with the same idempotency key, so no second app is made. */
+async function createApp(deps: DeployDeps, create: HostedApplicationCreateRequest): Promise<string> {
+  const options = { idempotency_key: randomUUID() };
+  return (await withReplay(() => deps.hosted.createApplication(create, options), 'create')).id;
+}
+
+/**
+ * Create the app when asked, then start, transfer and complete a version, recording each id in `progress`.
+ * The upload timer bounds create, start and the transfer; complete keeps its own deadline loop, so a
+ * retry that lands at the deadline still completes and the version is kept for the checks.
+ */
 async function sendVersion(
   deps: DeployDeps,
   req: UploadRequest,
   progress: UploadProgress,
-  signal: AbortSignal,
+  upload: UploadSignal,
+  deadline: number,
 ): Promise<Extract<UploadOutcome, { status: 'queued' }>> {
+  const { signal } = upload;
   signal.throwIfAborted();
-  const appId = 'create' in req.app
-    ? (await deps.hosted.createApplication(req.app.create, { idempotency_key: randomUUID() })).id
-    : req.app.id;
+  const appId = 'create' in req.app ? await createApp(deps, req.app.create) : req.app.id;
   progress.appId = appId;
   if ('create' in req.app) deps.emit({ app_id: appId });
   signal.throwIfAborted();
@@ -390,25 +445,34 @@ async function sendVersion(
   signal.throwIfAborted();
 
   const receipt = await transfer(deps, appId, started, req.artifact, signal, progress);
+  upload.stopTimer();
   const versionEtag = receipt.version_etag || started.version_etag;
   signal.throwIfAborted();
 
-  const deadline = await complete(deps, req, appId, started, sha256, versionEtag, signal);
+  await complete(deps, req, appId, started, sha256, versionEtag, signal, deadline);
   signal.throwIfAborted();
   return { status: 'queued', appId, versionId: started.version_id, deadline };
 }
 
-/** Log why the upload stopped; returns the failure, or undefined when a signal stopped it. */
+/** Why an upload stopped: a failure (with its logged line), a user signal, or the end of `timeoutSec`. */
+type UploadStop = { status: 'failed'; error: unknown; text: string } | { status: 'interrupted' | 'timeout' };
+
+/** Log why the upload stopped and return it. */
 async function logUploadStop(
   deps: DeployDeps,
   error: unknown,
   appId: string | undefined,
   creating: boolean,
-  signal: AbortSignal,
-): Promise<{ error: unknown; text: string } | undefined> {
-  if (signal.aborted) {
+  upload: UploadSignal,
+  timeoutSec: number,
+): Promise<UploadStop> {
+  if (upload.signal.aborted) {
+    if (upload.timedOut()) {
+      deps.log(`The upload did not finish within ${timeoutSec} s.`);
+      return { status: 'timeout' };
+    }
     deps.log('Interrupted.');
-    return undefined;
+    return { status: 'interrupted' };
   }
   const text = await describeDeployFailure(deps, error, appId, creating);
   logger.debug(
@@ -416,38 +480,45 @@ async function logUploadStop(
     ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error, code: platformCode(error) }),
   );
   deps.log(text);
-  return { error, text };
+  return { status: 'failed', error, text };
 }
 
 /**
  * Create the app when asked, then start, transfer and complete a version, as the SDK's `uploadVersion`
  * does, emitting each id as soon as it exists. A failure or an abort after start cancels the version.
- * A network failure at start or complete replays that step once with the same idempotency key; the
- * "wait for a running check" refusal at complete is retried every `pollSec` within `timeoutSec`. No key
- * is ever logged.
+ * A network failure at create, start or complete replays that step once with the same idempotency key;
+ * the "wait for a running check" refusal at complete is retried every `pollSec`. `timeoutSec` bounds the
+ * whole deploy from here: a create, start or transfer still running when it ends is stopped like a
+ * signal stops it (the started version is canceled), the "running check" retries of complete stop at it,
+ * and the returned `deadline` gives the checks what is left. No key is ever logged.
  */
 export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: AbortSignal): Promise<UploadOutcome> {
   const creating = 'create' in req.app;
   const progress: UploadProgress = { appId: 'id' in req.app ? req.app.id : undefined };
-  let stop: { error: unknown; text: string } | undefined;
+  const deadline = Date.now() + req.timeoutSec * 1000;
+  const upload = uploadSignal(signal, req.timeoutSec * 1000);
+  let stop: UploadStop;
   try {
-    return await sendVersion(deps, req, progress, signal);
+    return await sendVersion(deps, req, progress, upload, deadline);
   } catch (error) {
-    stop = await logUploadStop(deps, error, progress.appId, creating, signal);
+    stop = await logUploadStop(deps, error, progress.appId, creating, upload, req.timeoutSec);
+  } finally {
+    upload.dispose();
   }
 
   const { appId, versionId, transferring } = progress;
+  const failureText = stop.status === 'failed' ? stop.text : undefined;
   const canceled =
-    appId !== undefined && versionId !== undefined && (await cancel(deps, appId, versionId, stop?.text, transferring));
+    appId !== undefined && versionId !== undefined && (await cancel(deps, appId, versionId, failureText, transferring));
   if (creating && appId !== undefined && versionId === undefined) {
     deps.log(redeployHint(appId, req.inputPath));
   }
   return {
-    status: stop ? 'failed' : 'interrupted',
+    status: stop.status,
     appId,
     versionId,
-    error: stop?.error,
-    failureText: stop?.text,
+    error: stop.status === 'failed' ? stop.error : undefined,
+    failureText,
     canceled,
   };
 }
