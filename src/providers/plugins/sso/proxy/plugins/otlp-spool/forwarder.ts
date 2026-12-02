@@ -302,10 +302,20 @@ const acknowledged = (o: SendOutcome): boolean => o.kind === 'ok' || o.kind === 
  * Advance exactly the acknowledged range. A final discard / rejection reason (e.g. the backend's
  * `session_project_conflict`) is persisted with it as `lastDiscard` (AC18), never an accepted send.
  */
-function acknowledge(sessionId: string, stream: SpoolStream, end: number, bytes: number, o: SendOutcome): Promise<void> {
-  if (!o.reason) return advanceCursor(sessionId, stream, end);
-  const discard: Discard = { reason: o.reason, stream, bytes, at: Date.now() };
-  return advanceCursor(sessionId, stream, end, discard);
+function acknowledge(
+  sessionId: string,
+  stream: SpoolStream,
+  end: number,
+  bytes: number,
+  o: SendOutcome,
+  records: number
+): Promise<void> {
+  // The explicit accepted time, never "no discard": an answer that rejects every record accepted nothing.
+  const acceptedAt = o.kind === 'ok' && (!o.reason || o.rejected === undefined || o.rejected < records) ? Date.now() : undefined;
+  const discard: Discard | undefined = o.reason ? { reason: o.reason, stream, bytes, at: Date.now() } : undefined;
+  return acceptedAt === undefined
+    ? discard ? advanceCursor(sessionId, stream, end, discard) : advanceCursor(sessionId, stream, end)
+    : advanceCursor(sessionId, stream, end, discard, acceptedAt);
 }
 
 /** Head-of-line proof hold: `reason` past the verified prefix, `null` when fully verified. */
@@ -440,7 +450,7 @@ async function forwardHooks(
   }
 
   // Exactly this request's range; a hooks answer never acknowledges an OTLP stream.
-  await acknowledge(sessionId, 'hooks', batch.cursor + consumed, consumed, result);
+  await acknowledge(sessionId, 'hooks', batch.cursor + consumed, consumed, result, records.length);
 
   if (result.kind === 'ok' && payload.containsSessionEnd) {
     await markSessionEnded(sessionId);
@@ -490,7 +500,7 @@ async function forwardOtelStream(
     });
     if (!acknowledged(result)) return result;
 
-    await acknowledge(sessionId, stream, pending.cursor + bytes.length, bytes.length, result);
+    await acknowledge(sessionId, stream, pending.cursor + bytes.length, bytes.length, result, 1);
     last = result;
     if (!pending.more) break;
   }
@@ -535,7 +545,7 @@ async function forwardOtelJsonStream(
       project: batch.project, range, evidence, guard, recordedProject });
     if (!acknowledged(result)) return result;
     cursor += recordByteLength;
-    await acknowledge(sessionId, stream, cursor, recordByteLength, result);
+    await acknowledge(sessionId, stream, cursor, recordByteLength, result, 1);
   }
 
   return { kind: 'ok' };
