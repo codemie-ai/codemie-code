@@ -12,7 +12,9 @@ describe('opencode-layering', () => {
     expect(new Set(LAYER_ORDER).size).toBe(LAYER_ORDER.length);
   });
 
-  it('pins experimental as replace (documented in the ticket attachment)', () => {
+  // Observed on a real OpenCode 2.2.5 build (see gate0-findings.md): global depth 5 plus a higher-ranked
+  // project `experimental: {}` gave an effective depth of 1, not 5. The block replaces, it does not merge.
+  it('pins experimental as replace (observed on OpenCode 2.2.5)', () => {
     expect(EXPERIMENTAL_MODE).toBe('replace');
   });
 });
