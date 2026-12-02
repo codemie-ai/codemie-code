@@ -316,7 +316,7 @@ async function applyUnderLock(
 function logApplied(profileId: string, composed: ComposeResult, mcp: { managedMcpServerCount: number; displacedDefaults: string[] }): void {
   logger.info(
     '[proxy] Claude Desktop CodeMie profile applied',
-    ...sanitizeLogArgs({ profileId, imported: composed.imported, collisionCount: composed.collisions.length })
+    ...sanitizeLogArgs({ profileId, imported: composed.imported, collisions: composed.collisions })
   );
   logger.info('[proxy] Claude Desktop managed MCP list written', ...sanitizeLogArgs(mcp));
 }

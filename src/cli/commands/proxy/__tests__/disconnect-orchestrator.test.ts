@@ -593,6 +593,19 @@ describe('disconnectClaudeDesktop — the profile library', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it('says MCP servers none when only marketplaces and settings were imported', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      { imported: { mcp: [], marketplaces: ['acme/plugins'], settings: [] } }
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain('MCP servers none; plugin marketplaces acme/plugins');
+  });
+
   it('says nothing is restorable when the previous profile is gone, and names no applied profile', async () => {
     await seed(
       { appliedId: 'codemie-1', entries: [{ id: 'codemie-1', name: 'CodeMie Proxy' }] },

@@ -74,7 +74,9 @@ export const DISCONNECT_TARGET_LIST = [
 function describeImported(result: RestoreResult): string[] {
   const { mcp, marketplaces, settings } = result.imported;
   const parts: string[] = [];
+  const other = marketplaces.length > 0 || settings.length > 0;
   if (mcp.length > 0) parts.push(`MCP servers ${mcp.map(displayName).join(', ')}`);
+  else if (other) parts.push('MCP servers none');
   if (marketplaces.length > 0) parts.push(`plugin marketplaces ${marketplaces.map(displayName).join(', ')}`);
   if (settings.length > 0) parts.push(`settings ${settings.map(displayName).join(', ')}`);
   if (parts.length === 0) return ['  CodeMie had imported nothing from your profiles.'];

@@ -9,6 +9,7 @@ import { CODEMIE_PROFILE_NAME } from './desktop-library.js';
 
 const PLUGIN_SWITCHES_ITEM = 'plugin switches';
 const DEFAULT_PROFILE_LABEL = '(unnamed profile)';
+const MAX_COLLISION_NAMES = 12;
 
 export const PROJECTS_STATEMENT =
   'Projects from an earlier gateway profile stay available in gateway mode. ' +
@@ -54,9 +55,22 @@ function importedLines(label: string, composed: ComposeResult): string[] {
   const { mcp, marketplaces, settings } = composed.imported;
   const parts: string[] = [];
   if (mcp.length > 0) parts.push(`MCP servers (${mcp.length}): ${mcp.join(', ')}`);
+  else if (composed.collisions.length > 0) parts.push(`MCP servers: 0 imported, ${composed.collisions.length} already present`);
   if (marketplaces.length > 0) parts.push(`plugin marketplaces (${marketplaces.length}): ${marketplaces.join(', ')}`);
   if (settings.length > 0) parts.push(`other settings (${settings.length}): ${settings.join(', ')}`);
   return [parts.length > 0 ? `Imported from "${label}": ${parts.join('; ')}.` : `Imported nothing from "${label}".`];
+}
+
+/** One line for every collision: the first names, then the rest as a count; the full list goes to the debug log. */
+function collisionLine(collisions: ComposeResult['collisions']): string {
+  const shown = collisions.slice(0, MAX_COLLISION_NAMES).map(({ name }) => `"${displayName(name)}"`).join(', ');
+  const more = collisions.length - MAX_COLLISION_NAMES;
+  const names = more > 0 ? `${shown} and ${more} more` : shown;
+  if (collisions.length === 1) {
+    const owner = collisions[0].with === 'org' ? 'published by your organisation' : 'a CodeMie default';
+    return `Name collision: ${names} is also ${owner}; that entry is kept and yours was not added.`;
+  }
+  return `Name collision: ${names} are also published by your organisation or a CodeMie default; those entries are kept and yours were not added.`;
 }
 
 export function reportLines(
@@ -68,12 +82,7 @@ export function reportLines(
   const lines = [`Applied Claude Desktop profile "${CODEMIE_PROFILE_NAME}" (${displayName(profileId)}).`];
   if (source !== null) lines.push(...importedLines(source.label, composed));
   for (const { item, reason } of composed.skipped) lines.push(`Not imported: ${item} — ${reason}.`);
-  for (const { name, with: owner } of collisions) {
-    lines.push(
-      `Name collision: "${name}" is also ${owner === 'org' ? 'published by your organisation' : 'a CodeMie default'}; ` +
-      'that entry is kept and yours was not added.'
-    );
-  }
+  if (collisions.length > 0) lines.push(collisionLine(collisions));
   if (composed.addedHosts.length > 0) {
     lines.push(`Added to the allowed hosts: ${composed.addedHosts.join(', ')} (the gateway needs ${composed.addedHosts.length === 1 ? 'it' : 'them'}).`);
   }
