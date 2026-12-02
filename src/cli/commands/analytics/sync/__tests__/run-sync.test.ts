@@ -10,7 +10,7 @@ import { ExportTooLargeError, SyncGitError, SyncIdentityMissingError } from '@/u
 import { runSync } from '../run-sync.js';
 import { OtlpFolderSource } from '../otlp-file-builder.js';
 import { ReportSource } from '../report-builder.js';
-import { LocalExportSource } from '../../../shared/analytics-collection/local.js';
+import { FolderReportSource } from '../../../shared/analytics-collection/export-source.js';
 import type { RawSessionData } from '../../data-loader.js';
 import { GitTarget } from '../targets/git-target.js';
 import { WebhookTarget } from '../targets/webhook-target.js';
@@ -614,7 +614,7 @@ describe('runSync', () => {
           return { ok: true, status: 200 };
         };
         const { deps, logged } = makeDeps({
-          exportSource: new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions, cost }) })),
+          exportSource: new FolderReportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource({ load: async () => ({ rawSessions, cost }) })),
           deliver: (_target, _settings, _email, reports) => new WebhookTarget('https://example.invalid/hook', fetchImpl as never).deliver(reports),
           writeMarker: async (target) => {
             events.push(`marker ${target}`);
@@ -649,7 +649,7 @@ describe('runSync', () => {
         },
       };
       const { deps, logged } = makeDeps({
-        exportSource: new LocalExportSource(folder, { build: async () => [REPORT] }),
+        exportSource: new FolderReportSource(folder, { build: async () => [REPORT] }),
         readMarker: async () => marker,
         deliver: async (_target, _settings, _email, reports) => {
           delivered.push([...reports]);
@@ -676,7 +676,7 @@ describe('runSync', () => {
     it('the local export source whose OTLP files fail to build and with no report fails export, the marker stays', async () => {
       const writeMarker = vi.fn(async () => {});
       const failing = { build: async () => { throw new Error('line above the cap in s1.hooks.jsonl'); } };
-      const { deps, logged } = makeDeps({ exportSource: new LocalExportSource(failing, { build: async () => null }), writeMarker });
+      const { deps, logged } = makeDeps({ exportSource: new FolderReportSource(failing, { build: async () => null }), writeMarker });
 
       expect(await runSync(deps)).toBe(1);
       expect(logged).toEqual([`${NOW.toISOString()} fail export line above the cap in s1.hooks.jsonl target=webhook`]);

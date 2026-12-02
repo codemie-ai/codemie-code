@@ -816,19 +816,18 @@ describe('localInstallPlan', () => {
     claudeCodeInstalled();
     const store = await import('../../../analytics/sync/config-store.js');
     const { resolveCollection } = await import('../resolve.js');
-    const { LocalExportSource } = await import('../local.js');
     const seen: unknown[] = [];
 
     const { code } = await install(await localPlan(), scheduler(), {
       writeSettings: async (settings) => {
-        seen.push((await resolveCollection()).exportSource());
+        seen.push(await resolveCollection());
         await store.writeSyncSettings(settings);
       },
     });
 
     expect(code).toBe(0);
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toBeInstanceOf(LocalExportSource);
+    expect(() => (seen[0] as { guardProxyCommand(command: 'disconnect'): void }).guardProxyCommand('disconnect')).toThrow();
   });
 
   it('a first install undone after a hook started the local daemon in its window stops that daemon', async () => {

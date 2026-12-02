@@ -41,36 +41,38 @@ const writeSettings = (settings: unknown): void =>
 const writeConfig = (config: unknown): void =>
   writeFileSync(join(home, 'codemie-cli.config.json'), typeof config === 'string' ? config : JSON.stringify(config));
 
-async function sources(): Promise<{ ReportSource: unknown; LocalExportSource: unknown }> {
-  const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
-  const { LocalExportSource } = await import('../local.js');
-  return { ReportSource, LocalExportSource };
+/** The mode of a collection: only the local one refuses `proxy disconnect`. */
+function kindOf(collection: { guardProxyCommand(command: 'disconnect'): void }): 'local' | 'backend' {
+  try {
+    collection.guardProxyCommand('disconnect');
+    return 'backend';
+  } catch {
+    return 'local';
+  }
 }
 
 describe('resolveCollection', () => {
   it.each([
-    ['no settings file', undefined, 'ReportSource'],
-    ['settings with no local', { ...LOCAL_SETTINGS, local: undefined, localJob: undefined }, 'ReportSource'],
-    ['settings with local: true', LOCAL_SETTINGS, 'LocalExportSource'],
-    ['settings that are not JSON', '{not json', 'ReportSource'],
-    ['settings with local: "yes"', { ...LOCAL_SETTINGS, local: 'yes' }, 'ReportSource'],
+    ['no settings file', undefined, 'backend'],
+    ['settings with no local', { ...LOCAL_SETTINGS, local: undefined, localJob: undefined }, 'backend'],
+    ['settings with local: true', LOCAL_SETTINGS, 'local'],
+    ['settings that are not JSON', '{not json', 'backend'],
+    ['settings with local: "yes"', { ...LOCAL_SETTINGS, local: 'yes' }, 'backend'],
   ] as const)('$0 → $2', async (_name, settings, expected) => {
     if (settings !== undefined) writeSettings(settings);
     const { resolveCollection } = await import('../resolve.js');
-    const classes = await sources();
 
-    expect((await resolveCollection()).exportSource()).toBeInstanceOf(classes[expected]);
+    expect(kindOf(await resolveCollection())).toBe(expected);
   });
 
   it('a hook after the settings are removed gets the backend collection', async () => {
     writeSettings(LOCAL_SETTINGS);
     const { resolveCollection } = await import('../resolve.js');
-    const { LocalExportSource, ReportSource } = await sources();
-    expect((await resolveCollection()).exportSource()).toBeInstanceOf(LocalExportSource);
+    expect(kindOf(await resolveCollection())).toBe('local');
 
     unlinkSync(settingsPath());
 
-    expect((await resolveCollection()).exportSource()).toBeInstanceOf(ReportSource);
+    expect(kindOf(await resolveCollection())).toBe('backend');
   });
 });
 
@@ -116,9 +118,8 @@ describe('resolveGuardCollection', () => {
 describe('resolveInstallCollection', () => {
   async function resolved(previous: SyncSettings | null): Promise<{ kind: string; note?: string }> {
     const { resolveInstallCollection } = await import('../resolve.js');
-    const { LocalExportSource } = await sources();
     const { collection, note } = await resolveInstallCollection(previous);
-    return { kind: collection.exportSource() instanceof (LocalExportSource as never) ? 'local' : 'backend', ...(note !== undefined && { note }) };
+    return { kind: kindOf(collection), ...(note !== undefined && { note }) };
   }
 
   it('no CLI config → local', async () => {
@@ -302,11 +303,10 @@ describe('resolveUninstallCollection', () => {
     if (daemon !== undefined) await writeLiveState(home, daemon);
     if (trace !== undefined) stageTrace(trace);
     const { resolveUninstallCollection } = await import('../resolve.js');
-    const { LocalExportSource } = await sources();
 
     const collection = await resolveUninstallCollection();
 
-    expect(collection.exportSource() instanceof (LocalExportSource as never) ? 'local' : 'backend').toBe(expected);
+    expect(kindOf(collection)).toBe(expected);
   });
 
   it.each([
@@ -320,11 +320,10 @@ describe('resolveUninstallCollection', () => {
       readClientTargetStates: vi.fn(async () => [{ target: { label: 'Claude Code' }, connected }]),
     }));
     const { resolveUninstallCollection } = await import('../resolve.js');
-    const { LocalExportSource } = await sources();
 
     const collection = await resolveUninstallCollection();
 
-    expect(collection.exportSource() instanceof (LocalExportSource as never) ? 'local' : 'backend').toBe(expected);
+    expect(kindOf(collection)).toBe(expected);
   });
 });
 

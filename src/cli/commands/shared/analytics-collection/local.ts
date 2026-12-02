@@ -14,18 +14,16 @@ import { excludedSessionsRoot } from '@/providers/plugins/sso/proxy/plugins/otlp
 import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { loadSyncSettings } from '../../analytics/sync/config-store.js';
-import { OtlpFolderSource } from '../../analytics/sync/otlp-file-builder.js';
 import { includeExternalFor } from '../../analytics/sync/policy.js';
-import { ReportSource } from '../../analytics/sync/report-builder.js';
 import { defaultSchedulerName, resolveSchedulerName, sameSchedulerName } from '../../analytics/sync/scheduler/index.js';
 import { createRealStatusDeps } from '../../analytics/sync/status.js';
-import { errorMessage } from '../../analytics/sync/redact.js';
-import type { ExportSource, SyncFiles, SyncReport, SyncSettings } from '../../analytics/sync/types.js';
+import type { SyncSettings } from '../../analytics/sync/types.js';
 import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
 import { isDaemonAlive, readState, stopDaemon, type DaemonState } from '../../proxy/daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
 import { ensureLocalOtlpProxy, restartLocalDaemon, startLocalDaemon } from '../../proxy/local-daemon.js';
 import { parsePortOption } from '../../proxy/start.js';
+import { FolderReportSource } from './export-source.js';
 import { jobPaths, localDoctorPlan, missingJobPathRow, missingJobPaths } from './local-doctor.js';
 import { LOCAL_CLIENTS, localInstallPlan, localModeText } from './local-install.js';
 import { LocalPolicy } from './local-policy.js';
@@ -153,58 +151,6 @@ async function teardown(removeInstall: () => Promise<void>): Promise<boolean> {
 }
 
 /**
- * The files of a local machine's run: the OTLP files of the analytics folder first, the JSON report last, both built
- * for the run's input; `null` when neither has anything. A build that throws holds the other's files back only when
- * those are none:
- * - the folder throws, a report is built — the report alone, with a warning that names the failure and keeps the
- *   run's marker; no report — the folder's error is the run's;
- * - the report throws, the folder built some file — the folder's files alone, the folder's `warning` and then the
- *   same kind of warning; the folder built nothing, or threw too — the report's error is the run's;
- * - neither throws — the folder's files and the report.
- * Every answer carries the folder's `warning` and `leftOut`; with nothing to deliver and either of them set the answer
- * is an empty list that carries them, not `null`. The one run where they are not seen: the folder built no file and
- * the report throws — the report's error is the run's.
- */
-export class LocalExportSource implements ExportSource {
-  constructor(
-    private readonly folder: ExportSource = new OtlpFolderSource(),
-    private readonly report: ExportSource = new ReportSource()
-  ) {}
-
-  async build(input: Parameters<ExportSource['build']>[0]): Promise<SyncFiles | null> {
-    let folderFiles: SyncFiles = [];
-    let folderError: unknown;
-    try {
-      folderFiles = (await this.folder.build(input)) ?? [];
-    } catch (err) {
-      folderError = err;
-    }
-    const leftOut = folderFiles.leftOut === undefined ? {} : { leftOut: folderFiles.leftOut };
-    const folderWarning = folderFiles.warning === undefined ? {} : { warning: folderFiles.warning };
-    let reportFiles: SyncReport[] = [];
-    try {
-      reportFiles = (await this.report.build(input)) ?? [];
-    } catch (err) {
-      if (folderError !== undefined || folderFiles.length === 0) throw err;
-      const reportWarning = `JSON report not built, the marker stays and the next run tries it again: ${errorMessage(err)}`;
-      return Object.assign([...folderFiles], {
-        warning: [folderFiles.warning, reportWarning].filter((part) => part !== undefined).join('; '),
-        ...leftOut,
-      });
-    }
-    if (folderError !== undefined) {
-      if (reportFiles.length === 0) throw folderError;
-      return Object.assign([...reportFiles], {
-        warning: `OTLP files not built, the marker stays and the next run tries them again: ${errorMessage(folderError)}`,
-      });
-    }
-    const files = [...folderFiles, ...reportFiles];
-    if (files.length === 0 && folderFiles.leftOut === undefined && folderFiles.warning === undefined) return null;
-    return Object.assign(files, folderWarning, leftOut);
-  }
-}
-
-/**
  * The local collection. `settings` are the installed sync settings; `null` only for `sync install` on a machine with
  * none yet, whose collection is used for its install plan alone.
  */
@@ -217,7 +163,7 @@ export function localCollection(settings: SyncSettings | null): AnalyticsCollect
     // The local mode has no profile, so no background destination.
     destination: async () => null,
     launcher: (agentName, event) => ensureLocalOtlpProxy(installed, agentName, event),
-    exportSource: () => new LocalExportSource(),
+    exportSource: () => new FolderReportSource(),
     install: localInstallPlan,
     uninstall: localUninstallPlan,
     teardown,

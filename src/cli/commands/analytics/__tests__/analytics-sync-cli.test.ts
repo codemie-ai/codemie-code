@@ -402,9 +402,8 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
     writeLocalSettings();
     await parse(['sync', 'run']);
 
-    const { LocalExportSource } = await import('../../shared/analytics-collection/local.js');
-    const collection = realSyncDepsMock.mock.calls[0][0] as { exportSource(): unknown };
-    expect(collection.exportSource()).toBeInstanceOf(LocalExportSource);
+    const collection = realSyncDepsMock.mock.calls[0][0] as { guardProxyCommand(command: 'disconnect'): void };
+    expect(() => collection.guardProxyCommand('disconnect')).toThrow();
   });
 
   it('"sync run --scheduled" after a switch: the collection resolved after it, its line printed and logged before the run\'s own', async () => {
@@ -428,9 +427,8 @@ describe('analytics sync CLI wiring — the collection handed to each runner in 
 
     await parse(['sync', 'run', '--scheduled']);
 
-    const { LocalExportSource } = await import('../../shared/analytics-collection/local.js');
-    const collection = realSyncDepsMock.mock.calls[0][0] as { exportSource(): unknown };
-    expect(collection.exportSource()).toBeInstanceOf(LocalExportSource);
+    const collection = realSyncDepsMock.mock.calls[0][0] as { guardProxyCommand(command: 'disconnect'): void };
+    expect(() => collection.guardProxyCommand('disconnect')).toThrow();
     expect(lines).toEqual([
       '2026-12-01T03:00:00.000Z ok local analytics mode turned on: Clients set up:   Claude Code',
       'the run\'s own line',

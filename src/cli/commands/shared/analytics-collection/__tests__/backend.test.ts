@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { backendCollection } from '../backend.js';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
-import { ReportSource } from '../../../analytics/sync/report-builder.js';
+import { FolderReportSource } from '../export-source.js';
+import { dailyWindow } from '../../../analytics/sync/window.js';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach } from 'vitest';
+import { setUpHome, tearDownHome } from './stand.js';
 import { ensureOtlpProxy } from '../../../proxy/otlp-cold-start.js';
 import { startProxy } from '../../../proxy/start.js';
 import { restartProxy } from '../../../proxy/restart.js';
@@ -20,8 +25,42 @@ describe('backendCollection', () => {
     expect(collection.launcher).toBe(ensureOtlpProxy);
   });
 
-  it('exports the JSON report', () => {
-    expect(collection.exportSource()).toBeInstanceOf(ReportSource);
+  it('exports the analytics folder beside the JSON report', () => {
+    expect(collection.exportSource()).toBeInstanceOf(FolderReportSource);
+  });
+
+  describe('with an old analytics folder', () => {
+    const NOW = new Date('2026-10-29T12:00:00.000Z');
+    const input = () => ({ window: dailyWindow(NOW, null, 7), email: 'Jane.Doe@x.com', includeExternal: false, now: NOW });
+    let home: string;
+    beforeEach(() => {
+      home = setUpHome();
+      vi.resetModules();
+    });
+    afterEach(async () => {
+      await tearDownHome(home);
+    });
+
+    it('yields the folder\'s OTLP file for a session in the window', async () => {
+      const folder = join(home, 'analytics', 'sessions');
+      mkdirSync(folder, { recursive: true });
+      const file = join(folder, 's1.hooks.jsonl');
+      writeFileSync(file, `${JSON.stringify({ resourceLogs: [] })}\n`);
+      const written = new Date(NOW.getTime() - 24 * 60 * 60 * 1000);
+      utimesSync(file, written, written);
+
+      const { backendCollection: fresh } = await import('../backend.js');
+      const files = await fresh().exportSource().build(input());
+
+      expect(files?.some((f) => f.fileName.endsWith('.otlp.jsonl.gz'))).toBe(true);
+    });
+
+    it('yields nothing for an absent folder and no session', async () => {
+      const { backendCollection: fresh } = await import('../backend.js');
+      const files = await fresh().exportSource().build(input());
+
+      expect((files ?? []).some((f) => f.fileName.endsWith('.otlp.jsonl.gz'))).toBe(false);
+    });
   });
 
   it('installs no step, no settings field and no summary line', () => {
