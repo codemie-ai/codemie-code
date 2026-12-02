@@ -55,6 +55,8 @@ export interface SyncSettings {
   localJob?: { node: string; entry: string };
   /** A look for the local mode's clients was made on this machine: no later scheduled run looks again. */
   localSwitchTried?: true;
+  /** A scheduled run turned the local mode on and the developer has not been told yet. */
+  localSwitchNotice?: true;
 }
 
 /** Raw flags accepted by `codemie analytics sync install`. */

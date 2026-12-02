@@ -252,6 +252,26 @@ describe('switchToLocalOnce — the attempt', () => {
     });
   });
 
+  it('a run that turned the mode on sets localSwitchNotice, keeping the other keys', async () => {
+    const { deps, written } = fakeDeps({
+      applyPlan: async () => ({ applied: [], summary: ['x'], stoodDown: false, partial: false }),
+    }, { ...SETTINGS, foreign: 1 });
+
+    await switchToLocalOnce(deps);
+
+    expect(written).toHaveLength(2);
+    expect(written[1]).toMatchObject({ foreign: 1, localSwitchTried: true, localSwitchNotice: true });
+  });
+
+  it('a stood-down run does not set localSwitchNotice', async () => {
+    const { deps, written } = fakeDeps();
+
+    await switchToLocalOnce(deps);
+
+    expect(written).toHaveLength(1);
+    expect(written.some((value) => value.localSwitchNotice === true)).toBe(false);
+  });
+
   it('a plan that turns the mode on with one client skipped → warn, "turned on"', async () => {
     const { deps } = fakeDeps({
       applyPlan: async () => ({

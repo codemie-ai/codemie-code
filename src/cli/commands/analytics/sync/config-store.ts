@@ -418,6 +418,10 @@ export async function loadSyncSettings(path: string = getSyncSettingsPath()): Pr
     settings.localSwitchTried = true;
   }
 
+  if (stored.localSwitchNotice === true) {
+    settings.localSwitchNotice = true;
+  }
+
   return settings;
 }
 
