@@ -47,6 +47,32 @@ codemie profile refresh
 codemie profile logout
 ```
 
+### Headless Login (No Browser)
+
+On machines without a usable browser (SSH sessions, containers, remote shells), pass `--no-browser` (alias `--headless`) to `codemie profile login`, `codemie profile refresh` or `codemie setup`:
+
+```bash
+codemie profile login --no-browser
+codemie profile refresh --no-browser
+codemie setup --no-browser
+```
+
+The CLI prints the sign-in URL and does not open a browser:
+
+1. Open the printed URL in a browser on any device and sign in.
+2. After sign-in the browser is redirected to a `localhost` address and may show a connection error. This is expected.
+3. Copy the full address from the browser address bar, or the raw token, and paste it into the CLI prompt. Input is hidden.
+
+A pasted address must point at `localhost`, `127.0.0.1` or `[::1]`, which is where the browser redirects after sign-in. An address on any other host is rejected, so a token from another site is never stored. The raw token is accepted in any case.
+
+The CLI allows up to 3 paste attempts within one 2-minute deadline. Credentials are stored only after a successful paste. A failed `profile refresh` keeps the existing credentials.
+
+**Security:** the pasted redirect address carries your login token. After pasting, close the browser tab and clear the address from browser history. Anything listening on the local callback port could read it. Headless login needs an interactive terminal and cannot be combined with `--quiet`, because the sign-in URL must be printed.
+
+`codemie setup --no-browser` also hides Moonshot Subscription, which signs in through Kimi's own browser flow and is not offered headless. Anthropic Subscription prints the paste instructions, then runs `claude auth login` interactively. Without a terminal it fails with a message that names `claude auth login`, `claude setup-token` and `CLAUDE_CODE_OAUTH_TOKEN`.
+
+`codemie profile logout` clears the stored credentials for the active profile's URL only. It is unchanged by headless login.
+
 ## Token Management
 
 SSO tokens are automatically managed, but you can control them manually:

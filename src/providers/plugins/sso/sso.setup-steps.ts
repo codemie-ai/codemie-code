@@ -17,7 +17,8 @@ import type {
   ProviderSetupSteps,
   ProviderCredentials,
   AuthValidationResult,
-  AuthStatus
+  AuthStatus,
+  SSOAuthResult
 } from '../../core/types.js';
 import type { CodeMieConfigOptions, CodeMieIntegrationInfo } from '../../../env/types.js';
 import { ProviderRegistry } from '../../core/registry.js';
@@ -25,6 +26,7 @@ import { CodeMieSSO } from './sso.auth.js';
 import { effectiveExpiresAt } from './sso.expiry.js';
 import { SSOModelProxy } from './sso.models.js';
 import { fetchCodeMieModels, fetchCodeMieIntegrations } from './sso.http-client.js';
+import type { CodeMieIntegration } from '../../core/types.js';
 import { logger } from '../../../utils/logger.js';
 import {
   DEFAULT_CODEMIE_BASE_URL,
@@ -54,39 +56,49 @@ export class IntegrationFetchError extends CodeMieError {
  * @param options.onFetchError - `none` (setup): warn and continue without an
  *   integration; `throw`: raise IntegrationFetchError so the caller saves nothing
  */
+/**
+ * Fetch the integrations visible to the caller, filtered to the picked project. A fetch failure
+ * either throws (`onFetchError: 'throw'`) or yields an empty list and a returned message.
+ */
+async function fetchProjectIntegrations(
+  apiUrl: string,
+  cookies: Record<string, string>,
+  project: string | undefined,
+  onFetchError: 'none' | 'throw'
+): Promise<{ integrations: CodeMieIntegration[]; fetchError: string | undefined }> {
+  const integrationsSpinner = ora('Fetching user integrations...').start();
+  try {
+    // Use the caller's cookies directly (same as the userInfo fetch) instead of retrieving from storage
+    const allIntegrations = await fetchCodeMieIntegrations(apiUrl, cookies);
+    integrationsSpinner.stop();
+    // Filter by project if specified
+    const integrations = project
+      ? allIntegrations.filter(integration => integration.project_name === project)
+      : allIntegrations;
+    return { integrations, fetchError: undefined };
+  } catch (error) {
+    integrationsSpinner.stop();
+    const fetchError = error instanceof Error ? error.message : String(error);
+    if (onFetchError === 'throw') {
+      throw new IntegrationFetchError(fetchError);
+    }
+    // Don't fail setup - integrations are optional. Nothing is returned, so saving the profile
+    // keeps an integration already stored for the same project (preserve existing on failure).
+    console.log(chalk.yellow(
+      `⚠️  Could not fetch integrations: ${fetchError}. An integration already saved for this project is kept.\n`
+    ));
+    return { integrations: [], fetchError };
+  }
+}
+
 export async function selectIntegrationForProject(
   apiUrl: string,
   cookies: Record<string, string>,
   project: string | undefined,
   options: { onFetchError?: 'none' | 'throw' } = {}
 ): Promise<CodeMieIntegrationInfo | undefined> {
-  let integrations;
-  let integrationsFetchError: string | undefined;
-
-  const integrationsSpinner = ora('Fetching user integrations...').start();
-  try {
-    // Use the caller's cookies directly (same as the userInfo fetch) instead of retrieving from storage
-    const allIntegrations = await fetchCodeMieIntegrations(apiUrl, cookies);
-
-    integrationsSpinner.stop();
-
-    // Filter by project if specified
-    integrations = project
-      ? allIntegrations.filter(integration => integration.project_name === project)
-      : allIntegrations;
-  } catch (error) {
-    integrationsSpinner.stop();
-    integrationsFetchError = error instanceof Error ? error.message : String(error);
-    if (options.onFetchError === 'throw') {
-      throw new IntegrationFetchError(integrationsFetchError);
-    }
-    // Don't fail setup - integrations are optional. Nothing is returned, so saving the profile
-    // keeps an integration already stored for the same project (preserve existing on failure).
-    console.log(chalk.yellow(
-      `⚠️  Could not fetch integrations: ${integrationsFetchError}. An integration already saved for this project is kept.\n`
-    ));
-    integrations = [];
-  }
+  const { integrations, fetchError: integrationsFetchError } =
+    await fetchProjectIntegrations(apiUrl, cookies, project, options.onFetchError ?? 'none');
 
   const projectLabel = project ? ` for project "${project}"` : '';
 
@@ -119,6 +131,30 @@ export async function selectIntegrationForProject(
   return undefined;
 }
 
+/**
+ * Fetch the applications for a fresh login and select one. Project selection is required:
+ * any failure is re-thrown with the project-selection message.
+ */
+async function chooseProject(
+  authResult: SSOAuthResult
+): Promise<{ selectedProject: string | undefined; selectedUserEmail: string | undefined }> {
+  console.log(chalk.cyan('📂 Fetching available projects...\n'));
+  try {
+    // Ensure API URL and cookies are available
+    if (!authResult.apiUrl || !authResult.cookies) {
+      throw new Error('API URL or cookies not found in authentication result');
+    }
+    const { project, userEmail } = await selectCodeMieProject(authResult);
+    return { selectedProject: project, selectedUserEmail: userEmail };
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    console.log(chalk.red(`✗ Project selection failed: ${errorMsg}\n`));
+
+    // Fail fast - project selection is required
+    throw new Error(`Project selection required: ${errorMsg}`);
+  }
+}
+
 export const SSOSetupSteps: ProviderSetupSteps = {
   name: 'ai-run-sso',
 
@@ -127,12 +163,16 @@ export const SSOSetupSteps: ProviderSetupSteps = {
    *
    * Prompts for CodeMie URL and performs browser-based authentication
    */
-  async getCredentials(): Promise<ProviderCredentials> {
+  async getCredentials(_isUpdate = false, options?: { headless?: boolean }): Promise<ProviderCredentials> {
     const codeMieUrl = await promptForCodeMieUrl(DEFAULT_CODEMIE_BASE_URL);
 
     // Authenticate via browser
-    console.log(chalk.cyan('\n🔐 Authenticating via browser...\n'));
-    const authResult = await authenticateWithCodeMie(codeMieUrl, 120000);
+    console.log(chalk.cyan(options?.headless
+      ? '\n🔐 Authenticating (paste-back, no browser launch)...\n'
+      : '\n🔐 Authenticating via browser...\n'));
+    const authResult = options?.headless
+      ? await authenticateWithCodeMie(codeMieUrl, 120000, true)
+      : await authenticateWithCodeMie(codeMieUrl, 120000);
 
     if (!authResult.success) {
       throw new Error(`SSO authentication failed: ${authResult.error || 'Unknown error'}`);
@@ -140,27 +180,11 @@ export const SSOSetupSteps: ProviderSetupSteps = {
 
     console.log(chalk.green('✓ Authentication successful!\n'));
 
-    // === NEW STEP: Fetch applications and select project ===
-    let selectedProject: string | undefined;
-    let selectedUserEmail: string | undefined;
-
-    try {
-      console.log(chalk.cyan('📂 Fetching available projects...\n'));
-
-      // Ensure API URL and cookies are available
-      if (!authResult.apiUrl || !authResult.cookies) {
-        throw new Error('API URL or cookies not found in authentication result');
-      }
-
-      ({ project: selectedProject, userEmail: selectedUserEmail } = await selectCodeMieProject(authResult));
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      console.log(chalk.red(`✗ Project selection failed: ${errorMsg}\n`));
-
-      // Fail fast - project selection is required
-      throw new Error(`Project selection required: ${errorMsg}`);
+    const { selectedProject, selectedUserEmail } = await chooseProject(authResult);
+    // Narrow here: the later calls need a defined API URL and cookies
+    if (!authResult.apiUrl || !authResult.cookies) {
+      throw new Error('API URL or cookies not found in authentication result');
     }
-
     const integrationInfo = await selectIntegrationForProject(authResult.apiUrl, authResult.cookies, selectedProject);
 
     return {
@@ -280,19 +304,24 @@ export const SSOSetupSteps: ProviderSetupSteps = {
       // Show warning about credentials
       console.log(chalk.yellow('\n⚠️  Authentication required\n'));
 
-      // Prompt user
-      const { confirm } = await inquirer.prompt([
+      const { choice } = await inquirer.prompt([
         {
-          type: 'confirm',
-          name: 'confirm',
+          type: 'list',
+          name: 'choice',
           message: 'Re-authenticate now?',
-          default: true
+          choices: [
+            { name: 'Yes, open the browser', value: 'browser' },
+            { name: 'Yes, but paste the login result (no browser on this machine)', value: 'paste' },
+            { name: 'No', value: 'no' }
+          ],
+          default: 'browser'
         }
       ]);
 
-      if (!confirm) {
+      if (choice === 'no') {
         return false;
       }
+      const headless = choice === 'paste';
 
       // Run authentication
       const codeMieUrl = getPlatformUrl(config);
@@ -301,16 +330,19 @@ export const SSOSetupSteps: ProviderSetupSteps = {
         return false;
       }
 
-      const spinner = ora('Launching SSO authentication...').start();
+      // Headless login prompts for input, so no spinner
+      const spinner = headless ? undefined : ora('Launching SSO authentication...').start();
 
       const sso = new CodeMieSSO();
-      const result = await sso.authenticate({ codeMieUrl, timeout: 120000 });
+      const result = await sso.authenticate({ codeMieUrl, timeout: 120000, ...(headless ? { headless: true } : {}) });
 
       if (result.success) {
-        spinner.succeed(chalk.green('SSO authentication successful'));
+        if (spinner) spinner.succeed(chalk.green('SSO authentication successful'));
+        else console.log(chalk.green('SSO authentication successful'));
         return true;
       } else {
-        spinner.fail(chalk.red('SSO authentication failed'));
+        if (spinner) spinner.fail(chalk.red('SSO authentication failed'));
+        else console.log(chalk.red('SSO authentication failed'));
         console.log(chalk.red(`Error: ${result.error}`));
         return false;
       }

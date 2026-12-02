@@ -1,0 +1,130 @@
+{
+  "decision": "request-changes",
+  "rationale": "Two blocking findings: AC5 partial (non-headless profile login/refresh now exits 1 on failure, unspecified change) and no test covering the local-host-only paste restriction. Reachability (2.3) was not run against source beyond spot greps; lens gradings kept. 0 deferred, 6 advisory (within 8 findings), 9 dismissed (see code-review-dismissed.local.md).",
+  "confidence": "low",
+  "risk_flags": ["security", "auth", "public-api"],
+  "business_review": [
+    {"kind": "story-ac", "item": "AC1: profile login --no-browser/--headless prints URL, no server, no browser", "status": "pass", "notes": "authenticateHeadless prints URL, no server or open"},
+    {"kind": "story-ac", "item": "AC2: prompts for token without echo", "status": "pass", "notes": "raw-mode read, no echo"},
+    {"kind": "story-ac", "item": "AC3: raw token or localhost URL both succeed and store as browser flow", "status": "pass", "notes": "shared parseSSOToken and storeIfSuccessful"},
+    {"kind": "story-ac", "item": "AC4: invalid/empty paste gives clear error, stores nothing, limited retries under one deadline", "status": "pass", "notes": "3 attempts, single deadline"},
+    {"kind": "story-ac", "item": "AC5: profile refresh honors flag; unchanged without it; failed headless refresh does not log user out", "status": "partial", "notes": "handleLogin now sets process.exitCode=1 on failure for non-headless path too"},
+    {"kind": "story-ac", "item": "AC6: setup --no-browser/--headless reaches every SSO login; Moonshot hidden", "status": "pass", "notes": "setup.ts option and filter"},
+    {"kind": "story-ac", "item": "AC7: agent-launch re-auth prompt offers browser/paste/no, browser default, TTY only", "status": "pass", "notes": "promptForReauth list prompt"},
+    {"kind": "story-ac", "item": "AC8: paste choice runs headless and stores; no declines", "status": "pass", "notes": "tests in sso.setup-steps.test.ts"},
+    {"kind": "story-ac", "item": "AC9: no TTY re-auth prompt prints error, returns false, no choice shown", "status": "pass", "notes": "guard untouched"},
+    {"kind": "story-ac", "item": "AC10: setup --no-browser with anthropic-subscription prints paste instructions then claude auth login", "status": "pass", "notes": "runHeadlessClaudeLogin"},
+    {"kind": "story-ac", "item": "AC11: already loggedIn skips login", "status": "pass", "notes": "status check precedes login"},
+    {"kind": "story-ac", "item": "AC12: no TTY fails fast with clear message", "status": "pass", "notes": "hasInteractiveTerminal check"},
+    {"kind": "story-ac", "item": "AC13: messages mention claude auth login and claude setup-token + CLAUDE_CODE_OAUTH_TOKEN", "status": "pass", "notes": "all messages name both routes"},
+    {"kind": "story-ac", "item": "AC14: without flag anthropic-subscription browser login unchanged", "status": "pass", "notes": "only error text changes"},
+    {"kind": "story-ac", "item": "AC15: without flag authenticate() unchanged; SSOAuthConfig consumers compile", "status": "pass", "notes": "headless optional"},
+    {"kind": "story-ac", "item": "AC16: token/cookies never in logs, console or error messages", "status": "pass", "notes": "fixed messages on paste path"},
+    {"kind": "story-ac", "item": "AC17: no TTY, timeout, Ctrl+C each end headless with clear message and restored terminal", "status": "pass", "notes": "finish() restores raw mode"},
+    {"kind": "story-ac", "item": "AC18: sso-login.ts and hook/daemon gate behavior unchanged, message text only", "status": "pass", "notes": "only describeLogin strings changed"},
+    {"kind": "story-ac", "item": "AC19: describeLogin cases, requireAuthenticatedSession and AgentCLI mention --no-browser", "status": "pass", "notes": "HEADLESS_HINT added"},
+    {"kind": "story-ac", "item": "AC20: SSO flow exercised once against real backend before merge", "status": "pending-stage-7", "notes": "manual runtime evidence"},
+    {"kind": "spec", "item": "Pasted URL accepted only for localhost/127.0.0.1/[::1]; other hosts rejected", "status": "pass", "notes": "implemented; test coverage missing (see CR-002)"},
+    {"kind": "spec", "item": "cookies must be non-empty object with string values on both paths", "status": "pass", "notes": "decodeToken"},
+    {"kind": "spec", "item": "headless cannot combine with quiet; guard returns error before any prompt/output", "status": "pass", "notes": "early return"},
+    {"kind": "spec", "item": "Random never-bound high port in printed URL per attempt", "status": "pass", "notes": "49152 + random"},
+    {"kind": "spec", "item": "Headless shows no spinner; refresh clears credentials only after successful store", "status": "pass", "notes": "headless refresh never pre-clears"},
+    {"kind": "spec", "item": "No new third-party dependencies; no change to beforeRun or credential storage", "status": "pass", "notes": "no package changes"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "All 25 subjects in the range use allowed types (feat, fix, refactor, docs, test, chore) and allowed scopes (cli, providers, agents) or no scope, and are under 100 chars"},
+    {"kind": "code-quality", "status": "pass", "notes": "New SSO modules are under 500 lines; no require(), no new any, no console.log debug output in new modules; setup.ts already over 500 lines at diff_base. Diff body not opened"},
+    {"kind": "security", "status": "pass", "notes": "Paste prompt is no-echo with length cap, timeout and abort; parser errors are fixed strings; pasted redirect URLs restricted to local callback hosts; no credentials in log calls"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/profile/auth.ts",
+      "title": "Non-headless login now exits with code 1",
+      "problem": "handleLogin sets process.exitCode = 1 on failed or errored authentication for every caller, including non-headless `profile login` and `profile refresh`, which previously exited 0 after printing the error. Story AC5 requires behavior unchanged without the flag (AC5 graded partial); the catch block also no longer calls process.exit.",
+      "impact": "Scripts and automation that tolerated the old exit code change behavior; unrequested change on the browser path. Reachability not independently confirmed beyond lens evidence.",
+      "recommendation": "Set exitCode = 1 only when options.headless is true, or confirm with the story owner that the change is intended and document it."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/sso.token-parser.ts",
+      "title": "No test for local-host-only paste restriction",
+      "problem": "The security rule that a pasted redirect URL on a non-local host is rejected (LOCAL_CALLBACK_HOSTS under requireLocalRedirect) and that authenticateHeadless passes requireLocalRedirect: true is covered by no test. Parser tests use only http://localhost URLs; sso.auth tests mock the prompt with raw tokens; e2e pastes a localhost URL. gap_shape regression-gap; consumer authenticateHeadless via `profile login --no-browser`.",
+      "impact": "The rule could be deleted, inverted or dropped from the call and every test would still pass, letting a token from another host be stored.",
+      "recommendation": "Add parser tests rejecting https://evil.example.org/?token=... with requireLocalRedirect: true and accepting localhost, 127.0.0.1, [::1]; add a headless paste test asserting storeSSOCredentials is not called for a non-local URL."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/anthropic-subscription/anthropic-subscription.setup-steps.ts",
+      "title": "Headless Claude login drops the original error cause",
+      "problem": "runHeadlessClaudeLogin catches every error from runClaudeBrowserLogin and throws a fixed message without logger.debug of the cause, so missing binary, spawn failure and non-zero exit look alike.",
+      "impact": "Diagnosability only; workaround is rerun `claude auth login` directly. Reachability unconfirmed.",
+      "recommendation": "logger.debug the sanitized original error before throwing the fixed message."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "title": "Abort swallowed by headless retry loop",
+      "problem": "In authenticateHeadless, an abort (SIGINT/SIGTERM) raised during parseSSOToken's config.js fetch is caught by the retry catch, logged as attempt n/3 failure, and cancellation surfaces only on the next iteration. Also too-long paste, TTY failure and timeout throw out of promptForPastedToken without being counted as attempts.",
+      "impact": "Narrow trigger: a user aborts during the config fetch; cancellation delayed by one loop turn. Reachability unconfirmed.",
+      "recommendation": "Rethrow when signal.aborted at the top of the catch before retry bookkeeping."
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "title": "Two-minute deadline for cross-device paste login",
+      "problem": "One 120000 ms deadline (config.timeout default) covers opening the URL on another device, signing in, pasting and retries; no CLI flag extends it, and the timeout text differs from the other expiry path.",
+      "impact": "Slow cross-device sign-in times out and the user must restart; workaround is retry. Reachability unconfirmed.",
+      "recommendation": "Use a longer default for headless (e.g. 300000 ms) or expose a timeout option."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.paste-prompt.ts",
+      "title": "Paste prompt ignores stdin end and splits multibyte",
+      "problem": "promptForPastedToken listens only for `data`: no end/close/error handler, and chunk.toString('utf8') per chunk can corrupt a multibyte character split across chunks.",
+      "impact": "Closed stdin leaves the user waiting until the deadline; tokens are ASCII so multibyte split is unlikely. Reachability unconfirmed.",
+      "recommendation": "Handle end/close/error by finishing with an error; use a StringDecoder."
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.token-parser.ts",
+      "title": "anySignal fallback leaks abort listeners",
+      "problem": "The anySignal fallback adds abort listeners on the caller's signal that are never removed when not aborted, so repeated parses (up to 3 attempts) accumulate listeners.",
+      "impact": "Three listeners per login on a short-lived signal; no realistic user impact today. Reachability unconfirmed.",
+      "recommendation": "Remove listeners once the parse settles, or prefer AbortSignal.any when available."
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "unknown",
+      "title": "describeLogin hint contradicts auto-resume message",
+      "problem": "describeLogin appends the --no-browser hint to the 'started' branch with resume: 'auto', where the browser just opened and the prompt continues automatically.",
+      "impact": "Confusing message text only; no behavior change.",
+      "recommendation": "Omit HEADLESS_HINT where the browser has just been opened with auto resume."
+    }
+  ],
+  "deferred": []
+}
