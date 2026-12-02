@@ -303,8 +303,11 @@ function normalizeFlat(raw: Record<string, unknown>, localKey: string | undefine
     FLAT_KEYS.modelDiscovery, FLAT_KEYS.hosts, FLAT_KEYS.mcp,
   ]);
   const marketplaces = raw[FLAT_KEYS.marketplaces];
-  if (Array.isArray(marketplaces)) shape.marketplaces = marketplaces;
-  else if (marketplaces !== undefined) shape.unrecognisedPlugin.push(FLAT_KEYS.marketplaces);
+  if (marketplaces !== undefined) {
+    const parsed = parseListValue(marketplaces);
+    if (parsed.parsed) shape.marketplaces = parsed.servers;
+    else shape.unrecognisedPlugin.push(FLAT_KEYS.marketplaces);
+  }
   if (raw[FLAT_KEYS.userMarketplaces] !== undefined) shape.switches.userMarketplaces = raw[FLAT_KEYS.userMarketplaces];
   if (raw[FLAT_KEYS.userPlugins] !== undefined) shape.switches.userPlugins = raw[FLAT_KEYS.userPlugins];
   for (const key of [FLAT_KEYS.marketplaces, FLAT_KEYS.userMarketplaces, FLAT_KEYS.userPlugins]) known.add(key);
@@ -442,7 +445,7 @@ function isOwnedV2Path(path: string): boolean {
 /**
  * The one emitter of a profile. The connection (gateway provider, URL, key, static credential, and in flat the bearer
  * scheme) is always written as CodeMie's; imported settings never override it. v2 writes lists as arrays and carries
- * `$schemaVersion`; flat writes JSON strings unless `existing` holds that list as an array. Builds an object and
+ * `$schemaVersion`; flat writes the MCP and host lists as JSON strings unless `existing` holds that list as an array, and the marketplace list as an array unless `existing` holds it as a string. Builds an object and
  * writes no file.
  */
 export function writeProfile(shape: Partial<NormalizedProfile>, layout: ProfileLayout, existing?: unknown): Record<string, unknown> {
@@ -477,7 +480,10 @@ export function writeProfile(shape: Partial<NormalizedProfile>, layout: ProfileL
   if (shape.modelDiscovery !== undefined) out[FLAT_KEYS.modelDiscovery] = shape.modelDiscovery;
   if (shape.hosts) out[FLAT_KEYS.hosts] = listValue(shape.hosts, existingRecord[FLAT_KEYS.hosts]);
   if (shape.mcpServers !== undefined) out[FLAT_KEYS.mcp] = listValue(shape.mcpServers, existingRecord[FLAT_KEYS.mcp]);
-  if (shape.marketplaces?.length) out[FLAT_KEYS.marketplaces] = shape.marketplaces;
+  if (shape.marketplaces?.length) {
+    const existingMarketplaces = existingRecord[FLAT_KEYS.marketplaces];
+    out[FLAT_KEYS.marketplaces] = typeof existingMarketplaces === 'string' ? JSON.stringify(shape.marketplaces) : shape.marketplaces;
+  }
   if (shape.switches?.userMarketplaces !== undefined) out[FLAT_KEYS.userMarketplaces] = shape.switches.userMarketplaces;
   if (shape.switches?.userPlugins !== undefined) out[FLAT_KEYS.userPlugins] = shape.switches.userPlugins;
   for (const { path, value } of shape.other ?? []) {

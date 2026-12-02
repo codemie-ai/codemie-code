@@ -212,6 +212,20 @@ describe('normalizeProfile', () => {
     expect(shape.skippedOwned).toEqual([]);
   });
 
+  it('reads a flat allowedPluginMarketplaces stored as a JSON string, as it does the other flat lists', () => {
+    const entries = [{ source: 'github', repo: 'acme/plugins', ref: 'main' }];
+    const shape = normalizeProfile(flatGateway({ allowedPluginMarketplaces: JSON.stringify(entries) }));
+    expect(shape.marketplaces).toEqual(entries);
+    expect(shape.unrecognisedPlugin).toEqual([]);
+    expect(shape.skippedOwned).toEqual([]);
+  });
+
+  it('names a flat allowedPluginMarketplaces that cannot be read as a list, and copies nothing', () => {
+    const shape = normalizeProfile(flatGateway({ allowedPluginMarketplaces: '{not json' }));
+    expect(shape.marketplaces).toEqual([]);
+    expect(shape.unrecognisedPlugin).toEqual(['allowedPluginMarketplaces']);
+  });
+
   it('names the real flat switch keys userPluginMarketplacesEnabled and userPluginUploadsEnabled', () => {
     expect(FLAT_KEYS.userMarketplaces).toBe('userPluginMarketplacesEnabled');
     expect(FLAT_KEYS.userPlugins).toBe('userPluginUploadsEnabled');
@@ -531,6 +545,14 @@ describe('writeProfile', () => {
     expect(written).not.toHaveProperty('allowUserMarketplaces');
     expect(written).not.toHaveProperty('allowUserPlugins');
     expect(written).not.toHaveProperty('pluginMarketplaces');
+  });
+
+  it('writes the flat marketplace list back as a JSON string when the existing profile holds it as one', () => {
+    const entries = [{ source: 'github', repo: 'a/b' }];
+    const existing = { allowedPluginMarketplaces: JSON.stringify([{ source: 'github', repo: 'old/one' }]) };
+    const written = writeProfile({ ...base, marketplaces: entries }, 'flat', existing);
+    expect(written.allowedPluginMarketplaces).toBe(JSON.stringify(entries));
+    expect(normalizeProfile(written, LOCAL_KEY).marketplaces).toEqual(entries);
   });
 
   it.each(['flat', 'v2'] as const)('is read back by normalizeProfile as the shape it was given (%s)', (layout) => {
