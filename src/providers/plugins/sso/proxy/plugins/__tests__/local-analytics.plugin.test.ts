@@ -423,6 +423,99 @@ describe('LocalAnalyticsPlugin', () => {
       expect(ends()).toHaveLength(1);
     });
 
+    describe('after the session moved into the analytics folder', () => {
+      const folderHooks = () => join(home, 'analytics', 'sessions', `${session}.hooks.jsonl`);
+      const folderEnds = (): number =>
+        readFileSync(folderHooks(), 'utf-8').split('\n').filter(Boolean)
+          .filter((l) => (JSON.parse(l) as { resourceLogs: { scopeLogs: { logRecords: { eventName: string }[] }[] }[] })
+            .resourceLogs[0].scopeLogs[0].logRecords[0].eventName === 'agent.session.end').length;
+      const spoolFiles = (): string[] => (existsSync(localSpool()) ? readdirSync(localSpool()).filter((name) => name.startsWith(session)) : []);
+      /**
+       * Posts each batch to one interceptor of the same daemon, its spool root already the local one; not started, so
+       * no sweep moves what the batches write. The last response.
+       */
+      const post = async (...batches: Record<string, unknown>[][]) => {
+        const { LocalAnalyticsPlugin } = await import('../local-analytics.plugin.js');
+        const interceptor = new LocalAnalyticsPlugin().createInterceptor();
+        let last = fakeResponse();
+        for (const events of batches) {
+          last = fakeResponse();
+          await interceptor.handleRequest!(
+            context('/v1/analytics/hooks', { agentName: 'copilot-cli-otlp', hookEvents: events }), {} as IncomingMessage, last, {} as ProxyHTTPClient
+          );
+        }
+        return last;
+      };
+
+      /** A start hook, the sweep's recovered end and summary, then a start past the grace that moves the session. */
+      async function moved(): Promise<void> {
+        const first = await started();
+        await vi.waitFor(() => expect(recoveries).toHaveLength(1));
+        await recoveries.splice(0)[0];
+        await first.post('/v1/analytics/hooks', { agentName: 'copilot-cli-otlp', hookEvents: [hook('agent.session.start', 0)] });
+        await first.interceptor.onProxyStop?.();
+        writeTranscript();
+        await (await sweep()).interceptor.onProxyStop?.();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 120 * MINUTE);
+        // A stop waits for the sweep its start began: the move.
+        await (await started()).interceptor.onProxyStop?.();
+        expect(spoolFiles()).toEqual([]);
+        expect(folderEnds()).toBe(1);
+        scheduleMock.mockClear();
+      }
+
+      it('the real end posted → 202, the folder holds one end, no spool or status file, no usage pass', async () => {
+        await moved();
+        const late = [hook('agent.session.end', 4_900)];
+
+        const res = await post(late);
+
+        expect(res.statusCode).toBe(202);
+        expect(folderEnds()).toBe(1);
+        expect(spoolFiles()).toEqual([]);
+        expect(scheduleMock).not.toHaveBeenCalledWith('copilot-cli-otlp', late);
+      });
+
+      it('a resumed run\'s own end is written and the session marked ended', async () => {
+        await moved();
+
+        await post([{ ...hook('agent.session.start', 60_000), source: 'resume' }], [hook('agent.session.end', 70_000)]);
+
+        expect(ends().map((event) => event['timestamp'])).toEqual([at(70_000)]);
+        expect(status(session).endedAt).toEqual(expect.any(Number));
+      });
+
+      it('a late end of the old run while the resumed run\'s start is in the spool → not written, not marked ended', async () => {
+        await moved();
+
+        const res = await post([{ ...hook('agent.session.start', 60_000), source: 'resume' }], [hook('agent.session.end', 4_900)]);
+
+        expect(res.statusCode).toBe(202);
+        expect(ends()).toEqual([]);
+        expect(status(session)).not.toHaveProperty('endedAt');
+      });
+
+      it('a folder hooks file that is not JSON → the late end is written, 202', async () => {
+        await moved();
+        writeFileSync(folderHooks(), 'not json\n');
+
+        const res = await post([hook('agent.session.end', 4_900)]);
+
+        expect(res.statusCode).toBe(202);
+        expect(ends().map((event) => event['timestamp'])).toEqual([at(4_900)]);
+      });
+
+      it('edge: a record of the old run in the spool, then the late end → not written', async () => {
+        await moved();
+
+        await post([hook('agent.tool.start', 4_000)], [hook('agent.session.end', 4_900)]);
+
+        expect(ends()).toEqual([]);
+        expect(status(session)).not.toHaveProperty('endedAt');
+      });
+    });
+
     it('a session with no Copilot transcript: its spool untouched by the recovery', async () => {
       const first = await started();
       await vi.waitFor(() => expect(recoveries).toHaveLength(1));

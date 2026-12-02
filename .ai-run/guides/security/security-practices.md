@@ -112,7 +112,7 @@ query parameter is still secret — every printed or logged string that may cont
 goes through `redactSecrets()` (`src/cli/commands/analytics/sync/redact.ts`) first, and
 `status`/the install summary show only the webhook's host. The same file holds, in the local
 analytics mode, `local: true` and `localJob` (the `node` and CLI entry the job was registered
-with); every write goes to a temporary file renamed over the target and sets mode `0o600`
+with), and `localSwitchTried: true` once the clients were looked for; every write goes to a temporary file renamed over the target and sets mode `0o600`
 whatever the old file had (`writePrivateText()`, `src/cli/commands/analytics/sync/private-file.ts`),
 so a hook never reads a half-written file.
 

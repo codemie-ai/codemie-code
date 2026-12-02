@@ -7,7 +7,8 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { getCurrentCliVersion } from '@/utils/cli-updater.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
-import { pinProjectName, readPinnedProjectName } from '../session-project-pin.js';
+import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
+import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
@@ -80,20 +81,8 @@ async function resolveIdentityTier(
 }
 
 /**
- * In a managed launch (and for callers without `configuredWins`) `CODEMIE_PROJECT` (exported by the launcher into the agent's own process
- * env, the same source `Session.project` uses) wins when present, since it is set once for the
- * whole session and cannot drift as the hook's `cwd` moves, and is never pinned against. A native
- * Claude/Copilot session has no launcher, so there the configured project wins and a shell
- * `CODEMIE_PROJECT` is only the fallback (see ProjectPolicy).
- *
- * Otherwise, with a `sessionId`, the first hook's resolution — the nearest `.codemie` found
- * by walking up from `CLAUDE_PROJECT_DIR` toward the filesystem root, or the global active
- * profile — is pinned for the rest of the session (`session-project-pin.ts`), so a later
- * `codemie profile switch` or a `cwd` move into a directory with a different `.codemie`
- * cannot change what this session reports (it would otherwise look like a second,
- * conflicting project and drop the rest of the session's analytics). Without a `sessionId`
- * (an adapter that doesn't supply one), or without `CLAUDE_PROJECT_DIR` (a tool other than
- * Claude Code), resolution falls back to the hook's own `cwd`, unwalked and unpinned, as before.
+ * The project of an unstamped event: the session's analytics project (`resolveAnalyticsProject`).
+ * A stamped session's record is the single source instead.
  */
 async function resolveProjectName(
   cwd: string,
@@ -106,27 +95,105 @@ async function resolveProjectName(
   if (record) {
     return record.project ?? '';
   }
-  return resolveSessionProject(cwd, sessionId, policy);
+  return (await resolveAnalyticsProject(cwd, sessionId, policy)).project;
 }
 
-/** The env/pin/config resolution, used for unstamped sessions and once to seed a new record. */
-export async function resolveSessionProject(
+/**
+ * The CodeMie project an OTLP analytics session is attributed to, with its origin. The one source for the stamp,
+ * the project of unstamped events and the work-consent default. The first of:
+ * 1. the session pin (`session-project-pin.ts`), with the origin stored in it — so a resumed session, a
+ *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it;
+ * 2. the analytics project of the profile the proxy runs on (`coldStartTarget(cwd)` → `ConfigLoader.analyticsProjectOf`,
+ *    global record only), pinned with origin `proxy`;
+ * 3. today's chain (`CODEMIE_PROJECT` → the hook's config, see `fallbackProject`), pinned with no origin.
+ * A failed proxy lookup (an unreadable global config included) is not an absent project: step 3 is used for this call
+ * but not pinned, and the result carries `unresolved`, so a caller that freezes the project (the evidence stamp) can
+ * refuse it and a later hook retries. Without a `sessionId` nothing is read from or written to the pin. Never throws.
+ */
+export async function resolveAnalyticsProject(
   cwd: string,
   sessionId: string | undefined,
   policy: ProjectPolicy = {}
-): Promise<string> {
-  const envProject = process.env['CODEMIE_PROJECT']?.trim();
-  if (envProject && !configuredWins(policy)) {
-    return envProject;
-  }
+): Promise<ResolvedAnalyticsProject> {
+  return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
+}
 
+/**
+ * The same project for the legacy `/v1/metrics` gate of a managed launch (`legacy-metrics-gate.ts`), resolved at
+ * SessionStart under the agent's native session id so the gate and the OTLP stamp name one project: step 3 is the
+ * launcher's `CODEMIE_PROJECT` (`launchProject`), the value the stamp's chain takes in that launch.
+ */
+export async function resolveLaunchAnalyticsProject(
+  cwd: string,
+  sessionId: string | undefined,
+  launchProject: string | undefined
+): Promise<ResolvedAnalyticsProject> {
+  return analyticsProjectOr(cwd, sessionId, async () => launchProject?.trim() ?? '');
+}
+
+/**
+ * The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin): for `proxy connect --profile`,
+ * whose consent is checked before the daemon moves to that profile.
+ */
+export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<ResolvedAnalyticsProject> {
+  return analyticsProjectOr(cwd, undefined, () => fallbackProject(cwd, {}), profile);
+}
+
+/** A resolved analytics project; `unresolved`: the proxy lookup failed, so `project` is a fallback that must not be frozen. */
+export type ResolvedAnalyticsProject = PinnedProject & { unresolved?: true };
+
+async function analyticsProjectOr(
+  cwd: string,
+  sessionId: string | undefined,
+  fallback: () => Promise<string>,
+  profile?: string
+): Promise<ResolvedAnalyticsProject> {
   const pinned = sessionId ? await readPinnedProjectName(sessionId) : undefined;
   if (pinned) {
     return pinned;
   }
 
-  const resolved = await projectFromHookConfig(await loadHookConfig(cwd, { walk: policy.walkFromCwd }), policy);
-  return sessionId ? pinProjectName(sessionId, resolved) : resolved;
+  const proxy = await proxyAnalyticsProject(cwd, profile);
+  if (proxy.kind === 'found') {
+    return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy') : { project: proxy.project, origin: 'proxy' };
+  }
+
+  const resolved = await fallback();
+  // Pinning the fallback after a failed lookup would make a transient error the session's attribution for good
+  if (proxy.kind === 'failed') return { project: resolved, unresolved: true };
+  return sessionId ? pinProjectName(sessionId, resolved) : { project: resolved };
+}
+
+type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
+
+/**
+ * The analytics project of `profile`, else of the proxy's target profile for `cwd`; `none` for a local-mode daemon or a
+ * profile without one.
+ */
+async function proxyAnalyticsProject(cwd: string, profile?: string): Promise<ProxyAnalyticsProject> {
+  try {
+    const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget(cwd))?.profile);
+    return project ? { kind: 'found', project } : { kind: 'none' };
+  } catch (error) {
+    logger.debug(`[event-fields] proxy analytics project unavailable (${errorName(error)})`);
+    return { kind: 'failed' };
+  }
+}
+
+/**
+ * The fallback when the proxy has no analytics project. In a managed launch (and for callers without
+ * `configuredWins`) `CODEMIE_PROJECT` (exported by the launcher into the agent's own process env, the same source
+ * `Session.project` uses) wins when present. A native Claude/Copilot session has no launcher, so there the
+ * configured project wins and a shell `CODEMIE_PROJECT` is only the fallback (see ProjectPolicy). The config is
+ * the nearest `.codemie` found by walking up from `CLAUDE_PROJECT_DIR` toward the filesystem root, or the global
+ * active profile; without `CLAUDE_PROJECT_DIR` (a tool other than Claude Code) it is the hook's own `cwd`, unwalked.
+ */
+async function fallbackProject(cwd: string, policy: ProjectPolicy): Promise<string> {
+  const envProject = process.env['CODEMIE_PROJECT']?.trim();
+  if (envProject && !configuredWins(policy)) {
+    return envProject;
+  }
+  return projectFromHookConfig(await loadHookConfig(cwd, { walk: policy.walkFromCwd }), policy);
 }
 
 /**

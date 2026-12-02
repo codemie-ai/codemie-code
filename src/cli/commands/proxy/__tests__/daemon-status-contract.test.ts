@@ -11,10 +11,16 @@
  *
  * @group unit
  */
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// The analytics-project report prints only with an analytics connector connected: pinned here, never read from the machine.
+vi.mock('../analytics-connectors.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../analytics-connectors.js')>()),
+  hasActiveAnalyticsConnector: async () => true,
+}));
 
 import {
   readState,
@@ -214,6 +220,14 @@ describe('connect-orchestrator: daemonMatchesRequest matrix', () => {
   });
 });
 
+/** Lines of the analytics-project report only (ANSI colour stripped): the project line or warning, and the connect hint. */
+function analyticsProjectReport(lines: string[]): boolean {
+  // eslint-disable-next-line no-control-regex
+  const plain = lines.map((line) => line.replace(/\u001b\[[0-9;]*m/g, '').trim());
+  // A finding's fix hint is printed on the line below it (`<reason> — run: <command>`)
+  return plain.length > 0 && plain.every((line) => /^(Analytics project: |No proxy connection recorded)|— run: /.test(line));
+}
+
 describe('proxy status --json: stopped shape (no live daemon)', () => {
   // The status action reads the DEFAULT state file under CODEMIE_HOME (an
   // isolated per-pid temp dir in the unit env). We guarantee absence up front so
@@ -250,11 +264,12 @@ describe('proxy status --json: stopped shape (no live daemon)', () => {
     expect(parsed).not.toHaveProperty('analytics');
   });
 
-  it('prints only "Status: stopped" in text mode, with no Analytics line', async () => {
+  it('prints "Status: stopped" in text mode, then only the analytics-project report (no delivery line)', async () => {
     const proxy = createProxyCommand();
     await proxy.parseAsync(['status'], { from: 'user' });
 
-    expect(logSpy).toEqual(['Status: stopped']);
+    expect(logSpy[0]).toBe('Status: stopped');
+    expect(analyticsProjectReport(logSpy.slice(1))).toBe(true);
   });
 
   it('reads the state of a dead daemon as stopped and leaves its file byte-identical', async () => {
@@ -266,7 +281,8 @@ describe('proxy status --json: stopped shape (no live daemon)', () => {
     const proxy = createProxyCommand();
     await proxy.parseAsync(['status'], { from: 'user' });
 
-    expect(logSpy).toEqual(['Status: stopped']);
+    expect(logSpy[0]).toBe('Status: stopped');
+    expect(analyticsProjectReport(logSpy.slice(1))).toBe(true);
     expect(await readFile(defaultStateFile, 'utf-8')).toBe(content);
   });
 });

@@ -20,8 +20,22 @@ vi.mock('../../../../utils/config.js', () => ({
     getActiveProfileName: vi.fn(),
     resolveProfileIdentity: vi.fn(),
     loadGlobalConfigProfile: vi.fn().mockResolvedValue({}),
+    analyticsProjectOf: vi.fn(),
   },
 }));
+// No target profile (a local-mode daemon) unless a test names one: the analytics-project report stays silent.
+vi.mock('../cold-start-target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cold-start-target.js')>()),
+  coldStartTarget: vi.fn(async () => undefined),
+}));
+vi.mock('@/agents/core/evidence/hook-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/agents/core/evidence/hook-identity.js')>();
+  return { currentEvidenceIdentity: vi.fn(actual.currentEvidenceIdentity) };
+});
+vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/agents/core/evidence/consent-store.js')>();
+  return { ...actual, listConsents: vi.fn(actual.listConsents) };
+});
 
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: {
@@ -1286,15 +1300,21 @@ describe('proxy start', () => {
       await expectMovedToNamedKeys(files, 'local-key', printedLines());
     });
 
-    it('start over a matching daemon already running moves the clients off the shared key', async () => {
+    it('start over a matching daemon already running moves the clients off the shared key and reports its analytics project', async () => {
       const { daemon, spawner, command } = await setupStart(validRecord);
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: runningDefault() });
       const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'local-key');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
       await command.parseAsync(['start'], { from: 'user' });
 
       expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       await expectMovedToNamedKeys(files, 'local-key', printedLines());
+      expect(printedLines()).toContain('Analytics project: P (profile default)');
+      expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('default');
     });
 
     it.each([
@@ -1380,17 +1400,23 @@ describe('proxy start', () => {
       expect(process.exitCode).toBe(exitCode);
     });
 
-    it('start with no client config and a record without the older identity prints its own lines alone', async () => {
+    it('start with no client config and a record without the older identity prints its own lines and the analytics project alone', async () => {
       const { command } = await setupStart(validRecord);
       const files = await arrangeClientFiles(clientHome, { version: 1, profile: 'work', updatedAt: '' });
       const record = await readFile(files.record, 'utf-8');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
       await command.parseAsync(['start', '--profile', 'custom'], { from: 'user' });
 
       expect(printedLines()).toEqual([
         'Starting proxy daemon...',
         chalk.green('✓ Proxy running at http://127.0.0.1:4001  (profile: custom)'),
+        'Analytics project: P (profile custom)',
       ]);
+      expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('custom');
       expect(await readFile(files.record, 'utf-8')).toBe(record);
     });
 
@@ -1789,6 +1815,74 @@ describe('proxy status', () => {
     ]);
     expect(lines[8]).toMatch(/^ {2}Uptime: {2}\d+s$/);
     expect(lines.join('\n')).not.toContain('local-key');
+  });
+
+  describe('analytics project', () => {
+    // eslint-disable-next-line no-control-regex -- strips chalk colours
+    const plain = (line: string): string => line.replace(/\u001b\[[0-9;]*m/g, '');
+    async function arrangeTarget(target: unknown, project: string | undefined): Promise<void> {
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
+      const { coldStartTarget } = await import('../cold-start-target.js');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(coldStartTarget).mockResolvedValue(target as Awaited<ReturnType<typeof coldStartTarget>>);
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValue(project);
+    }
+
+    afterEach(async () => {
+      const { coldStartTarget } = await import('../cold-start-target.js');
+      vi.mocked(coldStartTarget).mockResolvedValue(undefined);
+    });
+
+    /** A running daemon: the composition (mocked) carries the analytics-project sections the real plan builds. */
+    async function arrangeRunning(target: unknown, project: string | undefined): Promise<void> {
+      await arrangeTarget(target, project);
+      const { backendDoctorPlan } = await import('../doctor/backend-plan.js');
+      await arrangeStatus(runningState, [...OK_SECTIONS, ...(await backendDoctorPlan.analyticsProjectSections!())]);
+    }
+
+    it("prints the proxy profile's analytics project after the unchanged Project line", async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const lines = (await runStatus(['status'])).map(plain);
+      const at = lines.indexOf('  Project: team-project');
+      expect(at).toBeGreaterThan(0);
+      expect(lines[at + 1]).toBe('  Analytics project: P (profile work)');
+    });
+
+    it('a running daemon prints the sections of the composition and does not compute the findings again', async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockClear();
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines).toContain('  Analytics project: P (profile work)');
+      expect(ConfigLoader.analyticsProjectOf).not.toHaveBeenCalled();
+    });
+
+    it("warns when the proxy profile has no analytics project", async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, undefined);
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines.some((line) => line.includes("Analytics project: none") && line.includes("fall back to the folder's project"))).toBe(true);
+    });
+
+    it('stopped, with no state and no connection record: the line and the connect hint', async () => {
+      await arrangeStatus(null);
+      await arrangeTarget({ kind: 'cwd', profile: 'work' }, 'P');
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines[0]).toBe('Status: stopped');
+      expect(lines).toContain('  Analytics project: P (profile work)');
+      expect(lines.some((line) => line.includes('codemie proxy connect --profile <yours>'))).toBe(true);
+    });
+
+    it('names a consent for another project as covering the analytics project', async () => {
+      const { currentEvidenceIdentity } = await import('@/agents/core/evidence/hook-identity.js');
+      const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
+      vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
+      vi.mocked(listConsents).mockResolvedValueOnce({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines).toContain('  Consent for /work/repo (granted for project epm-cdme) covers the analytics project P');
+      expect(lines.some((line) => line.includes('consent grant'))).toBe(false);
+    });
   });
 
   it('omits the Project line when the daemon has no project', async () => {
@@ -2743,6 +2837,10 @@ describe('proxy restart', () => {
   it('switches only the profile when --profile is given', async () => {
     const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState });
 
+    vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
+
     await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
 
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'other' });
@@ -2751,6 +2849,10 @@ describe('proxy restart', () => {
       port: 4001,
       project: 'config-project',
     });
+    // The report names the restarted profile, never the one the daemon ran on before.
+    expect(loggedOutput()).toContain('Analytics project: P (profile other)');
+    expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('other');
+    expect(ConfigLoader.analyticsProjectOf).not.toHaveBeenCalledWith('work');
     // The old profile's model may not exist on the new profile's tenant.
     expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBeUndefined();
   });
@@ -3302,6 +3404,74 @@ describe('the proxy commands in the local mode', () => {
     expect(daemon.stopDaemon).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [['connect', '--claude-otlp', '--yes']],
+    [['disconnect', '--all']],
+  ])('%j with settings that do not load and the local spool folder prints the unreadable-settings refusal and exits 1', async (args) => {
+    await writeFile(join(clientHome, 'analytics-sync.json'), '{not json');
+    await mkdir(join(clientHome, 'analytics', 'spool'), { recursive: true });
+    const daemon = await import('../daemon-manager.js');
+
+    await runExiting(args);
+
+    expect(printedErrors()).toContain(
+      `The sync settings at ${join(clientHome, 'analytics-sync.json')} cannot be read, and this machine runs the local analytics ` +
+        'mode of `codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.'
+    );
+    expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
+    expect(daemon.stopDaemon).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [['start', '--profile', 'work']],
+    [['restart']],
+  ])('%j with settings that do not load and the local spool folder prints the unreadable-settings refusal once and exits 1', async (args) => {
+    await writeFile(join(clientHome, 'analytics-sync.json'), '{not json');
+    await mkdir(join(clientHome, 'analytics', 'spool'), { recursive: true });
+    const daemon = await import('../daemon-manager.js');
+    const spawner = await import('../daemon-spawn.js');
+    const refusal =
+      `The sync settings at ${join(clientHome, 'analytics-sync.json')} cannot be read, and this machine runs the local analytics ` +
+      'mode of `codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.';
+
+    await runExiting(args);
+
+    expect(printedErrors().split(refusal)).toHaveLength(2);
+    expect(daemon.checkStatus).not.toHaveBeenCalled();
+    expect(daemon.stopDaemon).not.toHaveBeenCalled();
+    expect(spawner.spawnDaemon).not.toHaveBeenCalled();
+    expect(spawner.spawnDaemonProcess).not.toHaveBeenCalled();
+  });
+
+  it('start --profile with settings that do not load and no trace of the local mode starts the backend daemon', async () => {
+    await writeFile(join(clientHome, 'analytics-sync.json'), '{not json');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { createProxyCommand } = await import('../index.js');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(ConfigLoader.load).mockResolvedValue({
+      name: 'work',
+      provider: 'ai-run-sso',
+      baseUrl: 'https://example.com/api',
+    } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
+      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+    } as unknown as typeof CodeMieSSO);
+    vi.mocked(spawnDaemon).mockResolvedValue({
+      url: 'http://127.0.0.1:4001',
+      profile: 'work',
+      port: 4001,
+      gatewayKey: 'local-key',
+      startedAt: new Date().toISOString(),
+    });
+
+    await createProxyCommand().parseAsync(['start', '--profile', 'work'], { from: 'user' });
+
+    expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toMatchObject({ targetUrl: 'https://example.com/api', profile: 'work' });
+  });
+
   it('start spawns the local daemon on the given port, with no backend launch', async () => {
     const daemon = await import('../daemon-manager.js');
     const spawner = await import('../daemon-spawn.js');
@@ -3399,5 +3569,21 @@ describe('the proxy commands in the local mode', () => {
     expect(plan.authProbe(authProbe)).toBe(false);
     expect(plan.daemonLabel(LOCAL_STATE)).toBe('local analytics mode');
     expect(printed().filter((line) => /Profile:|Client keys:/.test(line))).toEqual([]);
+  });
+
+  it('status after stop (no state file) prints no analytics project line and no connect hint', async () => {
+    const daemon = await import('../daemon-manager.js');
+    vi.mocked(daemon.readDaemonStatus).mockResolvedValue({ running: false, state: null });
+    const { coldStartTarget } = await import('../cold-start-target.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(coldStartTarget).mockResolvedValue({ kind: 'cwd', profile: 'epm-cdme' });
+    vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValue(undefined);
+    const { createProxyCommand } = await import('../index.js');
+
+    await createProxyCommand().parseAsync(['status'], { from: 'user' });
+
+    expect(printed()).toContain('Status: stopped');
+    expect(printed().filter((line) => /Analytics project|proxy connect --profile/.test(line))).toEqual([]);
+    expect(coldStartTarget).not.toHaveBeenCalled();
   });
 });

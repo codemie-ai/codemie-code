@@ -436,8 +436,9 @@ describe('createProxyAnalyticsCommand', () => {
       // The OS scheduler is not asked: the job reads as registered.
       vi.doMock('../../analytics/sync/scheduler/index.js', async () => ({
         ...(await vi.importActual<typeof import('../../analytics/sync/scheduler/index.js')>('../../analytics/sync/scheduler/index.js')),
-        createScheduler: () => ({ query: async () => 'enabled' }),
+        createScheduler: () => ({ query: async () => 'enabled', command: async () => null }),
       }));
+      vi.stubEnv('COPILOT_HOME', join(tempDir, '.copilot'));
       const missing = `Local analytics folder is missing (${join(tempDir, 'analytics', 'sessions')}) — Run \`codemie analytics sync install\` again.`;
 
       await runCommand(['status', '--claude-code-otlp']);

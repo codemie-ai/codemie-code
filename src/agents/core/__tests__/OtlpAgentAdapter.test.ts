@@ -73,6 +73,8 @@ vi.mock('@/utils/config.js', () => ({
     isLocalProfile: vi.fn(async () => false),
     loadLocalConfigProfile: loadLocalConfigProfileMock,
     loadGlobalConfigProfile: loadGlobalConfigProfileMock,
+    // No proxy analytics project: a missing method would read as a failed lookup, which is never pinned
+    analyticsProjectOf: vi.fn(async () => undefined),
   },
 }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async () => ({
@@ -207,7 +209,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     configLoadMock.mockResolvedValue({ codeMieProject: 'proj-1' });
     getCurrentCliVersionMock.mockResolvedValue('1.2.3');
     readPinnedProjectNameMock.mockResolvedValue(undefined);
-    pinProjectNameMock.mockImplementation(async (_sessionId: string, project: string) => project);
+    pinProjectNameMock.mockImplementation(async (_sessionId: string, project: string, origin?: 'proxy') => (origin ? { project, origin } : { project }));
     getRawGitOriginMock.mockResolvedValue('https://user:secret@git.example.com/org/repo.git');
     resolveProjectOriginMock.mockResolvedValue('profile');
     hasLocalConfigMock.mockResolvedValue(false);
@@ -589,7 +591,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     });
 
     it('returns the pinned project for a session without re-resolving from cwd', async () => {
-      readPinnedProjectNameMock.mockResolvedValue('pinned-project');
+      readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-project' });
       await run({ sessionId: 's1' });
       expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'pinned-project' });
       expect(getActiveProfileNameMock).not.toHaveBeenCalled();
@@ -600,12 +602,19 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(pinProjectNameMock).toHaveBeenCalledWith('s1', 'proj-1');
     });
 
-    it('CODEMIE_PROJECT wins over a pinned project, and is never itself pinned', async () => {
+    it('a pinned project wins over CODEMIE_PROJECT, so a resumed session keeps its project', async () => {
+      process.env['CODEMIE_PROJECT'] = 'env-project';
+      readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-project' });
+      await run({ sessionId: 's1' });
+      expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'pinned-project' });
+      expect(pinProjectNameMock).not.toHaveBeenCalled();
+    });
+
+    it('with no pin and no proxy analytics project, CODEMIE_PROJECT wins and is pinned with no origin', async () => {
       process.env['CODEMIE_PROJECT'] = 'env-project';
       await run({ sessionId: 's1' });
       expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'env-project' });
-      expect(readPinnedProjectNameMock).not.toHaveBeenCalled();
-      expect(pinProjectNameMock).not.toHaveBeenCalled();
+      expect(pinProjectNameMock).toHaveBeenCalledWith('s1', 'env-project');
     });
 
     it('does not consult or write the pin for a hook with no sessionId', async () => {
@@ -615,7 +624,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     });
 
     it("uses this hook's own resolved value when it loses the pin race", async () => {
-      pinProjectNameMock.mockResolvedValue('winner-project');
+      pinProjectNameMock.mockResolvedValue({ project: 'winner-project' });
       await run({ sessionId: 's1' });
       expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'winner-project' });
     });
@@ -1186,7 +1195,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     it('keeps the record project when the project changes mid-session; a later pin never overrides it', async () => {
       await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
       configLoadMock.mockResolvedValue({ codeMieProject: 'proj-2' });
-      readPinnedProjectNameMock.mockResolvedValue('pinned-other');
+      readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-other' });
       process.env['CODEMIE_PROJECT'] = 'env-other';
       await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
       expect(forwarded().map((e) => e['codemie_project_name'])).toEqual(['proj-1', 'proj-1']);
@@ -1366,6 +1375,28 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
         expect(forwardToSpool).toHaveBeenCalledTimes(2);
         expect(held()).toEqual([]);
         expect(finalize).toHaveBeenCalledWith(false);
+      });
+
+      it("a proxy-origin session's held entry stores the record's own project as project_at_cwd", async () => {
+        readPinnedProjectNameMock.mockResolvedValue({ project: 'proxy-p', origin: 'proxy' });
+        unreachable(true);
+        await start();
+        const [entry] = held();
+        expect(entry.fields).toMatchObject({ project: 'proxy-p', po: 'p', project_source: 'profile' });
+        expect(entry.project_at_cwd).toBe('proxy-p');
+      });
+
+      it("a proxy-origin session held for its owner stores the project as project_at_cwd; a cwd one keeps the folder's", async () => {
+        resolveHookCredentialsMock.mockResolvedValue({ cookies: { session: 'opaque' }, apiUrl: 'https://api', timestamp: 0 });
+        readPinnedProjectNameMock.mockResolvedValue({ project: 'proxy-p', origin: 'proxy' });
+        await start();
+        expect(held()).toEqual([expect.objectContaining({ project_at_cwd: 'proxy-p', fields: expect.objectContaining({ po: 'p' }) })]);
+
+        readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-cwd' });
+        await run({ sessionId: 's2', payload: [{ session_id: 's2' }] });
+        const second = held().find((e) => e.session_id === 's2');
+        expect(second?.project_at_cwd).toBe('proj-1');
+        expect(second?.fields).not.toHaveProperty('po');
       });
 
       it('holds once when every attempt was refused', async () => {

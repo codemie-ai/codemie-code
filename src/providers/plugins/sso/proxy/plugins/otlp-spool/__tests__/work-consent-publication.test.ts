@@ -21,11 +21,14 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({
   readState: vi.fn().mockResolvedValue({ targetUrl: 'https://analytics.example.com' }),
+  isDaemonAlive: vi.fn().mockResolvedValue(true),
+  readConnectionRecord: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: async () => h.creds }));
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: {
     getActiveProfileName: async () => 'p',
+    analyticsProjectOf: async () => undefined,
     load: async () => ({ name: 'p', codeMieProject: h.cfg.project }),
     hasLocalConfig: async () => false,
     resolveProjectOrigin: async () => 'profile',
@@ -34,7 +37,7 @@ vi.mock('@/utils/config.js', () => ({
 }));
 vi.mock('@/agents/core/session-project-pin.js', () => ({
   readPinnedProjectName: async () => undefined,
-  pinProjectName: async (_s: string, p: string) => p,
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('@/utils/processes.js', async (orig) => ({
   ...(await orig<typeof import('@/utils/processes.js')>()),

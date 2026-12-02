@@ -68,6 +68,7 @@ export type ProxyDoctorSectionId =
   | 'desktop'
   | 'claude-code-otlp'
   | 'connectors'
+  | 'analytics-project'
   | 'cli-path'
   | 'local'
   | 'verbose';

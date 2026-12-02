@@ -73,10 +73,26 @@ const copilotCollect = vi.fn();
 const claudeReadScope = vi.fn();
 const copilotReadScope = vi.fn();
 vi.mock('../analytics-connectors.js', () => ({
+  hasActiveAnalyticsConnector: async () => true,
   ANALYTICS_CONNECTORS: [
     { id: 'claude-code-otlp', collect: () => claudeCollect(), readScope: () => claudeReadScope() },
     { id: 'copilot-cli-otlp', collect: () => copilotCollect(), readScope: () => copilotReadScope() },
   ],
+}));
+
+const coldStartTarget = vi.fn();
+vi.mock('../cold-start-target.js', () => ({ coldStartTarget: (...args: unknown[]) => coldStartTarget(...args) }));
+const analyticsProjectOf = vi.fn();
+vi.mock('@/utils/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/config.js')>();
+  return { ConfigLoader: Object.assign(Object.create(actual.ConfigLoader), { analyticsProjectOf: (...args: unknown[]) => analyticsProjectOf(...args) }) };
+});
+const currentEvidenceIdentity = vi.fn();
+vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: () => currentEvidenceIdentity() }));
+const listConsents = vi.fn();
+vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/agents/core/evidence/consent-store.js')>()),
+  listConsents: (...args: unknown[]) => listConsents(...args),
 }));
 
 const STATE = {
@@ -157,10 +173,48 @@ describe('composeProxyDoctor', () => {
     copilotCollect.mockResolvedValue(copilotStatus());
     claudeReadScope.mockResolvedValue({ scope: 'user', paths: [] });
     copilotReadScope.mockResolvedValue({ scope: 'user', paths: [] });
+    coldStartTarget.mockResolvedValue(undefined); // a local-mode daemon: no analytics-project sections unless a test names a profile
+    currentEvidenceIdentity.mockResolvedValue(null);
+    listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  describe('the analytics project', () => {
+    const projectSections = async () => (await compose()).sections.filter((section) => section.id === 'analytics-project');
+
+    it("shows the proxy profile's analytics project", async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      expect(await projectSections()).toEqual([{ id: 'analytics-project', status: 'ok', message: 'Analytics project: P (profile work)' }]);
+    });
+
+    it('warns when the profile has no analytics project', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
+      analyticsProjectOf.mockResolvedValue(undefined);
+      const [section] = await projectSections();
+      expect(section).toMatchObject({ status: 'warn', message: expect.stringContaining("fall back to the folder's project") });
+    });
+
+    it('hints at connect when there is no proxy state and no record', async () => {
+      readDaemonStatus.mockResolvedValue({ running: false, state: null });
+      coldStartTarget.mockResolvedValue({ kind: 'cwd', profile: 'work' });
+      analyticsProjectOf.mockResolvedValue('P');
+      const sections = await projectSections();
+      expect(sections.some((section) => section.hint?.includes('codemie proxy connect --profile <yours>'))).toBe(true);
+    });
+
+    it('names a consent for another project as covering the analytics project, with no warning', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
+      listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
+      const sections = await projectSections();
+      expect(sections.some((section) => section.status === 'warn')).toBe(false);
+      expect(sections.some((section) => section.message === 'Consent for /work/repo (granted for project epm-cdme) covers the analytics project P')).toBe(true);
+    });
   });
 
   it('awaiting-login daemon: auth error naming codemie profile login, and no keyed request is made', async () => {
@@ -613,6 +667,7 @@ describe('composeProxyDoctor', () => {
     let home: string;
     let settings: Record<string, unknown>;
     let jobState: 'enabled' | 'disabled';
+    let jobCommand: { node: string; entry: string; args: string[]; env: Record<string, string> } | null;
     let marker: Date | null;
     let unreadableMarker: string | undefined;
     let runLog: string;
@@ -624,6 +679,7 @@ describe('composeProxyDoctor', () => {
       const { tmpdir } = await import('node:os');
       home = await mkdtemp(join(tmpdir(), 'doctor-local-'));
       vi.stubEnv('CODEMIE_HOME', home);
+      vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
       await writeFile(join(home, 'node'), '');
       await writeFile(join(home, 'codemie.js'), '');
       settings = {
@@ -636,6 +692,7 @@ describe('composeProxyDoctor', () => {
         localJob: { node: join(home, 'node'), entry: join(home, 'codemie.js') },
       };
       jobState = 'enabled';
+      jobCommand = { node: join(home, 'node'), entry: join(home, 'codemie.js'), args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
       marker = new Date('2026-11-21T03:00:05.000Z');
       unreadableMarker = undefined;
       runLog = '2026-11-21T03:00:05.000Z ok sent codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512 target=webhook';
@@ -660,7 +717,7 @@ describe('composeProxyDoctor', () => {
       }
     }
 
-    async function localPlan() {
+    async function localPlan(notSetUp: Array<{ label: string; reason?: string }> = []) {
       const { localDoctorPlan } = await import('../../shared/analytics-collection/local-doctor.js');
       return localDoctorPlan({
         loadSettings: async () => {
@@ -673,6 +730,7 @@ describe('composeProxyDoctor', () => {
           unregister: async () => false,
           query: async () => (name === JOB ? jobState : 'disabled'),
           exists: async () => 'present' as const,
+          command: async () => (name === JOB ? jobCommand : null),
         }),
         readLog: async () => runLog,
         readMarker: async (target: string) => {
@@ -682,12 +740,13 @@ describe('composeProxyDoctor', () => {
         now: () => new Date('2026-11-22T00:00:00.000Z'),
         print: () => undefined,
         modeLines: () => [],
-      });
+        resolveIdentity: async () => 'jane.doe@x.com',
+      }, async () => notSetUp);
     }
 
-    async function composeLocal(authProbe = true) {
+    async function composeLocal(authProbe = true, notSetUp: Array<{ label: string; reason?: string }> = []) {
       const { composeProxyDoctor } = await import('../doctor/compose.js');
-      return composeProxyDoctor({ authProbe, verbose: false, plan: await localPlan() });
+      return composeProxyDoctor({ authProbe, verbose: false, plan: await localPlan(notSetUp) });
     }
 
     const localRows = (report: { sections: Array<{ id: string; status: string; message: string; hint?: string }> }) =>
@@ -724,7 +783,7 @@ describe('composeProxyDoctor', () => {
       const { join } = await import('node:path');
       jobState = 'disabled';
       marker = null;
-      settings = { ...settings, localJob: { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js') } };
+      jobCommand = { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js'), args: ['analytics', 'sync', 'run', '--scheduled'], env: {} };
       const hint = 'Run `codemie analytics sync install` again.';
 
       expect(localRows(await composeLocal())).toEqual([
@@ -734,6 +793,22 @@ describe('composeProxyDoctor', () => {
         { status: 'info', message: 'Last run (webhook): 2026-11-21T03:00:05.000Z — sent (codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512)' },
         { status: 'info', message: 'Nothing delivered yet to webhook' },
       ]);
+    });
+
+    it('a client found and not set up is one local warning, and the report has that one warning and no error', async () => {
+      const { summaryLine } = await import('../doctor/command.js');
+      await sessionsFolder(['s1.hooks.jsonl']);
+      const clean = await composeLocal();
+
+      const report = await composeLocal(true, [{ label: 'Claude Code' }]);
+
+      expect(localRows(report)).toContainEqual({
+        status: 'warn',
+        message: 'Claude Code is on this machine and is not set up for the local mode',
+        hint: 'Run `codemie analytics sync install` again.',
+      });
+      expect(summaryLine(clean)).toBe('0 warnings, 0 errors');
+      expect(summaryLine(report)).toBe('1 warning, 0 errors');
     });
 
     it('a last run that failed warns with the run hint', async () => {
@@ -861,6 +936,7 @@ describe('composeProxyDoctor', () => {
       reports.push(await composeLocal());
       clientConnected.mockResolvedValue(true);
       reports.push(await composeLocal());
+      reports.push(await composeLocal(true, [{ label: 'Claude Code', reason: 'its settings already set CODEMIE_HOME' }]));
 
       const hints = reports.flatMap((report) => report.sections.map((s) => s.hint ?? ''));
       expect(hints.filter((hint) => hint.includes('codemie analytics sync install')).length).toBeGreaterThan(0);
