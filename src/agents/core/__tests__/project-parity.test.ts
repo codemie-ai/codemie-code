@@ -661,6 +661,34 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
     });
   });
 
+  describe('launch from the directory that holds the global config', () => {
+    it('hands the agent the selected profile project, not the legacy workspace project', async () => {
+      // CODEMIE_HOME is <tmp>/home, so <tmp> is the working dir whose `.codemie` is the global config dir.
+      const holder = path.join(tmp, 'holder');
+      await fs.mkdir(path.join(holder, '.codemie'), { recursive: true });
+      vi.stubEnv('CODEMIE_HOME', path.join(holder, '.codemie'));
+      await fs.writeFile(
+        path.join(holder, '.codemie', 'codemie-cli.config.json'),
+        JSON.stringify({
+          version: 2,
+          activeProfile: 'p',
+          profiles: { p: sso('own-project') },
+          workspace: { codeMieProject: 'legacy-project' },
+        })
+      );
+
+      vi.spyOn(process, 'cwd').mockReturnValue(holder);
+      const run = vi.fn().mockResolvedValue(undefined);
+      const cli = new AgentCLI(adapter(run)) as unknown as { handleRun: (a: string[], o: Record<string, unknown>) => Promise<void> };
+      await cli.handleRun([], { task: 'x' });
+      const env = run.mock.calls[0][1] as Record<string, string>;
+
+      // CODEMIE_PROJECT is what the proxy sends as X-CodeMie-Project.
+      expect(env.CODEMIE_PROJECT).toBe('own-project');
+      expect(env.CODEMIE_PROJECT_BINDING).not.toBe('local');
+    });
+  });
+
   describe('.env stays in the launch cwd', () => {
     it('reads sub/.env, not the parent .env, while config comes from the repo .codemie', async () => {
       await writeGlobal({ g: sso('g-project') }, 'g');
