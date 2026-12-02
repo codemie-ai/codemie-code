@@ -1,4 +1,5 @@
-import { readConnectionRecord, readState } from '@/cli/commands/proxy/daemon-manager.js';
+import { readState } from '@/cli/commands/proxy/daemon-manager.js';
+import { afterState } from '@/cli/commands/proxy/cold-start-target.js';
 import type { SSOCredentials } from '@/providers/core/types.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
@@ -18,7 +19,9 @@ import { logger } from '@/utils/logger.js';
  *
  * With no daemon state (a daemon still starting) and only for a caller that asks (`recordedProfile`: the fresh-session
  * recovery of a start the daemon cannot take yet), the same two URLs come from the profile the hook cold start brings the
- * daemon up on, selected by the cold start's own `resolveColdStartProfile`, so the login stamped here is the one that daemon uses.
+ * daemon up on: with no state, `coldStartTarget`'s order is the connection record, then the working directory's profile
+ * (`afterState`), so the login stamped here is the one that daemon uses. A local-mode state names no upstream URL, so
+ * its credentials are `null`, as before.
  *
  * Carries the signed-in email (`withVerifiedOwner`) so oauth2-proxy logins have an owner.
  *
@@ -40,14 +43,15 @@ export async function resolveHookCredentials(opts: { recordedProfile?: boolean }
 
 /**
  * The URLs the daemon of the profile the hook cold start uses starts with (`config.codeMieUrl` for sync, `config.baseUrl`
- * for the target): the recorded profile, or with no connection record the working directory's profile, as the cold start does.
+ * for the target): the recorded profile, or with no connection record the working directory's profile, as the cold start
+ * does. Called only after `readState()` found no state, so the state step of the order does not apply.
  */
 async function urlsOfRecordedProfile(): Promise<{ syncCodeMieUrl?: string; targetUrl?: string } | null> {
-  const record = await readConnectionRecord();
+  const target = await afterState(process.cwd());
   // Lazy: the cold start pulls in the whole connect machinery, which ordinary hooks never need.
   const coldStart = await import('@/cli/commands/proxy/otlp-cold-start.js');
-  const config = record
-    ? (await coldStart.resolveColdStartProfile(record.profile)).config
+  const config = target.kind === 'record'
+    ? (await coldStart.resolveColdStartProfile(target.profile)).config
     : await coldStart.loadWorkingDirectoryProfile();
   // A blank baseUrl starts no daemon, so there is no login to name.
   return config?.baseUrl?.trim() ? { syncCodeMieUrl: config.codeMieUrl, targetUrl: config.baseUrl } : null;

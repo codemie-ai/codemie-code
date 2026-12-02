@@ -12,7 +12,8 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { createOtlpIntake } from './otlp-intake.js';
 import { listSessionIds, useSpoolRoot } from './otlp-spool/spool-paths.js';
 import { localSpoolRoot } from './otlp-spool/analytics-folder-paths.js';
-import { sweepToFolder } from './otlp-spool/analytics-folder.js';
+import { readFolderHookRecords, sweepToFolder } from './otlp-spool/analytics-folder.js';
+import { withSessionLock } from './otlp-spool/session-lock.js';
 import { markSessionEnded } from './otlp-spool/session-status.js';
 import {
   SESSION_END_TYPE,
@@ -22,6 +23,14 @@ import {
 } from './otlp-spool/copilot-usage-enrichment.js';
 import { sweepIntervalMs } from './otlp-spool/spool-config.js';
 
+/** Whether the batch is a late end that the folder's records cover and the spool's alone do not. */
+async function coveredByFolderAlone(sessionId: string, agentName: string, batchEvents: Record<string, unknown>[]): Promise<boolean> {
+  const withFolder = lateSessionEndSkip(agentName, sessionId, batchEvents, () => readFolderHookRecords(sessionId));
+  const spoolAlone = lateSessionEndSkip(agentName, sessionId, batchEvents);
+  if (withFolder === undefined || spoolAlone === undefined) return false;
+  return withSessionLock(sessionId, async () => (await withFolder()) && !(await spoolAlone()));
+}
+
 class LocalAnalyticsInterceptor implements ProxyInterceptor {
   name = 'local-analytics';
 
@@ -29,9 +38,14 @@ class LocalAnalyticsInterceptor implements ProxyInterceptor {
   private sweeping?: Promise<void>;
   private readonly intake = createOtlpIntake({
     projectNamesOf: () => undefined,
-    // A late end hook of a Copilot CLI session whose end the sweep already recovered is accepted and not written.
-    skipHooksWrite: (sessionId, agentName, batchEvents) => lateSessionEndSkip(agentName, sessionId, batchEvents),
+    // A late end hook of a Copilot CLI session whose end the sweep already recovered is accepted and not written,
+    // the recovered end found in the spool or, once the session has moved, in the analytics folder.
+    skipHooksWrite: (sessionId, agentName, batchEvents) =>
+      lateSessionEndSkip(agentName, sessionId, batchEvents, () => readFolderHookRecords(sessionId)),
     afterHooksWrite: async (sessionId, agentName, batchEvents) => {
+      // A late end covered by the moved session alone belongs to a session already in the folder: nothing is started
+      // for it, so no spool file, status or usage row of that session is made again.
+      if (await coveredByFolderAlone(sessionId, agentName, batchEvents)) return;
       // Copilot writes its token rollup only after the sessionEnd hook exits: read it from here.
       scheduleCopilotUsageEnrichment(agentName, batchEvents);
       // Nothing is forwarded here, so the end of a session is marked when its hook is written.

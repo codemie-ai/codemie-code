@@ -1,6 +1,6 @@
 import { readClaudeAnalyticsPreferences } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js';
 import { consentHolds } from './consent-store.js';
-import type { EvidenceRecord } from './record-store.js';
+import { isProxyOrigin, type EvidenceRecord } from './record-store.js';
 import type { StopReason } from './stop-marker.js';
 
 /** Hook-time facts a recorded new-contract session is re-checked against (live in a hook, captured in an owner-pending entry). */
@@ -33,14 +33,16 @@ export async function currentGeneration(record: EvidenceRecord): Promise<number 
  * Why a recorded session must stop for content seen under `facts`, or undefined when it still holds.
  * One rule for the live transition gate, the post-stamp check, the owner-pending replay, the tick and the forwarder.
  * A record without a frozen generation cannot prove privacy continuity (collection toggle, folder, consent): it suspends;
- * nothing is invented for it and it is never upgraded.
+ * nothing is invented for it and it is never upgraded. A `proxy`-origin record skips the folder-project comparison; its
+ * consent's folder coverage still applies.
  */
 export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts): Promise<StopReason | undefined> {
   if (!hasScopeEvidence(record)) return 'scope_unproven';
   if (facts.generation !== record.collection_generation) return 'generation_changed';
-  if (canon(facts.projectAtCwd) !== canon(record.project ?? '')) return 'folder_changed';
+  // A proxy profile's project is not the folder's: only a cwd-sourced project is compared with the folder.
+  if (!isProxyOrigin(record) && canon(facts.projectAtCwd) !== canon(record.project ?? '')) return 'folder_changed';
   if (record.consent_ref) {
-    const scope = { owner_hash: record.owner_hash, api_identity: record.api_identity, project: record.project ?? '' };
+    const scope = { owner_hash: record.owner_hash, api_identity: record.api_identity, project: record.project ?? '', proxyProject: isProxyOrigin(record) };
     if (!facts.cwd) return 'folder_changed'; // coverage of the folder cannot be shown
     if (!(await consentHolds(record.consent_ref, scope, facts.cwd))) {
       return (await consentHolds(record.consent_ref, scope)) ? 'folder_changed' : 'consent_revoked';

@@ -53,6 +53,8 @@ export interface SyncSettings {
   local?: true;
   /** The node binary and CLI entry the local mode's job was installed with. */
   localJob?: { node: string; entry: string };
+  /** A look for the local mode's clients was made on this machine: no later scheduled run looks again. */
+  localSwitchTried?: true;
 }
 
 /** Raw flags accepted by `codemie analytics sync install`. */

@@ -8,14 +8,6 @@
  * Uses Gemini CLI's native --acp mode for stdio JSON-RPC communication.
  */
 
-import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
-import { AgentRegistry } from '../dist/agents/registry.js';
+import { launchAgent } from '../dist/cli/launch-agent.js';
 
-const agent = AgentRegistry.getAgent('gemini-acp');
-if (!agent) {
-  console.error('✗ Gemini CLI ACP agent not found in registry');
-  process.exit(1);
-}
-
-const cli = new AgentCLI(agent);
-await cli.run(process.argv);
+await launchAgent('gemini-acp', process.argv, '✗ Gemini CLI ACP agent not found in registry');

@@ -1,4 +1,4 @@
-import { attachConsentRef, readRecord } from '@/agents/core/evidence/record-store.js';
+import { attachConsentRef, isProxyOrigin, readRecord } from '@/agents/core/evidence/record-store.js';
 import { lookupConsent } from '@/agents/core/evidence/consent-store.js';
 import type { HoldReleaser, HoldReleaseVerdict } from './hold-release.js';
 
@@ -20,7 +20,7 @@ export const consentHoldReleaser: HoldReleaser = {
     if (record.funding_route === undefined || !record.project) return kept('not_eligible');
     if (record.consent_ref) return { outcome: 'released' }; // attached by an earlier run; the next pass sends it
     // No stored folder (recorded by an older build): only the all-folders consent can cover it.
-    const consent = await lookupConsent({ ...identity, project: record.project }, record.session_folder);
+    const consent = await lookupConsent({ ...identity, project: record.project, proxyProject: isProxyOrigin(record) }, record.session_folder);
     if (consent.kind === 'unknown') return { outcome: 'unavailable' };
     if (consent.kind === 'none') return kept('no_consent');
     const attached = await attachConsentRef(key, consent.ref);

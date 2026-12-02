@@ -9,7 +9,7 @@ import {
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { printNext, printNextSteps } from '../../related-commands.js';
 import type { ProxyStartOptions } from './start.js';
-import { resolveCollection } from '../shared/analytics-collection/resolve.js';
+import { resolveCollection, resolveGuardCollection } from '../shared/analytics-collection/resolve.js';
 import { disconnectTargets } from './disconnect-orchestrator.js';
 import { disconnectAll } from './disconnect-all.js';
 import { resetMcpAuth, RESET_NEXT_STEPS } from './reset-mcp-auth-orchestrator.js';
@@ -17,6 +17,7 @@ import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
+import { printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
 import {
   ANALYTICS_AGGREGATES,
@@ -223,7 +224,7 @@ export function createProxyCommand(): Command {
     .option('--profile <name>', 'Profile whose credentials to use')
     .action(async (opts: ProxyStartOptions) => {
       try {
-        await (await resolveCollection()).daemon.start(opts);
+        await (await resolveGuardCollection()).daemon.start(opts);
         printNext('proxy start');
       } catch (error) {
         printProxyError(error, 'Failed to start proxy');
@@ -256,7 +257,7 @@ export function createProxyCommand(): Command {
     .option('--profile <name>', 'Profile whose credentials to use (default: the running daemon\'s)')
     .action(async (opts: { profile?: string }) => {
       try {
-        await (await resolveCollection()).daemon.restart(opts);
+        await (await resolveGuardCollection()).daemon.restart(opts);
         printNext('proxy restart');
       } catch (error) {
         printProxyError(error, 'Failed to restart proxy');
@@ -281,6 +282,7 @@ export function createProxyCommand(): Command {
           console.log(JSON.stringify({ status: 'stopped' }, null, 2));
         } else {
           console.log('Status: stopped');
+          printAnalyticsProjectSections((await plan.analyticsProjectSections?.()) ?? [], '  ');
         }
         printNextSteps(plan.nextSteps('status'), { json: opts.json });
         return;
@@ -322,6 +324,8 @@ export function createProxyCommand(): Command {
       if (state.project) {
         console.log(`  Project: ${state.project}`);
       }
+      // The composition above already ran the analytics-project findings (`extraSections`): printed, not computed again
+      printAnalyticsProjectSections(report.sections, '  ');
       console.log(`  Version: ${state.version ?? 'older CLI'}`);
       console.log(`  Uptime:  ${formatUptime(uptimeSec)}`);
       if (issues) {
@@ -364,7 +368,7 @@ export function createProxyCommand(): Command {
     )
     .action(async (opts: UnifiedConnectOptions) => {
       try {
-        (await resolveCollection()).guardProxyCommand('connect');
+        (await resolveGuardCollection()).guardProxyCommand('connect');
       } catch (error) {
         printProxyError(error, 'Failed to connect proxy');
       }
@@ -434,7 +438,7 @@ export function createProxyCommand(): Command {
       scope?: 'user' | 'project';
     }) => {
       try {
-        (await resolveCollection()).guardProxyCommand('disconnect');
+        (await resolveGuardCollection()).guardProxyCommand('disconnect');
       } catch (error) {
         printProxyError(error, 'Failed to disconnect proxy');
       }

@@ -14,15 +14,8 @@ const taskIndex = process.argv.indexOf('--task');
 if (taskIndex !== -1 && taskIndex < process.argv.length - 1) {
   (async () => {
     try {
-      const { AgentRegistry } = await import('../agents/registry.js');
-      const { AgentCLI } = await import('../agents/core/AgentCLI.js');
-      const agent = AgentRegistry.getAgent('codemie-code');
-      if (!agent) {
-        console.error('CodeMie Code agent not found. Run: codemie doctor');
-        process.exit(1);
-      }
-      const cli = new AgentCLI(agent);
-      await cli.run(process.argv);
+      const { launchAgent } = await import('./launch-agent.js');
+      await launchAgent('codemie-code', process.argv, 'CodeMie Code agent not found. Run: codemie doctor');
       process.exit(0);
     } catch (error) {
       console.error('Failed to run task:', error);
