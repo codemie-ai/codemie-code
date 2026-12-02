@@ -108,6 +108,23 @@ describe('hosted-apps read commands', () => {
     expect(res.link ?? null).toBeNull();
   });
 
+  it('get shows the app without a link when the capabilities read fails', async () => {
+    svc.capabilities.mockRejectedValue(new Error('capabilities down'));
+    const res = (await run(['get', 'app-1', '--json'])) as Record<string, unknown>;
+    expect(handleHostedError).not.toHaveBeenCalled();
+    expect(res.link).toBeNull();
+    expect(res.etag).toBe('W/"7"');
+  });
+
+  it('get lists the versions of every page', async () => {
+    svc.listVersions
+      .mockResolvedValueOnce({ items: [{ id: 'v2', validation_state: 'accepted' }], next_cursor: 'page-2' })
+      .mockResolvedValueOnce({ items: [{ id: 'v1', validation_state: 'accepted' }], next_cursor: null });
+    const res = (await run(['get', 'app-1', '--json'])) as { versions: Array<{ id: string }> };
+    expect(res.versions.map((v) => v.id)).toEqual(['v2', 'v1']);
+    expect(svc.listVersions).toHaveBeenNthCalledWith(2, 'app-1', { cursor: 'page-2' });
+  });
+
   it('get --version adds validation', async () => {
     const res = (await run(['get', 'app-1', '--version', 'v1', '--json'])) as Record<string, unknown>;
     expect(svc.getVersionValidation).toHaveBeenCalledWith('app-1', 'v1', undefined);

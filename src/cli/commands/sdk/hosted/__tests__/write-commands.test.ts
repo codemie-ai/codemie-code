@@ -79,6 +79,13 @@ describe('hosted-apps write commands', () => {
     expect(stdout).not.toContain('Open it at');
   });
 
+  it('activate reports the activation when only the link lookup fails', async () => {
+    svc.capabilities.mockRejectedValue(new Error('capabilities down'));
+    const { stdout } = await run(['activate', 'app-1', 'v1', '--json']);
+    expect(handleHostedError).not.toHaveBeenCalled();
+    expect(JSON.parse(stdout)).toEqual({ app_id: 'app-1', version_id: 'v1', activated: true, link: null });
+  });
+
   it('update passes the etag verbatim', async () => {
     await run(['update', 'app-1', '--name', 'n', '--etag', '"app:app-1:7"']);
     expect(svc.updateApplication).toHaveBeenCalledWith('app-1', { name: 'n' }, { if_match: '"app:app-1:7"' });

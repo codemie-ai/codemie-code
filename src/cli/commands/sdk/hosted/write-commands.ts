@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import type { CodeMieClient, HostedApplicationUpdateRequest, HostedWriteOptions } from 'codemie-sdk';
 import { getSdkClient, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
-import { appLink, hostedErrorContext, listOpenUploads, type OpenUpload } from '@/cli/commands/sdk/services/hosted-apps.js';
+import { appLinkOrNull, hostedErrorContext, listOpenUploads, type OpenUpload } from '@/cli/commands/sdk/services/hosted-apps.js';
 import { printTable, printEmpty, optional } from '@/cli/commands/sdk/utils/render.js';
 import { handleHostedError } from './errors.js';
 
@@ -52,7 +52,7 @@ function addActivateCommand(cmd: Command): void {
       try {
         const svc = client.hostedApplications;
         await svc.activate(appId, { version_id: versionId });
-        const link = appLink(await svc.capabilities(), appId);
+        const link = await appLinkOrNull(svc, appId);
         spinner.stop();
         if (json) {
           outputJson({ app_id: appId, version_id: versionId, activated: true, link });

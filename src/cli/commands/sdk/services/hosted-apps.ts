@@ -72,14 +72,41 @@ export async function listHostedApps(
 }
 
 /**
- * An app with its etag, its versions and its link, plus the validation report of `versionId` when given.
+ * The link of an app, or null when the platform gives no origin or the capabilities read fails: the link
+ * is extra information, so a failed lookup never fails the command that asked for it.
+ *
+ * @param svc - The SDK's hosted application service
+ * @param appId - The app to link to
+ * @returns The app link, or null
+ */
+export async function appLinkOrNull(svc: HostedApplicationService, appId: string): Promise<string | null> {
+  return svc.capabilities().then(
+    (caps) => appLink(caps, appId),
+    () => null,
+  );
+}
+
+/** Every version of one app, all pages, in the order the platform lists them (newest first). */
+async function allVersions(svc: HostedApplicationService, appId: string): Promise<HostedApplicationVersion[]> {
+  const versions: HostedApplicationVersion[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await svc.listVersions(appId, cursor ? { cursor } : undefined);
+    versions.push(...page.items);
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return versions;
+}
+
+/**
+ * An app with its etag, all its versions and its link, plus the validation report of `versionId` when given.
  *
  * @param client - An authenticated SDK client
  * @param appId - The app to read
  * @param versionId - A version whose validation report to add
- * @returns The details `get` prints and outputs under --json
- * @throws The SDK's hosted error (ApiError or a HostedAppError subclass) when the app, its versions,
- *   the capabilities or the report cannot be read
+ * @returns The details `get` prints and outputs under --json; `link` is null when the capabilities read fails
+ * @throws The SDK's hosted error (ApiError or a HostedAppError subclass) when the app, its versions or the
+ *   report cannot be read
  */
 export async function getAppDetails(
   client: CodeMieClient,
@@ -87,16 +114,16 @@ export async function getAppDetails(
   versionId?: string,
 ): Promise<HostedAppDetails> {
   const svc = client.hostedApplications;
-  const [app, versions, caps] = await Promise.all([
+  const [app, versions, link] = await Promise.all([
     svc.getApplication(appId),
-    svc.listVersions(appId),
-    svc.capabilities(),
+    allVersions(svc, appId),
+    appLinkOrNull(svc, appId),
   ]);
   const details: HostedAppDetails = {
     app,
     etag: app.etag ?? null,
-    versions: versions.items,
-    link: appLink(caps, appId),
+    versions,
+    link,
   };
   if (versionId) {
     details.validation = await svc.getVersionValidation(appId, versionId, undefined);
@@ -132,18 +159,9 @@ async function ownAppIds(svc: HostedApplicationService): Promise<string[]> {
 
 /** The versions of one app still in the upload state, all pages, newest first. */
 async function appUploads(svc: HostedApplicationService, appId: string): Promise<OpenUpload[]> {
-  const uploads: OpenUpload[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await svc.listVersions(appId, cursor ? { cursor } : undefined);
-    for (const v of page.items) {
-      if (v.validation_state === 'uploading') {
-        uploads.push({ app_id: appId, version_id: v.id, created_at: v.created_at ?? null });
-      }
-    }
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor);
-  return uploads;
+  return (await allVersions(svc, appId))
+    .filter((v) => v.validation_state === 'uploading')
+    .map((v) => ({ app_id: appId, version_id: v.id, created_at: v.created_at ?? null }));
 }
 
 /** `fn` over `items`, at most `limit` at a time; results in the order of `items`. */
