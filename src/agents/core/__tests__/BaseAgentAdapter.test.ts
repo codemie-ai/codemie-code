@@ -1101,6 +1101,7 @@ describe('BaseAgentAdapter', () => {
       vi.mocked(executeBeforeRun).mockImplementation((_adapter: any, _lifecycle: any, _name: any, env: any) =>
         Promise.resolve({
           ...env,
+          CODEMIE_BASE_URL: 'http://localhost:3000',
           OPENCODE_CONFIG_CONTENT: JSON.stringify({
             model: 'codemie-proxy/gpt-5',
             provider: { 'codemie-proxy': { options: { apiKey: 'proxy-handled' } } },
@@ -1131,7 +1132,7 @@ describe('BaseAgentAdapter', () => {
       try {
         const { executeBeforeRun } = await import('../lifecycle-helpers.js');
         vi.mocked(executeBeforeRun).mockImplementation((_adapter: any, _lifecycle: any, _name: any, env: any) =>
-          Promise.resolve({ ...env, OPENCODE_CONFIG: path }),
+          Promise.resolve({ ...env, CODEMIE_BASE_URL: 'http://localhost:3000', OPENCODE_CONFIG: path }),
         );
         const adapter = new DryRunAdapter(dryRunMetadata);
 
@@ -1167,7 +1168,7 @@ describe('BaseAgentAdapter', () => {
     it('stops the proxy before returning when the profile uses SSO/JWT auth (regression: process must not hang)', async () => {
       const { executeBeforeRun } = await import('../lifecycle-helpers.js');
       vi.mocked(executeBeforeRun).mockImplementation((_adapter: any, _lifecycle: any, _name: any, env: any) =>
-        Promise.resolve({ ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5' }) }),
+        Promise.resolve({ ...env, CODEMIE_BASE_URL: 'http://localhost:3000', OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5' }) }),
       );
       const adapter = new DryRunAdapter(dryRunMetadata);
 
