@@ -280,7 +280,7 @@ describe('OpenCode beforeRun', () => {
     // injected and active-duration tracking is unavailable in that setup; the
     // in-process lifecycle metrics and sync timer still run.
     expect(env.CODEMIE_OPENCODE_TRANSCRIPT).toBe('/data/opencode/opencode.db');
-    expect(env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT as string)).toEqual({ experimental: { subagent_depth: 2 } });
   });
 
   it('merges profile hooks on top of the defaults', async () => {

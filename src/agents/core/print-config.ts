@@ -1,19 +1,17 @@
-import { readFileSync } from 'fs';
+import { readEffectiveOpenCodeConfig } from './opencode-session-config.js';
 
 /**
- * Reads the opencode config beforeRun() generated back out of env — either the
- * inline OPENCODE_CONFIG_CONTENT channel or the OPENCODE_CONFIG temp-file
- * fallback. Throws if beforeRun's early-return path (missing/invalid
- * CODEMIE_BASE_URL) left neither populated.
+ * Reads the opencode config beforeRun() generated back out of env: the inline
+ * OPENCODE_CONFIG_CONTENT channel overlaid on the OPENCODE_CONFIG temp-file
+ * fallback. beforeRun always supplies an inline `experimental`, so channel presence
+ * no longer proves a base URL existed: check the URL itself and throw the same
+ * error when it is missing or invalid.
  */
 export function extractGeneratedConfig(env: NodeJS.ProcessEnv): unknown {
-  if (env.OPENCODE_CONFIG_CONTENT) {
-    return JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+  const baseUrl = env.CODEMIE_BASE_URL;
+  const validUrl = typeof baseUrl === 'string' && /^https?:\/\//.test(baseUrl);
+  if (!validUrl) {
+    throw new Error('Could not generate opencode config: CODEMIE_BASE_URL is missing or invalid');
   }
-
-  if (env.OPENCODE_CONFIG) {
-    return JSON.parse(readFileSync(env.OPENCODE_CONFIG, 'utf-8'));
-  }
-
-  throw new Error('Could not generate opencode config: CODEMIE_BASE_URL is missing or invalid');
+  return readEffectiveOpenCodeConfig(env);
 }

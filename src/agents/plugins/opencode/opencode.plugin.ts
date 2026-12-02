@@ -20,7 +20,7 @@ import { getHooksPluginDirUrl, cleanupHooksPluginDir } from '../codemie-code-hoo
 import type { HookProcessingConfig } from '../../../cli/commands/hook.js';
 import { sendPathApiUrl } from '../../core/session/send-path.js';
 import { toBedrockModelId } from '../../../providers/plugins/bedrock/bedrock.utils.js';
-import { MAX_ENV_SIZE, writeConfigToTempFile } from '../../core/temp-config.js';
+import { applyOpenCodeSessionConfig } from '../../core/opencode-session-config.js';
 import { ensureSessionFile } from '../../core/session/ensure-session.js';
 
 /**
@@ -354,12 +354,16 @@ export const OpenCodePluginMetadata: AgentMetadata = {
       const provider = env.CODEMIE_PROVIDER;
       const baseUrl = env.CODEMIE_BASE_URL;
 
+      const sessionOpts = { agentTag: 'opencode' as const, silent: Boolean((this as { metadata?: { silentMode?: boolean } } | undefined)?.metadata?.silentMode ?? OpenCodePluginMetadata.silentMode) };
+
       if (!baseUrl) {
+        applyOpenCodeSessionConfig(env, undefined, sessionOpts);
         return env;
       }
 
       if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
         logger.warn(`Invalid CODEMIE_BASE_URL format: ${baseUrl}`, { agent: 'opencode' });
+        applyOpenCodeSessionConfig(env, undefined, sessionOpts);
         return env;
       }
 
@@ -472,28 +476,9 @@ export const OpenCodePluginMetadata: AgentMetadata = {
       logger.debug(`[opencode] Injected hooks plugin: ${pluginUrl}`);
 
       env.OPENCODE_DISABLE_SHARE = 'true';
-      const configJson = JSON.stringify(openCodeConfig);
-
-      // Config injection strategy:
-      // 1. Primary: OPENCODE_CONFIG_CONTENT env var (inline JSON)
-      // 2. Fallback: OPENCODE_CONFIG env var pointing to temp file
-      // See tech spec ADR-002 and "Fallback Strategy" section
-      if (configJson.length > MAX_ENV_SIZE) {
-        logger.warn(`Config size (${configJson.length} bytes) exceeds env var limit (${MAX_ENV_SIZE}), using temp file fallback`, {
-          agent: 'opencode'
-        });
-
-        const configPath = writeConfigToTempFile(configJson, 'opencode');
-        logger.debug(`[opencode] Wrote config to temp file: ${configPath}`);
-
-        // OPENCODE_CONFIG is verified in OpenCode source: src/flag/flag.ts
-        env.OPENCODE_CONFIG = configPath;
-        return env;
-      }
-
-      // Primary path: inject config inline via OPENCODE_CONFIG_CONTENT
-      // Verified in OpenCode source: src/config/config.ts:93-96
-      env.OPENCODE_CONFIG_CONTENT = configJson;
+      // Inline OPENCODE_CONFIG_CONTENT carries experimental.subagent_depth and, when the
+      // generated config exceeds the env limit, the rest moves to an OPENCODE_CONFIG temp file.
+      applyOpenCodeSessionConfig(env, openCodeConfig, sessionOpts);
       return env;
     },
 
