@@ -655,8 +655,9 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
       );
       expect(await findNearestConfigDir(proj)).toBe(proj);
       expect(await managedProject(proj)).toBe('x-project');
-      // The workspace root itself is the start dir: ordinary behavior, unchanged.
+      // The start dir that holds the global config file is skipped too: no local scope there.
       expect(await findNearestConfigDir(ws)).toBe(ws);
+      expect(await ConfigLoader.hasLocalConfig(ws)).toBe(false);
     });
   });
 
