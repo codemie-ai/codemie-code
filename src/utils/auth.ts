@@ -22,13 +22,19 @@ export interface AuthenticationOptions {
    * flag-triggered headless run can still have one attached (CI with a pty).
    */
   nonInteractive?: boolean;
+  /**
+   * When true, the SSO client is built without the spinner and its status lines, so a caller that
+   * reports a missing session itself prints the only message.
+   */
+  quiet?: boolean;
 }
 
 /**
  * Get authenticated CodeMie client with automatic re-authentication on failure
  *
  * @param config - Provider configuration
- * @param options - Authentication behaviour; set `nonInteractive` to forbid prompting
+ * @param options - Authentication behaviour; set `nonInteractive` to forbid prompting, `quiet` to
+ *   build the SSO client without status output
  * @returns Authenticated CodeMieClient instance
  * @throws ConfigurationError if authentication fails and user declines re-auth,
  *         or immediately when `nonInteractive` is set
@@ -63,8 +69,9 @@ export async function getAuthenticatedClient(
     });
   }
 
+  const quiet = Boolean(options.quiet);
   try {
-    return await getCodemieClient();
+    return await getCodemieClient(quiet);
   } catch (error) {
     if (
       !options.nonInteractive
@@ -73,7 +80,7 @@ export async function getAuthenticatedClient(
     ) {
       const reauthed = await promptReauthentication(config);
       if (reauthed) {
-        return await getCodemieClient();
+        return await getCodemieClient(quiet);
       }
     }
     throw error;

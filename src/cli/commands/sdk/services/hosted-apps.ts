@@ -37,6 +37,12 @@ export function appLink(caps: HostedApplicationCapabilities, appId: string): str
   return `${first.replace(/\/+$/, '')}/apps/${appId}/view`;
 }
 
+/**
+ * The list row of an app: id, name, project, creator, and the live version id or whether one exists.
+ *
+ * @param app - An app as the SDK returns it
+ * @returns The row `list` prints and outputs under --json
+ */
 export function toAppRow(app: HostedApplication): HostedAppRow {
   return {
     id: app.id,
@@ -48,6 +54,14 @@ export function toAppRow(app: HostedApplication): HostedAppRow {
   };
 }
 
+/**
+ * One page of the hosted app catalog, as list rows.
+ *
+ * @param client - An authenticated SDK client
+ * @param params - The SDK catalog filters, passed as given
+ * @returns The rows of the page and the cursor of the next one (null on the last page)
+ * @throws The SDK's hosted error (ApiError or a HostedAppError subclass) when the platform refuses the read
+ */
 export async function listHostedApps(
   client: CodeMieClient,
   params: HostedApplicationListParams,
@@ -56,6 +70,16 @@ export async function listHostedApps(
   return { items: res.items.map(toAppRow), next_cursor: res.next_cursor ?? null };
 }
 
+/**
+ * An app with its etag, its versions and its link, plus the validation report of `versionId` when given.
+ *
+ * @param client - An authenticated SDK client
+ * @param appId - The app to read
+ * @param versionId - A version whose validation report to add
+ * @returns The details `get` prints and outputs under --json
+ * @throws The SDK's hosted error (ApiError or a HostedAppError subclass) when the app, its versions,
+ *   the capabilities or the report cannot be read
+ */
 export async function getAppDetails(
   client: CodeMieClient,
   appId: string,

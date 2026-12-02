@@ -287,84 +287,111 @@ async function cancel(deps: DeployDeps, appId: string, versionId: string, failur
   return false;
 }
 
+/** What an upload has created so far; a failure after start cancels `versionId`. */
+interface UploadProgress {
+  appId?: string;
+  versionId?: string;
+}
+
+/** Start a version of `appId`; a network failure replays it once with the same idempotency key. */
+function startVersion(
+  deps: DeployDeps,
+  req: UploadRequest,
+  appId: string,
+  sha256: string,
+): Promise<HostedApplicationVersionStart> {
+  const startRequest = {
+    filename: req.filename,
+    artifact_kind: artifactKindOf(req.filename),
+    byte_size: req.artifact.length,
+    sha256,
+    routing_mode: req.routing,
+    site_root_hint: req.siteRootHint,
+    entrypoint_hint: req.entryHint,
+  };
+  const startOptions = { idempotency_key: randomUUID() };
+  return withReplay(() => deps.hosted.startVersion(appId, startRequest, startOptions), 'start');
+}
+
+/** Create the app when asked, then start, transfer and complete a version, recording each id in `progress`. */
+async function sendVersion(
+  deps: DeployDeps,
+  req: UploadRequest,
+  progress: UploadProgress,
+  signal: AbortSignal,
+): Promise<Extract<UploadOutcome, { status: 'queued' }>> {
+  signal.throwIfAborted();
+  const appId = 'create' in req.app
+    ? (await deps.hosted.createApplication(req.app.create, { idempotency_key: randomUUID() })).id
+    : req.app.id;
+  progress.appId = appId;
+  if ('create' in req.app) deps.emit({ app_id: appId });
+  signal.throwIfAborted();
+
+  const sha256 = createHash('sha256').update(req.artifact).digest('hex');
+  const started = await startVersion(deps, req, appId, sha256);
+  progress.versionId = started.version_id;
+  deps.emit({ version_id: started.version_id });
+  signal.throwIfAborted();
+
+  const receipt = await transfer(deps, appId, started, req.artifact, signal);
+  const versionEtag = receipt.version_etag || started.version_etag;
+  signal.throwIfAborted();
+
+  const deadline = await complete(deps, req, appId, started, sha256, versionEtag, signal);
+  signal.throwIfAborted();
+  return { status: 'queued', appId, versionId: started.version_id, deadline };
+}
+
+/** Log why the upload stopped; returns the failure, or undefined when a signal stopped it. */
+async function logUploadStop(
+  deps: DeployDeps,
+  error: unknown,
+  appId: string | undefined,
+  creating: boolean,
+  signal: AbortSignal,
+): Promise<{ error: unknown; text: string } | undefined> {
+  if (signal.aborted) {
+    deps.log('Interrupted.');
+    return undefined;
+  }
+  const text = await describeDeployFailure(deps, error, appId, creating);
+  logger.debug(
+    'Hosted deploy upload failed',
+    ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error, code: platformCode(error) }),
+  );
+  deps.log(text);
+  return { error, text };
+}
+
 /**
  * Create the app when asked, then start, transfer and complete a version, as the SDK's `uploadVersion`
- * does, emitting each id as soon as it exists. A failure or an abort after start cancels the version
- * (one `finally` owns the cancel). A network failure at start or complete replays that step once with
- * the same idempotency key; the "wait for a running check" refusal at complete is retried every
- * `pollSec` within `timeoutSec`. No key is ever logged.
+ * does, emitting each id as soon as it exists. A failure or an abort after start cancels the version.
+ * A network failure at start or complete replays that step once with the same idempotency key; the
+ * "wait for a running check" refusal at complete is retried every `pollSec` within `timeoutSec`. No key
+ * is ever logged.
  */
 export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: AbortSignal): Promise<UploadOutcome> {
   const creating = 'create' in req.app;
-  let appId: string | undefined = 'id' in req.app ? req.app.id : undefined;
-  let versionId: string | undefined;
-  let queued = false;
-  let interrupted = false;
-  let failure: unknown;
-  let failureText: string | undefined;
-  let canceled = false;
-
+  const progress: UploadProgress = { appId: 'id' in req.app ? req.app.id : undefined };
+  let stop: { error: unknown; text: string } | undefined;
   try {
-    signal.throwIfAborted();
-    appId = 'create' in req.app
-      ? (await deps.hosted.createApplication(req.app.create, { idempotency_key: randomUUID() })).id
-      : req.app.id;
-    if (creating) deps.emit({ app_id: appId });
-    signal.throwIfAborted();
-    const targetApp = appId;
-
-    const sha256 = createHash('sha256').update(req.artifact).digest('hex');
-    const startRequest = {
-      filename: req.filename,
-      artifact_kind: artifactKindOf(req.filename),
-      byte_size: req.artifact.length,
-      sha256,
-      routing_mode: req.routing,
-      site_root_hint: req.siteRootHint,
-      entrypoint_hint: req.entryHint,
-    };
-    const startOptions = { idempotency_key: randomUUID() };
-    const started = await withReplay(() => deps.hosted.startVersion(targetApp, startRequest, startOptions), 'start');
-    versionId = started.version_id;
-    deps.emit({ version_id: versionId });
-    signal.throwIfAborted();
-
-    const receipt = await transfer(deps, targetApp, started, req.artifact, signal);
-    const versionEtag = receipt.version_etag || started.version_etag;
-    signal.throwIfAborted();
-
-    const deadline = await complete(deps, req, targetApp, started, sha256, versionEtag, signal);
-    signal.throwIfAborted();
-    queued = true;
-    return { status: 'queued', appId: targetApp, versionId, deadline };
+    return await sendVersion(deps, req, progress, signal);
   } catch (error) {
-    if (!signal.aborted) {
-      failure = error;
-      failureText = await describeDeployFailure(deps, error, appId, creating);
-      logger.debug(
-        'Hosted deploy upload failed',
-        ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error, code: platformCode(error) }),
-      );
-      deps.log(failureText);
-    } else {
-      interrupted = true;
-      deps.log('Interrupted.');
-    }
-  } finally {
-    if (versionId !== undefined && appId !== undefined && !queued) {
-      canceled = await cancel(deps, appId, versionId, failureText);
-    }
+    stop = await logUploadStop(deps, error, progress.appId, creating, signal);
   }
 
+  const { appId, versionId } = progress;
+  const canceled = appId !== undefined && versionId !== undefined && (await cancel(deps, appId, versionId, stop?.text));
   if (creating && appId !== undefined && versionId === undefined) {
     deps.log(redeployHint(appId, req.inputPath));
   }
   return {
-    status: interrupted ? 'interrupted' : 'failed',
+    status: stop ? 'failed' : 'interrupted',
     appId,
     versionId,
-    error: failure,
-    failureText,
+    error: stop?.error,
+    failureText: stop?.text,
     canceled,
   };
 }

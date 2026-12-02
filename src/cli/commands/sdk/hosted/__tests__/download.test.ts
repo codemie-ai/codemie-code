@@ -16,7 +16,7 @@ vi.mock('@/cli/commands/sdk/utils/cli-utils.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/cli/commands/sdk/utils/cli-utils.js')>();
   return { ...actual, getSdkClient: vi.fn(async () => ({ hostedApplications: svc })) };
 });
-vi.mock('../errors.js', () => ({ handleHostedError }));
+vi.mock('../errors.js', () => ({ handleHostedError, describeHostedRefusal: vi.fn(() => null) }));
 vi.mock('ora', () => ({
   default: () => ({ start() { return this; }, stop() { return this; }, succeed() { return this; }, fail() { return this; } }),
 }));
@@ -105,6 +105,24 @@ describe('resolveDownloadTarget', () => {
       await expect(resolveDownloadTarget(undefined, name, 'text/html', 'app-1', work)).rejects.toBeInstanceOf(
         PathSecurityError,
       );
+    }
+  });
+
+  it('names the file after the app id when the original name is a dot-file, a device name or not a page or ZIP', async () => {
+    const cases: Array<[string, string, string]> = [
+      ['.npmrc', 'text/html', 'app-1.html'],
+      ['dist/.envrc', 'application/zip', 'app-1.zip'],
+      ['.page.html', 'text/html', 'app-1.html'],
+      ['run.sh', 'text/html', 'app-1.html'],
+      ['NUL.html', 'text/html', 'app-1.html'],
+      ['con.zip', 'application/zip', 'app-1.zip'],
+      ['a:b.html', 'text/html', 'app-1.html'],
+      ['site.ZIP', 'application/octet-stream', 'site.ZIP'],
+      ['page.htm', 'text/html', 'page.htm'],
+      ['notes.txt', 'application/octet-stream', 'app-1'],
+    ];
+    for (const [name, type, saved] of cases) {
+      await expect(resolveDownloadTarget(undefined, name, type, 'app-1', work)).resolves.toBe(path.join(realWork, saved));
     }
   });
 
@@ -308,6 +326,22 @@ describe('hosted-apps download command', () => {
       appId: 'app-1',
     });
     expect(await readFile(path.join(realWork, 'page.html'), 'utf8')).toBe('old');
+  });
+
+  it('prints an error document naming the app and the version before the refusal under --json', async () => {
+    await writeFile(path.join(realWork, 'page.html'), 'old');
+    svc.downloadOriginal.mockResolvedValue(download(['new']));
+    const out: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a) => void out.push(a.join(' ')));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      createHostedAppsSubcommand().parseAsync(['download', 'app-1', '--version', 'v2', '--json'], { from: 'user' }),
+    ).rejects.toThrow('hosted-error-handled');
+
+    const doc = JSON.parse(out.join('\n'));
+    expect(doc).toMatchObject({ app_id: 'app-1', version_id: 'v2', path: null, bytes: null });
+    expect(doc.error).toContain('already exists');
   });
 
   it('turns a signal into an abort, cleans up, releases the trap and exits 130', async () => {

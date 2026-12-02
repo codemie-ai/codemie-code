@@ -293,6 +293,17 @@ describe('buildArtifact', () => {
     expect((await buildArtifact(input)).bytes).toBe(bytes);
   });
 
+  it('refuses an entry whose folder was swapped for a link to outside after the walk', async () => {
+    await writeFiles(path.join(realWork, 'site'), { 'index.html': '<p/>', 'sub/page.html': 'inside' });
+    await writeFile(path.join(outside, 'page.html'), 'outside');
+    const input = await readDeployInput('site', work, LIVE_LIMITS);
+    await rm(path.join(realWork, 'site', 'sub'), { recursive: true });
+    await symlink(outside, path.join(realWork, 'site', 'sub'), 'dir');
+
+    await expect(buildArtifact(input)).rejects.toBeInstanceOf(PathSecurityError);
+    expect(input.artifact).toBeUndefined();
+  });
+
   it('packs a large file and several small ones with identical contents, all deflated', async () => {
     const site = path.join(realWork, 'big');
     await mkdir(site);

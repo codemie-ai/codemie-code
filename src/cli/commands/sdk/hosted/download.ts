@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import type { CodeMieClient, HostedApplicationDownload } from 'codemie-sdk';
 import { getSdkClient, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
-import { handleHostedError } from './errors.js';
+import { describeHostedRefusal, handleHostedError } from './errors.js';
 import { CodeMieError, ConfigurationError, PathSecurityError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
@@ -18,6 +18,9 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml']);
 const ZIP_TYPES = new Set(['application/zip', 'application/x-zip-compressed', 'application/x-zip']);
 const TRAPPED_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+/** Extensions a default download name may keep: the kinds a hosted app is uploaded as. */
+const ORIGINAL_EXTENSIONS = new Set(['.html', '.htm', '.zip']);
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const EXIT_INTERRUPTED = 130;
 
 /** The server sent a different number of bytes than its content length. */
@@ -66,12 +69,30 @@ function defaultExtension(contentType: string): string {
   return '';
 }
 
-/** The original upload's name cut to its base name, or `<app-id>.html|.zip` when the server sends none. */
+/** Whether a server-sent base name may name the file: an .html, .htm or .zip, no leading dot, no ':', no device name. */
+function isPlainOriginal(name: string): boolean {
+  return (
+    ORIGINAL_EXTENSIONS.has(path.extname(name).toLowerCase()) &&
+    !name.startsWith('.') &&
+    !name.includes(':') &&
+    !WINDOWS_DEVICE.test(name)
+  );
+}
+
+/**
+ * The original upload's name cut to its base name. A name the server did not send, or one that could
+ * make a dot-file, a device name or a file of another kind, becomes `<app-id>` plus the extension of
+ * the content type (or of a page or ZIP name).
+ */
 function originalName(filename: string | null, contentType: string, appId: string): string {
-  if (filename === null) {
-    return assertSafeName(`${appId}${defaultExtension(contentType)}`, appId);
+  if (filename !== null) {
+    const base = assertSafeName(filename.split(/[\\/]/).pop() ?? '', filename);
+    if (isPlainOriginal(base)) return base;
+    const own = path.extname(base).toLowerCase();
+    const extension = defaultExtension(contentType) || (ORIGINAL_EXTENSIONS.has(own) ? own : '');
+    return assertSafeName(`${appId}${extension}`, appId);
   }
-  return assertSafeName(filename.split(/[\\/]/).pop() ?? '', filename);
+  return assertSafeName(`${appId}${defaultExtension(contentType)}`, appId);
 }
 
 async function isDirectory(p: string): Promise<boolean> {
@@ -317,8 +338,13 @@ async function runDownload(appId: string, opts: DownloadCommandOptions): Promise
   }
 
   if (!saved) {
-    if (trap.interrupted) {
-      console.error(chalk.yellow('Download interrupted. Nothing was saved.'));
+    const interrupted = trap.interrupted ? 'Download interrupted. Nothing was saved.' : null;
+    if (json) {
+      const error = interrupted ?? describeHostedRefusal(failure, { appId }) ?? (failure instanceof Error ? failure.message : String(failure));
+      outputJson({ app_id: appId, version_id: opts.version ?? null, path: null, bytes: null, error });
+    }
+    if (interrupted) {
+      console.error(chalk.yellow(interrupted));
       process.exit(EXIT_INTERRUPTED);
     }
     handleHostedError(failure, 'download hosted app', { appId });

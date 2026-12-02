@@ -125,14 +125,14 @@ describe("getSdkClient", () => {
     process.env.CODEMIE_AGENT = "claude";
     vi.mocked(getAuthenticatedClient).mockResolvedValue({} as never);
     await getSdkClient();
-    expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: true });
+    expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: true, quiet: true });
   });
 
   it("passes nonInteractive: false on a TTY with CODEMIE_NO_PROMPTS=0 and no agent", async () => {
     process.env.CODEMIE_NO_PROMPTS = "0";
     vi.mocked(getAuthenticatedClient).mockResolvedValue({} as never);
     await getSdkClient();
-    expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: false });
+    expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: false, quiet: false });
   });
 
   it.each(["SSO authentication required. Run codemie setup", "Authentication expired. Re-login"])(

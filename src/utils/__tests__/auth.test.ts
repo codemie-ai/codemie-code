@@ -86,6 +86,16 @@ describe('Auth Utilities', () => {
       expect(getCodemieClient).toHaveBeenCalledTimes(1);
     });
 
+    it('builds the SSO client without status output when asked to be quiet', async () => {
+      getCodemieClient.mockResolvedValue({} as any);
+
+      const { getAuthenticatedClient } = await import('../auth.js');
+      await getAuthenticatedClient(mockConfig, { nonInteractive: true, quiet: true });
+      await getAuthenticatedClient(mockConfig);
+
+      expect(getCodemieClient.mock.calls).toEqual([[true], [false]]);
+    });
+
     it('should retry after successful re-authentication', async () => {
       const mockClient = { assistants: { list: vi.fn() } } as any;
       const authError = new ConfigurationError('SSO authentication required. Please run "codemie setup" with SSO provider first.');

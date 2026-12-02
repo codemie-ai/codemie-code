@@ -24,7 +24,7 @@ import {
   type SettleOutcome,
   type UploadOutcome,
 } from './deploy-flow.js';
-import { handleHostedError } from './errors.js';
+import { handleHostedError, type HostedRefusalContext } from './errors.js';
 import { scanOtherSites, type OtherSite } from './external-loads.js';
 import { trapDeploySignals } from './interrupt.js';
 
@@ -67,6 +67,9 @@ export function validateDeployOptions(argPath: string | undefined, opts: DeployO
   }
   if (argPath === undefined && !opts.version) {
     throw new ConfigurationError(`A path is required, unless --version configures an existing version. Usage: ${CMD} <path>`);
+  }
+  if (opts.version && opts.dryRun) {
+    throw new ConfigurationError('--dry-run checks a path; it cannot be combined with --version.');
   }
   if (opts.version && !opts.app) {
     throw new ConfigurationError('--version needs --app: name the app the version belongs to.');
@@ -114,31 +117,43 @@ interface DeployIds {
   version_id?: string;
 }
 
-/** What the ending of a deploy reports with. */
+/** What the ending of a deploy reports with; filled in as the deploy goes. */
 interface DeployEnding {
+  /** The ids passed in, then each id as soon as it exists. */
   ids: DeployIds;
-  /** Absent on --version, which reads no input. */
+  /** Absent on --version, which reads no input, and before the input is checked. */
   checks?: DeployChecks;
-  capabilities: HostedApplicationCapabilities;
+  /** Absent until read; without it there is no link. */
+  capabilities?: HostedApplicationCapabilities;
   json: boolean;
   timeoutSec: number;
 }
 
-/** The final --json document: both ids on every outcome, null when one does not exist. */
-function finalDocument(
-  status: string,
-  ids: DeployIds,
-  checks: DeployChecks | undefined,
-  extra: Record<string, unknown> = {},
-): Record<string, unknown> {
+interface SettleTarget {
+  appId: string;
+  versionId: string;
+  deadline?: number;
+}
+
+/** The final --json document: both ids on every outcome, null when one does not exist, and the app link. */
+function finalDocument(status: string, end: DeployEnding, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const appId = end.ids.app_id;
   return {
     status,
-    app_id: ids.app_id ?? null,
-    version_id: ids.version_id ?? null,
+    app_id: appId ?? null,
+    version_id: end.ids.version_id ?? null,
+    link: appId && end.capabilities ? appLink(end.capabilities, appId) : null,
     ...extra,
-    other_sites: checks?.otherSites ?? [],
-    links: checks?.input.links ?? [],
+    other_sites: end.checks?.otherSites ?? [],
+    links: end.checks?.input.links ?? [],
   };
+}
+
+/** Where to open the app once live, its page otherwise; null when the platform publishes no UI origin. */
+function linkLine(end: DeployEnding, appId: string, live: boolean): string | null {
+  const link = end.capabilities ? appLink(end.capabilities, appId) : null;
+  if (!link) return null;
+  return live ? `Open it at: ${link}` : `App page: ${link}`;
 }
 
 /** The next commands for a version that is kept: check it, then make it live. */
@@ -154,75 +169,73 @@ function listOrNone(items: string[]): string {
 }
 
 /** Report an upload that did not reach the wait; returns the exit code. The steps logged their failures already. */
-function reportOutcome(
-  outcome: Exclude<UploadOutcome, { status: 'queued' }>,
-  ids: DeployIds,
-  checks: DeployChecks,
-  json: boolean,
-): number {
-  if (json) {
+function reportOutcome(outcome: Exclude<UploadOutcome, { status: 'queued' }>, end: DeployEnding): number {
+  const line = outcome.appId ? linkLine(end, outcome.appId, false) : null;
+  if (line) console.error(line);
+  if (end.json) {
     const error = outcome.status === 'failed' ? { error: outcome.failureText ?? describeFailure(outcome.error, outcome.appId) } : {};
-    outputJson(finalDocument(outcome.status, ids, checks, { canceled: outcome.canceled, ...error }));
+    outputJson(finalDocument(outcome.status, end, { canceled: outcome.canceled, ...error }));
   }
   return outcome.status === 'interrupted' ? EXIT_INTERRUPTED : 1;
 }
 
-/** Report how the version settled; returns the exit code. Under --json only the final document goes to stdout. */
-function reportSettled(outcome: SettleOutcome, end: DeployEnding): number {
+/** Print how the version settled; returns the exit code and the fields the final document adds. */
+function printSettled(outcome: SettleOutcome, end: DeployEnding): { code: number; extra?: Record<string, unknown> } {
   const { appId, versionId } = outcome;
   const which = `Version ${versionId} of app ${appId}`;
   const info = (line: string): void => (end.json ? console.error(line) : console.log(line));
-  const finish = (code: number, extra: Record<string, unknown> = {}): number => {
-    if (end.json) outputJson(finalDocument(outcome.status, end.ids, end.checks, extra));
-    return code;
-  };
 
   switch (outcome.status) {
-    case 'accepted': {
-      if (!outcome.activated) {
+    case 'accepted':
+      if (outcome.activated) {
+        info(chalk.green(`${which} is live.`));
+      } else {
         info(chalk.green(`${which} passed the checks and is not live yet.`));
         info(`Make it live with: ${HOSTED_CMD} activate ${appId} ${versionId}`);
-        return finish(0, { activated: false, link: null });
       }
-      const link = appLink(end.capabilities, appId);
-      info(chalk.green(`${which} is live.`));
-      if (link) info(`Open it at: ${link}`);
-      return finish(0, { activated: true, link });
-    }
+      return { code: 0, extra: { activated: outcome.activated } };
     case 'failed':
     case 'rejected': {
       const verdict = outcome.status === 'failed' ? 'failed the checks' : 'was rejected by the checks';
       console.error(chalk.red(`${which} ${verdict}${outcome.reasons.length > 0 ? ':' : '.'}`));
       for (const reason of outcome.reasons) console.error(chalk.red(`  - ${reason}`));
       console.error(`See the report with: ${HOSTED_CMD} get ${appId} --version ${versionId}`);
-      return finish(1, { reasons: outcome.reasons });
+      return { code: 1, extra: { reasons: outcome.reasons } };
     }
     case 'awaiting_configuration':
       console.error(chalk.yellow(`${which} needs a site root and an entry page.`));
       console.error(`Site roots found: ${listOrNone(outcome.roots)}`);
       console.error(`Entry pages found: ${listOrNone(outcome.entries)}`);
-      console.error(
-        `Choose them with: ${CMD} --app ${appId} --version ${versionId} --site-root <dir> --entry <file> [--spa]`,
-      );
-      return finish(1, { roots: outcome.roots, entries: outcome.entries });
+      console.error(`Choose them with: ${CMD} --app ${appId} --version ${versionId} --site-root <dir> --entry <file> [--spa]`);
+      return { code: 1, extra: { roots: outcome.roots, entries: outcome.entries } };
     case 'canceled':
       console.error(chalk.red(`${which} was canceled, so it will not go live.`));
-      return finish(1);
+      return { code: 1 };
     case 'timeout':
       console.error(chalk.yellow(`${which} was not checked within ${end.timeoutSec} s. It is kept.`));
       for (const line of keptVersionLines(appId, versionId)) console.error(line);
-      return finish(1);
+      return { code: 1 };
     case 'interrupted':
       console.error(`Interrupted. ${which} is kept.`);
       for (const line of keptVersionLines(appId, versionId)) console.error(line);
-      return finish(EXIT_INTERRUPTED, { canceled: false });
+      return { code: EXIT_INTERRUPTED, extra: { canceled: false } };
   }
+}
+
+/** Report how the version settled, with the app link; returns the exit code. Under --json only the final document goes to stdout. */
+function reportSettled(outcome: SettleOutcome, end: DeployEnding): number {
+  const { code, extra } = printSettled(outcome, end);
+  const line = linkLine(end, outcome.appId, outcome.status === 'accepted' && outcome.activated);
+  if (line && (end.json || code !== 0)) console.error(line);
+  else if (line) console.log(line);
+  if (end.json) outputJson(finalDocument(outcome.status, end, extra));
+  return code;
 }
 
 /** Wait for the version, configure or activate it as asked, and report; a service error keeps the version. */
 async function settleAndReport(
   deps: DeployDeps,
-  target: { appId: string; versionId: string; deadline?: number },
+  target: SettleTarget,
   opts: DeployOptions,
   end: DeployEnding,
   signal: AbortSignal,
@@ -251,38 +264,19 @@ async function settleAndReport(
     );
     console.error(chalk.red(reason));
     for (const line of keptVersionLines(target.appId, target.versionId)) console.error(line);
-    if (end.json) outputJson(finalDocument('error', end.ids, end.checks, { error: reason }));
+    if (end.json) outputJson(finalDocument('error', end, { error: reason }));
     return 1;
   }
   return reportSettled(outcome, end);
 }
 
-/**
- * Upload the checked input as a new app or a new version (or take the existing version of --version),
- * wait for its checks, and report the outcome; returns the exit code. During the upload a first Ctrl-C,
- * SIGTERM or SIGHUP cancels the started version; during the wait it leaves the version and prints the
- * commands to check and activate it. A second signal exits 130 at once with the same commands.
- */
-export async function uploadAndReport(
-  client: CodeMieClient,
-  argPath: string | undefined,
-  opts: DeployOptions,
-  checks: DeployChecks | undefined,
-): Promise<number> {
-  const json = Boolean(opts.json);
-  const ids: DeployIds = { app_id: opts.app, version_id: opts.version };
-  const end: DeployEnding = {
-    ids,
-    checks,
-    capabilities: checks?.capabilities ?? (await client.hostedApplications.capabilities()),
-    json,
-    timeoutSec: Number(opts.timeout ?? DEFAULT_TIMEOUT_SECONDS),
-  };
-  const deps: DeployDeps = {
+/** The upload steps' dependencies: each id is recorded in `end` and announced as soon as it exists. */
+function deployDeps(client: CodeMieClient, end: DeployEnding): DeployDeps {
+  return {
     hosted: client.hostedApplications,
     emit: (found) => {
-      Object.assign(ids, found);
-      if (json) {
+      Object.assign(end.ids, found);
+      if (end.json) {
         console.error(JSON.stringify(found));
       } else if (found.app_id) {
         console.log(`App created: ${found.app_id}`);
@@ -295,68 +289,86 @@ export async function uploadAndReport(
     sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     refusalContext: (appId, error) => hostedErrorContext(client, appId, error),
   };
+}
 
+/** A second signal: print what is left for the phase the deploy is in, then exit 130. */
+function forcedExit(end: DeployEnding, phase: 'upload' | 'wait', opts: DeployOptions, argPath: string | undefined): never {
+  const { app_id: appId, version_id: versionId } = end.ids;
+  if (phase === 'wait' && appId && versionId) {
+    console.error(`Version ${versionId} of app ${appId} is kept.`);
+    for (const line of keptVersionLines(appId, versionId)) console.error(line);
+  } else if (appId && versionId) {
+    console.error(`Version ${versionId} may still be open. Cancel it with: ${CANCEL_CMD} ${appId} ${versionId}`);
+  } else if (appId && !opts.app) {
+    console.error(redeployHint(appId, argPath));
+  }
+  if (end.json) {
+    outputJson(finalDocument('interrupted', end, { canceled: false }));
+  }
+  return process.exit(EXIT_INTERRUPTED);
+}
+
+/** Upload the checked input as a new app or a new version; returns the version to wait for, or the exit code. */
+async function uploadInput(
+  deps: DeployDeps,
+  argPath: string | undefined,
+  opts: DeployOptions,
+  end: DeployEnding,
+  signal: AbortSignal,
+): Promise<SettleTarget | number> {
+  if (!end.checks || argPath === undefined) {
+    throw new ConfigurationError(`A path is required, unless --version configures an existing version. Usage: ${CMD} <path>`);
+  }
+  const { bytes, filename } = await buildArtifact(end.checks.input);
+  const outcome = await runUpload(
+    deps,
+    {
+      app: opts.app
+        ? { id: opts.app }
+        : { create: { name: opts.name ?? '', description: opts.description ?? '', project: opts.project ?? '' } },
+      artifact: bytes,
+      filename,
+      routing: opts.spa ? 'spa_history' : 'static',
+      siteRootHint: opts.siteRoot,
+      entryHint: opts.entry,
+      timeoutSec: end.timeoutSec,
+      pollSec: POLL_SECONDS,
+      inputPath: argPath,
+    },
+    signal,
+  );
+  if (outcome.status !== 'queued') return reportOutcome(outcome, end);
+  return { appId: outcome.appId, versionId: outcome.versionId, deadline: outcome.deadline };
+}
+
+/**
+ * Upload the checked input as a new app or a new version (or take the existing version of --version),
+ * wait for its checks, and report the outcome; returns the exit code. During the upload a first Ctrl-C,
+ * SIGTERM or SIGHUP cancels the started version; during the wait it leaves the version and prints the
+ * commands to check and activate it. A second signal exits 130 at once with the same commands.
+ */
+async function uploadAndReport(
+  client: CodeMieClient,
+  argPath: string | undefined,
+  opts: DeployOptions,
+  end: DeployEnding,
+): Promise<number> {
+  end.capabilities ??= end.checks?.capabilities ?? (await client.hostedApplications.capabilities());
+  const deps = deployDeps(client, end);
   let phase: 'upload' | 'wait' = 'upload';
-  const onForcedExit = (): void => {
-    if (phase === 'wait' && ids.app_id && ids.version_id) {
-      console.error(`Version ${ids.version_id} of app ${ids.app_id} is kept.`);
-      for (const line of keptVersionLines(ids.app_id, ids.version_id)) console.error(line);
-    } else if (ids.app_id && ids.version_id) {
-      console.error(`Version ${ids.version_id} may still be open. Cancel it with: ${CANCEL_CMD} ${ids.app_id} ${ids.version_id}`);
-    } else if (ids.app_id && !opts.app) {
-      console.error(redeployHint(ids.app_id, argPath));
-    }
-    if (json) {
-      outputJson(finalDocument('interrupted', ids, checks, { canceled: false }));
-    }
-    process.exit(EXIT_INTERRUPTED);
-  };
   const controller = new AbortController();
-  const release = trapDeploySignals(controller, onForcedExit);
+  const release = trapDeploySignals(controller, () => forcedExit(end, phase, opts, argPath));
   try {
-    let target: { appId: string; versionId: string; deadline?: number };
-    if (opts.app && opts.version) {
-      target = { appId: opts.app, versionId: opts.version };
-    } else {
-      if (!checks || argPath === undefined) {
-        throw new ConfigurationError(`A path is required, unless --version configures an existing version. Usage: ${CMD} <path>`);
-      }
-      const { bytes, filename } = await buildArtifact(checks.input);
-      const outcome = await runUpload(
-        deps,
-        {
-          app: opts.app
-            ? { id: opts.app }
-            : { create: { name: opts.name ?? '', description: opts.description ?? '', project: opts.project ?? '' } },
-          artifact: bytes,
-          filename,
-          routing: opts.spa ? 'spa_history' : 'static',
-          siteRootHint: opts.siteRoot,
-          entryHint: opts.entry,
-          timeoutSec: end.timeoutSec,
-          pollSec: POLL_SECONDS,
-          inputPath: argPath,
-        },
-        controller.signal,
-      );
-      if (outcome.status !== 'queued') return reportOutcome(outcome, ids, checks, json);
-      target = { appId: outcome.appId, versionId: outcome.versionId, deadline: outcome.deadline };
-    }
+    const target =
+      opts.app && opts.version
+        ? { appId: opts.app, versionId: opts.version }
+        : await uploadInput(deps, argPath, opts, end, controller.signal);
+    if (typeof target === 'number') return target;
     phase = 'wait';
     return await settleAndReport(deps, target, opts, end, controller.signal);
   } finally {
     release();
   }
-}
-
-function reportRefusals(refusals: string[], json: boolean, base: Record<string, unknown>): never {
-  if (json) {
-    outputJson({ ...base, refusals });
-  }
-  for (const refusal of refusals) {
-    console.error(chalk.red(refusal));
-  }
-  return process.exit(1);
 }
 
 function printWarnings(checks: DeployChecks): void {
@@ -368,55 +380,68 @@ function printWarnings(checks: DeployChecks): void {
   }
 }
 
+function reportDryRun(checks: DeployChecks, json: boolean): void {
+  printWarnings(checks);
+  if (json) {
+    outputJson({
+      dry_run: true,
+      kind: checks.input.kind,
+      filename: checks.input.filename,
+      entries: checks.input.entries.length,
+      other_sites: checks.otherSites,
+      links: checks.input.links,
+      refusals: [],
+    });
+    return;
+  }
+  const { filename, kind, entries } = checks.input;
+  console.log(chalk.green(`Dry run: ${filename} (${kind}, ${entries.length} files) passes the checks. Nothing was uploaded.`));
+}
+
+/** End on an error that is the user's to fix: under --json the final document first, then the message; exit 1. */
+function failDeploy(end: DeployEnding, error: unknown): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (end.json) outputJson(finalDocument('error', end, { error: message }));
+  console.error(chalk.red(message));
+  return process.exit(1);
+}
+
+/** End a deploy that failed outside every outcome; under --json the final document comes first. */
+async function endWithError(client: CodeMieClient, opts: DeployOptions, end: DeployEnding, error: unknown): Promise<never> {
+  if (error instanceof DeployInputRefusedError) {
+    if (end.json) outputJson(finalDocument('refused', end, { dry_run: Boolean(opts.dryRun), refusals: error.refusals }));
+    for (const refusal of error.refusals) console.error(chalk.red(refusal));
+    return process.exit(1);
+  }
+  if (error instanceof ConfigurationError) return failDeploy(end, error);
+  const ctx: HostedRefusalContext = opts.app ? await hostedErrorContext(client, opts.app, error) : {};
+  if (end.json) outputJson(finalDocument('error', end, { error: describeFailure(error, ctx.appId, ctx) }));
+  return handleHostedError(error, 'deploy hosted app', ctx);
+}
+
 async function runDeploy(argPath: string | undefined, opts: DeployOptions): Promise<void> {
-  const json = Boolean(opts.json);
+  const end: DeployEnding = {
+    ids: { app_id: opts.app, version_id: opts.version },
+    json: Boolean(opts.json),
+    timeoutSec: Number(opts.timeout ?? DEFAULT_TIMEOUT_SECONDS),
+  };
   try {
     validateDeployOptions(argPath, opts);
   } catch (error) {
-    console.error(chalk.red(error instanceof Error ? error.message : String(error)));
-    process.exit(1);
+    failDeploy(end, error);
   }
   const client = await getSdkClient();
   const spinner = ora({ text: 'Checking the input...', stream: process.stderr }).start();
-  let checks: DeployChecks | undefined;
   let exitCode = 0;
   try {
-    if (argPath !== undefined) {
-      checks = await checkAndScan(client, argPath, process.cwd());
-    }
+    if (argPath !== undefined) end.checks = await checkAndScan(client, argPath, process.cwd());
     spinner.stop();
-    if (opts.dryRun && checks) {
-      printWarnings(checks);
-      if (json) {
-        outputJson({
-          dry_run: true,
-          kind: checks.input.kind,
-          filename: checks.input.filename,
-          entries: checks.input.entries.length,
-          other_sites: checks.otherSites,
-          links: checks.input.links,
-          refusals: [],
-        });
-      } else {
-        console.log(
-          chalk.green(`Dry run: ${checks.input.filename} (${checks.input.kind}, ${checks.input.entries.length} files) passes the checks. Nothing was uploaded.`),
-        );
-      }
-      return;
-    }
-    if (checks) printWarnings(checks);
-    exitCode = await uploadAndReport(client, argPath, opts, checks);
+    if (opts.dryRun && end.checks) return reportDryRun(end.checks, end.json);
+    if (end.checks) printWarnings(end.checks);
+    exitCode = await uploadAndReport(client, argPath, opts, end);
   } catch (error) {
     spinner.stop();
-    if (error instanceof DeployInputRefusedError) {
-      reportRefusals(error.refusals, json, { dry_run: Boolean(opts.dryRun) });
-    }
-    if (error instanceof ConfigurationError) {
-      console.error(chalk.red(error.message));
-      process.exit(1);
-    }
-    const ctx = opts.app ? await hostedErrorContext(client, opts.app, error) : {};
-    handleHostedError(error, 'deploy hosted app', ctx);
+    await endWithError(client, opts, end, error);
   }
   if (exitCode !== 0) {
     process.exit(exitCode);

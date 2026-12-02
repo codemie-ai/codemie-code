@@ -144,6 +144,19 @@ async function readNoFollow(file: string): Promise<Buffer> {
   }
 }
 
+/**
+ * Read a folder entry on packing. `full` was built under the real `root` from names the walk saw; a
+ * folder on its path that was swapped for a link since then would lead the open elsewhere, so the
+ * entry is refused unless the real path of its folder still lies inside `root`.
+ */
+async function readInside(root: string, full: string, shown: string): Promise<Buffer> {
+  const realParent = await realpath(path.dirname(full));
+  if (!isPathWithinDirectory(root, realParent)) {
+    throw new PathSecurityError(shown, 'A folder on its path became a link to outside the input folder');
+  }
+  return readNoFollow(full);
+}
+
 async function lstatInput(resolved: string, argPath: string): Promise<Stats> {
   try {
     return await lstat(resolved);
@@ -212,7 +225,10 @@ function zipInput(filename: string, bytes: Buffer, limits: Record<string, unknow
   return { kind: 'zip', filename, entries, links: [], artifact: bytes };
 }
 
-/** Walk a folder with lstat: links are listed, not followed; names are NFC-normalized. */
+/**
+ * Walk a folder with lstat: links are listed, not followed; names are NFC-normalized. `root` is a
+ * real path; each file is read on packing only while its folder's real path stays inside it.
+ */
 async function folderInput(root: string, filename: string): Promise<DeployInput> {
   const entries: InputEntry[] = [];
   const links: string[] = [];
@@ -226,7 +242,7 @@ async function folderInput(root: string, filename: string): Promise<DeployInput>
       } else if (st.isDirectory()) {
         await walk(full, `${rel}/`);
       } else if (st.isFile()) {
-        entries.push({ path: rel, size: st.size, metadata: isMetadata(rel), read: () => readNoFollow(full) });
+        entries.push({ path: rel, size: st.size, metadata: isMetadata(rel), read: () => readInside(root, full, rel) });
       } else {
         logger.debug('[hosted-apps deploy] Skipping a special file', ...sanitizeLogArgs({ path: rel }));
       }

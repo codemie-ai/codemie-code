@@ -18,12 +18,14 @@ const SIGN_IN_ERROR = /^(SSO authentication required|Authentication expired)/;
 
 /**
  * Get an authenticated CodeMie SDK client. A run that cannot prompt never
- * prompts; when no session can be had it prints one sign-in message and exits 1.
+ * prompts and prints no client status lines; when no session can be had it
+ * prints one sign-in message and exits 1.
  */
 export async function getSdkClient(): Promise<CodeMieClient> {
   try {
     const config = await ConfigLoader.load();
-    return await getAuthenticatedClient(config, { nonInteractive: !canPromptUser() });
+    const nonInteractive = !canPromptUser();
+    return await getAuthenticatedClient(config, { nonInteractive, quiet: nonInteractive });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     logger.debug("SDK client build failed", ...sanitizeLogArgs({ error: msg }));

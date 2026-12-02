@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { strToU8, zipSync } from 'fflate';
 
 const client = vi.hoisted(() => ({
   hostedApplications: {
@@ -125,6 +126,37 @@ describe('deploy --dry-run', () => {
     const res = await run('--version', 'v1');
     expect(res.exit).toBe(1);
     expect(res.stderr).toContain('--app');
+  });
+
+  it('refuses --dry-run together with --version before any request', async () => {
+    const res = await run('--app', 'a1', '--version', 'v1', '--dry-run');
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain('--dry-run');
+    expect(client.hostedApplications.capabilities).not.toHaveBeenCalled();
+  });
+
+  it.each(['folder', 'zip'])('adds up the other sites of every page and stylesheet of a %s, skipping metadata', async (kind) => {
+    const files: Record<string, string> = {
+      'index.html': '<script src="https://cdn.test/a.js"></script>',
+      'about.html': '<img src="https://cdn.test/b.png">',
+      'style.css': '@import url(https://fonts.test/x.css);',
+    };
+    if (kind === 'folder') {
+      await mkdir(path.join(dir, 'site'));
+      for (const [name, text] of Object.entries(files)) await writeFile(path.join(dir, 'site', name), text);
+    } else {
+      const zipped = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)]));
+      zipped['__MACOSX/._index.html'] = strToU8('<script src="https://meta.test/a.js"></script>');
+      await writeFile(path.join(dir, 'site.zip'), zipSync(zipped));
+    }
+
+    const res = await run(kind === 'folder' ? 'site' : 'site.zip', '--dry-run', '--json');
+
+    expect(res.exit).toBeUndefined();
+    expect(JSON.parse(res.stdout).other_sites).toEqual([
+      { host: 'cdn.test', count: 2 },
+      { host: 'fonts.test', count: 1 },
+    ]);
   });
 });
 

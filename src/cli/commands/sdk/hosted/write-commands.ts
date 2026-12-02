@@ -3,9 +3,30 @@ import chalk from 'chalk';
 import ora from 'ora';
 import type { CodeMieClient, HostedApplicationUpdateRequest, HostedWriteOptions } from 'codemie-sdk';
 import { getSdkClient, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
-import { appLink, hostedErrorContext, listOpenUploads } from '@/cli/commands/sdk/services/hosted-apps.js';
+import { appLink, hostedErrorContext, listOpenUploads, type OpenUpload } from '@/cli/commands/sdk/services/hosted-apps.js';
 import { printTable, printEmpty, optional } from '@/cli/commands/sdk/utils/render.js';
 import { handleHostedError } from './errors.js';
+
+interface JsonOption {
+  json?: boolean;
+}
+
+interface UpdateOptions extends JsonOption {
+  name?: string;
+  description?: string;
+  etag?: string;
+}
+
+interface UploadsOptions extends JsonOption {
+  app?: string;
+  cancel?: string[];
+}
+
+interface CancelResults {
+  canceled: string[];
+  unknown: string[];
+  failed: Array<{ version_id: string; error: string }>;
+}
 
 function startSpinner(text: string, json: boolean): ReturnType<typeof ora> {
   return ora({ text, stream: json ? process.stderr : process.stdout }).start();
@@ -15,7 +36,7 @@ async function fail(client: CodeMieClient, error: unknown, operation: string, ap
   return handleHostedError(error, operation, await hostedErrorContext(client, appId, error));
 }
 
-export function addWriteCommands(cmd: Command): void {
+function addActivateCommand(cmd: Command): void {
   cmd
     .command('activate <app-id> <version-id>')
     .description(
@@ -24,7 +45,7 @@ export function addWriteCommands(cmd: Command): void {
         '  $ codemie sdk hosted-apps activate <app-id> <version-id>',
     )
     .option('--json', 'Output in JSON format')
-    .action(async (appId: string, versionId: string, opts) => {
+    .action(async (appId: string, versionId: string, opts: JsonOption) => {
       const json = Boolean(opts.json);
       const client = await getSdkClient();
       const spinner = startSpinner('Activating version...', json);
@@ -44,7 +65,9 @@ export function addWriteCommands(cmd: Command): void {
         await fail(client, error, 'activate hosted app version', appId);
       }
     });
+}
 
+function addUpdateCommand(cmd: Command): void {
   cmd
     .command('update <app-id>')
     .description(
@@ -57,7 +80,7 @@ export function addWriteCommands(cmd: Command): void {
     .option('--name <name>', 'New name')
     .option('--description <text>', 'New description')
     .option('--etag <etag>', 'Etag shown by "get", passed as given; read when omitted')
-    .action(async (appId: string, opts) => {
+    .action(async (appId: string, opts: UpdateOptions) => {
       const json = Boolean(opts.json);
       const client = await getSdkClient();
       const spinner = startSpinner('Updating hosted app...', json);
@@ -79,14 +102,14 @@ export function addWriteCommands(cmd: Command): void {
         await fail(client, error, 'update hosted app', appId);
       }
     });
+}
 
+function addDeleteCommand(cmd: Command): void {
   cmd
     .command('delete <app-id>')
-    .description(
-      'Delete a hosted app\n' + 'Examples:\n' + '  $ codemie sdk hosted-apps delete <app-id>',
-    )
+    .description('Delete a hosted app\n' + 'Examples:\n' + '  $ codemie sdk hosted-apps delete <app-id>')
     .option('--json', 'Output in JSON format')
-    .action(async (appId: string, opts) => {
+    .action(async (appId: string, opts: JsonOption) => {
       const json = Boolean(opts.json);
       const client = await getSdkClient();
       const spinner = startSpinner('Deleting hosted app...', json);
@@ -103,7 +126,9 @@ export function addWriteCommands(cmd: Command): void {
         await fail(client, error, 'delete hosted app', appId);
       }
     });
+}
 
+function addCancelCommand(cmd: Command): void {
   cmd
     .command('cancel <app-id> <version-id>')
     .description(
@@ -112,7 +137,7 @@ export function addWriteCommands(cmd: Command): void {
         '  $ codemie sdk hosted-apps cancel <app-id> <version-id>',
     )
     .option('--json', 'Output in JSON format')
-    .action(async (appId: string, versionId: string, opts) => {
+    .action(async (appId: string, versionId: string, opts: JsonOption) => {
       const json = Boolean(opts.json);
       const client = await getSdkClient();
       const spinner = startSpinner('Canceling version...', json);
@@ -129,7 +154,53 @@ export function addWriteCommands(cmd: Command): void {
         await fail(client, error, 'cancel hosted app version', appId);
       }
     });
+}
 
+function printUploads(uploads: OpenUpload[], json: boolean): void {
+  if (json) {
+    outputJson({ uploads });
+    return;
+  }
+  if (uploads.length === 0) {
+    printEmpty('open uploads');
+    return;
+  }
+  printTable(uploads, [
+    { header: 'App', width: 40, getValue: (u) => chalk.cyan(u.app_id) },
+    { header: 'Version', width: 40, getValue: (u) => chalk.cyan(u.version_id) },
+    { header: 'Started', width: 28, getValue: (u) => optional(u.created_at) },
+  ]);
+}
+
+/** Cancel each listed upload; an id that is not an open upload is named, never sent. */
+async function cancelUploads(client: CodeMieClient, uploads: OpenUpload[], ids: string[]): Promise<CancelResults> {
+  const results: CancelResults = { canceled: [], unknown: [], failed: [] };
+  for (const id of ids) {
+    const upload = uploads.find((u) => u.version_id === id);
+    if (!upload) {
+      results.unknown.push(id);
+      continue;
+    }
+    try {
+      await client.hostedApplications.cancelVersion(upload.app_id, id);
+      results.canceled.push(id);
+    } catch (error) {
+      results.failed.push({ version_id: id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return results;
+}
+
+function reportCancels(results: CancelResults, json: boolean): void {
+  const info = (line: string): void => (json ? console.error(line) : console.log(line));
+  for (const id of results.canceled) info(chalk.green(`Canceled upload ${id}.`));
+  for (const id of results.unknown) console.error(chalk.red(`No open upload with version id ${id}.`));
+  for (const f of results.failed) console.error(chalk.red(`Could not cancel ${f.version_id}: ${f.error}`));
+  if (json) outputJson(results);
+  if (results.unknown.length > 0 || results.failed.length > 0) process.exitCode = 1;
+}
+
+function addUploadsCommand(cmd: Command): void {
   cmd
     .command('uploads')
     .description(
@@ -142,57 +213,37 @@ export function addWriteCommands(cmd: Command): void {
     .option('--json', 'Output in JSON format')
     .option('--app <id>', 'Only the uploads of this app (a manager may use it on any app)')
     .option('--cancel <version-id...>', 'Cancel these uploads')
-    .action(async (opts) => {
+    .action(async (opts: UploadsOptions) => {
       const json = Boolean(opts.json);
       const client = await getSdkClient();
       const spinner = startSpinner('Fetching open uploads...', json);
       try {
         const uploads = await listOpenUploads(client, opts.app);
         spinner.stop();
-
-        const ids: string[] = opts.cancel ?? [];
+        const ids = opts.cancel ?? [];
         if (ids.length === 0) {
-          if (json) {
-            outputJson({ uploads });
-            return;
-          }
-          if (uploads.length === 0) {
-            printEmpty('open uploads');
-            return;
-          }
-          printTable(uploads, [
-            { header: 'App', width: 40, getValue: (u) => chalk.cyan(u.app_id) },
-            { header: 'Version', width: 40, getValue: (u) => chalk.cyan(u.version_id) },
-            { header: 'Started', width: 28, getValue: (u) => optional(u.created_at) },
-          ]);
+          printUploads(uploads, json);
           return;
         }
-
-        const canceled: string[] = [];
-        const unknown: string[] = [];
-        const failed: Array<{ version_id: string; error: string }> = [];
-        for (const id of ids) {
-          const upload = uploads.find((u) => u.version_id === id);
-          if (!upload) {
-            unknown.push(id);
-            continue;
-          }
-          try {
-            await client.hostedApplications.cancelVersion(upload.app_id, id);
-            canceled.push(id);
-          } catch (error) {
-            failed.push({ version_id: id, error: error instanceof Error ? error.message : String(error) });
-          }
-        }
-        const info = (line: string): void => (json ? console.error(line) : console.log(line));
-        for (const id of canceled) info(chalk.green(`Canceled upload ${id}.`));
-        for (const id of unknown) console.error(chalk.red(`No open upload with version id ${id}.`));
-        for (const f of failed) console.error(chalk.red(`Could not cancel ${f.version_id}: ${f.error}`));
-        if (json) outputJson({ canceled, unknown, failed });
-        if (unknown.length > 0 || failed.length > 0) process.exitCode = 1;
+        reportCancels(await cancelUploads(client, uploads, ids), json);
       } catch (error) {
         spinner.stop();
         handleHostedError(error, 'list hosted app uploads', opts.app ? { appId: opts.app } : {});
       }
     });
+}
+
+/**
+ * Register the hosted-app write commands on the `hosted-apps` group: activate, update, delete,
+ * cancel and uploads. Registering throws nothing; each command maps a refusal to a message and
+ * exit code 1 through handleHostedError.
+ *
+ * @param cmd - The `hosted-apps` command group
+ */
+export function addWriteCommands(cmd: Command): void {
+  addActivateCommand(cmd);
+  addUpdateCommand(cmd);
+  addDeleteCommand(cmd);
+  addCancelCommand(cmd);
+  addUploadsCommand(cmd);
 }
