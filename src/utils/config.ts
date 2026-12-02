@@ -23,7 +23,7 @@ import { bindingLabel, type ProjectBindingState } from './project-binding.js';
 import { envKeyId, isFromDotenv, recordDotenvValues } from './model-origin.js';
 import { writeJsonFileAtomic } from './atomic-write.js';
 import { ProviderRegistry } from '../providers/index.js';
-import { getCodemieHome, getCodemiePath, isSamePathResolved } from './paths.js';
+import { getCodemieHome, getCodemiePath, isSamePathResolved, isSamePathResolvedSync } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
 import { registeredFor, withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
@@ -226,8 +226,10 @@ export class ConfigLoader {
 
   static getConfigLocationLabel(scope: StorageScope, workingDir: string): string {
     const localPath = path.join(workingDir, this.LOCAL_CONFIG);
-    // At the global file there is no local scope: name the global file, not a "local" path.
-    const isGlobalFile = path.resolve(localPath).toLowerCase() === path.resolve(this.GLOBAL_CONFIG).toLowerCase();
+    // At the global file there is no local scope: name the global file, not a "local" path. Resolved through the
+    // filesystem like resolveLocalPath, so a symlinked or junctioned working dir is the same file too.
+    const isGlobalFile = path.basename(localPath) === path.basename(this.GLOBAL_CONFIG)
+      && isSamePathResolvedSync(path.dirname(localPath), path.dirname(this.GLOBAL_CONFIG));
     return scope === StorageScope.LOCAL && !isGlobalFile
       ? localPath
       : `global (${this.GLOBAL_CONFIG})`;

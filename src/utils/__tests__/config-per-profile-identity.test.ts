@@ -650,6 +650,22 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
       expect(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).toBe(before);
     });
 
+    it('getConfigLocationLabel names the global file when the working dir is a symlink to the one holding it', async (ctx) => {
+      await writeCollision();
+      const link = path.join(process.cwd(), 'tmp-test-per-profile-identity-label-link');
+      try {
+        await fs.symlink(HOME_DIR, link, 'junction');
+      } catch {
+        ctx.skip();
+        return;
+      }
+      try {
+        expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, link)).toMatch(/^global /);
+      } finally {
+        await fs.rm(link, { recursive: true, force: true });
+      }
+    });
+
     it('getConfigLocationLabel names the global file for local scope at the collision', () => {
       expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, HOME_DIR)).toMatch(/^global /);
       expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, WORKING_DIR)).toBe(LOCAL_CONFIG_PATH);
