@@ -59,6 +59,35 @@ codemie-claude -p "message"      # Non-interactive/print mode
 codemie-claude health            # Health check
 ```
 
+### Remote Control and /mobile
+
+**Support:** Claude Code Remote Control (`--remote-control`, `/remote-control`, `/rc`) is supported in CodeMie ONLY with the native Anthropic Subscription provider (`anthropic-subscription`, native Claude Code login via a claude.ai subscription such as Pro/Max). It is not supported in any other case:
+- ai-run-sso (CodeMie SSO)
+- jwt / bearer-auth
+- litellm
+- bedrock
+- ollama
+- moonshot-subscription
+- any profile that sets `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or an `ANTHROPIC_BASE_URL` other than `api.anthropic.com`
+
+**Why:** Remote Control requires a claude.ai login. Gateway profiles inject a proxy token and a local proxy base URL, so Claude Code refuses with "You must be logged in to use Remote Control". The `anthropic-subscription` provider removes those variables, so the native login is used. See https://code.claude.com/docs/en/remote-control.
+
+**Usage:**
+```bash
+claude auth login                                             # Log in with your claude.ai account
+codemie setup                                                 # Choose Anthropic Subscription
+codemie-claude --profile <name> --remote-control "session-name"  # Start a Remote Control session
+```
+
+You can also run `/remote-control` (or `/rc`) inside a running session. Then open the Code section of the Claude mobile or web app, signed in to the same account. A session started without a name appears after the first message.
+
+**`/mobile`:** As observed in a single manual test (Claude Code 2.1.325, Android, Claude Pro), `/mobile` shows a QR code to install the app and a hint to run `/rc`. It does not pair a session by itself.
+
+**Notes:**
+- The UserPromptSubmit analytics hook still runs; its notices can also show on the phone.
+- The rejection with gateway profiles was shown at Claude Code CLI level with the same environment variables, not in a full manual SSO session.
+- For gateway profiles that must pair with a phone, use native `claude` outside CodeMie.
+
 ## Claude Code ACP
 
 Claude Code adapter for IDE integration via ACP (Agent Communication Protocol).
