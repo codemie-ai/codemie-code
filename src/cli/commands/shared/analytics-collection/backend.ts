@@ -10,12 +10,18 @@ import { restartProxy } from '../../proxy/restart.js';
 import { startProxy } from '../../proxy/start.js';
 import { backgroundDestination } from './destination.js';
 import { FolderReportSource } from './export-source.js';
-import type { AnalyticsCollection } from './types.js';
+import type { AnalyticsCollection, ConnectLeave } from './types.js';
+
+/** A connect that left nothing: nothing to finish, nothing to restore. */
+export const NO_CONNECT_LEAVE: ConnectLeave = {
+  finish: async () => undefined,
+  restore: async () => undefined,
+};
 
 /**
  * The backend mode's collection: hooks under `BackendPolicy`, the OTLP proxy as the launcher, the folder and the report as the
  * export source, no install steps and no removal of its own, the job of the install's own command, the uninstall of
- * the saved or default job name, and the proxy's own doctor, start and restart.
+ * the saved or default job name, nothing to leave before a connect, and the proxy's own doctor, start and restart.
  */
 export function backendCollection(): AnalyticsCollection {
   return {
@@ -40,6 +46,7 @@ export function backendCollection(): AnalyticsCollection {
     statusLines: () => [],
     doctor: backendDoctorPlan,
     guardProxyCommand: () => undefined,
+    beforeConnect: async () => NO_CONNECT_LEAVE,
     daemon: { start: startProxy, restart: restartProxy },
   };
 }

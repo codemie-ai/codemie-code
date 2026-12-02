@@ -74,6 +74,15 @@ export interface StatusContext {
   resolveIdentity(): Promise<string>;
 }
 
+/**
+ * What a `proxy connect` that left the local mode finishes or undoes: `finish` once the connect wired a client,
+ * `restore` on every way the connect fails after the leave. Neither throws.
+ */
+export interface ConnectLeave {
+  finish(): Promise<void>;
+  restore(): Promise<void>;
+}
+
 export interface AnalyticsCollection {
   /** The policy the hook adapters collect under. */
   hookPolicy(): CollectionPolicy;
@@ -97,7 +106,13 @@ export interface AnalyticsCollection {
   statusLines(context: StatusContext): string[] | Promise<string[]>;
   doctor: DoctorPlan;
   /** Refuses a `proxy` command the mode does not allow; returns when it may run. */
-  guardProxyCommand(name: 'connect' | 'disconnect'): void;
+  guardProxyCommand(name: 'disconnect'): void;
+  /**
+   * The mode's part before `proxy connect` touches anything: `targets` — the connect targets the form asks for (keys of
+   * `ConnectTargets`); `yes` — `--yes` was given. `null` when the developer declined: the connect ends with nothing
+   * changed. Throws when it may not run.
+   */
+  beforeConnect(request: { targets: readonly string[]; yes: boolean }): Promise<ConnectLeave | null>;
   /** What `proxy start` and `proxy restart` do. */
   daemon: {
     start(opts: ProxyStartOptions): Promise<void>;

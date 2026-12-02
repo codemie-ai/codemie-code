@@ -34,6 +34,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
   };
 });
+/** The connect question: the answer of the Confirm / Decline list, and whether the terminal is interactive. */
+const asked = vi.hoisted(() => ({ prompt: vi.fn(), nonInteractive: false }));
+vi.mock('inquirer', () => ({ default: { prompt: asked.prompt } }));
+vi.mock('@/utils/interactive.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/interactive.js')>()),
+  isNonInteractiveEnvironment: () => asked.nonInteractive,
+}));
 vi.mock('@/utils/cli-updater.js', async (importOriginal) => {
   const { OWN_VERSION } = await import('./stand.js');
   return {
@@ -60,6 +67,8 @@ beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   rmFailure.path = undefined;
+  asked.prompt.mockReset();
+  asked.nonInteractive = false;
   writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify(SETTINGS));
   log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
@@ -757,5 +766,178 @@ describe('localCollection.uninstall through sync uninstall', () => {
     const result = await uninstall({ settings: null, jobs: ['mine'], find: async () => [asJob('mine', { CODEMIE_HOME: home })] });
 
     expect(result.unregistered).toEqual(['mine']);
+  });
+});
+
+describe('localCollection.beforeConnect', () => {
+  /** The settings file of the machine: the local settings and a key another program keeps there. */
+  const STORED = JSON.stringify({ ...SETTINGS, otherProgram: { kept: true } }, null, 1);
+  const settingsFile = (): string => join(home, 'analytics-sync.json');
+  const spool = (): string => join(home, 'analytics', 'spool');
+  const excluded = (): string => join(home, 'analytics', 'excluded');
+  const folder = (): string => join(home, 'analytics', 'sessions');
+  const lockFile = (): string => join(home, 'proxy-daemon.lock');
+
+  /** A local machine: its live daemon, a session still open in the spool, an exclusion mark, two clients wired. */
+  async function localMachine(): Promise<number> {
+    writeFileSync(settingsFile(), STORED);
+    const daemon = await writeLiveState(home, { mode: 'local' });
+    mkdirSync(spool(), { recursive: true });
+    const event = { type: 'agent.session.start', session_id: 's1', event_id: 'e1', timestamp: new Date().toISOString() };
+    writeFileSync(join(spool(), 's1.hooks.ndjson'), JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(event) }) + '\n');
+    mkdirSync(excluded(), { recursive: true });
+    writeFileSync(join(excluded(), 's2'), '');
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'opus' }));
+    const { writeClaudeCodeOtlpConfig } = await import('../../../proxy/connectors/claude-code-otlp.js');
+    const { writeCopilotCliOtlpConfig } = await import('../../../proxy/connectors/copilot-cli-otlp.js');
+    await writeClaudeCodeOtlpConfig({ promptStatus: null, keepProjectList: true });
+    await writeCopilotCliOtlpConfig({ keepProjectList: true });
+    return daemon;
+  }
+
+  const printed = (): string => log.mock.calls.map((call) => String(call[0])).join('\n');
+
+  afterEach(() => {
+    vi.doUnmock('../../../analytics/sync/config-store.js');
+    vi.doUnmock('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js');
+  });
+
+  it('shows the replacement, the daily delivery and the clients whose entries go, then asks', async () => {
+    await localMachine();
+    asked.prompt.mockResolvedValue({ confirm: false });
+
+    await (await collection()).beforeConnect({ targets: ['vscode'], yes: false });
+
+    expect(printed()).toContain('the project connection replaces it');
+    expect(printed()).toContain('still delivered by the daily job');
+    expect(printed()).toContain('Claude Code, Copilot CLI');
+    expect(asked.prompt.mock.calls[0][0][0]).toMatchObject({ type: 'list', message: 'Replace the local analytics folder?' });
+  });
+
+  it('a client the connect form writes itself is not named', async () => {
+    await localMachine();
+    asked.prompt.mockResolvedValue({ confirm: false });
+
+    await (await collection()).beforeConnect({ targets: ['claudeCodeOtlp'], yes: false });
+
+    expect(printed()).toContain('Copilot CLI');
+    expect(printed()).not.toContain('Claude Code,');
+  });
+
+  it('Decline → null: no write, no stop, no removal', async () => {
+    const daemon = await localMachine();
+    asked.prompt.mockResolvedValue({ confirm: false });
+
+    await expect((await collection()).beforeConnect({ targets: ['vscode'], yes: false })).resolves.toBeNull();
+
+    expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
+    expect(isPidAlive(daemon)).toBe(true);
+    expect(existsSync(join(spool(), 's1.hooks.ndjson'))).toBe(true);
+    expect(existsSync(excluded())).toBe(true);
+    const { hasClaudeCodeOtlpHooks } = await import('../../../proxy/connectors/claude-code-otlp.js');
+    expect(await hasClaudeCodeOtlpHooks()).toBe(true);
+    expect(printed()).toContain('The local analytics folder was not replaced.');
+  });
+
+  it('--yes asks nothing and prints one line', async () => {
+    await localMachine();
+
+    await (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
+
+    expect(asked.prompt).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledOnce();
+    expect(printed()).toContain('Local analytics folder replaced by the project connection.');
+  });
+
+  it('non-interactive without --yes stops with a ConfigurationError and changes nothing', async () => {
+    const daemon = await localMachine();
+    asked.nonInteractive = true;
+    const { ConfigurationError } = await import('@/utils/errors.js');
+
+    await expect((await collection()).beforeConnect({ targets: ['vscode'], yes: false })).rejects.toThrow(ConfigurationError);
+
+    expect(asked.prompt).not.toHaveBeenCalled();
+    expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
+    expect(isPidAlive(daemon)).toBe(true);
+    expect(existsSync(spool())).toBe(true);
+  });
+
+  it('under the daemon lock: stops the local daemon, moves the spool ignoring the grace, removes spool and marks, then writes the settings without local', async () => {
+    const daemon = await localMachine();
+    const steps: Array<Record<string, unknown>> = [];
+    vi.doMock('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js')>();
+      return {
+        ...actual,
+        sweepToFolder: vi.fn(async (options?: { ignoreGrace?: boolean }) => {
+          steps.push({ step: 'move', options, lockHeld: existsSync(lockFile()), daemonAlive: isPidAlive(daemon), spool: existsSync(spool()) });
+          return actual.sweepToFolder(options);
+        }),
+      };
+    });
+    vi.doMock('../../../analytics/sync/config-store.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../../../analytics/sync/config-store.js')>();
+      return {
+        ...actual,
+        writeSyncSettings: vi.fn(async (settings: SyncSettings, path?: string) => {
+          steps.push({
+            step: 'write',
+            lockHeld: existsSync(lockFile()),
+            spool: existsSync(spool()),
+            excluded: existsSync(excluded()),
+            moved: existsSync(join(folder(), 's1.hooks.jsonl')),
+          });
+          return actual.writeSyncSettings(settings, path);
+        }),
+      };
+    });
+    const local = await collection();
+
+    const leave = await local.beforeConnect({ targets: ['vscode'], yes: true });
+
+    expect(leave).not.toBeNull();
+    expect(steps).toEqual([
+      { step: 'move', options: { ignoreGrace: true }, lockHeld: true, daemonAlive: false, spool: true },
+      { step: 'write', lockHeld: true, spool: false, excluded: false, moved: true },
+    ]);
+    const { local: _local, ...rest } = JSON.parse(STORED) as Record<string, unknown>;
+    expect(JSON.parse(readFileSync(settingsFile(), 'utf-8'))).toEqual({ ...rest, localSwitchTried: true });
+    // A hook firing now finds no local mode: it does not bring the local daemon back.
+    await local.launcher('claude-code-otlp', 'Stop');
+    expect(await spawnedArgs()).toEqual([]);
+  });
+
+  it('restore() writes the settings text read before the leave back', async () => {
+    await localMachine();
+    const leave = await (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
+
+    await leave?.restore();
+
+    expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
+    expect(JSON.parse(readFileSync(settingsFile(), 'utf-8')).local).toBe(true);
+  });
+
+  it("finish() removes only the local-install clients outside the form's targets", async () => {
+    await localMachine();
+    const leave = await (await collection()).beforeConnect({ targets: ['claudeCodeOtlp'], yes: true });
+
+    await leave?.finish();
+
+    const { hasClaudeCodeOtlpHooks } = await import('../../../proxy/connectors/claude-code-otlp.js');
+    const { readCopilotConnectorScope } = await import('@/agents/core/copilot-connector-scope.js');
+    expect(await hasClaudeCodeOtlpHooks()).toBe(true);
+    expect(await readCopilotConnectorScope('copilot-cli-otlp')).toEqual({ kind: 'ok', value: { enabled: false } });
+  });
+
+  it('a form with no target asks nothing and leaves nothing', async () => {
+    const daemon = await localMachine();
+
+    const leave = await (await collection()).beforeConnect({ targets: [], yes: false });
+
+    expect(leave).not.toBeNull();
+    expect(asked.prompt).not.toHaveBeenCalled();
+    expect(readFileSync(settingsFile(), 'utf-8')).toBe(STORED);
+    expect(isPidAlive(daemon)).toBe(true);
   });
 });

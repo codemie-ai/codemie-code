@@ -80,7 +80,6 @@ describe('resolveGuardCollection', () => {
   const refusal = (): string =>
     `The sync settings at ${settingsPath()} cannot be read, and this machine runs the local analytics mode of ` +
     '`codemie analytics sync`. Mend or remove the file and run `codemie analytics sync install` again.';
-  const NAMES = ['connect', 'disconnect'] as const;
 
   it.each([
     ['a daemon state that says local', () => writeFileSync(stateFile(home), JSON.stringify({ pid: 999999, port: 4001, mode: 'local' }))],
@@ -93,9 +92,8 @@ describe('resolveGuardCollection', () => {
     const { ConfigurationError } = await import('@/utils/errors.js');
     const collection = await resolveGuardCollection();
 
-    for (const name of NAMES) {
-      expect(() => collection.guardProxyCommand(name)).toThrow(new ConfigurationError(refusal()));
-    }
+    expect(() => collection.guardProxyCommand('disconnect')).toThrow(new ConfigurationError(refusal()));
+    await expect(collection.beforeConnect({ targets: ['vscode'], yes: true })).rejects.toThrow(new ConfigurationError(refusal()));
     await expect(collection.daemon.start({})).rejects.toThrow(new ConfigurationError(refusal()));
     await expect(collection.daemon.start({ profile: 'work' })).rejects.toThrow(new ConfigurationError(refusal()));
     await expect(collection.daemon.restart({})).rejects.toThrow(new ConfigurationError(refusal()));
@@ -110,7 +108,8 @@ describe('resolveGuardCollection', () => {
     const { resolveGuardCollection } = await import('../resolve.js');
     const collection = await resolveGuardCollection();
 
-    for (const name of NAMES) expect(() => collection.guardProxyCommand(name)).not.toThrow();
+    expect(() => collection.guardProxyCommand('disconnect')).not.toThrow();
+    await expect(collection.beforeConnect({ targets: ['vscode'], yes: true })).resolves.not.toBeNull();
     expect(collection.daemon).toEqual((await import('../backend.js')).backendCollection().daemon);
   });
 });

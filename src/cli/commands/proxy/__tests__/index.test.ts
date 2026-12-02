@@ -1708,6 +1708,110 @@ describe('proxy connect --vscode', () => {
     );
   });
 
+  describe('on a machine that leaves the local mode first', () => {
+    const events: string[] = [];
+    const leave = { finish: vi.fn(async () => { events.push('finish'); }), restore: vi.fn(async () => { events.push('restore'); }) };
+    const beforeConnect = vi.fn(async (): Promise<typeof leave | null> => leave);
+
+    beforeEach(async () => {
+      events.length = 0;
+      beforeConnect.mockClear();
+      beforeConnect.mockResolvedValue(leave);
+      vi.doMock('../../shared/analytics-collection/resolve.js', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('../../shared/analytics-collection/resolve.js')>();
+        const { backendCollection } = await import('../../shared/analytics-collection/backend.js');
+        return { ...actual, resolveGuardCollection: async () => ({ ...backendCollection(), beforeConnect }) };
+      });
+      exitSpy.mockImplementation((code?: string | number | null | undefined) => {
+        events.push('exit');
+        throw new Error(`process.exit:${code}`);
+      });
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-spawn.js');
+      vi.mocked(ConfigLoader.load).mockResolvedValue({
+        name: 'custom',
+        provider: 'ai-run-sso',
+        baseUrl: 'https://custom.example.com/api',
+        codeMieUrl: 'https://custom.example.com',
+      } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+      vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+      vi.mocked(spawnDaemon).mockResolvedValue({
+        pid: process.pid,
+        port: 4001,
+        url: 'http://127.0.0.1:4001',
+        profile: 'custom',
+        gatewayKey: 'local-key',
+        provider: 'ai-run-sso',
+        targetUrl: 'https://custom.example.com/api',
+        startedAt: new Date().toISOString(),
+      });
+    });
+
+    afterEach(() => {
+      vi.doUnmock('../../shared/analytics-collection/resolve.js');
+      process.exitCode = undefined;
+    });
+
+    const connect = async (...args: string[]): Promise<void> => {
+      const { createProxyCommand } = await import('../index.js');
+      await createProxyCommand().parseAsync(['connect', '--vscode', '--profile', 'custom', ...args], { from: 'user' });
+    };
+
+    it('asks the collection with the form\'s targets, and finishes the leave after a connect that wired a client', async () => {
+      await connect('--yes');
+
+      expect(beforeConnect).toHaveBeenCalledWith({ targets: ['vscode'], yes: true });
+      expect(events).toEqual(['finish']);
+    });
+
+    it('a decline ends the connect with nothing started', async () => {
+      beforeConnect.mockResolvedValue(null);
+      const { spawnDaemon } = await import('../daemon-spawn.js');
+
+      await connect();
+
+      expect(spawnDaemon).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('a credential check that ends the process restores the settings first', async () => {
+      const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
+      vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
+        return { getStoredCredentials: vi.fn().mockResolvedValue(null) };
+      } as unknown as typeof CodeMieSSO);
+
+      await expect(connect()).rejects.toThrow('process.exit:1');
+
+      // The stand-in exit throws where the real one ends the process: what follows the first exit never runs.
+      expect(events.slice(0, 2)).toEqual(['restore', 'exit']);
+    });
+
+    it('a failure printProxyError ends restores the settings first', async () => {
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.load).mockResolvedValue({
+        name: 'custom',
+        provider: 'ai-run-sso',
+      } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+
+      await expect(connect()).rejects.toThrow('process.exit:1');
+
+      expect(events.slice(0, 2)).toEqual(['restore', 'exit']);
+      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('No API URL configured'));
+    });
+
+    it('a connect whose every target failed restores the settings and does not finish', async () => {
+      const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+      vi.mocked(writeVsCodeLanguageModelsConfig).mockRejectedValue(new Error('EACCES'));
+
+      await connect();
+
+      expect(events).toEqual(['restore']);
+      expect(process.exitCode).toBe(1);
+    });
+  });
+
   it('reuses a matching daemon when the profile model is unchanged', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
@@ -3472,17 +3576,21 @@ describe('the proxy commands in the local mode', () => {
     }
   }
 
-  it('connect prints the refusal, naming sync uninstall, exits 1, and starts, writes or records nothing', async () => {
+  it('connect --yes leaves the local mode with one line; a connect that then fails puts the settings back before it exits 1', async () => {
+    const stored = await readFile(join(clientHome, 'analytics-sync.json'), 'utf-8');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.load).mockResolvedValue({ name: 'custom', provider: 'ai-run-sso' } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     const daemon = await import('../daemon-manager.js');
     const spawner = await import('../daemon-spawn.js');
 
-    await runExiting(['connect', '--claude-otlp', '--yes']);
+    await runExiting(['connect', '--vscode', '--profile', 'custom', '--yes']);
 
-    expect(printedErrors()).toContain(REFUSAL);
+    expect(printed().join('\n')).toContain('Local analytics folder replaced by the project connection.');
+    expect(printedErrors()).toContain('No API URL configured');
+    expect(printedErrors()).not.toContain(REFUSAL);
+    expect(await readFile(join(clientHome, 'analytics-sync.json'), 'utf-8')).toBe(stored);
     expect(spawner.spawnDaemon).not.toHaveBeenCalled();
-    expect(spawner.spawnDaemonProcess).not.toHaveBeenCalled();
     expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
-    expect(existsSync(join(clientHome, '.claude', 'settings.json'))).toBe(false);
   });
 
   it.each([['--all'], ['--copilot-cli-otlp']])('disconnect %s prints the refusal, exits 1 and removes nothing', async (flag) => {

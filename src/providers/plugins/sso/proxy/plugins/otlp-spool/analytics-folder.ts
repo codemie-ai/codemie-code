@@ -244,8 +244,11 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
   });
 }
 
-/** A session found in the spool with no marker: dropped when excluded, else moved when past its grace. */
-async function startMove(sessionId: string): Promise<void> {
+/**
+ * A session found in the spool with no marker: dropped when excluded, else moved when past its grace (`ignoreGrace`:
+ * whatever its last activity).
+ */
+async function startMove(sessionId: string, ignoreGrace: boolean): Promise<void> {
   const marker = await withSessionLock(sessionId, async (): Promise<MoveMarker | null> => {
     // Nothing of an excluded session is moved, so what of it arrives is dropped at every sweep, grace or not.
     if (await isSessionExcluded(sessionId)) {
@@ -255,7 +258,7 @@ async function startMove(sessionId: string): Promise<void> {
     const status = (await readStatus(sessionId)) ?? createStatus();
     const spool = await readSpoolState(sessionId, status);
     const activityMs = await lastActivityMs(spool);
-    if (activityMs === null || !isPastGrace(status, activityMs)) return null;
+    if (activityMs === null || (!ignoreGrace && !isPastGrace(status, activityMs))) return null;
     const hooksInFolder = (await fileSize(folderPath(sessionId, 'hooks'))) > 0;
     if (spool.streams.hooks.size === 0 && !hooksInFolder) {
       // A session with no hook event is not kept.
@@ -318,8 +321,11 @@ async function guarded(sessionId: string, step: string, fn: () => Promise<void>)
 /**
  * Moves every session of the spool that is past its grace into the analytics folder; a call while one runs returns
  * at once. Moves left half-done are finished first. A failure of one session is logged and the sweep goes on.
+ * `ignoreGrace` (the final move of a `proxy connect` that leaves the local mode) skips only the grace test: an excluded
+ * session and one with no hook event are still dropped.
  */
-export async function sweepToFolder(): Promise<void> {
+export async function sweepToFolder(options: { ignoreGrace?: boolean } = {}): Promise<void> {
+  const ignoreGrace = options.ignoreGrace === true;
   if (sweeping) return;
   sweeping = true;
   try {
@@ -327,7 +333,7 @@ export async function sweepToFolder(): Promise<void> {
     const marked = new Set(await markedSessionIds());
     for (const sessionId of await listSessionIds()) {
       if (marked.has(sessionId)) continue;
-      await guarded(sessionId, 'move', () => startMove(sessionId));
+      await guarded(sessionId, 'move', () => startMove(sessionId, ignoreGrace));
     }
   } finally {
     sweeping = false;

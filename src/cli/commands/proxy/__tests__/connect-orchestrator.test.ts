@@ -4563,7 +4563,7 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
     const spawnedState = matchingDesktopState({ port: 62000, url: 'http://127.0.0.1:62000' });
     vi.mocked(s.spawner.spawnDaemon).mockResolvedValue(spawnedState as Awaited<ReturnType<typeof s.spawner.spawnDaemon>>);
 
-    await expect(s.connectTargets({ targets: { claudeCodeOtlp: true }, yes: true })).resolves.toBeUndefined();
+    await expect(s.connectTargets({ targets: { claudeCodeOtlp: true }, yes: true })).resolves.toBe(true);
 
     expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();

@@ -97,7 +97,7 @@ async function mayTry(deps: LocalSwitchDeps): Promise<{ raw: string | null; sett
 }
 
 /** The keys of the stored text when it is a JSON object, else none; never throws. */
-function storedKeys(raw: string | null): Record<string, unknown> {
+export function storedKeys(raw: string | null): Record<string, unknown> {
   if (raw === null) return {};
   try {
     const parsed: unknown = JSON.parse(raw);

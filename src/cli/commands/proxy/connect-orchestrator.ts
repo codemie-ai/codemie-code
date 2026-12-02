@@ -171,6 +171,8 @@ export interface ConnectOptions {
    * aggregate: they are routed through the proxy whatever they are configured with. Absent is none typed.
    */
   explicitRoutes?: ExplicitRoutes;
+  /** Runs before connect ends the process on a failure (the credential check, `printProxyError`). */
+  beforeExit?: () => Promise<void>;
 }
 
 /** The Claude clients whose route through the proxy was asked for by their own flag. */
@@ -382,12 +384,12 @@ export async function verifySsoCredentials(
   profileName: string,
   codeMieUrl?: string,
   provider?: string,
-  beforeExit?: () => void
+  beforeExit?: () => void | Promise<void>
 ): Promise<void> {
   try {
     await assertSsoCredentials(baseUrl, profileName, codeMieUrl, provider);
   } catch (err) {
-    beforeExit?.();
+    await beforeExit?.();
     const [firstLine, ...rest] = (err as Error).message.split('\n');
     console.error(chalk.red(`✗ ${firstLine}`));
     for (const line of rest) {
@@ -1089,15 +1091,17 @@ export async function moveClientsToNamedKeys(state: DaemonState, targetOk: Reado
  * Once a target succeeded, the configs of the other clients that hold the shared key as text move to their named
  * keys, and so does Claude Desktop's on this daemon's port while the record holds an older CLI's client identity;
  * the record loses that identity once no client holds or may hold the shared key any more.
+ * Answers whether a client was wired (the connection recorded); a failure that ends the process runs `beforeExit`
+ * first.
  */
-export async function connectTargets(opts: ConnectOptions): Promise<void> {
+export async function connectTargets(opts: ConnectOptions): Promise<boolean> {
   const { targets } = opts;
   const aggregates = opts.aggregates ?? [];
 
   if (!hasAnyTarget(targets)) {
     console.log(CONNECT_TARGET_LIST);
     process.exitCode = 1;
-    return;
+    return false;
   }
 
   const verbose = Boolean(opts.verbose);
@@ -1134,9 +1138,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   const { label, commandExample } = describeTargets(activeTargets, aggregates);
   // Every target's outcome; a target that fails before the dispatch lands here first.
   const results: TargetResult[] = [];
-  const failBeforeDispatch = (): void => {
+  const failBeforeDispatch = (): false => {
     printFailures(results);
     if (results.length > 0) process.exitCode = 1;
+    return false;
   };
 
   let startedInThisRun = false;
@@ -1156,7 +1161,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // Pre-lock phase: the scope confirmation runs before SSO, the daemon or any config is touched,
     // and sees the raw (possibly omitted) --scope.
     const baselines = await confirmScopeDrops(activeTargets, opts.scope, Boolean(opts.yes), keptLists);
-    if (!baselines || !hasAnyTarget(activeTargets)) return;
+    if (!baselines || !hasAnyTarget(activeTargets)) return false;
     scopeBaselines = baselines;
 
     // Without a TTY the confirmation cannot be shown; --yes is the only
@@ -1211,7 +1216,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       profile,
       config.codeMieUrl,
       config.provider,
-      () => printFailures(results)
+      async () => {
+        printFailures(results);
+        await opts.beforeExit?.();
+      }
     );
 
     // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
@@ -1288,11 +1296,12 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     }
     printFailures(results);
     settingsSwitch?.printBackupNote();
+    await opts.beforeExit?.();
     printProxyError(error, 'Failed to connect proxy');
     // printProxyError calls process.exit and never returns; this explicit return
     // guarantees control can never fall through to the dispatch below with
     // `state`/`config` unassigned, independent of process.exit behavior.
-    return;
+    return false;
   }
 
   // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
@@ -1356,13 +1365,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     await runClient('--omp', runOmp(Boolean(opts.overwrite)));
   }
 
-  await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  return finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
 }
 
 /**
  * The end of a connect run, once every requested target ran: the destination is saved and the connection recorded only
  * when something was wired, the failed targets are listed with the exit code, and a daemon this run started is rolled
- * back when nothing was.
+ * back when nothing was. Answers whether something was wired.
  */
 async function finishConnect(run: {
   results: TargetResult[];
@@ -1372,15 +1381,16 @@ async function finishConnect(run: {
   saveDestination: () => Promise<void>;
   settingsSwitch: ProviderSettingsSwitch | null;
   startedInThisRun: boolean;
-}): Promise<void> {
+}): Promise<boolean> {
   const { results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
   const anyFailed = results.some((r) => !r.ok && !r.skipped);
   const allFailed = results.every((r) => !r.ok);
+  const wired = results.some((r) => r.ok);
 
   // Record the connection only once something was actually wired, so a connect that
   // configured nothing never redirects hook cold starts. A refused write only warns.
   // Only such a connect moves the other clients off the shared key, as `proxy start` and `proxy restart` do.
-  if (results.some((r) => r.ok)) {
+  if (wired) {
     await saveDestination();
     await writeConnectionRecord(state, profile, { port: state.port });
     await moveClientsToNamedKeys(state, targetOk);
@@ -1401,4 +1411,5 @@ async function finishConnect(run: {
   if (allFailed && startedInThisRun) {
     await rollbackOwnDaemon(state.pid);
   }
+  return wired;
 }

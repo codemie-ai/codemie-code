@@ -294,14 +294,14 @@ function withoutSavedAt(stored: StoredDestination): DestinationValue {
   return { project, environmentUrl, owner, loginUrl };
 }
 
-/** A Confirm / Decline list; a closed prompt (Ctrl+C) counts as Decline. */
-async function confirmReplace(): Promise<boolean> {
+/** A Confirm / Decline list asking `message`; a closed prompt (Ctrl+C) counts as Decline. */
+export async function confirmReplace(message: string): Promise<boolean> {
   try {
     const { confirm } = await inquirer.prompt<{ confirm: boolean }>([
       {
         type: 'list',
         name: 'confirm',
-        message: 'Replace the background destination?',
+        message,
         default: true,
         choices: [
           { name: 'Confirm', value: true },
@@ -355,7 +355,7 @@ export async function confirmConnectDestination(
   console.log(`  Saved: ${describeDestination(old)}`);
   console.log(`  New:   ${describeDestination(destination)}`);
   if (moved) console.log(chalk.yellow(HELD_SENTENCE));
-  if (!(await confirmReplace())) {
+  if (!(await confirmReplace('Replace the background destination?'))) {
     console.log(chalk.yellow('The background destination was not changed.'));
     return null;
   }

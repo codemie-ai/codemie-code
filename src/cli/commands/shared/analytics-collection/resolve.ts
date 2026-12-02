@@ -79,6 +79,9 @@ function unreadableSettingsCollection(): AnalyticsCollection {
     guardProxyCommand: () => {
       throw refusal();
     },
+    beforeConnect: async () => {
+      throw refusal();
+    },
     daemon: {
       start: async () => {
         throw refusal();
@@ -91,7 +94,7 @@ function unreadableSettingsCollection(): AnalyticsCollection {
 }
 
 /**
- * The collection that decides `proxy connect` / `disconnect` (its `guardProxyCommand`) and runs
+ * The collection that decides `proxy connect` (its `beforeConnect`) and `disconnect` (its `guardProxyCommand`) and runs
  * `proxy start` / `restart` (its `daemon`): settings that load — what `resolveCollection()` answers; settings that
  * exist and do not load — on a machine with a trace of the local mode (`hasLocalModeTrace()`), a collection that
  * refuses every such command with a `ConfigurationError` naming the file, else the backend collection.

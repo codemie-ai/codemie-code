@@ -170,6 +170,35 @@ describe('sweepToFolder', () => {
     expect(spoolFilesOf('s1')).toEqual([]);
   });
 
+  describe('ignoreGrace (the final move of a connect)', () => {
+    it('moves a fresh session with hook events, still within its grace', async () => {
+      await writeSession('s1', { hooks: EVENTS('s1'), logs: true });
+
+      await (await modules()).sweepToFolder({ ignoreGrace: true });
+
+      expect(folderFiles()).toEqual(['s1.hooks.jsonl', 's1.otel_logs.jsonl']);
+      expect(spoolFilesOf('s1')).toEqual([]);
+    });
+
+    it('drops a fresh session with OTel but no hook event, as a normal sweep does', async () => {
+      await writeSession('s1', { logs: true, metrics: true });
+
+      await (await modules()).sweepToFolder({ ignoreGrace: true });
+
+      expect(folderFiles()).toEqual([]);
+      expect(spoolFilesOf('s1')).toEqual([]);
+    });
+
+    it('without it a fresh session stays in the spool', async () => {
+      await writeSession('s1', { hooks: EVENTS('s1') });
+
+      await (await modules()).sweepToFolder();
+
+      expect(folderFiles()).toEqual([]);
+      expect(spoolFilesOf('s1').length).toBeGreaterThan(0);
+    });
+  });
+
   it('moves a snake_case telemetry line of a session with hook events, with its line id', async () => {
     const snake = JSON.stringify({ resource_logs: [{ resource: { attributes: [] }, scope_logs: [] }] });
     await (await modules()).appendSpool('s1', 'logsJson', snake + '\n');

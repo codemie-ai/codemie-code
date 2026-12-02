@@ -94,13 +94,16 @@ describe('backendCollection', () => {
     expect(collection.uninstall.summary({ asked, jobs: [], settings: false })).toEqual([]);
   });
 
-  it('tears down by the uninstall removal alone, prints no status line and guards nothing', async () => {
+  it('tears down by the uninstall removal alone, prints no status line, guards nothing and leaves nothing before a connect', async () => {
     const removeInstall = vi.fn(async () => undefined);
     await collection.teardown(removeInstall);
     expect(removeInstall).toHaveBeenCalledOnce();
     expect(collection.statusLines({ job: {} as Scheduler, settings: {} as SyncSettings, resolveIdentity: async () => 'jane.doe@x.com' })).toEqual([]);
-    expect(() => collection.guardProxyCommand('connect')).not.toThrow();
     expect(() => collection.guardProxyCommand('disconnect')).not.toThrow();
+    const leave = await collection.beforeConnect({ targets: ['vscode'], yes: false });
+    expect(leave).not.toBeNull();
+    await expect(leave?.finish()).resolves.toBeUndefined();
+    await expect(leave?.restore()).resolves.toBeUndefined();
   });
 
   it('starts and restarts the daemon with the proxy commands', () => {
