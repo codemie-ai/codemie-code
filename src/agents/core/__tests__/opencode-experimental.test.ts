@@ -41,6 +41,26 @@ describe('resolveExperimental', () => {
     expect(r.experimental.foo).toBe(1);
   });
 
+  // Mirrors the fixtures run against a real OpenCode 2.2.5: with `experimental` replaced by the highest block,
+  // OpenCode applied depth 5 (global only), 3 (project depth 3 over global 5) and the default 1 (project
+  // `experimental: {}` over global 5). We must pick the same block, then raise below-2 or missing depth to 2.
+  it('picks the same block real OpenCode 2.2.5 applied in the shadowing fixtures', () => {
+    const globalOnly = resolveExperimental([layer('global', { experimental: { subagent_depth: 5 } })]);
+    expect(globalOnly.experimental.subagent_depth).toBe(5);
+
+    const projectOverGlobal = resolveExperimental([
+      layer('global', { experimental: { subagent_depth: 5 } }),
+      layer('project', { experimental: { subagent_depth: 3 } })
+    ]);
+    expect(projectOverGlobal.experimental.subagent_depth).toBe(3);
+
+    const emptyProjectOverGlobal = resolveExperimental([
+      layer('global', { experimental: { subagent_depth: 5 } }),
+      layer('project', { experimental: {} })
+    ]);
+    expect(emptyProjectOverGlobal.experimental.subagent_depth).toBe(2);
+  });
+
   it('highest ranked layer wins', () => {
     const r = resolveExperimental([
       layer('global', { experimental: { subagent_depth: 3 } }),
