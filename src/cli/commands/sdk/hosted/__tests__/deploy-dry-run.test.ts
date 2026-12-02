@@ -171,6 +171,26 @@ describe('deploy --dry-run', () => {
     expect(client.hostedApplications.capabilities).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a dry run', ['page.html', '--dry-run']],
+    ['a new app', ['page.html', '--name', 'n', '--description', 'd', '--project', 'p']],
+  ])('stops %s when the platform reports hosted apps unavailable, naming its reason', async (_case, args) => {
+    await writeFile(path.join(dir, 'page.html'), '<p>x</p>');
+    client.hostedApplications.capabilities.mockResolvedValue({
+      create: false,
+      view: false,
+      disabled_reason: 'Application hosting is unavailable',
+      launch_policy: null,
+      limits: {},
+    });
+    const res = await run(...args);
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain('Hosted apps are not available here (Application hosting is unavailable)');
+    expect(res.stdout).not.toContain('passed the local checks');
+    expect(client.hostedApplications.createApplication).not.toHaveBeenCalled();
+    expect(client.hostedApplications.startVersion).not.toHaveBeenCalled();
+  });
+
   it('refuses --dry-run together with --version before any request', async () => {
     const res = await run('--app', 'a1', '--version', 'v1', '--dry-run');
     expect(res.exit).toBe(1);

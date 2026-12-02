@@ -125,6 +125,17 @@ function siteChoice(opts: DeployOptions): { root?: string; entry?: string } {
   return { root, entry: opts.entry === undefined ? undefined : entryFromUploadRoot(root, opts.entry) };
 }
 
+/**
+ * Refuse before anything is read or sent when the platform says this account can neither create nor view
+ * hosted apps (the feature is off, or not available for the account): its limits are then empty, so a
+ * dry run would otherwise pass checks a real deploy cannot.
+ */
+export function requireHostingAvailable(capabilities: HostedApplicationCapabilities): void {
+  if (capabilities.create || capabilities.view) return;
+  const reason = capabilities.disabled_reason ? ` (${capabilities.disabled_reason.replace(/\.$/, '')})` : '';
+  throw new ConfigurationError(`Hosted apps are not available here${reason}. Nothing was uploaded.`);
+}
+
 /** Read the input, check it against the limits (packing a folder first), and scan it for other sites. */
 export async function checkAndScan(
   client: CodeMieClient,
@@ -132,6 +143,7 @@ export async function checkAndScan(
   cwd: string,
 ): Promise<DeployChecks> {
   const capabilities = await client.hostedApplications.capabilities();
+  requireHostingAvailable(capabilities);
   const { limits } = capabilities;
   const input = await readDeployInput(argPath, cwd, limits);
   let refusals = checkDeployInput(input, limits);
@@ -390,7 +402,11 @@ async function uploadAndReport(
   opts: DeployOptions,
   end: DeployEnding,
 ): Promise<number> {
-  end.capabilities ??= end.checks?.capabilities ?? (await client.hostedApplications.capabilities());
+  if (!end.capabilities && !end.checks) {
+    end.capabilities = await client.hostedApplications.capabilities();
+    requireHostingAvailable(end.capabilities);
+  }
+  end.capabilities ??= end.checks?.capabilities;
   const deps = deployDeps(client, end);
   let phase: 'upload' | 'wait' = 'upload';
   const controller = new AbortController();
