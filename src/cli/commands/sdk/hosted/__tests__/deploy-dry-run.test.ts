@@ -147,6 +147,6 @@ describe('loadExternalLoads', () => {
       'utf8',
     );
     expect(src).not.toMatch(/function externalLoads/);
-    expect(src).toMatch(/import \{ externalLoads \} from '\.\/external-loads\.mjs'/);
+    expect(src).toMatch(/import \{[^}]*\bexternalLoads\b[^}]*\} from '\.\/external-loads\.mjs'/);
   });
 });
