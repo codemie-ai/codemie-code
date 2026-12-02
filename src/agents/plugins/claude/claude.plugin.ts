@@ -28,7 +28,6 @@ import {
   detectInstallationMethod,
   type InstallationMethod,
 } from '../../../utils/installation-detector.js';
-import { ensureOtlpProxy } from '../../../cli/commands/proxy/otlp-cold-start.js';
 import { isClaudeCodeOtlpConnected } from '../../../cli/commands/proxy/connectors/claude-code-otlp-endpoint.js';
 import {
   CODEMIE_ENV_FIXED_VALUES,
@@ -712,8 +711,10 @@ export const ClaudePluginMetadata: AgentMetadata = {
 
         const timeoutMessage = `pre-spawn OTLP endpoint refresh timed out after ${PRE_SPAWN_OTLP_REFRESH_TIMEOUT_MS}ms`;
         try {
+          // The resolved collection's launcher: the backend mode starts the daemon, a local machine never does.
+          const { resolveCollection } = await import('../../../cli/commands/shared/analytics-collection/resolve.js');
           await withTimeout(
-            ensureOtlpProxy(this.metadata.name),
+            (async () => (await resolveCollection()).launcher(this.metadata.name))(),
             PRE_SPAWN_OTLP_REFRESH_TIMEOUT_MS,
             timeoutMessage
           );

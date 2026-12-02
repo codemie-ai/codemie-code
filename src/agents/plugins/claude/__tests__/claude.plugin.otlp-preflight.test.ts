@@ -28,6 +28,13 @@ vi.mock('../../../../cli/commands/proxy/otlp-cold-start.js', () => ({
   ensureOtlpProxy: ensureOtlpProxyMock,
 }));
 
+const localLauncherMock = vi.hoisted(() => vi.fn());
+const resolveCollectionMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../../cli/commands/shared/analytics-collection/resolve.js', () => ({
+  resolveCollection: resolveCollectionMock,
+}));
+
 const healMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', async (importOriginal) => {
@@ -46,6 +53,7 @@ import { CODEMIE_ENV_FIXED_VALUES } from '../../../../cli/commands/proxy/connect
 describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resolveCollectionMock.mockResolvedValue({ launcher: ensureOtlpProxyMock });
   });
 
   afterEach(() => {
@@ -84,6 +92,18 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
     await runBeforeRun({}, 'claude-acp');
 
     expect(ensureOtlpProxyMock).toHaveBeenCalledWith('claude-acp');
+  });
+
+  it('asks a local collection for its launcher and never starts the backend cold-start', async () => {
+    isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+    localLauncherMock.mockResolvedValue(undefined);
+    resolveCollectionMock.mockResolvedValue({ launcher: localLauncherMock });
+
+    await runBeforeRun({}, 'claude-acp');
+
+    expect(localLauncherMock).toHaveBeenCalledTimes(1);
+    expect(localLauncherMock).toHaveBeenCalledWith('claude-acp');
+    expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
   });
 
   it('never starts the proxy daemon when not connected', async () => {
