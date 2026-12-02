@@ -475,6 +475,8 @@ describe('hook-side transitions', () => {
     });
 
     it('the marker admits only the first record: a later change of account cannot create a second one mid-session', async () => {
+      // A home with a connection record: the signed-out start is not held (with neither record nor destination it would be).
+      writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: 'px', updatedAt: 'x' }));
       identityMock.mockResolvedValue(null);
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
       const a = await signInAs('a@example.com');

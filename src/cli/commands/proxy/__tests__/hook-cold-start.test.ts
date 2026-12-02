@@ -10,7 +10,7 @@ import { join } from 'node:path';
 const AGENT = 'claude-code-otlp';
 
 vi.mock('../../../../utils/config.js', () => ({
-  ConfigLoader: { getActiveProfileName: vi.fn(), load: vi.fn() },
+  ConfigLoader: { getActiveProfileName: vi.fn(), load: vi.fn(), loadLocalConfigProfile: vi.fn(), loadGlobalConfigProfile: vi.fn() },
 }));
 vi.mock('../../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../providers/core/codemie-auth-helpers.js')>()),
@@ -37,6 +37,8 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     // Claude Code's settings (the OTLP endpoint port) are read from the home directory.
     process.env.HOME = home;
     process.env.USERPROFILE = home;
+    // The cold start starts only on the profile `proxy connect` recorded: there is no working-directory fallback.
+    writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: 'work', updatedAt: 'x' }), 'utf-8');
     vi.resetModules();
     outputSpies = [
       vi.spyOn(process.stdout, 'write').mockImplementation(() => true),
@@ -75,7 +77,7 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     vi.spyOn(logger, 'success').mockImplementation(() => undefined);
     vi.spyOn(logger, 'info').mockImplementation(() => undefined);
 
-    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('work');
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({ name: 'work' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>);
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'work',
       provider: 'ai-run-sso',
@@ -125,7 +127,7 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     }
 
     vi.mocked(readDesktopGateway).mockResolvedValueOnce({ port: 4005 });
-    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('work');
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({ name: 'work' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>);
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'work',
       provider: 'ai-run-sso',
@@ -171,6 +173,7 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
       vi.spyOn(logger, method).mockImplementation(() => undefined);
     }
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({ name: 'work' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>);
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'work',
       provider: 'custom-sso',
@@ -183,5 +186,24 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     expect(getStoredPlatformCredentials).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'custom-sso' })
     );
+  });
+
+  it('with no connection record starts nothing: the working directory profile is not a fallback', async () => {
+    rmSync(join(home, 'proxy-connection.json'));
+    const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { spawnDetached } = await import('@/utils/processes.js');
+    const { logger } = await import('../../../../utils/logger.js');
+    for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
+      vi.spyOn(logger, method).mockImplementation(() => undefined);
+    }
+    vi.mocked(spawnDetached).mockClear();
+    vi.mocked(ConfigLoader.load).mockClear();
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('work');
+
+    await ensureOtlpProxy(AGENT);
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(ConfigLoader.load).not.toHaveBeenCalled();
   });
 });

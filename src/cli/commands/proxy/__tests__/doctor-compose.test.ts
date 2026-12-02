@@ -198,12 +198,11 @@ describe('composeProxyDoctor', () => {
       expect(section).toMatchObject({ status: 'warn', message: expect.stringContaining("fall back to the folder's project") });
     });
 
-    it('hints at connect when there is no proxy state and no record', async () => {
+    it("reports no analytics project from the folder's profile when there is no proxy state and no record", async () => {
       readDaemonStatus.mockResolvedValue({ running: false, state: null });
-      coldStartTarget.mockResolvedValue({ kind: 'cwd', profile: 'work' });
+      coldStartTarget.mockResolvedValue(undefined);
       analyticsProjectOf.mockResolvedValue('P');
-      const sections = await projectSections();
-      expect(sections.some((section) => section.hint?.includes('codemie proxy connect --profile <yours>'))).toBe(true);
+      expect(await projectSections()).toEqual([]);
     });
 
     it('names a consent for another project as covering the analytics project, with no warning', async () => {

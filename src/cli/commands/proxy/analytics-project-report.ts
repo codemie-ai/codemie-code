@@ -1,8 +1,8 @@
 /**
  * What `proxy start|connect|restart|status` and `doctor` report about the analytics project: the CodeMie project OTLP
  * analytics sessions are attributed to (the proxy profile's, from its global record), a warning when it has none,
- * a hint when no proxy was ever connected, and the connected folders whose consent, granted for another project, now
- * covers the analytics project (`ConsentScope.proxyProject`). Nothing while no analytics connector is connected.
+ * and the connected folders whose consent, granted for another project, now covers the analytics project
+ * (`ConsentScope.proxyProject`). Nothing while no analytics connector is connected, or with no proxy target profile.
  */
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
@@ -46,13 +46,6 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
         ? { level: 'ok', message: `Analytics project: ${project} (profile ${profile})` }
         : { level: 'warn', message: noProjectWarning(profile) },
     ];
-    if (target?.kind === 'cwd') {
-      findings.push({
-        level: 'warn',
-        message: "No proxy connection recorded: analytics use this folder's active profile",
-        fix: { reason: 'pin the proxy profile', command: 'codemie proxy connect --profile <yours>' },
-      });
-    }
     if (project) findings.push(...(await carriedConsents(project)));
     return findings;
   } catch (error) {

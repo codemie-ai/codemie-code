@@ -84,11 +84,10 @@ describe('analyticsProjectLines', () => {
     expect(lines[0]).toMatch(/fall back to the folder's project/);
   });
 
-  it('with no proxy state and no connection record, adds the connect hint', async () => {
-    mocks.coldStartTarget.mockResolvedValue({ kind: 'cwd', profile: 'work' });
-    const lines = await analyticsProjectLines();
-    expect(lines[0]).toBe('Analytics project: P (profile work)');
-    expect(lines.some((l) => l.endsWith('— run: codemie proxy connect --profile <yours>'))).toBe(true);
+  it("with no proxy state and no connection record, there is no target profile: the folder's active profile is not reported", async () => {
+    mocks.coldStartTarget.mockResolvedValue(undefined);
+    expect(await analyticsProjectLines()).toEqual([]);
+    expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();
   });
 
   it('names a consented folder whose project differs as covering the analytics project; matching and all-folders entries are quiet', async () => {

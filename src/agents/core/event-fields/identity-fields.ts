@@ -9,6 +9,7 @@ import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
 import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
@@ -107,8 +108,9 @@ async function resolveProjectName(
  * the project of unstamped events and the work-consent default. The first of:
  * 1. the session pin (`session-project-pin.ts`), with the origin stored in it — so a resumed session, a
  *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it;
- * 2. the analytics project of the profile the proxy runs on (`coldStartTarget(cwd)` → `ConfigLoader.analyticsProjectOf`,
- *    global record only), pinned with origin `proxy`;
+ * 2. the stored destination's project (`proxy connect`), else — with none stored — the analytics project of the profile
+ *    the proxy runs on (`coldStartTarget()` → `ConfigLoader.analyticsProjectOf`, global record only), pinned with
+ *    origin `proxy`; an unreadable stored destination is a failed lookup;
  * 3. today's chain (`CODEMIE_PROJECT` → the hook's config, see `fallbackProject`), pinned with no origin.
  * A failed proxy lookup (an unreadable global config included) is not an absent project: step 3 is used for this call
  * but not pinned, and the result carries `unresolved`, so a caller that freezes the project (the evidence stamp) can
@@ -126,7 +128,7 @@ export async function resolveAnalyticsProject(
   destination?: AnalyticsDestination | null
 ): Promise<ResolvedAnalyticsProject> {
   if (!readsDaemonState(destination)) return destinationProject(destination, cwd, policy);
-  return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
+  return analyticsProjectOr(sessionId, () => fallbackProject(cwd, policy));
 }
 
 /**
@@ -150,11 +152,11 @@ async function destinationProject(
  * launcher's `CODEMIE_PROJECT` (`launchProject`), the value the stamp's chain takes in that launch.
  */
 export async function resolveLaunchAnalyticsProject(
-  cwd: string,
+  _cwd: string,
   sessionId: string | undefined,
   launchProject: string | undefined
 ): Promise<ResolvedAnalyticsProject> {
-  return analyticsProjectOr(cwd, sessionId, async () => launchProject?.trim() ?? '');
+  return analyticsProjectOr(sessionId, async () => launchProject?.trim() ?? '');
 }
 
 /**
@@ -162,14 +164,13 @@ export async function resolveLaunchAnalyticsProject(
  * whose consent is checked before the daemon moves to that profile.
  */
 export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<ResolvedAnalyticsProject> {
-  return analyticsProjectOr(cwd, undefined, () => fallbackProject(cwd, {}), profile);
+  return analyticsProjectOr(undefined, () => fallbackProject(cwd, {}), profile);
 }
 
 /** A resolved analytics project; `unresolved`: the proxy lookup failed, so `project` is a fallback that must not be frozen. */
 export type ResolvedAnalyticsProject = PinnedProject & { unresolved?: true };
 
 async function analyticsProjectOr(
-  cwd: string,
   sessionId: string | undefined,
   fallback: () => Promise<string>,
   profile?: string
@@ -179,7 +180,7 @@ async function analyticsProjectOr(
     return pinned;
   }
 
-  const proxy = await proxyAnalyticsProject(cwd, profile);
+  const proxy = await proxyAnalyticsProject(profile);
   if (proxy.kind === 'found') {
     return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy') : { project: proxy.project, origin: 'proxy' };
   }
@@ -193,12 +194,17 @@ async function analyticsProjectOr(
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The analytics project of `profile`, else of the proxy's target profile for `cwd`; `none` for a local-mode daemon or a
- * profile without one.
+ * The analytics project of `profile`, else the stored destination's, else (none stored) of the proxy's target profile;
+ * `none` for a local-mode daemon or a profile without one; `failed` for an unreadable stored destination.
  */
-async function proxyAnalyticsProject(cwd: string, profile?: string): Promise<ProxyAnalyticsProject> {
+async function proxyAnalyticsProject(profile?: string): Promise<ProxyAnalyticsProject> {
   try {
-    const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget(cwd))?.profile);
+    if (!profile) {
+      const stored = await readStoredDestination();
+      if (stored.kind === 'unreadable') return { kind: 'failed' };
+      if (stored.kind === 'stored') return stored.value.project ? { kind: 'found', project: stored.value.project } : { kind: 'none' };
+    }
+    const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget())?.profile);
     return project ? { kind: 'found', project } : { kind: 'none' };
   } catch (error) {
     logger.debug(`[event-fields] proxy analytics project unavailable (${errorName(error)})`);

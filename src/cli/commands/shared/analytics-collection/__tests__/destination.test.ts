@@ -2,10 +2,98 @@
  * The destination value and its spool segment.
  * @group unit
  */
-import { describe, expect, it } from 'vitest';
-import * as destinationModule from '../destination.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-const { destinationFromEnv, spoolSegment } = destinationModule;
+const bg = vi.hoisted(() => ({
+  coldStartTarget: vi.fn(),
+  readConnectionRecord: vi.fn(),
+  analyticsProjectOf: vi.fn(),
+  resolveHookCredentials: vi.fn(),
+}));
+vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: bg.coldStartTarget }));
+vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readConnectionRecord: bg.readConnectionRecord }));
+vi.mock('@/utils/config.js', () => ({ ConfigLoader: { analyticsProjectOf: bg.analyticsProjectOf } }));
+vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: bg.resolveHookCredentials }));
+
+const destinationModule = await import('../destination.js');
+const { writeStoredDestination } = await import('../stored-destination.js');
+
+const { destinationFromEnv, spoolSegment, backgroundDestination } = destinationModule;
+
+describe('backgroundDestination', () => {
+  let home: string;
+  let prev: string | undefined;
+  const stored = {
+    project: 'Stored-P',
+    environmentUrl: 'https://codemie.example.com/code-assistant-api',
+    owner: 'dev@example.com',
+    loginUrl: 'https://codemie.example.com',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    home = mkdtempSync(join(tmpdir(), 'bg-dest-'));
+    prev = process.env.CODEMIE_HOME;
+    process.env.CODEMIE_HOME = join(home, '.codemie');
+    mkdirSync(process.env.CODEMIE_HOME, { recursive: true });
+    bg.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'work' });
+    bg.readConnectionRecord.mockResolvedValue({ version: 1, profile: 'work', updatedAt: 'x' });
+    bg.analyticsProjectOf.mockResolvedValue('Profile-P');
+    bg.resolveHookCredentials.mockResolvedValue({ cookies: {}, apiUrl: 'https://profile.example.com/api', email: 'profile@example.com' });
+  });
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('a stored destination answers by value: the profile, the daemon target and the folder are never read (AC1, AC16)', async () => {
+    await writeStoredDestination(stored);
+    const expected = { project: 'Stored-P', environmentUrl: stored.environmentUrl, owner: 'dev@example.com', source: 'background' };
+    expect(await backgroundDestination()).toEqual(expected);
+
+    // The profile edited to another project and environment, or deleted, or another folder's target: same answer.
+    bg.analyticsProjectOf.mockResolvedValue('Edited-P');
+    bg.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'other', state: {} });
+    expect(await backgroundDestination()).toEqual(expected);
+    bg.analyticsProjectOf.mockRejectedValue(new Error('profile gone'));
+    bg.coldStartTarget.mockResolvedValue(undefined);
+    bg.readConnectionRecord.mockResolvedValue(null);
+    expect(await backgroundDestination()).toEqual(expected);
+
+    expect(bg.coldStartTarget).not.toHaveBeenCalled();
+    expect(bg.analyticsProjectOf).not.toHaveBeenCalled();
+    expect(bg.resolveHookCredentials).not.toHaveBeenCalled();
+  });
+
+  it("with a connection record and none stored, answers from the recorded profile, as before the upgrade (AC18)", async () => {
+    expect(await backgroundDestination()).toEqual({
+      project: 'Profile-P',
+      environmentUrl: 'https://profile.example.com/api',
+      owner: 'profile@example.com',
+      source: 'background',
+    });
+    expect(bg.analyticsProjectOf).toHaveBeenCalledWith('work');
+  });
+
+  it('with neither a connection record nor a stored destination, there is none and no folder lookup is made', async () => {
+    bg.readConnectionRecord.mockResolvedValue(null);
+    expect(await backgroundDestination()).toBeNull();
+    expect(bg.coldStartTarget).not.toHaveBeenCalled();
+    expect(bg.analyticsProjectOf).not.toHaveBeenCalled();
+  });
+
+  it('an unreadable stored destination is none: never the recorded-profile fallback', async () => {
+    writeFileSync(join(process.env.CODEMIE_HOME as string, 'background-destination.json'), '{not json');
+    expect(await backgroundDestination()).toBeNull();
+    expect(bg.coldStartTarget).not.toHaveBeenCalled();
+    expect(bg.analyticsProjectOf).not.toHaveBeenCalled();
+  });
+});
 
 describe('destinationFromEnv', () => {
   it('is null when the intake url or the key is absent', () => {

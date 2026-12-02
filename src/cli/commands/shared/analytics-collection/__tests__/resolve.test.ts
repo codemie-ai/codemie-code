@@ -340,7 +340,12 @@ describe('collection destination', () => {
     expect(collection.hookPolicy().alwaysTracked?.() ?? false).toBe(false);
   });
 
-  it('builds the same shape from coldStartTarget on the background path', async () => {
+  it('builds the same shape from coldStartTarget on the background path (a connection record, none stored)', async () => {
+    vi.doMock('../stored-destination.js', () => ({ readStoredDestination: vi.fn(async () => ({ kind: 'none' })) }));
+    vi.doMock('../../../proxy/daemon-manager.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../proxy/daemon-manager.js')>()),
+      readConnectionRecord: vi.fn(async () => ({ version: 1, profile: 'work', updatedAt: 'x' })),
+    }));
     vi.doMock('../../../proxy/cold-start-target.js', () => ({
       coldStartTarget: vi.fn(async () => ({ kind: 'state', profile: 'work', state: {} })),
     }));

@@ -14,7 +14,9 @@ import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, 
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
 import { isSSOCredentials, type SSOCredentials } from '@/providers/core/types.js';
-import { spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { NO_DESTINATION_HOLD, spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readConnectionRecord } from '@/cli/commands/proxy/daemon-manager.js';
 
 /** Adapter-supplied facts the base cannot know (Claude organization, settings.json routing). */
 export interface EvidenceInputs {
@@ -107,10 +109,13 @@ async function pendingFor(
 }
 
 /**
- * Facts to hold for the owner of a session-proxy destination when no usable login names it at hook time (signed out,
- * another account signed in, or an email that cannot be verified). The hold is bound to the destination (its spool
- * segment: environment and owner), not to a login fingerprint, so the proxy of that owner on that environment stamps it
- * after sign-in. Nothing for any other destination or one with no environment or owner.
+ * Facts to hold when no usable login names the destination's owner at hook time (signed out, another account signed in,
+ * or an email that cannot be verified). The hold is bound to the destination (its spool segment: environment and
+ * owner), not to a login fingerprint, so a proxy of that owner on that environment can stamp it after sign-in; held
+ * entries expire with the owner-pending retention window (24 hours). Held for a session-proxy destination, for a stored
+ * background destination (`proxy connect`), and with no destination at all (`NO_DESTINATION_HOLD`). Nothing for a
+ * do-not-send destination, one with no environment or owner, or a background destination built from the recorded
+ * profile (a connection record and none stored: as before the stored destination).
  */
 async function pendingForDestination(
   context: OtlpHookContext,
@@ -118,14 +123,30 @@ async function pendingForDestination(
   sessionId: string,
   policy: ProjectPolicy
 ): Promise<{ pending: { fp: string; fields: PendingFields } } | Record<string, never>> {
-  const destination = context.destination;
-  if (destination?.source !== 'session-proxy' || !destination.environmentUrl || !destination.owner) return {};
   try {
-    const api = apiIdentity(destination.environmentUrl);
-    return { pending: { fp: spoolSegment(destination), fields: await hookTimeFields(context, inputs, sessionId, api, policy) } };
+    const binding = await holdBinding(context.destination);
+    if (!binding) return {};
+    const api = binding.environmentUrl ? apiIdentity(binding.environmentUrl) : '';
+    return { pending: { fp: binding.fp, fields: await hookTimeFields(context, inputs, sessionId, api, policy) } };
   } catch {
     return {};
   }
+}
+
+/** The destination a login-less batch is held for, with its binding; `null` when it is not held (see {@link pendingForDestination}). */
+async function holdBinding(
+  destination: AnalyticsDestination | null | undefined
+): Promise<{ fp: string; environmentUrl: string } | null> {
+  const bound = (d: AnalyticsDestination): { fp: string; environmentUrl: string } | null =>
+    d.environmentUrl && d.owner ? { fp: spoolSegment(d), environmentUrl: d.environmentUrl } : null;
+  if (destination?.source === 'session-proxy') return bound(destination);
+  if (destination?.source === 'none') return null;
+  const stored = await readStoredDestination();
+  // A background destination is the stored one only while one is stored; otherwise it came from the recorded profile.
+  if (destination?.source === 'background') return stored.kind === 'stored' ? bound(destination) : null;
+  // No destination resolved: held unless a connection record names the profile (a failed recorded-profile lookup, as before).
+  if (stored.kind === 'none' && (await readConnectionRecord())) return null;
+  return { fp: NO_DESTINATION_HOLD, environmentUrl: '' };
 }
 
 /**
@@ -193,7 +214,7 @@ export async function stampEvidence(
     });
     const sessionProxy = context.destination?.source === 'session-proxy';
     if (!credentials?.apiUrl) {
-      return { ok: false, reason: 'no_credentials', ...(sessionProxy ? await pendingForDestination(context, inputs, sessionId, policy) : {}) };
+      return { ok: false, reason: 'no_credentials', ...(await pendingForDestination(context, inputs, sessionId, policy)) };
     }
     const email = resolveEmailFromCredentials(credentials);
     if (!email) {

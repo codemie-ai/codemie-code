@@ -1110,7 +1110,18 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       prevHome = process.env['CODEMIE_HOME'];
       home = mkdtempSync(join(tmpdir(), 'ev-'));
       process.env['CODEMIE_HOME'] = home;
+      // A home with a connection record and no stored destination: a login-less hook is lost as before the stored destination.
+      readConnectionRecordMock.mockResolvedValue({ version: 1, profile: 'work', updatedAt: 'x' });
       adapter = new StampAdapter();
+    });
+
+    it('with neither a connection record nor a stored destination, a login-less hook holds its batch instead of losing it (AC18)', async () => {
+      readConnectionRecordMock.mockResolvedValue(null);
+      resolveHookCredentialsMock.mockResolvedValue(null);
+      await run({ sessionId: 's-held', payload: [{ session_id: 's-held' }] });
+      expect(forwardToSpool).not.toHaveBeenCalled();
+      const { hasPendingOwnerSession } = await import('../evidence/owner-pending.js');
+      expect(await hasPendingOwnerSession('s-held')).toBe(true);
     });
     afterEach(() => {
       if (prevHome === undefined) delete process.env['CODEMIE_HOME'];

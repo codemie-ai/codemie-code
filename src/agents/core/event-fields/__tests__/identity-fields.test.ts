@@ -13,6 +13,7 @@ const project = vi.hoisted(() => ({
   readPinnedProjectName: vi.fn(async (_id: string): Promise<unknown> => undefined),
   pinProjectName: vi.fn(async (_id: string, p: string, origin?: 'proxy') => (origin ? { project: p, origin } : { project: p })),
   load: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
+  readStoredDestination: vi.fn(async (): Promise<unknown> => ({ kind: 'none' })),
 }));
 
 vi.mock('@/agents/core/identity-resolver.js', () => mocks);
@@ -31,6 +32,7 @@ vi.mock('@/agents/core/session-project-pin.js', () => ({
   pinProjectName: project.pinProjectName,
 }));
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: project.coldStartTarget }));
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: project.readStoredDestination }));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 
 const {
@@ -95,6 +97,28 @@ describe('identity-fields', () => {
       project.readPinnedProjectName.mockReset().mockResolvedValue(undefined);
       project.pinProjectName.mockClear();
       project.load.mockReset().mockResolvedValue({ codeMieProject: 'epm-cdme' });
+      project.readStoredDestination.mockReset().mockResolvedValue({ kind: 'none' });
+    });
+
+    it("the stored destination's project wins over the proxy profile's, is pinned as proxy, and reads no profile (AC1)", async () => {
+      project.readStoredDestination.mockResolvedValue({
+        kind: 'stored',
+        value: { project: 'Stored-P', environmentUrl: 'https://e.example.com/api', owner: 'dev@example.com', loginUrl: 'https://e.example.com', savedAt: 1 },
+      });
+      project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'codemie-sso', state: {} });
+      project.analyticsProjectOf.mockResolvedValue('P');
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'Stored-P', origin: 'proxy' });
+      expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'Stored-P', 'proxy');
+      expect(project.coldStartTarget).not.toHaveBeenCalled();
+      expect(project.analyticsProjectOf).not.toHaveBeenCalled();
+    });
+
+    it('an unreadable stored destination is a failed lookup: the fallback is not pinned and no profile is read', async () => {
+      project.readStoredDestination.mockResolvedValue({ kind: 'unreadable' });
+      project.analyticsProjectOf.mockResolvedValue('P');
+      expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project', unresolved: true });
+      expect(project.pinProjectName).not.toHaveBeenCalled();
+      expect(project.coldStartTarget).not.toHaveBeenCalled();
     });
 
     it('a session pin wins first, with its origin', async () => {
@@ -150,13 +174,13 @@ describe('identity-fields', () => {
       expect(project.pinProjectName).not.toHaveBeenCalled();
     });
 
-    it("passes the folder being resolved to the target selection, not the process's cwd", async () => {
+    it('the target selection does not depend on the folder being resolved (no working-directory fallback)', async () => {
       await resolveAnalyticsProject('/other/folder', undefined);
-      expect(project.coldStartTarget).toHaveBeenCalledWith('/other/folder');
+      expect(project.coldStartTarget).toHaveBeenCalledWith();
     });
 
     it('without a session id nothing is read from or written to the pin', async () => {
-      project.coldStartTarget.mockResolvedValue({ kind: 'cwd', profile: 'g' });
+      project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'g' });
       project.analyticsProjectOf.mockResolvedValue('P');
       expect(await resolveAnalyticsProject('/repo', undefined)).toEqual({ project: 'P', origin: 'proxy' });
       expect(project.readPinnedProjectName).not.toHaveBeenCalled();
@@ -197,6 +221,7 @@ describe('identity-fields', () => {
         project.analyticsProjectOf.mockImplementation(async (name) => (name === 'profile-b' ? 'B' : 'A'));
         expect(await resolveProfileAnalyticsProject('/repo', 'profile-b')).toEqual({ project: 'B', origin: 'proxy' });
         expect(project.coldStartTarget).not.toHaveBeenCalled();
+        expect(project.readStoredDestination).not.toHaveBeenCalled();
         expect(project.readPinnedProjectName).not.toHaveBeenCalled();
         expect(project.pinProjectName).not.toHaveBeenCalled();
       });

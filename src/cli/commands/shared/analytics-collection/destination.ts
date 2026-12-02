@@ -11,6 +11,8 @@ import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { coldStartTarget } from '../../proxy/cold-start-target.js';
+import { readConnectionRecord } from '../../proxy/daemon-manager.js';
+import { readStoredDestination } from './stored-destination.js';
 
 export interface AnalyticsDestination {
   project: string;
@@ -68,12 +70,22 @@ export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination
 }
 
 /**
- * The background daemon's destination, built from the profile `coldStartTarget` names: its analytics project, the
- * environment of its stored login and that login's owner. `null` when there is no profile (the local mode, or a
- * machine with none) or the lookup fails — a failed lookup is not an absent destination, so it is only logged.
+ * The background daemon's destination. The stored destination (`proxy connect`) answers by value, whatever the profile,
+ * the daemon or the folder say now; an unreadable one is none (never the fallback below). With none stored and a
+ * connection record (a home upgraded from before the stored destination), it is built as before from the profile
+ * `coldStartTarget` names: its analytics project, the environment of its stored login and that login's owner. `null`
+ * with neither (no working-directory fallback), when there is no profile (the local mode) or the lookup fails — a failed
+ * lookup is not an absent destination, so it is only logged.
  */
 export async function backgroundDestination(): Promise<AnalyticsDestination | null> {
   try {
+    const stored = await readStoredDestination();
+    if (stored.kind === 'unreadable') return null;
+    if (stored.kind === 'stored') {
+      const { project, environmentUrl, owner } = stored.value;
+      return { project, environmentUrl, owner, source: 'background' };
+    }
+    if (!(await readConnectionRecord())) return null;
     const target = await coldStartTarget();
     if (!target?.profile) return null;
     const { resolveHookCredentials } = await import('@/agents/core/hook-credentials.js');
@@ -115,3 +127,10 @@ export function spoolSegment(d: Pick<AnalyticsDestination, 'environmentUrl' | 'o
   const pair = [canonicalEnvironment(d.environmentUrl), d.owner.trim().toLowerCase()];
   return `dest-${createHash('sha256').update(JSON.stringify(pair)).digest('hex').slice(0, 32)}`;
 }
+
+/**
+ * The binding of a background batch held with no destination at all (neither a connection record nor a stored
+ * destination, or an unreadable stored destination): the segment of the empty pair. Nothing replays it until a
+ * destination exists; it expires with the owner-pending retention window.
+ */
+export const NO_DESTINATION_HOLD = spoolSegment({ environmentUrl: '', owner: '' });

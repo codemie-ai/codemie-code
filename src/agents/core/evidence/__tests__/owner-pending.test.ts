@@ -14,6 +14,7 @@ import { join } from 'node:path';
 
 const m = vi.hoisted(() => ({
   stored: undefined as unknown,
+  record: undefined as unknown,
   userInfo: vi.fn(),
   tick: vi.fn(),
 }));
@@ -48,7 +49,7 @@ vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), er
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({
   readState: async () => ({ syncCodeMieUrl: 'https://sync.example.com' }),
   isDaemonAlive: async () => true,
-  readConnectionRecord: async () => undefined,
+  readConnectionRecord: async () => m.record,
 }));
 vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
   CodeMieSSO: class {
@@ -352,10 +353,22 @@ describe('unchanged paths', () => {
     expect(pendingFiles()).toHaveLength(0);
   });
 
-  it('no credentials at all: no hold, previous loss report', async () => {
+  it('no credentials at all, with a connection record and no stored destination: no hold, previous loss report', async () => {
     m.stored = null;
-    await hook(new HookAdapter());
+    m.record = { version: 1, profile: 'work', updatedAt: 'x' };
+    try {
+      await hook(new HookAdapter());
+    } finally {
+      m.record = undefined;
+    }
     expect(pendingFiles()).toHaveLength(0);
     expect(sent).not.toHaveBeenCalled(); // fail-closed as before: nothing delivered, nothing held without a login
+  });
+
+  it('no credentials, with neither a connection record nor a stored destination: nothing delivered, the batch is held', async () => {
+    m.stored = null;
+    await hook(new HookAdapter());
+    expect(pendingFiles()).toHaveLength(1);
+    expect(sent).not.toHaveBeenCalled();
   });
 });

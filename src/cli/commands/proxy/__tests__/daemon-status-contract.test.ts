@@ -264,12 +264,13 @@ describe('proxy status --json: stopped shape (no live daemon)', () => {
     expect(parsed).not.toHaveProperty('analytics');
   });
 
-  it('prints "Status: stopped" in text mode, then only the analytics-project report (no delivery line)', async () => {
+  it('prints "Status: stopped" in text mode and, with no state and no connection record, no analytics-project line (no delivery line)', async () => {
     const proxy = createProxyCommand();
     await proxy.parseAsync(['status'], { from: 'user' });
 
     expect(logSpy[0]).toBe('Status: stopped');
-    expect(analyticsProjectReport(logSpy.slice(1))).toBe(true);
+    // No target profile: the working directory's profile is no longer reported as the analytics destination.
+    expect(logSpy.slice(1)).toEqual([]);
   });
 
   it('reads the state of a dead daemon as stopped and leaves its file byte-identical', async () => {

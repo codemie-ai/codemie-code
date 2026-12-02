@@ -3289,73 +3289,19 @@ describe('ensureOtlpProxy', () => {
   });
 
   describe('with no recorded connection and no live daemon', () => {
-    it('falls back to the working directory profile with no identity, creating the record', async () => {
+    it('starts nothing and reads no config: the working directory profile is not a fallback', async () => {
       const s = await arrange(null, undefined, undefined, { name: 'work' });
       vi.mocked(s.ConfigLoader.getActiveProfileName).mockResolvedValue('work');
 
       await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-      expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'work' });
-      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
-      const [spawned] = vi.mocked(s.spawner.spawnDaemon).mock.calls[0];
-      expect(spawned).toMatchObject({ profile: 'work', project: 'proj' });
-      expect(spawned).not.toHaveProperty('clientType');
-      expect(spawned.writeRecord).not.toBe(false);
-      expect(warnings(s.warn)).toEqual([
-        expect.stringContaining('no recorded proxy connection; starting on the working directory\'s profile (profile: work)'),
-      ]);
-      expectNoConsoleNoExit();
-    });
-
-    it('loads the default config when the working directory has no active profile', async () => {
-      const s = await arrange(null);
-      vi.mocked(s.ConfigLoader.getActiveProfileName).mockResolvedValue(undefined);
-
-      await s.ensureOtlpProxy(AGENT);
-
-      expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), undefined);
-      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
-    });
-
-    it('names the active profile in the failure log when its config cannot be loaded', async () => {
-      const s = await arrange(null, undefined, undefined, { name: 'work' });
-      vi.mocked(s.ConfigLoader.getActiveProfileName).mockResolvedValueOnce('work');
-      vi.mocked(s.ConfigLoader.load).mockRejectedValueOnce(new Error('unreadable config'));
-
-      await expect(s.ensureOtlpProxy(AGENT)).rejects.toThrow('unreadable config');
-
-      expect(warnings(s.warn)).toEqual([expect.stringContaining('cold start failed (profile: work)')]);
-      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
-    });
-
-    it('still starts, with a warning naming the profile, when SSO credentials are missing', async () => {
-      const s = await arrange(null, undefined, undefined, { name: 'work' });
-      lookup.mockResolvedValue(null);
-
-      await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
-
-      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
-      expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ profile: 'work' }));
-      expect(warnings(s.warn)).toEqual([
-        expect.stringContaining("No active CodeMie session for profile 'work'"),
-        expect.stringContaining('no recorded proxy connection'),
-      ]);
-      expect(warnings(s.warn)[0]).toContain('no SSO credentials (profile: work)');
-      expect(warnings(s.warn)[0]).toContain('holds the port until you sign in');
-      expectNoConsoleNoExit();
-    });
-
-    it('returns silently without spawning when baseUrl is blank', async () => {
-      const s = await arrange(null, undefined, undefined, { baseUrl: '   ' });
-
-      await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
-
+      expect(s.ConfigLoader.load).not.toHaveBeenCalled();
       expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(s.warn).not.toHaveBeenCalled();
       expectNoConsoleNoExit();
     });
 
-    it('treats a malformed record as a missing one', async () => {
+    it('treats a malformed record as a missing one: nothing starts', async () => {
       const { readConnectionRecord } = await vi.importActual<typeof import('../daemon-manager.js')>('../daemon-manager.js');
       const file = join(tmpdir(), `codemie-malformed-record-${process.pid}.json`);
       await writeFile(file, '{"version":1,"profile":""}', 'utf-8');
@@ -3368,8 +3314,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
-      expect(warnings(s.warn)[0]).toContain('no recorded proxy connection');
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     });
   });
 
@@ -3795,7 +3740,6 @@ describe('ensureOtlpProxy', () => {
 
     it.each([
       ['on the recorded profile', { version: 1, profile: 'p', updatedAt: '' }],
-      ['on the working directory\'s profile with no record', null],
     ])('a live older daemon whose state names no upstream is stopped, then replaced by today\'s cold start %s', async (_label, record) => {
       const s = await arrangeLiveNoUpstream(record);
 
@@ -3821,7 +3765,7 @@ describe('ensureOtlpProxy', () => {
       expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     });
 
-    it('keeps: a live older daemon whose state names no upstream, no record and a blank baseUrl — nothing stopped or spawned', async () => {
+    it('keeps: a live older daemon whose state names no upstream and no record — nothing stopped or spawned', async () => {
       const s = await arrangeLiveNoUpstream(null);
       vi.mocked(s.ConfigLoader.load).mockResolvedValue({ name: 'p', baseUrl: '' } as Awaited<ReturnType<typeof s.ConfigLoader.load>>);
 
@@ -3914,7 +3858,6 @@ describe('ensureOtlpProxy', () => {
 
   it.each([
     ['with a record', { version: 1, profile: 'p', updatedAt: '' }],
-    ['with none', null],
   ])('a cold start %s spawns the loaded config\'s values', async (_label, record) => {
     const s = await arrange(record, { name: 'p' }, {}, {
       name: 'p', codeMieProject: 'A', model: 'm1', baseUrl: 'https://t', provider: 'ai-run-sso',
@@ -3979,15 +3922,6 @@ describe('ensureOtlpProxy', () => {
     vi.mocked(s.daemon.readState).mockResolvedValue(null);
     await s.ensureOtlpProxy(AGENT);
     expect(s.spawner.spawnDaemon).toHaveBeenLastCalledWith(expect.objectContaining({ port: 4001 }));
-  });
-
-  it('applies the same port rules when there is no recorded connection', async () => {
-    const s = await arrange(null);
-    vi.mocked(s.daemon.readState).mockResolvedValue(daemonState({ pid: 999999, port: 62380 }) as Awaited<ReturnType<typeof s.daemon.readState>>);
-
-    await s.ensureOtlpProxy(AGENT);
-
-    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 62380 }));
   });
 
   it('re-points the settings at an already-running daemon without spawning', async () => {
@@ -4573,7 +4507,6 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
 
   it.each([
     ['a claude-code-otlp record', { version: 1, profile: 'p', clientType: 'claude-code-otlp', updatedAt: '' }],
-    ['no record', null],
   ])('spawns with %s on Desktop\'s gateway port, writing nothing to the console', async (_label, record) => {
     const s = await arrange(record, 4005, 4005);
 

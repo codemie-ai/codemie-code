@@ -1864,13 +1864,12 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.includes("Analytics project: none") && line.includes("fall back to the folder's project"))).toBe(true);
     });
 
-    it('stopped, with no state and no connection record: the line and the connect hint', async () => {
+    it("stopped, with no state and no connection record: no target profile, so the folder's profile is not reported", async () => {
       await arrangeStatus(null);
-      await arrangeTarget({ kind: 'cwd', profile: 'work' }, 'P');
+      await arrangeTarget(undefined, 'P');
       const lines = (await runStatus(['status'])).map(plain);
       expect(lines[0]).toBe('Status: stopped');
-      expect(lines).toContain('  Analytics project: P (profile work)');
-      expect(lines.some((line) => line.includes('codemie proxy connect --profile <yours>'))).toBe(true);
+      expect(lines.some((line) => line.includes('Analytics project'))).toBe(false);
     });
 
     it('names a consent for another project as covering the analytics project', async () => {
@@ -3576,7 +3575,7 @@ describe('the proxy commands in the local mode', () => {
     vi.mocked(daemon.readDaemonStatus).mockResolvedValue({ running: false, state: null });
     const { coldStartTarget } = await import('../cold-start-target.js');
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    vi.mocked(coldStartTarget).mockResolvedValue({ kind: 'cwd', profile: 'epm-cdme' });
+    vi.mocked(coldStartTarget).mockResolvedValue({ kind: 'record', profile: 'epm-cdme' });
     vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValue(undefined);
     const { createProxyCommand } = await import('../index.js');
 
