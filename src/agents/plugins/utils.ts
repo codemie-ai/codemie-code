@@ -2,7 +2,8 @@ import { OtlpHookBatchRequest } from '@/providers/plugins/sso/proxy/plugins/otlp
 import { readState } from '../../cli/commands/proxy/daemon-manager.js';
 import { logger } from '../../utils/logger.js';
 import { readsDaemonState } from '@/agents/core/destination-source.js';
-import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import type { AnalyticsDestination, AnalyticsIntake } from '@/cli/commands/shared/analytics-collection/destination.js';
+import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
 
 const FORWARD_TIMEOUT_MS = 3_000;
 
@@ -20,21 +21,35 @@ function isConnectionRefused(err: unknown): boolean {
 }
 
 /**
- * The intake a hook posts to: a session-proxy destination's own (its URL and per-launch key, never logged); none for a
- * do-not-send destination; else the background daemon's, from its state. Only the background path reads daemon state.
+ * The intake a hook posts to: a session-proxy destination's own, handed in as `intake` (its URL and per-launch key,
+ * never logged, never part of the destination); none for a do-not-send destination; else the background daemon's, from
+ * its state. Only the background path reads daemon state.
  */
-async function intakeOf(destination: AnalyticsDestination | null | undefined): Promise<{ url: string; key: string } | null> {
-  if (!readsDaemonState(destination)) return destination?.source === 'session-proxy' ? destination.intake ?? null : null;
+async function intakeOf(
+  destination: AnalyticsDestination | null | undefined,
+  intake: AnalyticsIntake | null | undefined
+): Promise<AnalyticsIntake | null> {
+  if (!readsDaemonState(destination)) return destination?.source === 'session-proxy' ? intake ?? null : null;
   const state = await readState();
   return state ? { url: state.url, key: state.gatewayKey } : null;
+}
+
+/** Hook-time facts of a batch a session-proxy hook could not stamp: the session proxy holds it for the destination's owner. */
+export interface OwnerPendingHold {
+  fields: PendingFields;
+  cwd: string;
+  project_at_cwd: string;
 }
 
 /**
  * Forward one hook invocation's complete, wire-ready events to the local proxy daemon's
  * analytics spool endpoint, as a single batch so the outcome is all-or-nothing.
  *
- * - A session-proxy `opts.destination` posts to that session proxy's intake with its per-launch key; the daemon is
- *   neither read nor started, and a session proxy that is gone fails within the same 3s budget (no fallback)
+ * - A session-proxy `opts.destination` posts to that session proxy's intake (`opts.intake`, bound by the hook command)
+ *   with its per-launch key; the daemon is neither read nor started, and a session proxy that is gone fails within the
+ *   same 3s budget (no fallback)
+ * - `opts.ownerPending` (a session-proxy batch only) asks that session proxy to hold the events for the destination's
+ *   owner instead of spooling them: they were built without a stamped evidence record
  * - A `none` destination sends nothing
  * - Otherwise calls readState() to get the daemon URL and gateway key
  * - POSTs { agentName, hookEvents } to /v1/analytics/hooks
@@ -53,6 +68,8 @@ export async function forwardOtlpEventsToSpool(
     evidenceLoss?: { sessionId: string; reason: string; events: number };
     undelivered?: { value: boolean };
     destination?: AnalyticsDestination | null;
+    intake?: AnalyticsIntake | null;
+    ownerPending?: OwnerPendingHold;
   }
 ): Promise<boolean> {
   if (events.length === 0 && !opts?.evidenceLoss) {
@@ -62,7 +79,7 @@ export async function forwardOtlpEventsToSpool(
   // An undelivered batch is held for the background daemon to replay: only a batch meant for that daemon may be.
   const undelivered = readsDaemonState(opts?.destination) ? opts?.undelivered : undefined;
   try {
-    const target = await intakeOf(opts?.destination);
+    const target = await intakeOf(opts?.destination, opts?.intake);
 
     if (!target) {
       logger.debug('forwardOtlpEventsToSpool: no analytics intake, skipping forward');
@@ -73,7 +90,7 @@ export async function forwardOtlpEventsToSpool(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FORWARD_TIMEOUT_MS);
 
-    const body: OtlpHookBatchRequest = { agentName, hookEvents: events, ...(opts?.evidenceV ? { evidence_v: 1 } : {}), ...(opts?.evidenceLoss ? { evidence_loss: { session_id: opts.evidenceLoss.sessionId, reason: opts.evidenceLoss.reason, events: opts.evidenceLoss.events } } : {}) };
+    const body: OtlpHookBatchRequest = { agentName, hookEvents: events, ...(opts?.evidenceV ? { evidence_v: 1 } : {}), ...(opts?.ownerPending ? { owner_pending: opts.ownerPending } : {}), ...(opts?.evidenceLoss ? { evidence_loss: { session_id: opts.evidenceLoss.sessionId, reason: opts.evidenceLoss.reason, events: opts.evidenceLoss.events } } : {}) };
 
     try {
       // No Origin header: the session proxy's intake refuses any request that carries one.

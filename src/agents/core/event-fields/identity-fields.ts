@@ -115,8 +115,9 @@ async function resolveProjectName(
  * refuse it and a later hook retries. Without a `sessionId` nothing is read from or written to the pin. Never throws.
  *
  * A hook whose `destination` is not the background daemon's takes no step that reads the daemon: a session-proxy
- * destination's project is the session's (origin `proxy`: the project the session's proxy runs with), and a
- * do-not-send destination has none.
+ * destination's project is the session's (origin `proxy`: the project the session's proxy runs with) — and when the
+ * launch profile set none, step 3 (`fallbackProject`, which reads the hook's env and config, never the daemon), unpinned;
+ * a do-not-send destination has none.
  */
 export async function resolveAnalyticsProject(
   cwd: string,
@@ -124,17 +125,23 @@ export async function resolveAnalyticsProject(
   policy: ProjectPolicy = {},
   destination?: AnalyticsDestination | null
 ): Promise<ResolvedAnalyticsProject> {
-  if (!readsDaemonState(destination)) return destinationProject(destination);
+  if (!readsDaemonState(destination)) return destinationProject(destination, cwd, policy);
   return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
 }
 
 /**
  * The project of a destination that is not the daemon's. The hook's destination is already the session's recorded one
- * (`OtlpAgentAdapter` claims it per session id), so it is the single source and no pin is read or written.
+ * (`OtlpAgentAdapter` reads it per session id), so it is the single source and no pin is read or written.
  */
-function destinationProject(destination: AnalyticsDestination | null | undefined): ResolvedAnalyticsProject {
-  const project = destination?.source === 'session-proxy' ? destination.project : '';
-  return project ? { project, origin: 'proxy' } : { project: '' };
+async function destinationProject(
+  destination: AnalyticsDestination | null | undefined,
+  cwd: string,
+  policy: ProjectPolicy
+): Promise<ResolvedAnalyticsProject> {
+  if (destination?.source !== 'session-proxy') return { project: '' };
+  if (destination.project) return { project: destination.project, origin: 'proxy' };
+  // The launch profile named no project: the chain every hook used before the destination existed, not an empty stamp.
+  return { project: await fallbackProject(cwd, policy) };
 }
 
 /**

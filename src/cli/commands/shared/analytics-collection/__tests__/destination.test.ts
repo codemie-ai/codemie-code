@@ -3,7 +3,9 @@
  * @group unit
  */
 import { describe, expect, it } from 'vitest';
-import { destinationFromEnv, spoolSegment } from '../destination.js';
+import * as destinationModule from '../destination.js';
+
+const { destinationFromEnv, spoolSegment } = destinationModule;
 
 describe('destinationFromEnv', () => {
   it('is null when the intake url or the key is absent', () => {
@@ -15,6 +17,15 @@ describe('destinationFromEnv', () => {
   it('leaves the project, address and owner empty when the launch did not set them', () => {
     const d = destinationFromEnv({ CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1', CODEMIE_SESSION_ANALYTICS_KEY: 'k' });
     expect(d).toMatchObject({ project: '', environmentUrl: '', owner: '', source: 'session-proxy' });
+  });
+
+  it('carries no credential: the intake url and launch key are a separate value (CR-020)', () => {
+    const env = { CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1', CODEMIE_SESSION_ANALYTICS_KEY: 'FAKE-KEY' };
+    expect(JSON.stringify(destinationFromEnv(env))).not.toContain('FAKE-KEY');
+    const intakeFromEnv = (destinationModule as unknown as { intakeFromEnv?: (e: NodeJS.ProcessEnv) => unknown }).intakeFromEnv;
+    expect(intakeFromEnv?.(env)).toEqual({ url: 'http://127.0.0.1:1', key: 'FAKE-KEY' });
+    expect(intakeFromEnv?.({ ...env, CODEMIE_SESSION_ANALYTICS_OFF: 'jwt' })).toBeNull();
+    expect(intakeFromEnv?.({ CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:1' })).toBeNull();
   });
 
   it('reads the environment from CODEMIE_SESSION_ANALYTICS_ENV_URL first, then CODEMIE_SYNC_API_URL', () => {
@@ -69,5 +80,17 @@ describe('spoolSegment', () => {
     // Same readable text after sanitising, different exact pair.
     expect(spoolSegment(pair('a/b', 'c'))).not.toBe(spoolSegment(pair('a-b', 'c')));
     expect(spoolSegment(pair('a', 'bc'))).not.toBe(spoolSegment(pair('ab', 'c')));
+  });
+
+  it('names the segment by the hash alone: no part of the owner email or the host (CR-021)', () => {
+    const segment = spoolSegment(pair('https://env.example/code-assistant-api', 'dev@example.invalid'));
+    expect(segment).toMatch(/^dest-[0-9a-f]{32}$/);
+  });
+
+  it('hashes the canonical pair: a trailing slash, host case or owner case is the same segment (CR-022)', () => {
+    const canonical = spoolSegment(pair('https://env.example/code-assistant-api', 'dev@example.invalid'));
+    expect(spoolSegment(pair('https://ENV.example/code-assistant-api/', ' Dev@Example.Invalid '))).toBe(canonical);
+    expect(spoolSegment(pair('https://env.example:443//code-assistant-api', 'dev@example.invalid'))).toBe(canonical);
+    expect(spoolSegment(pair('https://env.example/other-api', 'dev@example.invalid'))).not.toBe(canonical);
   });
 });

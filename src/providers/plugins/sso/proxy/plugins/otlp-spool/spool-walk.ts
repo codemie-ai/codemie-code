@@ -2,7 +2,7 @@
  * Which part of the spool a proxy walks: the spool root (destination-less sessions, as every version before) plus the
  * one destination segment that matches the proxy's own environment and owner. Another proxy's segment is never walked.
  */
-import { isJWTCredentials, type JWTCredentials, type SSOCredentials } from '../../../../../core/types.js';
+import { isJWTCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
 import type { ProxyConfig } from '../../proxy-types.js';
 import { listSessionIds, withSpoolSegment } from './spool-paths.js';
 

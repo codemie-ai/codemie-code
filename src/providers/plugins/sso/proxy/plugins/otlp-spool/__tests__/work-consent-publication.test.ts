@@ -379,6 +379,27 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(await release(m)).toEqual([]); // nothing is held any more: a rerun is a no-op
   });
 
+  it('a session held inside the signed-in login\'s destination segment is released next to the root one (CR-018)', async () => {
+    const m = await load();
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const { withSpoolSegment } = await import('../spool-paths.js');
+    const { claimSessionDestination } = await import('../session-destination.js');
+    const recorded = { project: 'proj-orig', environmentUrl: credentials().apiUrl, owner: 'dev@example.com' };
+    const segment = spoolSegment(recorded);
+    await heldPersonal(m, 's1');
+    // A segment session is delivered to its recorded destination: the session proxy recorded it when it spooled it.
+    await claimSessionDestination('s2', recorded);
+    await withSpoolSegment(segment, () => heldPersonal(m, 's2'));
+    expect(await withSpoolSegment(segment, async () => (await m.st.readStatus('s2'))!.holds?.session?.reason)).toBe(HELD);
+    await connect(m);
+
+    // The root, then the segment: the segment session is released next to the root one.
+    expect(await release(m, { segment })).toEqual([
+      { sessionId: 's1', reason: HELD, outcome: 'released' },
+      { sessionId: 's2', reason: HELD, outcome: 'released' },
+    ]);
+  });
+
   it('a consent on a parent folder releases a session held in a sub-folder', async () => {
     const m = await load();
     const sub = join(work, 'sub');

@@ -48,7 +48,16 @@ async function resolveSessionProject(cwd: string, sessionId: string, policy?: { 
   return (await resolveAnalyticsProject(cwd, sessionId, policy)).project;
 }
 
-vi.mock('../copilot-analytics-gate.js', () => ({ evaluateCopilotAnalyticsGate: async () => ({ tracked: true }) }));
+// Every case but the real-gate one (CR-008) tracks; that one runs the real gate against the temp home.
+const copilotGate = vi.hoisted(() => ({ real: false }));
+vi.mock('../copilot-analytics-gate.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../copilot-analytics-gate.js')>();
+  return {
+    ...actual,
+    evaluateCopilotAnalyticsGate: async (...args: Parameters<typeof actual.evaluateCopilotAnalyticsGate>) =>
+      copilotGate.real ? actual.evaluateCopilotAnalyticsGate(...args) : { tracked: true },
+  };
+});
 
 let tmp: string;
 let repo: string;
@@ -349,27 +358,38 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
       vi.stubEnv('CODEMIE_PROJECT', project);
     }
 
-    async function sessionProxyHook(sessionId: string): Promise<{ posts: Array<{ url: string; headers: Record<string, string>; body: { hookEvents: Record<string, unknown>[] } }>; started: number }> {
-      const [{ SessionProxyPolicy }, { destinationFromEnv }, { forwardOtlpEventsToSpool }] = await Promise.all([
+    type Post = { url: string; headers: Record<string, string>; body: { hookEvents: Record<string, unknown>[] } };
+
+    /** The deps of a session-proxy hook as `codemie hook` builds them: the launch destination, the intake only in the sender. */
+    async function sessionProxyDeps(): Promise<{ deps: Record<string, unknown>; posts: Post[]; started: () => number }> {
+      const [{ SessionProxyPolicy }, destinationModule, { forwardOtlpEventsToSpool }] = await Promise.all([
         import('@/agents/core/collection-policy.js'),
         import('@/cli/commands/shared/analytics-collection/destination.js'),
         import('@/agents/plugins/utils.js'),
       ]);
-      const posts: Array<{ url: string; headers: Record<string, string>; body: { hookEvents: Record<string, unknown>[] } }> = [];
+      const posts: Post[] = [];
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
         posts.push({ url: String(url), headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) });
         return new Response('{}', { status: 200 });
       });
       let started = 0;
+      const launch = process.env;
+      const intake = destinationModule.intakeFromEnv(launch);
       const deps = {
         policy: new SessionProxyPolicy(),
-        destination: destinationFromEnv(process.env),
+        destination: destinationModule.destinationFromEnv(launch),
         ensureOtlpProxy: async () => { started++; },
-        forwardOtlpEventsToSpool,
+        forwardOtlpEventsToSpool: (events: Record<string, unknown>[], agentName: string, opts?: Record<string, unknown>) =>
+          forwardOtlpEventsToSpool(events, agentName, { ...opts, intake } as never),
       };
+      return { deps, posts, started: () => started };
+    }
+
+    async function sessionProxyHook(sessionId: string): Promise<{ posts: Post[]; started: number }> {
+      const { deps, posts, started } = await sessionProxyDeps();
       const raw = JSON.stringify({ sessionId, cwd: sub, timestamp: 1700000000000, codemieEventName: 'sessionStart' });
       await new CopilotCliOtlpPlugin().processOtlpEvent(raw, deps as never);
-      return { posts, started };
+      return { posts, started: started() };
     }
 
     beforeEach(async () => {
@@ -381,6 +401,63 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
 
     afterEach(() => {
       daemonState.throwOnRead = false;
+      copilotGate.real = false;
+    });
+
+    it('with the real Copilot gate on a never-connected machine a session-proxy launch still posts once (CR-008)', async () => {
+      copilotGate.real = true;
+      launchEnv(intakeA, 'launch-project', 'dev@example.com');
+      const { posts } = await sessionProxyHook('sp-real-gate');
+
+      expect(posts).toHaveLength(1);
+      expect(posts[0].url).toBe(`${intakeA}/v1/analytics/hooks`);
+    });
+
+    it('the hook process writes no destination record: only the session proxy creates it (CR-005)', async () => {
+      launchEnv(intakeA, 'launch-project', 'dev@example.com');
+      await sessionProxyHook('sp-no-record');
+      const { readSessionDestination } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.js');
+
+      expect(await readSessionDestination('sp-no-record')).toBeNull();
+    });
+
+    it('a launch whose profile sets no CODEMIE_PROJECT stamps the project of the previous chain, not an empty one (CR-009)', async () => {
+      launchEnv(intakeA, 'launch-project', 'dev@example.com');
+      vi.stubEnv('CODEMIE_PROJECT', '');
+      const { posts } = await sessionProxyHook('sp-no-project');
+
+      expect(posts).toHaveLength(1);
+      expect(posts[0].body.hookEvents[0]?.codemie_project_name).toBe('g-project');
+      expect(daemonState.refusedReads).toBe(0);
+    });
+
+    it('Claude adapter: SessionStart then UserPromptSubmit each post once to the session proxy with the launch project, no daemon read and no SSO wait (CR-011)', async () => {
+      launchEnv(intakeA, 'launch-project', 'dev@example.com');
+      vi.stubEnv('CLAUDE_PROJECT_DIR', sub);
+      const { CodeMieSSO } = await import('@/providers/plugins/sso/sso.auth.js');
+      const stored = vi.spyOn(CodeMieSSO.prototype, 'getStoredCredentials').mockResolvedValue({
+        cookies: { session: 'test-cookie' },
+        apiUrl: 'https://launch-project.example.com/code-assistant-api',
+        email: 'dev@example.com',
+        timestamp: Date.now(),
+      } as never);
+      const auth = vi.spyOn(CodeMieSSO.prototype, 'authenticate');
+      const { deps, posts } = await sessionProxyDeps();
+      const plugin = new ClaudeCodeOtlpPlugin();
+      const base = { session_id: '5f0c2c1e-7d0f-4a57-9a55-1c2f6f1f2a11', cwd: sub, transcript_path: path.join(tmp, 'none.jsonl') };
+
+      await plugin.processOtlpEvent(JSON.stringify({ ...base, hook_event_name: 'SessionStart', source: 'startup' }), deps as never);
+      await plugin.processOtlpEvent(JSON.stringify({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'hello' }), deps as never);
+
+      expect(posts.map((post) => post.url)).toEqual([`${intakeA}/v1/analytics/hooks`, `${intakeA}/v1/analytics/hooks`]);
+      for (const post of posts) {
+        expect(post.headers['Authorization']).toBe('Bearer test-key');
+        expect(post.body.hookEvents.length).toBeGreaterThan(0);
+        expect(post.body.hookEvents[0]?.codemie_project_name).toBe('launch-project');
+      }
+      expect(auth).not.toHaveBeenCalled();
+      expect(daemonState.refusedReads).toBe(0);
+      expect(stored).toHaveBeenCalled();
     });
 
     it('session-proxy hook stamps the launch project with readState stubbed to throw and posts to the session proxy', async () => {
@@ -396,9 +473,16 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
       expect(daemonState.refusedReads).toBe(0);
     });
 
-    it('resume under another profile keeps the first destination', async () => {
+    it('resume under another profile keeps the destination its first session proxy recorded', async () => {
       launchEnv(intakeA, 'first-project', 'dev@example.com');
       await sessionProxyHook('sp-resumed');
+      // The first launch's session proxy records the destination from its own config when it spools the session.
+      const { claimSessionDestination } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.js');
+      await claimSessionDestination('sp-resumed', {
+        project: 'first-project',
+        environmentUrl: 'https://first-project.example.com/code-assistant-api',
+        owner: 'dev@example.com',
+      });
       vi.restoreAllMocks();
 
       launchEnv(intakeB, 'second-project', 'other@example.com');
@@ -412,7 +496,7 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
   });
 
   describe('JWT launch hook (the off marker)', () => {
-    it('JWT launch hook sends nothing and starts no daemon', async () => {
+    async function jwtDeps(): Promise<{ deps: Record<string, unknown>; fetchSpy: ReturnType<typeof vi.spyOn>; started: () => number }> {
       await writeGlobal({ g: sso('g-project') }, 'g');
       daemonState.throwOnRead = true;
       daemonState.refusedReads = 0;
@@ -435,13 +519,61 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
         ensureOtlpProxy: async () => { started++; },
         forwardOtlpEventsToSpool,
       };
+      return { deps, fetchSpy, started: () => started };
+    }
+
+    afterEach(() => {
+      daemonState.throwOnRead = false;
+    });
+
+    it('JWT launch hook sends nothing and starts no daemon', async () => {
+      const { deps, fetchSpy, started } = await jwtDeps();
       const raw = JSON.stringify({ sessionId: 'jwt-sid', cwd: sub, timestamp: 1700000000000, codemieEventName: 'sessionStart' });
       await new CopilotCliOtlpPlugin().processOtlpEvent(raw, deps as never);
 
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(started).toBe(0);
+      expect(started()).toBe(0);
       expect(daemonState.refusedReads).toBe(0);
-      daemonState.throwOnRead = false;
+    });
+
+    it.each([
+      ['userPromptTransformed', { transformedPrompt: 'do it', prompt: 'do it' }],
+      ['preToolUse', { toolName: 'bash', toolArgs: '{"command":"ls"}' }],
+    ])('a Copilot enforced event (%s) of a JWT launch runs no gate: no output, no block, no fetch (CR-006)', async (codemieEventName, extra) => {
+      const { deps, fetchSpy, started } = await jwtDeps();
+      const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const plugin = new CopilotCliOtlpPlugin();
+      const gates = vi.spyOn(plugin as unknown as { isTracked: () => Promise<boolean> }, 'isTracked');
+      const raw = JSON.stringify({ sessionId: 'jwt-sid', cwd: sub, timestamp: 1700000000000, codemieEventName, ...extra });
+
+      await plugin.processOtlpEvent(raw, deps as never);
+
+      expect(gates).not.toHaveBeenCalled();
+      expect(out).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(started()).toBe(0);
+      expect(daemonState.refusedReads).toBe(0);
+    });
+
+    it('a Claude UserPromptSubmit of a JWT launch runs no gate and no SSO auth: no output, no fetch (CR-006)', async () => {
+      const { deps, fetchSpy } = await jwtDeps();
+      const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const { CodeMieSSO } = await import('@/providers/plugins/sso/sso.auth.js');
+      const stored = vi.spyOn(CodeMieSSO.prototype, 'getStoredCredentials');
+      const plugin = new ClaudeCodeOtlpPlugin();
+      const gates = vi.spyOn(plugin as unknown as { isTracked: () => Promise<boolean> }, 'isTracked');
+      const raw = JSON.stringify({
+        hook_event_name: 'UserPromptSubmit', session_id: '5f0c2c1e-7d0f-4a57-9a55-1c2f6f1f2a12', cwd: sub, prompt: 'hello',
+        transcript_path: path.join(tmp, 'none.jsonl'),
+      });
+
+      await plugin.processOtlpEvent(raw, deps as never);
+
+      expect(gates).not.toHaveBeenCalled();
+      expect(out).not.toHaveBeenCalled();
+      expect(stored).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(daemonState.refusedReads).toBe(0);
     });
   });
 

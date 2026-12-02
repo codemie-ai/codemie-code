@@ -18,6 +18,7 @@ import { credentialFingerprint } from '@/providers/core/credential-owner.js';
 import { isSSOCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
 import { heldRetentionMs } from './spool-config.js';
 import { appendSpool, recordStampLoss } from './spool-io.js';
+import { withSpoolSegment } from './spool-paths.js';
 import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 import { hookEventProjectNames } from './session-project.js';
 
@@ -88,7 +89,9 @@ async function replayEntry(
   fp: string,
   api: string,
   email: string,
-  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
+  /** The entry is bound to a destination segment (`fp` is the segment), not to a login: its environment is the segment's. */
+  segmentBound = false
 ): Promise<boolean> {
   let entry: PendingOwnerEntry;
   try {
@@ -97,7 +100,7 @@ async function replayEntry(
     return false; // unreadable: left to expire
   }
   if (
-    entry.v !== 1 || entry.fp !== fp || entry.api_identity !== api || !isSafeSessionId(entry.session_id) ||
+    entry.v !== 1 || entry.fp !== fp || (!segmentBound && entry.api_identity !== api) || !isSafeSessionId(entry.session_id) ||
     !Array.isArray(entry.events) || entry.events.length === 0 ||
     // The normal hook path rejects these before the spool (a blank or foreign session id would hold the session's hooks stream until retention).
     typeof entry.agentName !== 'string' || !entry.agentName ||
@@ -146,35 +149,49 @@ async function replayEntry(
   return true;
 }
 
+/** Replays the entries of one queue directory in order; a deferred entry blocks the later entries of its session. */
+async function replayDir(
+  fp: string,
+  api: string,
+  email: string,
+  lifecycle: Pick<OtlpHookLifecycle, 'skipAppend'> | undefined,
+  segmentBound: boolean
+): Promise<void> {
+  const dir = join(pendingOwnerDir(), fpDirName(fp));
+  const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
+  for (const file of (await list(dir)).filter((f) => f.endsWith('.json')).sort()) {
+    try {
+      const sid = await sessionOf(join(dir, file));
+      if (sid && blocked.has(sid)) continue;
+      if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle, segmentBound)) && sid) blocked.add(sid);
+    } catch (error) {
+      const sid = await sessionOf(join(dir, file));
+      if (sid) blocked.add(sid);
+      logger.debug(`[owner-pending] replay deferred: ${error instanceof Error ? error.name : 'error'}`);
+    }
+  }
+}
+
 /**
- * Daemon tick step: expire, then replay what belongs to the current login once it carries a verified owner.
- * Entries of any other login/environment are untouched. Never throws.
+ * Proxy tick step: expire, then replay what belongs to the current login once it carries a verified owner: the entries
+ * bound to this exact login, and — for a proxy that walks a destination segment (`segment`, its own: the environment
+ * and owner of this login) — the entries a session proxy held for that destination's owner, stamped and spooled inside
+ * that segment. Entries of any other login, environment or segment are untouched. Never throws.
  */
 export async function processPendingOwner(
   credentials: SSOCredentials | JWTCredentials | undefined,
   now: number = Date.now(),
-  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
+  segment?: string
 ): Promise<void> {
   try {
     await sweepPending(now);
     if (!credentials || !isSSOCredentials(credentials)) return;
     const email = resolveEmailFromCredentials(credentials);
     if (!email) return;
-    const fp = credentialFingerprint(credentials);
-    const dir = join(pendingOwnerDir(), fpDirName(fp));
     const api = apiIdentity(credentials.apiUrl);
-    const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
-    for (const file of (await list(dir)).filter((f) => f.endsWith('.json')).sort()) {
-      try {
-        const sid = await sessionOf(join(dir, file));
-        if (sid && blocked.has(sid)) continue;
-        if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle)) && sid) blocked.add(sid);
-      } catch (error) {
-        const sid = await sessionOf(join(dir, file));
-        if (sid) blocked.add(sid);
-        logger.debug(`[owner-pending] replay deferred: ${error instanceof Error ? error.name : 'error'}`);
-      }
-    }
+    await replayDir(credentialFingerprint(credentials), api, email, lifecycle, false);
+    if (segment) await withSpoolSegment(segment, () => replayDir(segment, api, email, lifecycle, true));
   } catch (error) {
     logger.debug(`[owner-pending] pass failed: ${error instanceof Error ? error.name : 'error'}`);
   }

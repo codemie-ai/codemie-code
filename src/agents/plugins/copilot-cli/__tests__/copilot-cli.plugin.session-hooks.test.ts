@@ -93,7 +93,31 @@ describe('copilot-cli launcher session hook file', () => {
   });
 
   it('writes no launcher hook file without the session-proxy env', async () => {
-    await beforeRun({});
+    const env = await beforeRun({});
     expect(existsSync(join(defaultHome, LAUNCHER_HOOK))).toBe(false);
+    expect(env.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
+  });
+
+  it('confirms the marked entry in the launch env once the hook file is in place (CR-016)', async () => {
+    const env = await beforeRun({ ...SESSION_PROXY_ENV });
+    expect(env.CODEMIE_SESSION_ANALYTICS_HOOKS).toBe('copilot-cli-otlp');
+  });
+
+  it('a failed hook-file write leaves the marker unset and logs no raw error text (CR-015, CR-016)', async () => {
+    const { syncLauncherHookFile } = await import('../copilot-cli.plugin.js');
+    const { logger } = await import('@/utils/logger.js');
+    vi.mocked(logger.warn).mockClear();
+    // `hooks` is a file: the launcher's hook file cannot be created under it.
+    const broken = join(home, 'broken-copilot');
+    mkdirSync(broken, { recursive: true });
+    writeFileSync(join(broken, 'hooks'), 'not a directory');
+    const env: NodeJS.ProcessEnv = { ...SESSION_PROXY_ENV };
+
+    await syncLauncherHookFile(broken, env);
+
+    expect(env.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
+    const [message] = vi.mocked(logger.warn).mock.calls[0];
+    expect(message).toBe('[copilot-cli] could not write the launcher hook file into COPILOT_HOME');
+    expect(String(message)).not.toContain(broken);
   });
 });

@@ -64,8 +64,10 @@ export async function resolveCollection(): Promise<AnalyticsCollection> {
   const collection = await collectionOf(async () => null);
   const launch = destinationFromEnv(process.env);
   if (launch === null) return collection;
-  // The launch's own destination answers (a JWT launch's is the do-not-send one), under the policy that always tracks
-  // it: no daemon state is read for it.
+  // A JWT launch's do-not-send destination answers under the collection's own policy: nothing is collected for it, so
+  // there is no session to "always track" and no gate of the always-tracked policy to run.
+  if (launch.source === 'none') return { ...collection, destination: async () => launch };
+  // The launch's own destination answers, under the policy that always tracks it: no daemon state is read for it.
   return { ...collection, destination: async () => launch, hookPolicy: () => new SessionProxyPolicy() };
 }
 

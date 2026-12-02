@@ -129,6 +129,21 @@ or credential helper. The same rules apply: non-interactive mode (`--webhook`/`-
 never reads or writes it, and the wizard shows the saved webhook and git repository only as
 their host.
 
+**Exception — per-launch Claude Code settings file.** An SSO `codemie-claude` launch hands
+Claude Code its session proxy's OTel routing through a per-launch `--settings` file in the OS
+temp directory (`writeSecretConfigToTempFile()`, `src/agents/core/temp-config.ts`), not
+`CredentialStore`: Claude Code reads its settings from a file, and only `--settings` beats a
+connected home's `~/.claude/settings.json` `env` block. The file holds the session proxy's
+per-launch analytics key (`OTEL_EXPORTER_OTLP_HEADERS`). The key is random per launch, opens
+only that launch's local analytics intake (`127.0.0.1`, `/v1/analytics/*`) and is worthless
+once the session proxy stops; it is no CodeMie login and no model-route key. Rules: the file
+is created exclusively (`wx`) with mode `0o600` under a per-launch unique name; it is removed
+when the launcher exits and on a signal-driven teardown (`SIGINT`, `SIGTERM`, `SIGHUP`), and
+not earlier, because Claude Code reads it again during the session (`--resume`); the key is
+never logged, never written to `~/.claude/settings.json` and never placed in the process
+environment's OTel variables. A launcher killed with `SIGKILL` can leave the file behind: its
+key is dead with the proxy.
+
 ---
 
 ## Data Sanitization for Logging

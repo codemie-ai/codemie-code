@@ -140,8 +140,17 @@ export interface RecordedDestination {
   environmentUrl: string;
 }
 
+/** Whether two URLs name the same scheme, host and port; false when either does not parse. */
+function sameOrigin(a: string | undefined, b: string): boolean {
+  try {
+    return !!a && new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Resolve the intended ANALYTICS endpoint once (a segment session's recorded environment; else the CodeMie API URL
+ * Resolve the intended ANALYTICS endpoint once (a segment session's recorded environment, or the login's own API base on that origin; else the CodeMie API URL
  * the daemon recorded, else its target; never the model gateway on its own) and require its canonical identity
  * (scheme, host, port and base path) to equal the credentials' api_identity that keys the record, stamp, verdict and
  * policy cache. `null` = mismatch or stale daemon/credentials: the caller sends and fetches nothing.
@@ -153,13 +162,16 @@ export async function resolveAnalyticsEndpoint(
   // A recorded destination names its environment: the daemon state is not read for it.
   const state = destination
     ? undefined
-    : await (await import('../../../../../../cli/commands/proxy/daemon-manager.js')).readState();
+    : await (await import('@/cli/commands/proxy/daemon-manager.js')).readState();
   // Sync producers: syncApiUrl = the profile's resolved CodeMie API URL (ssoConfig.apiUrl, config.js
   // VITE_API_URL aware); syncCodeMieUrl = the raw org host, which SSO login turns into the API base with
   // ensureApiBase. With neither (legacy daemon) the target is the API. The model gateway is never a candidate
   // next to a sync URL.
+  // A recorded destination has two candidates, as the daemon path has: the recorded environment, and the login's own
+  // API base when it is on the same origin (a launch keeps the profile's sync API URL as its environment, which may
+  // differ from the login's API base in base path only).
   const candidates = destination
-    ? [destination.environmentUrl]
+    ? [destination.environmentUrl, sameOrigin(credentials.apiUrl, destination.environmentUrl) ? credentials.apiUrl : undefined]
     : state?.syncApiUrl || state?.syncCodeMieUrl
       ? [state.syncApiUrl, state.syncCodeMieUrl && ensureApiBase(state.syncCodeMieUrl)]
       : [state?.targetUrl ?? state?.url];

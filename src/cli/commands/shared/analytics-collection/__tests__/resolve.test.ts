@@ -325,10 +325,19 @@ describe('collection destination', () => {
       environmentUrl: 'https://env.example/code-assistant-api',
       owner: 'dev@example.invalid',
       source: 'session-proxy',
-      intake: { url: 'http://127.0.0.1:4555', key: 'FAKE-INTAKE-KEY' },
     });
     expect(collection.hookPolicy().alwaysTracked?.()).toBe(true);
     expect(readState).not.toHaveBeenCalled();
+  });
+
+  it('a JWT launch (the off marker) gets the do-not-send destination without the always-tracked policy (CR-006)', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_OFF', 'jwt');
+    const { resolveCollection } = await import('../resolve.js');
+
+    const collection = await resolveCollection();
+
+    expect((await collection.destination())?.source).toBe('none');
+    expect(collection.hookPolicy().alwaysTracked?.() ?? false).toBe(false);
   });
 
   it('builds the same shape from coldStartTarget on the background path', async () => {

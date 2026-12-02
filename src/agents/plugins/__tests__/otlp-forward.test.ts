@@ -49,12 +49,12 @@ describe('forwardOtlpEventsToSpool', () => {
       environmentUrl: 'https://env.example.com',
       owner: 'dev@example.com',
       source: 'session-proxy' as const,
-      intake: { url: 'http://127.0.0.1:47004', key: 'test-key' },
     };
+    const intake = { url: 'http://127.0.0.1:47004', key: 'test-key' };
 
     it('posts to its intake with the per-launch key, without an Origin header, and reads no daemon state', async () => {
       fetchMock.mockResolvedValue(new Response('{}', { status: 202 }));
-      await expect(forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { destination })).resolves.toBe(true);
+      await expect(forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { destination, intake })).resolves.toBe(true);
       const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
       expect(url).toBe('http://127.0.0.1:47004/v1/analytics/hooks');
       const headers = init.headers as Record<string, string>;
@@ -66,10 +66,27 @@ describe('forwardOtlpEventsToSpool', () => {
     it('a session proxy that is gone fails without falling back to the daemon or marking the batch for it', async () => {
       fetchMock.mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
       const undelivered = { value: false };
-      await expect(forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { destination, undelivered })).resolves.toBe(false);
+      await expect(forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { destination, intake, undelivered })).resolves.toBe(false);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(readStateMock).not.toHaveBeenCalled();
       expect(undelivered.value).toBe(false);
+    });
+
+    it('the destination alone carries no intake: without the separate intake value nothing is sent (CR-020)', async () => {
+      await expect(forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { destination })).resolves.toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(readStateMock).not.toHaveBeenCalled();
+    });
+
+    it('a batch held for its owner is posted to the session proxy as owner_pending, never stamped (CR-007)', async () => {
+      fetchMock.mockResolvedValue(new Response('{}', { status: 202 }));
+      const ownerPending = { fields: { session_id: 's1' }, cwd: '/w', project_at_cwd: 'p' };
+      await expect(
+        forwardOtlpEventsToSpool([{ type: 'x', session_id: 's1' }], 'claude-code-otlp', { destination, intake, ownerPending } as never)
+      ).resolves.toBe(true);
+      const body = JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string) as Record<string, unknown>;
+      expect(body['owner_pending']).toEqual(ownerPending);
+      expect(body).not.toHaveProperty('evidence_v');
     });
 
     it('a do-not-send destination sends nothing and reads no daemon state', async () => {

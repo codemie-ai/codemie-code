@@ -120,23 +120,37 @@ describe('resolveHookCredentials', () => {
     await expect(resolveHookCredentials()).resolves.toBeNull();
   });
 
-  it("uses the destination's environment and owner", async () => {
-    readStateMock.mockRejectedValue(new Error('daemon state must not be read'));
-    getStoredCredentialsMock.mockImplementation(async (url: string) => creds(url));
+  describe('a session-proxy destination names the stored login only when its owner is that login (CR-010)', () => {
     const destination = {
       project: 'launch-project',
       environmentUrl: 'https://env.example.com/code-assistant-api',
       owner: 'dev@example.com',
       source: 'session-proxy' as const,
-      intake: { url: 'http://127.0.0.1:1', key: 'test-key' },
     };
-
-    await expect(resolveHookCredentials({ destination })).resolves.toMatchObject({
-      apiUrl: 'https://env.example.com/code-assistant-api',
-      email: 'dev@example.com',
+    beforeEach(() => {
+      readStateMock.mockRejectedValue(new Error('daemon state must not be read'));
     });
-    expect(getStoredCredentialsMock).toHaveBeenCalledWith('https://env.example.com/code-assistant-api');
-    expect(readStateMock).not.toHaveBeenCalled();
+
+    it("takes the stored login of the destination's environment when its verified email is the owner (any case)", async () => {
+      getStoredCredentialsMock.mockImplementation(async (url: string) => ({ ...creds(url), email: 'Dev@Example.com' }));
+
+      await expect(resolveHookCredentials({ destination })).resolves.toMatchObject({
+        apiUrl: 'https://env.example.com/code-assistant-api',
+        email: 'Dev@Example.com',
+      });
+      expect(getStoredCredentialsMock).toHaveBeenCalledWith('https://env.example.com/code-assistant-api');
+      expect(readStateMock).not.toHaveBeenCalled();
+    });
+
+    it('names no login when the stored login belongs to another account: the env owner is never stamped on it', async () => {
+      getStoredCredentialsMock.mockImplementation(async (url: string) => ({ ...creds(url), email: 'other@example.com' }));
+      await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
+    });
+
+    it('names no login when the stored login has no verified email', async () => {
+      getStoredCredentialsMock.mockImplementation(async (url: string) => creds(url));
+      await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
+    });
   });
 
   describe('SSO session-proxy destination recorded with the login apiUrl', () => {
@@ -150,7 +164,6 @@ describe('resolveHookCredentials', () => {
       environmentUrl: 'https://codemie.example.com/code-assistant-api',
       owner: 'owner@example.com',
       source: 'session-proxy' as const,
-      intake: { url: 'http://127.0.0.1:1', key: 'test-key' },
     };
     // The store is keyed by the normalised CodeMie URL (protocol + host), as CredentialStore does.
     const storedFor = (origin: string) => async (url: string) => (new URL(url).origin === origin ? login : null);

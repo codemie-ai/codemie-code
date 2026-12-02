@@ -6,7 +6,8 @@ import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
 import { logger } from '@/utils/logger.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readsDaemonState } from './destination-source.js';
-import { apiIdentity } from './evidence/api-identity.js';
+import { apiIdentity, ownerHash } from './evidence/api-identity.js';
+import { resolveEmailFromCredentials } from './identity-resolver.js';
 
 /**
  * Credentials the OTLP forwarder daemon will use, resolved in the short-lived hook process
@@ -29,8 +30,8 @@ import { apiIdentity } from './evidence/api-identity.js';
  * Carries the signed-in email (`withVerifiedOwner`) so oauth2-proxy logins have an owner.
  *
  * A hook whose `destination` is not the background daemon's reads no daemon state: a session-proxy destination names the
- * login by its environment (the stored login for that address) and owner (the launch's verified email), and a
- * do-not-send destination (`none`) names none.
+ * stored login of its environment when that login's verified email is its owner, and a do-not-send destination (`none`)
+ * names none.
  *
  * Never throws; `null` makes identity fall through to the git, codemie_cli and os tiers.
  */
@@ -52,21 +53,30 @@ export async function resolveHookCredentials(
 }
 
 /**
- * The login of a destination that is not the daemon's: the one stored for its environment, owned by its owner. The
- * store is keyed by the CodeMie URL's protocol and host, so an environment on the CodeMie host (`.../code-assistant-api`)
- * finds the login directly. An API base on another host does not: then the login is looked up as the launcher looked it
- * up, by the launch's `CODEMIE_URL` (inherited by the hook process), and taken only when its API base is that
- * environment.
+ * The login of a destination that is not the daemon's: the one stored for its environment, and only when that login's
+ * own verified email is the destination's owner. The owner is an env-supplied value (or a spool record): it selects the
+ * login, it never replaces the stored login's email. A stored login of another account, or one whose email cannot be
+ * verified, names no login (`null`): the session is then held for its owner, not stamped.
+ * The store is keyed by the CodeMie URL's protocol and host, so an environment on the CodeMie host
+ * (`.../code-assistant-api`) finds the login directly. An API base on another host does not: then the login is looked
+ * up as the launcher looked it up, by the launch's `CODEMIE_URL` (inherited by the hook process), and taken only when
+ * its API base is that environment.
  */
 async function credentialsOfDestination(destination: AnalyticsDestination | null | undefined): Promise<SSOCredentials | null> {
-  if (destination?.source !== 'session-proxy' || !destination.environmentUrl) return null;
+  if (destination?.source !== 'session-proxy' || !destination.environmentUrl || !destination.owner) return null;
   const sso = new CodeMieSSO();
   const launchCodeMieUrl = process.env.CODEMIE_URL?.trim();
-  const credentials =
+  const stored =
     (await sso.getStoredCredentials(destination.environmentUrl)) ??
     (launchCodeMieUrl ? loginOfEnvironment(await sso.getStoredCredentials(launchCodeMieUrl), destination.environmentUrl) : null);
-  if (!credentials) return null;
-  return destination.owner ? { ...credentials, email: destination.owner } : await withVerifiedOwner(credentials);
+  if (!stored) return null;
+  const credentials = await withVerifiedOwner(stored);
+  const email = resolveEmailFromCredentials(credentials);
+  if (!email || ownerHash(email) !== ownerHash(destination.owner)) {
+    logger.debug('[hook-credentials] the stored login is not the destination owner; no login named');
+    return null;
+  }
+  return credentials;
 }
 
 /** `credentials` when its API base is `environmentUrl` (compared as the forwarder does: canonical API identity). */

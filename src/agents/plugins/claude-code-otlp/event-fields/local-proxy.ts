@@ -9,12 +9,12 @@ import { readsDaemonState } from '@/agents/core/destination-source.js';
  * when the daemon is alive. Any failure yields undefined, which leaves routing unproven (fail closed).
  * Never calls checkStatus (it deletes the state file) and never logs URLs or the gateway key.
  *
- * A session-proxy hook reads no daemon state: its local proxy is the launch's session proxy (the intake URL is that
- * proxy's base URL), with the upstream and profile the launcher exported. A do-not-send destination proves none.
+ * A session-proxy hook reads no daemon state: its local proxy is the launch's session proxy (the launcher exported that
+ * proxy's base URL as `CODEMIE_SESSION_ANALYTICS_URL`; the destination carries no intake), with the upstream and profile the launcher exported. A do-not-send destination proves none.
  */
 export async function resolveLocalProxy(destination?: AnalyticsDestination | null): Promise<LocalProxy | undefined> {
   if (!readsDaemonState(destination)) {
-    const url = destination?.source === 'session-proxy' ? destination.intake?.url : undefined;
+    const url = destination?.source === 'session-proxy' ? process.env['CODEMIE_SESSION_ANALYTICS_URL']?.trim() || undefined : undefined;
     return url
       ? {
           url,

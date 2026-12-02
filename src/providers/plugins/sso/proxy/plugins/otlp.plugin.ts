@@ -51,6 +51,11 @@ export interface OtlpHookBatchRequest {
   evidence_v?: 1;
   /** The hook could not stamp and dropped `events` events of the session: recorded as a visible loss, nothing spooled. */
   evidence_loss?: { session_id: string; reason: string; events: number };
+  /**
+   * A session proxy only: the hook could not stamp these events (no usable login for the session's destination). They
+   * are held for the destination's owner, bound by the proxy to the destination it recorded, and never spooled unstamped.
+   */
+  owner_pending?: { fields: Record<string, unknown>; cwd: string; project_at_cwd: string };
   hookEvents: Record<string, unknown>[];
 }
 
@@ -108,6 +113,17 @@ class OtlpInterceptor implements ProxyInterceptor {
       this.segment = await ownSpoolSegment(this.config, creds, owner);
     }
     return this.segment;
+  }
+
+  /**
+   * The segment whose held batches this proxy may stamp: its own, and for a session proxy only while the login it
+   * forwards with is still its destination's owner (a re-login as another account stamps nothing of that segment).
+   */
+  private async replaySegment(creds: SSOCredentials | JWTCredentials): Promise<string | undefined> {
+    const segment = await this.ownSegment(creds);
+    const owner = this.config?.analyticsDestination?.owner;
+    if (owner === undefined) return segment;
+    return owner.trim().toLowerCase() === resolveEmailFromCredentials(creds).trim().toLowerCase() ? segment : undefined;
   }
 
   async onProxyStart(): Promise<void> {
@@ -250,9 +266,10 @@ class OtlpInterceptor implements ProxyInterceptor {
       );
     });
 
-    // Hook events held for a login whose owner was unknown: replay under this login, expire past retention (no hook
-    // needed). After the walk, so a replayed session is sent by the next tick.
-    await processPendingOwner(creds, undefined, this.hookLifecycle);
+    // Hook events held for a login whose owner was unknown, or by a session proxy for its destination's owner: replay
+    // under this login, expire past retention (no hook needed). After the walk, so a replayed session is sent by the
+    // next tick.
+    await processPendingOwner(creds, undefined, this.hookLifecycle, await this.replaySegment(creds));
   }
 
   async handleRequest(

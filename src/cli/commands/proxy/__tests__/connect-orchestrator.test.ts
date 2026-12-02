@@ -417,14 +417,20 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel').mockResolvedValueOnce('cancel');
     const { connectTargets } = await import('../connect-orchestrator.js');
     const copy = 'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
-    const notices = (): unknown[] => console_.log().mock.calls.filter((c: unknown[]) => String(c[0]).includes(copy));
+    // One stderr line, never stdout (Behaviour 8, CR-019).
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const notices = (): unknown[] => stderr.mock.calls.filter((c: unknown[]) => String(c[0]).includes(copy));
+    try {
+      await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project' });
+      expect(notices()).toHaveLength(1);
+      expect(console_.log().mock.calls.filter((c: unknown[]) => String(c[0]).includes(copy))).toHaveLength(0);
 
-    await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project' });
-    expect(notices()).toHaveLength(1);
-
-    console_.log().mockClear();
-    await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'user' });
-    expect(notices()).toHaveLength(0);
+      stderr.mockClear();
+      await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'user' });
+      expect(notices()).toHaveLength(0);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('does not start the proxy when Claude Code analytics confirmation is declined', async () => {

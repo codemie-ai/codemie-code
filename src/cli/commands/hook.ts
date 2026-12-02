@@ -4,6 +4,7 @@ import { AgentRegistry } from '@/agents/registry.js';
 import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSION_ORIGIN_ENV_KEY, type Session } from '@/agents/core/session/types.js';
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
 import { resolveCollection } from './shared/analytics-collection/resolve.js';
+import { destinationFromEnv, intakeFromEnv } from './shared/analytics-collection/destination.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -1649,9 +1650,17 @@ const SESSION_PROXY_MARKED_AGENTS: ReadonlySet<string> = new Set(['claude-code-o
  * Decided before any destination is resolved, so a stood-down hook reads no daemon state and starts no daemon.
  */
 function otlpHookStandsDown(opts: { agent?: string; source?: string }, env: NodeJS.ProcessEnv): boolean {
-  const sessionProxy = Boolean(env.CODEMIE_SESSION_ANALYTICS_URL?.trim());
-  if (opts.source === SHIPPED_PLUGIN_HOOK_SOURCE) return !sessionProxy;
-  return opts.agent !== undefined && SESSION_PROXY_MARKED_AGENTS.has(opts.agent) && sessionProxy;
+  // The marked entry sends only when the launch confirmed it is installed for this agent (`CODEMIE_SESSION_ANALYTICS_HOOKS`,
+  // set by the launcher once the Copilot hook file is written or the Claude plugin is known to load). Without that
+  // confirmation the connector's entry keeps sending (to the session proxy, when the launch has one), so a failed
+  // hook-file write or a plugin that is not loaded never leaves the launch with no sender. One predicate for both
+  // entries: exactly one of them sends.
+  const marked =
+    intakeFromEnv(env) !== null &&
+    opts.agent !== undefined &&
+    SESSION_PROXY_MARKED_AGENTS.has(opts.agent) &&
+    env.CODEMIE_SESSION_ANALYTICS_HOOKS?.trim() === opts.agent;
+  return opts.source === SHIPPED_PLUGIN_HOOK_SOURCE ? !marked : marked;
 }
 
 /**
@@ -1716,13 +1725,20 @@ export function createHookCommand(): Command {
         if (analyticsAgent) {
           const otlpInput = opts.event ? injectEventName(input, opts.event) : input;
           const collection = await resolveCollection();
-          // Resolved once per hook invocation; every site below takes its part from it (daemon state only for 'background').
-          const destination = await collection.destination();
+          // The launch's own destination (a session proxy's, or a JWT launch's do-not-send one) is built from the env and
+          // reads nothing, so it is handed over as a value. The background one reads daemon state and stored credentials:
+          // the adapter resolves it itself, once, only after its tracked gate passed.
+          const launch = destinationFromEnv(process.env);
+          // The session proxy's intake (address and per-launch key) is a credential: bound into the sender here, never
+          // part of the destination and never handed to the adapter.
+          const intake = launch?.source === 'session-proxy' ? intakeFromEnv(process.env) : null;
           await analyticsAgent.processOtlpEvent(otlpInput, {
             ensureOtlpProxy: collection.launcher,
             policy: collection.hookPolicy(),
-            destination,
-            forwardOtlpEventsToSpool,
+            ...(launch ? { destination: launch } : { resolveDestination: () => collection.destination() }),
+            forwardOtlpEventsToSpool: intake
+              ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
+              : forwardOtlpEventsToSpool,
           });
           await logger.close();
           process.exitCode = 0;

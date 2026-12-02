@@ -1,0 +1,91 @@
+/**
+ * The OTLP plugin's own spool walk (CR-029): a session proxy's interceptor delivers the sessions of its destination
+ * segment and leaves every other segment alone. Real spool files, real walk and tick; only the network, the daemon
+ * state and the credential store are stand-ins.
+ * @group unit
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SSOCredentials } from '../../../../../core/types.js';
+
+const readStateMock = vi.fn();
+const fetchMock = vi.fn();
+
+vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readState: readStateMock }));
+vi.mock('@/utils/logger.js', () => ({
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+vi.mock('../../../../../core/credential-owner.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  withVerifiedOwner: vi.fn(async (creds: unknown) => creds),
+}));
+vi.mock('../otlp-spool/auth-state.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  areCredentialsStale: vi.fn(() => false),
+  resolveFreshCredentials: vi.fn(async () => undefined),
+}));
+
+/** No owner claim: no evidence identity, so no policy fetch; delivery is the legacy wire. */
+const credentials = { cookies: { session: 'test-cookie' }, apiUrl: 'https://own.example.com', timestamp: 0 } as unknown as SSOCredentials;
+const DEST = { project: 'Proj Seg', environmentUrl: 'https://seg.example.com', owner: 'a@example.com' };
+const OTHER = { project: 'Proj Other', environmentUrl: 'https://other.example.com', owner: 'b@example.com' };
+
+let home = '';
+let spool = '';
+
+async function seed(sessionId: string, dest: typeof DEST): Promise<string> {
+  const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+  const { createStatus, writeStatus } = await import('../otlp-spool/session-status.js');
+  const { withSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+  const segment = spoolSegment(dest);
+  const dir = join(spool, segment);
+  await mkdir(dir, { recursive: true });
+  const event = { type: 'agent.tool.end', session_id: sessionId, codemie_project_name: 'Proj Hook' };
+  await writeFile(join(dir, `${sessionId}.hooks.ndjson`), `${JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(event) })}\n`);
+  await withSpoolSegment(segment, () => writeStatus(sessionId, createStatus()));
+  await writeFile(join(spool, `${sessionId}.destination.json`), JSON.stringify(dest));
+  return dir;
+}
+
+describe('OtlpPlugin — the interceptor walks its own destination segment', () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    home = await mkdtemp(join(tmpdir(), 'otlp-plugin-seg-'));
+    spool = join(home, 'proxy', 'otlp-spool');
+    vi.stubEnv('CODEMIE_HOME', home);
+    vi.stubEnv('OTLP_SEND_MAX_ATTEMPTS', '0'); // a hooks-only session is forwarded at once
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockImplementation(async () => new Response('{}', { status: 200 }));
+    readStateMock.mockResolvedValue({ url: 'http://127.0.0.1:1', targetUrl: 'https://daemon.example.com' });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it('a stopping session proxy sends its own segment to the recorded environment and never touches another segment', async () => {
+    await seed('s-own', DEST);
+    const otherDir = await seed('s-other', OTHER);
+    const before = await readFile(join(otherDir, 's-other.status'));
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentials,
+      config: { analyticsKey: 'test-launch-key', analyticsDestination: DEST },
+    } as never);
+
+    await interceptor.onProxyStop?.();
+
+    const posts = fetchMock.mock.calls.map(([url, init]) => ({
+      url: String(url),
+      project: (init as { headers: Record<string, string> }).headers['X-CodeMie-Project'],
+    }));
+    expect(posts).toEqual([{ url: 'https://seg.example.com/v1/analytics/cli-analytics/event-hooks', project: 'Proj Seg' }]);
+    expect(await readFile(join(otherDir, 's-other.status'))).toEqual(before);
+    expect(readStateMock).not.toHaveBeenCalled();
+  });
+});

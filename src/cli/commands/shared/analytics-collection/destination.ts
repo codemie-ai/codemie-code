@@ -2,10 +2,11 @@
  * Where one process's analytics go: the project they are stamped with, the environment they are delivered to and the
  * login that owns them. Resolved once per hook invocation and once per proxy, from the launch's own env (a session
  * proxy) or from the background daemon's profile; every site that today reads daemon state for these takes its part
- * from this value instead. It carries no credentials: `intake.key` is the per-launch key of the session proxy's own
- * intake route and must never be logged.
+ * from this value instead. It carries no credentials: the session proxy's intake address and per-launch key are a
+ * separate value (`AnalyticsIntake`), handed only to the sender.
  */
 import { createHash } from 'node:crypto';
+import { apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -22,8 +23,28 @@ export interface AnalyticsDestination {
    * launch) resolves to: no post, no daemon read, no daemon start.
    */
   source: 'session-proxy' | 'background' | 'none';
-  /** The session proxy's intake: set for `source: 'session-proxy'` only. */
-  intake?: { url: string; key: string };
+}
+
+/**
+ * A session proxy's analytics intake: its local address and the per-launch key that opens it. A credential: it is
+ * never part of an `AnalyticsDestination`, is handed only to the function that posts a hook batch, and is never logged.
+ */
+export interface AnalyticsIntake {
+  url: string;
+  key: string;
+}
+
+/** Whether `env` carries the JWT launch's off marker: such a launch sends no analytics. */
+function analyticsOff(env: NodeJS.ProcessEnv): boolean {
+  return env['CODEMIE_SESSION_ANALYTICS_OFF']?.trim() === 'jwt';
+}
+
+/** The session proxy's intake of a launch that carries one; `null` under the off marker or when the URL or key is absent. */
+export function intakeFromEnv(env: NodeJS.ProcessEnv): AnalyticsIntake | null {
+  if (analyticsOff(env)) return null;
+  const url = env['CODEMIE_SESSION_ANALYTICS_URL']?.trim();
+  const key = env['CODEMIE_SESSION_ANALYTICS_KEY']?.trim();
+  return url && key ? { url, key } : null;
 }
 
 /**
@@ -33,19 +54,16 @@ export interface AnalyticsDestination {
  */
 export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination | null {
   // The marker wins over any intake the environment may also hold.
-  if (env['CODEMIE_SESSION_ANALYTICS_OFF']?.trim() === 'jwt') {
+  if (analyticsOff(env)) {
     return { project: '', environmentUrl: '', owner: '', source: 'none' };
   }
-  const url = env['CODEMIE_SESSION_ANALYTICS_URL']?.trim();
-  const key = env['CODEMIE_SESSION_ANALYTICS_KEY']?.trim();
-  if (!url || !key) return null;
+  if (!intakeFromEnv(env)) return null;
   return {
     project: env['CODEMIE_PROJECT']?.trim() ?? '',
     // The launcher's recorded environment first (the login's API base on an SSO launch without a sync API URL).
     environmentUrl: env['CODEMIE_SESSION_ANALYTICS_ENV_URL']?.trim() || (env['CODEMIE_SYNC_API_URL']?.trim() ?? ''),
     owner: env['CODEMIE_SESSION_ANALYTICS_OWNER']?.trim() ?? '',
     source: 'session-proxy',
-    intake: { url, key },
   };
 }
 
@@ -78,21 +96,22 @@ export async function backgroundDestination(): Promise<AnalyticsDestination | nu
   }
 }
 
-const READABLE_PART_MAX = 40;
-
-function readable(value: string): string {
-  return value.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, READABLE_PART_MAX);
+/** The environment as every side names it: its canonical API identity; an address that is not a URL, trimmed as it is. */
+function canonicalEnvironment(environmentUrl: string): string {
+  try {
+    return apiIdentity(environmentUrl.trim());
+  } catch {
+    return environmentUrl.trim();
+  }
 }
 
 /**
- * A filename-safe, deterministic spool folder name for one (environment, owner) pair: a sanitised readable prefix and
- * a hash of the exact pair, so two pairs never share a segment however alike their readable parts are. Never `.` or
- * `..`, never holds a path separator, at most 100 characters.
+ * A filename-safe, deterministic spool folder name for one (environment, owner) pair: `dest-` and a hash of the
+ * canonical pair (the environment's API identity, the trimmed lower-cased owner), so a session proxy and a daemon that
+ * write the same environment or owner differently (a trailing slash, letter case) name the same segment. The name holds
+ * no part of the owner's email or the host: the readable values live in the session's destination record (mode 0600).
  */
 export function spoolSegment(d: Pick<AnalyticsDestination, 'environmentUrl' | 'owner'>): string {
-  const hash = createHash('sha256').update(JSON.stringify([d.environmentUrl, d.owner])).digest('hex').slice(0, 32);
-  const prefix = [readable(d.owner), readable(d.environmentUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, ''))]
-    .filter(Boolean)
-    .join('_');
-  return `${prefix || 'dest'}-${hash}`;
+  const pair = [canonicalEnvironment(d.environmentUrl), d.owner.trim().toLowerCase()];
+  return `dest-${createHash('sha256').update(JSON.stringify(pair)).digest('hex').slice(0, 32)}`;
 }

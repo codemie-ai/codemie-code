@@ -5,6 +5,7 @@
 import type { SessionAdapter } from './session/BaseSessionAdapter.js';
 import type { ShadowVerdict } from '../../utils/path-shadow.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import type { PendingFields } from './evidence/owner-pending.js';
 
 /**
  * Post-install hint - simple text lines shown after installation
@@ -782,10 +783,16 @@ export interface OtlpAdapterDeps {
   /** The collection policy this hook runs under. */
   policy: CollectionPolicy;
   /**
-   * Where this hook's analytics go, resolved once per hook invocation. Absent or `null`, or `source: 'background'`: the
-   * background daemon, whose state each site reads as before. A session-proxy destination is read instead of daemon state.
+   * Where this hook's analytics go, when the launch's own env names it (a session-proxy or do-not-send destination:
+   * built without reading anything). Absent or `null`, or `source: 'background'`: the background daemon, whose state
+   * each site reads as before. A session-proxy destination is read instead of daemon state. It carries no credentials.
    */
   destination?: AnalyticsDestination | null;
+  /**
+   * The background destination, resolved lazily: called at most once per hook, only after the adapter's tracked gate
+   * passed (its lookup reads daemon state and stored credentials, which an untracked project must not pay for).
+   */
+  resolveDestination?: () => Promise<AnalyticsDestination | null>;
   /**
    * Sends one hook invocation's events as a single batch; true only for a 2xx response. A batch the adapter holds in the
    * owner-pending queue instead counts as accepted for the adapter's `finalize`, not for this function's result.
@@ -804,6 +811,8 @@ export interface OtlpAdapterDeps {
       undelivered?: { value: boolean };
       /** The hook's destination: a session-proxy one is posted to its intake, `none` is never sent. */
       destination?: AnalyticsDestination | null;
+      /** A session-proxy batch the hook could not stamp: its session proxy holds it for the destination's owner. */
+      ownerPending?: { fields: PendingFields; cwd: string; project_at_cwd: string };
     }
   ) => Promise<boolean>;
 }

@@ -84,6 +84,61 @@ function hookEvent(sessionId: string, extra: Record<string, unknown> = {}): Reco
   return { type: 'agent.usage.request', session_id: sessionId, ...extra };
 }
 
+describe('OtlpPlugin — a session proxy config wires the launch key and the destination into the intake (CR-028)', () => {
+  const DEST = { project: 'proj-launch', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com' };
+  const KEY = 'test-launch-key';
+  const SESSION = '0b7c2e7a-1f4e-4c55-9a8e-2f6a5d7c9e11';
+  let home = '';
+
+  beforeEach(async () => {
+    const { mkdtemp } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    home = await mkdtemp(join(tmpdir(), 'otlp-plugin-session-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    appendSpoolMock.mockReset();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    const { rm } = await import('node:fs/promises');
+    await rm(home, { recursive: true, force: true });
+  });
+
+  async function post(headers: Record<string, string>): Promise<number> {
+    const interceptor = new OtlpPlugin(hookLifecycle).createInterceptor({
+      config: { analyticsKey: KEY, analyticsDestination: DEST },
+    } as never);
+    const res = fakeResponse();
+    // The gateway key is validated: only the launch key may open a session proxy's analytics intake.
+    await interceptor.handleRequest(
+      hooksContext({ agentName: 'claude-code-otlp', hookEvents: [hookEvent(SESSION)] }, { headers }),
+      {} as IncomingMessage,
+      res,
+      {} as ProxyHTTPClient
+    );
+    return res.statusCode;
+  }
+
+  it('401 without the bearer, 403 with a browser Origin, 202 with the key and the line spooled under the destination segment', async () => {
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const { currentSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    const segments: Array<string | undefined> = [];
+    appendSpoolMock.mockImplementation(async () => {
+      segments.push(currentSpoolSegment());
+    });
+
+    expect(await post({})).toBe(401);
+    expect(await post({ authorization: `Bearer ${KEY}`, origin: 'https://evil.example.com' })).toBe(403);
+    expect(appendSpoolMock).not.toHaveBeenCalled();
+
+    expect(await post({ authorization: `Bearer ${KEY}` })).toBe(202);
+    expect(appendSpoolMock).toHaveBeenCalledTimes(1);
+    expect(appendSpoolMock.mock.calls[0][0]).toBe(SESSION);
+    expect(segments).toEqual([spoolSegment(DEST)]);
+  });
+});
+
 describe('OtlpPlugin — POST /v1/analytics/hooks', () => {
   beforeEach(() => {
     appendSpoolMock.mockReset();

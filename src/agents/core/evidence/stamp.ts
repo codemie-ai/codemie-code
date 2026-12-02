@@ -14,6 +14,7 @@ import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, 
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
 import { isSSOCredentials, type SSOCredentials } from '@/providers/core/types.js';
+import { spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 
 /** Adapter-supplied facts the base cannot know (Claude organization, settings.json routing). */
 export interface EvidenceInputs {
@@ -30,7 +31,9 @@ export interface EvidenceInputs {
 
 /**
  * `detail` names the specific failure (e.g. `project_too_long`); `reason` stays the coarse category.
- * `pending` (only with `no_owner`): the hook-time facts and the login fingerprint, so the events can be held for this login.
+ * `pending` (with `no_owner`; for a session-proxy destination also with `no_credentials`): the hook-time facts and the
+ * binding of the hold — the login fingerprint, or for a session-proxy destination its spool segment — so the events can
+ * be held for that login or owner.
  */
 export type StampResult =
   /** `fp`: fingerprint of the login the record was keyed with, so held events can be bound to it; `credentials`: that login, for the event identity. */
@@ -104,6 +107,28 @@ async function pendingFor(
 }
 
 /**
+ * Facts to hold for the owner of a session-proxy destination when no usable login names it at hook time (signed out,
+ * another account signed in, or an email that cannot be verified). The hold is bound to the destination (its spool
+ * segment: environment and owner), not to a login fingerprint, so the proxy of that owner on that environment stamps it
+ * after sign-in. Nothing for any other destination or one with no environment or owner.
+ */
+async function pendingForDestination(
+  context: OtlpHookContext,
+  inputs: EvidenceInputs,
+  sessionId: string,
+  policy: ProjectPolicy
+): Promise<{ pending: { fp: string; fields: PendingFields } } | Record<string, never>> {
+  const destination = context.destination;
+  if (destination?.source !== 'session-proxy' || !destination.environmentUrl || !destination.owner) return {};
+  try {
+    const api = apiIdentity(destination.environmentUrl);
+    return { pending: { fp: spoolSegment(destination), fields: await hookTimeFields(context, inputs, sessionId, api, policy) } };
+  } catch {
+    return {};
+  }
+}
+
+/**
  * Origin of the project actually selected. Only a project equal to the config's own can name the config's
  * origin; an env- or pin-supplied project that differs has no attributable source ('none': project still sent).
  */
@@ -149,8 +174,8 @@ async function withSessionFolder(fields: EvidenceFields, cwd: string): Promise<E
 
 /**
  * Creates or reads the session's durable evidence record before anything is spooled.
- * A session-proxy hook stamps with `context.destination`, which is the destination recorded at the session's first hook
- * (`OtlpAgentAdapter` claims it per session id): its project, environment and owner name the record, so a session
+ * A session-proxy hook stamps with `context.destination`, which is the destination the session's proxy recorded
+ * (`OtlpAgentAdapter` reads it per session id; the launch's own until then): its project, environment and owner name the record, so a session
  * resumed under another profile keeps its first record; no daemon state is read for it.
  * Never throws. A failure carries a reason code only (no URL, email, org or path values).
  */
@@ -166,9 +191,17 @@ export async function stampEvidence(
       recordedProfile: inputs.recoverWithoutDaemon === true,
       ...(context.destination ? { destination: context.destination } : {}),
     });
-    if (!credentials?.apiUrl) return { ok: false, reason: 'no_credentials' };
+    const sessionProxy = context.destination?.source === 'session-proxy';
+    if (!credentials?.apiUrl) {
+      return { ok: false, reason: 'no_credentials', ...(sessionProxy ? await pendingForDestination(context, inputs, sessionId, policy) : {}) };
+    }
     const email = resolveEmailFromCredentials(credentials);
-    if (!email) return { ok: false, reason: 'no_owner', ...(await pendingFor(credentials, context, inputs, sessionId, policy)) };
+    if (!email) {
+      const pending = sessionProxy
+        ? await pendingForDestination(context, inputs, sessionId, policy)
+        : await pendingFor(credentials, context, inputs, sessionId, policy);
+      return { ok: false, reason: 'no_owner', ...pending };
+    }
     let api: string;
     try {
       api = apiIdentity(credentials.apiUrl);

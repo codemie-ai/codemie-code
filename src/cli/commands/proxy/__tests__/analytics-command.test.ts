@@ -201,20 +201,32 @@ describe('createProxyAnalyticsCommand', () => {
 
   describe('session-analytics off-switch notice', () => {
     const COPY = 'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
-    const noticeLines = (): string[] =>
-      logSpy.mock.calls.map((c: unknown[]) => stripVTControlCharacters(String(c[0]))).filter((l: string) => l.includes(COPY));
+    const linesOf = (spy: { mock: { calls: unknown[][] } }): string[] =>
+      spy.mock.calls.map((c: unknown[]) => stripVTControlCharacters(String(c[0]))).filter((l: string) => l.includes(COPY));
+    // The off-switch notice is one stderr line (Behaviour 8, CR-019); stdout carries it only as `status`'s own fact line.
+    let stderrSpy: ReturnType<typeof vi.spyOn>;
+    const noticeLines = (): string[] => linesOf(stderrSpy);
+    const stdoutLines = (): string[] => linesOf(logSpy);
+    beforeEach(() => {
+      stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    });
+    afterEach(() => {
+      stderrSpy.mockRestore();
+    });
 
     it('disable exits as before and prints the notice once', async () => {
       await runCommand(['disable', '--claude-code-otlp']);
       expect(await readPreferences()).toMatchObject({ enabled: false });
       expect(process.exitCode ?? 0).toBe(0);
       expect(noticeLines()).toHaveLength(1);
+      expect(stdoutLines()).toHaveLength(0);
     });
 
     it('exclude exits as before and prints the notice once', async () => {
       await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
       expect(await readPreferences()).toMatchObject({ excludedProjects: [expect.any(String)] });
       expect(noticeLines()).toHaveLength(1);
+      expect(stdoutLines()).toHaveLength(0);
     });
 
     it('is silent in a hook and in a scheduled run', async () => {
@@ -232,10 +244,10 @@ describe('createProxyAnalyticsCommand', () => {
 
     it('status shows the fact as a line, and not in --json', async () => {
       await runCommand(['status']);
-      expect(noticeLines()).toHaveLength(1);
+      expect(stdoutLines()).toHaveLength(1);
       logSpy.mockClear();
       await runCommand(['status', '--json']);
-      expect(noticeLines()).toHaveLength(0);
+      expect(stdoutLines()).toHaveLength(0);
     });
   });
 
@@ -651,7 +663,12 @@ describe('createProxyAnalyticsCommand', () => {
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
         await runCommand(['disable', flag]);
-        const lines = stderr.mock.calls.map((c) => String(c[0])).join('').split('\n').filter(Boolean);
+        // `disable` also writes the session-analytics note to stderr (Behaviour 8): one deprecation notice next to it.
+        const lines = stderr.mock.calls
+          .map((c) => stripVTControlCharacters(String(c[0])))
+          .join('')
+          .split('\n')
+          .filter((line) => line && !line.startsWith('CodeMie-inference agent sessions are always reported'));
         expect(lines).toEqual([
           `Deprecated: codemie proxy analytics ${flag} — use ${replacement} instead (removal on 2026-12-31)`,
         ]);

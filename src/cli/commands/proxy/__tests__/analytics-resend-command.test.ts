@@ -19,6 +19,12 @@ vi.mock('../daemon-manager.js', async (orig) => ({
   isDaemonAlive: aliveMock,
 }));
 
+const backgroundDestinationMock = vi.fn();
+vi.mock('@/cli/commands/shared/analytics-collection/destination.js', async (orig) => ({
+  ...(await orig<typeof import('@/cli/commands/shared/analytics-collection/destination.js')>()),
+  backgroundDestination: backgroundDestinationMock,
+}));
+
 const id = { api_identity: 'https://api.example.com', owner_hash: 'o'.repeat(64) };
 const HELD = 'work_consent_required';
 
@@ -29,6 +35,7 @@ describe('proxy analytics resend', () => {
   beforeEach(() => {
     identityMock.mockReset().mockResolvedValue(id);
     releaseMock.mockReset().mockResolvedValue([]);
+    backgroundDestinationMock.mockReset().mockResolvedValue(null);
     readStateMock.mockReset().mockResolvedValue({ pid: 1, startedAt: '', port: 1 });
     aliveMock.mockReset().mockResolvedValue(true);
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -57,6 +64,23 @@ describe('proxy analytics resend', () => {
     expect(said(out)).toContain('Released 2 held sessions');
     expect(said(out)).not.toContain('codemie proxy start');
     expect(process.exitCode).toBe(0);
+  });
+
+  it('walks the signed-in login\'s destination segment next to the spool root (CR-018)', async () => {
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const signedIn = { project: 'p', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', source: 'background' };
+    backgroundDestinationMock.mockResolvedValue(signedIn);
+
+    await run();
+    expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn) });
+
+    // The daemon's own sync API URL names the environment when it has one.
+    readStateMock.mockResolvedValue({ pid: 1, startedAt: '', port: 1, syncApiUrl: 'https://sync.example.com/api' });
+    releaseMock.mockClear();
+    await run();
+    expect(releaseMock).toHaveBeenCalledWith(id, {
+      segment: spoolSegment({ environmentUrl: 'https://sync.example.com/api', owner: 'dev@example.com' }),
+    });
   });
 
   it('nothing held: says so', async () => {

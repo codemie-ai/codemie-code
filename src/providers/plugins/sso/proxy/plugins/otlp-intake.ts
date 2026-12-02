@@ -14,6 +14,7 @@ import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool
 import { claimSessionDestination } from './otlp-spool/session-destination.js';
 import { appendSpool } from './otlp-spool/spool-io.js';
 import type { OtlpHookBatchRequest, OtlpHookSpoolData } from './otlp.plugin.js';
+import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
 
 const UUID_V4_RE = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
 
@@ -196,9 +197,45 @@ class SpoolIntake implements OtlpIntake {
   private async inSessionSegment<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
     const session = this.parts.sessionAnalytics;
     if (!session) return fn();
+    // The id may come from a request body and names a file: one that is not a safe file name is refused here, whatever
+    // the caller checked.
+    if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
     const destination = await claimSessionDestination(sessionId, session.destination);
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return withSpoolSegment(spoolSegment(destination), fn);
+  }
+
+  /**
+   * Holds a batch its hook could not stamp for the owner of the session's destination: the hold is bound to the
+   * destination this proxy recorded for the session (never to anything the request names), and the proxy of that owner
+   * on that environment stamps and spools it once signed in (`owner-pending-replay.ts`). `true` when it is on disk.
+   */
+  private async holdForDestinationOwner(
+    sessionId: string,
+    batch: OtlpHookBatchRequest,
+    events: Record<string, unknown>[],
+    destination: SessionAnalyticsDestination
+  ): Promise<boolean> {
+    const hold = batch.owner_pending;
+    if (!hold || typeof hold.fields !== 'object' || hold.fields === null || Array.isArray(hold.fields)) return false;
+    const [{ spoolSegment }, { enqueuePendingOwner }, { apiIdentity }] = await Promise.all([
+      import('@/cli/commands/shared/analytics-collection/destination.js'),
+      import('@/agents/core/evidence/owner-pending.js'),
+      import('@/agents/core/evidence/api-identity.js'),
+    ]);
+    const recorded = await claimSessionDestination(sessionId, destination);
+    const api = apiIdentity(recorded.environmentUrl);
+    return enqueuePendingOwner({
+      fp: spoolSegment(recorded),
+      agentName: batch.agentName,
+      api_identity: api,
+      session_id: sessionId,
+      // Hook-time facts as the hook captured them; the session and the environment are this proxy's own.
+      fields: { ...(hold.fields as unknown as PendingFields), session_id: sessionId, api_identity: api },
+      ...(typeof hold.cwd === 'string' ? { cwd: hold.cwd } : {}),
+      ...(typeof hold.project_at_cwd === 'string' ? { project_at_cwd: hold.project_at_cwd } : {}),
+      events,
+    });
   }
 
   /**
@@ -288,19 +325,45 @@ class SpoolIntake implements OtlpIntake {
       return true;
     }
 
+    if (batch.owner_pending) {
+      const session = this.parts.sessionAnalytics;
+      // Only a session proxy holds a batch for its destination's owner; the daemon's hooks hold theirs themselves.
+      if (!session) return sendError(res, 400, 'invalid_request_error', 'owner_pending is not accepted here');
+      let held = false;
+      try {
+        held = await this.holdForDestinationOwner(sessionId, batch, written, session.destination);
+      } catch (err) {
+        logger.warn('[otlp-ingest] owner-pending hold error', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.name : 'error' }));
+      }
+      if (!held) return sendError(res, 500, 'api_error', 'Failed to hold hooks batch');
+      res.statusCode = 202;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ accepted: true, held: true }));
+      return true;
+    }
+
+    // The after-write step runs in the same segment scope as the write, and so does any work it schedules (the scope
+    // travels with the async call chain): its spool paths are the session's segment, never the root.
+    let afterWriteError: unknown;
     try {
-      await this.inSessionSegment(sessionId, () => appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
-        skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
-      }));
+      await this.inSessionSegment(sessionId, async () => {
+        await appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
+          skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
+        });
+        try {
+          await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
+        } catch (err) {
+          afterWriteError = err;
+        }
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn('[otlp-ingest] hooks disk write error', ...sanitizeLogArgs({ sessionId, err: msg }));
       return sendError(res, 500, 'api_error', 'Failed to persist hooks batch');
     }
 
-    try {
-      await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
-    } catch (err) {
+    if (afterWriteError !== undefined) {
+      const err = afterWriteError;
       logger.warn('[otlp-ingest] after-write step failed', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
     }
 

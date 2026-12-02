@@ -115,7 +115,11 @@ describe('deprecation', () => {
     }
     expect(listDeprecations()).toHaveLength(before);
     expect(SESSION_ANALYTICS_NOTICE).not.toMatch(/deprecat|removal|remove|\d{4}-\d{2}-\d{2}/i);
-    expect(write).not.toHaveBeenCalled();
+    // One stderr line, stdout untouched (Behaviour 8, CR-019).
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(String(write.mock.calls[0][0])).toContain(SESSION_ANALYTICS_NOTICE);
+    expect(String(write.mock.calls[0][0]).endsWith('\n')).toBe(true);
+    expect(log).not.toHaveBeenCalled();
   });
 
   describe('every flag released up to v0.17.5 still parses', () => {

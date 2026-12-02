@@ -1268,7 +1268,12 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // An SSO launch's proxy takes that launch's analytics: a per-launch key guards its intake and the destination
     // names where they go. Own fields, never `gatewayKey`: model routes stay open and the key reaches no log line.
     // The owner is filled in by setupProxy(), which can wait for the stored login.
-    const sessionAnalytics = env.CODEMIE_AUTH_METHOD === 'jwt'
+    // SSO launch, stated by the provider's auth type: the provider authenticates by SSO and the launch's auth method
+    // is SSO or unset (an SSO provider's default). A JWT launch, or any other auth method on that provider, gets none.
+    const authMethod = env.CODEMIE_AUTH_METHOD?.trim();
+    const provider = env.CODEMIE_PROVIDER ? ProviderRegistry.getProvider(env.CODEMIE_PROVIDER) : undefined;
+    const isSsoLaunch = provider?.authType === 'sso' && (!authMethod || authMethod === 'sso');
+    const sessionAnalytics = !isSsoLaunch
       ? {}
       : {
           analyticsKey: randomBytes(32).toString('hex'),
@@ -1358,6 +1363,14 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         const login = await this.sessionAnalyticsLogin(env, config.targetApiUrl);
         config.analyticsDestination.owner = login.owner;
         config.analyticsDestination.environmentUrl ||= login.environmentUrl;
+        // A destination names an environment and an owner. Without either (no stored login, or one that names no
+        // owner) this launch carries no session-proxy destination at all: nothing is recorded under an empty owner
+        // that no signed-in proxy would ever match, and the connector / background path keeps the session as before.
+        if (!config.analyticsDestination.owner || !config.analyticsDestination.environmentUrl) {
+          logger.debug('[BaseAgentAdapter] no login for session analytics; the launch carries no session-proxy destination');
+          delete config.analyticsDestination;
+          delete config.analyticsKey;
+        }
       }
 
       // Create and start the proxy
@@ -1389,11 +1402,15 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         // A JWT launch has no CodeMie login to report analytics with: the marker stops every hook of this launch
         // (the connector's included) from sending, and the user is told once. Session sync is untouched.
         env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
-        console.log(
-          chalk.yellow(
-            'Analytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.'
-          )
-        );
+        // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
+        // (the ACP variants, whose streams are the protocol's).
+        if (!this.metadata.silentMode) {
+          process.stderr.write(
+            `${chalk.yellow(
+              'Analytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.'
+            )}\n`
+          );
+        }
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);

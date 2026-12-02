@@ -218,6 +218,49 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
       expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBe('test-key');
     });
 
+    it('a JWT launch (the off marker) runs no heal and starts no daemon on a connected home (CR-014)', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+      ensureOtlpProxyMock.mockResolvedValue(undefined);
+
+      await runBeforeRun({ CODEMIE_SESSION_ANALYTICS_OFF: 'jwt' });
+
+      expect(healMock).not.toHaveBeenCalled();
+      expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
+    });
+
+    it('a JWT launch turns Claude Code\'s own OTel export off through the per-launch settings file (CR-012)', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+
+      const env = await runBeforeRun({ CODEMIE_SESSION_ANALYTICS_OFF: 'jwt' });
+
+      const write = settingsFileWrite(env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS);
+      expect(write).toBeDefined();
+      const settings = JSON.parse(String(write?.[1])) as { env: Record<string, string> };
+      expect(settings.env).toEqual({
+        CLAUDE_CODE_ENABLE_TELEMETRY: '0',
+        OTEL_LOGS_EXPORTER: 'none',
+        OTEL_METRICS_EXPORTER: 'none',
+        OTEL_TRACES_EXPORTER: 'none',
+      });
+      expect(String(write?.[1])).not.toContain('OTEL_EXPORTER_OTLP_HEADERS');
+    });
+
+    it('confirms the marked hook entry only for a claude launch whose plugin is loaded (CR-016)', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+
+      const loaded = await runBeforeRun({ ...sessionEnv(), CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' });
+      expect(loaded.CODEMIE_SESSION_ANALYTICS_HOOKS).toBe('claude-code-otlp');
+
+      const notLoaded = await runBeforeRun(sessionEnv());
+      expect(notLoaded.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
+
+      const acp = await runBeforeRun({ ...sessionEnv(), CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' }, 'claude-acp');
+      expect(acp.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
+
+      const noProxy = await runBeforeRun({ CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' });
+      expect(noProxy.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
+    });
+
     it('writes no settings file carrying a key for a launch without a session proxy', async () => {
       isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
 

@@ -166,6 +166,93 @@ describe('spool segments', () => {
     });
   });
 
+  describe('recorded environment and login API base differ in base path (CR-026)', () => {
+    const login = {
+      cookies: { session: 'test-cookie' },
+      apiUrl: 'https://codemie.example.com/code-assistant-api',
+      email: 'owner@example.com',
+      timestamp: 0,
+    } as unknown as SSOCredentials;
+    // The launch kept the profile's CODEMIE_SYNC_API_URL as the environment; the login's own API base has another path.
+    const SYNC_DEST = { project: 'proj-a', environmentUrl: 'https://codemie.example.com/api', owner: 'owner@example.com' };
+
+    it('a segment session is delivered through the login API base of the same origin, not held as a mismatch', async () => {
+      const segment = await segmentOf(SYNC_DEST);
+      await seedSession('s-sync', segment, SYNC_DEST);
+
+      await tickAs(segment, login);
+
+      const { readStatus } = await import('../session-status.js');
+      const { withSpoolSegment } = await import('../spool-paths.js');
+      const status = await withSpoolSegment(segment, () => readStatus('s-sync'));
+      expect(JSON.stringify(status ?? {})).not.toContain('analytics_endpoint_mismatch');
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain(
+        'https://codemie.example.com/code-assistant-api/v1/analytics/cli-analytics/event-hooks'
+      );
+    });
+
+    it('a recorded environment on another origin is still a mismatch: nothing is sent', async () => {
+      const elsewhere = { ...SYNC_DEST, environmentUrl: 'https://elsewhere.example.org/api' };
+      const segment = await segmentOf(elsewhere);
+      await seedSession('s-elsewhere', segment, elsewhere);
+
+      await tickAs(segment, login);
+
+      expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('event-hooks'))).toEqual([]);
+    });
+  });
+
+  describe('a session held for its destination owner (CR-007, AC7)', () => {
+    const login = {
+      cookies: { session: 'test-cookie' },
+      apiUrl: 'https://seg.example.com',
+      email: 'a@example.com',
+      timestamp: 0,
+    } as unknown as SSOCredentials;
+    const HELD = 's-held';
+
+    async function hold(segment: string): Promise<void> {
+      const { enqueuePendingOwner } = await import('@/agents/core/evidence/owner-pending.js');
+      const ok = await enqueuePendingOwner({
+        fp: segment,
+        agentName: 'claude-code-otlp',
+        api_identity: 'https://seg.example.com',
+        session_id: HELD,
+        fields: {
+          session_id: HELD, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
+          project: 'Proj Seg', project_source: 'profile', api_identity: 'https://seg.example.com', po: 'p',
+        } as never,
+        cwd: base,
+        project_at_cwd: 'Proj Seg',
+        events: [{ type: 'agent.session.start', session_id: HELD, codemie_project_name: 'Proj Seg', event_id: 'e1' }],
+      });
+      expect(ok).toBe(true);
+      await writeFile(join(base, `${HELD}.destination.json`), JSON.stringify(SEG_DEST));
+    }
+    const hooksOf = (segment: string): Promise<string> => readFile(join(base, segment, `${HELD}.hooks.ndjson`), 'utf-8').catch(() => '');
+
+    it('stays held while no proxy of that owner runs, and a matching proxy stamps it into the session segment after sign-in', async () => {
+      const segment = await segmentOf(SEG_DEST);
+      const other = await segmentOf(OTHER_DEST);
+      await hold(segment);
+      const { processPendingOwner } = await import('../owner-pending-replay.js');
+
+      // No login, then another owner's proxy: the hold is kept, nothing is spooled anywhere.
+      await processPendingOwner(undefined, undefined, undefined, segment);
+      await processPendingOwner({ ...login, email: 'b@example.com' } as never, undefined, undefined, other);
+      expect(await hooksOf(segment)).toBe('');
+      expect(await readdir(base)).toEqual([`${HELD}.destination.json`]);
+
+      // The owner signs in: the proxy whose segment is the session's stamps and spools it there, never at the root.
+      await processPendingOwner(login, undefined, undefined, segment);
+      const lines = (await hooksOf(segment)).trim().split('\n').map((line) => JSON.parse(line) as { evidence_v?: number; hookEvent: string });
+      expect(lines).toHaveLength(1);
+      expect(lines[0].evidence_v).toBe(1);
+      expect(JSON.parse(lines[0].hookEvent)).toMatchObject({ session_id: HELD, user_email: 'a@example.com' });
+      expect(await readdir(base)).not.toContain(`${HELD}.hooks.ndjson`);
+    });
+  });
+
   it('root listing ignores subdirectories and sends a destination-less v0.17.5 record as before', async () => {
     await seedSession('s-root');
     // A directory whose name looks like a status file is not a session.

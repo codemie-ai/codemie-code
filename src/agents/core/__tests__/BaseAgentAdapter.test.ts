@@ -531,7 +531,7 @@ describe('BaseAgentAdapter', () => {
       expect(config.syncApiUrl).toBeUndefined();
     });
 
-    it('SSO launch with no stored login keeps environment and owner empty', async () => {
+    it('SSO launch with no stored login exports no session-proxy destination (CR-003)', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
       const adapter = new TestAdapter(proxyCapableMetadata);
@@ -540,13 +540,41 @@ describe('BaseAgentAdapter', () => {
         CODEMIE_AUTH_METHOD: 'sso',
         CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
         CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SYNC_API_URL: 'https://codemie.example.com/api',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      // No owner: the connector / background path keeps the session, nothing is recorded with an empty owner.
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsKey).toBeUndefined();
+      expect(config.analyticsDestination).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBeUndefined();
+    });
+
+    it('a proxy launch of an SSO provider whose auth method is not SSO gets no session analytics (CR-002)', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      mockStoredCredentials.mockResolvedValueOnce({ email: 'owner@example.com', cookies: {}, apiUrl: 'https://codemie.example.com/api' });
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'manual',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SYNC_API_URL: 'https://codemie.example.com/api',
       };
 
       await (adapter as any).setupProxy(env);
 
       const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
-      expect(config.analyticsDestination).toMatchObject({ environmentUrl: '', owner: '' });
-      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('');
+      expect(config.analyticsKey).toBeUndefined();
+      expect(config.analyticsDestination).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
+      mockStoredCredentials.mockReset();
     });
 
     it('JWT launch gets no analytics key, destination or session-analytics env', async () => {
@@ -570,10 +598,11 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBeUndefined();
     });
 
-    it('JWT launch prints the analytics notice once, sets no session-analytics URL or key, and session sync config is unchanged', async () => {
+    it('JWT launch prints the analytics notice once on stderr, sets no session-analytics URL or key, and session sync config is unchanged', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const adapter = new TestAdapter(proxyCapableMetadata);
       const env: NodeJS.ProcessEnv = {
         CODEMIE_PROVIDER: 'ai-run-sso',
@@ -587,7 +616,9 @@ describe('BaseAgentAdapter', () => {
 
       await (adapter as any).setupProxy(env);
 
-      const notices = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Analytics for this session are not reported'));
+      const notices = err.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Analytics for this session are not reported'));
+      // stdout stays clean: it may be a protocol stream (CR-004).
+      expect(log.mock.calls.some((c) => String(c[0]).includes('Analytics for this session'))).toBe(false);
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain('Session sync is unchanged.');
       expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
@@ -602,6 +633,28 @@ describe('BaseAgentAdapter', () => {
         project: 'proj-a',
       });
       log.mockRestore();
+      err.mockRestore();
+    });
+
+    it('a silent (protocol) JWT launch prints no analytics notice on either stream and still sets the off marker (CR-004)', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      adapter.setSilentMode(true);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_JWT_TOKEN: 'test-jwt',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const said = [...log.mock.calls, ...err.mock.calls].map((c) => String(c[0]));
+      expect(said.some((l) => l.includes('Analytics for this session'))).toBe(false);
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBe('jwt');
+      log.mockRestore();
+      err.mockRestore();
     });
 
     it('an SSO launch prints no analytics notice and sets no off marker', async () => {

@@ -11,8 +11,8 @@ import { isSilentInvocation } from '../../deprecation.js';
 export const SESSION_ANALYTICS_NOTICE =
   'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
 
-/** Prints the notice once, unless this is a hook or a scheduled run. */
+/** Prints the notice once, as one stderr line (stdout stays the command's own output), unless this is a hook or a scheduled run. */
 export function printSessionAnalyticsNotice(): void {
   if (isSilentInvocation()) return;
-  console.log(chalk.dim(SESSION_ANALYTICS_NOTICE));
+  process.stderr.write(`${chalk.dim(SESSION_ANALYTICS_NOTICE)}\n`);
 }

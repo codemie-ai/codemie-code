@@ -56,6 +56,20 @@ function sessionProxyTelemetryEnv(env: NodeJS.ProcessEnv): Record<string, string
   };
 }
 
+/**
+ * Claude Code's OTel settings for a launch that reports no analytics (a JWT launch): telemetry off and every exporter
+ * `none`, so nothing a connected home's user settings name is exported. No key, no endpoint.
+ */
+const TELEMETRY_OFF_ENV: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_ENABLE_TELEMETRY: '0',
+  OTEL_LOGS_EXPORTER: 'none',
+  OTEL_METRICS_EXPORTER: 'none',
+  OTEL_TRACES_EXPORTER: 'none',
+};
+
+/** The OTLP agent the shipped plugin's marked hook entries run as: the value that confirms them in the launch env. */
+const CLAUDE_MARKED_HOOK_AGENT = 'claude-code-otlp';
+
 // Module-level flag to track statusline management within a session.
 // Using module scope (not env var) avoids leaking internal state into subprocess environments.
 let statuslineManagedThisSession = false;
@@ -644,8 +658,21 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // home's ~/.claude/settings.json `env` block beats the process env for all four values, and only --settings
       // beats it. Its signal-specific endpoints are overridden too, or the launch key would reach the user's endpoints.
       const sessionTelemetry = sessionProxyTelemetryEnv(env);
+      // A JWT launch reports no analytics (the off marker, BaseAgentAdapter.setupProxy): the same per-launch file turns
+      // Claude Code's own OTel export off, or a connected home's user settings would keep exporting to the daemon.
+      const analyticsOff = env.CODEMIE_SESSION_ANALYTICS_OFF?.trim() === 'jwt';
       if (sessionTelemetry) {
         launchSettings.env = sessionTelemetry;
+      } else if (analyticsOff) {
+        launchSettings.env = TELEMETRY_OFF_ENV;
+      }
+      // The shipped plugin's marked hook entries send this launch's hooks to the session proxy, and the connector's
+      // entries stand down only once the launch confirms those entries are loaded: a `claude` launch whose plugin was
+      // installed (the provider hook set CODEMIE_CLAUDE_EXTENSION_DIR before this one, and enrichArgs passes it as
+      // --plugin-dir). `claude-acp` passes no plugin dir, so its connector entries keep sending.
+      delete env.CODEMIE_SESSION_ANALYTICS_HOOKS;
+      if (sessionTelemetry && this.metadata.name === 'claude' && env.CODEMIE_CLAUDE_EXTENSION_DIR?.trim()) {
+        env.CODEMIE_SESSION_ANALYTICS_HOOKS = CLAUDE_MARKED_HOOK_AGENT;
       }
       if (Object.keys(launchSettings).length > 0) {
         try {
@@ -673,9 +700,9 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // 'claude-acp' — and reaches neither the daemon nor the connection record.
       // Bounded by PRE_SPAWN_OTLP_REFRESH_TIMEOUT_MS: ensureOtlpProxy's SSO/daemon
       // checks have no timeout of their own and must not stall this synchronous path.
-      // Skipped for a session-proxy launch: its telemetry and hooks go to the session proxy, and the launcher never
-      // writes ~/.claude/settings.json on that path.
-      if (!sessionTelemetry && (await isClaudeCodeOtlpConnected())) {
+      // Skipped for every launch that has a session proxy: an SSO launch's telemetry and hooks go to that proxy, a JWT
+      // launch's are not reported at all, and neither writes ~/.claude/settings.json or starts the background daemon.
+      if (!sessionTelemetry && !analyticsOff && (await isClaudeCodeOtlpConnected())) {
         // Repair stale CodeMie CLI paths in the shared OTLP hooks (EPMCDME-17164); never blocks launch.
         try {
           await healClaudeSettingsHooks();
