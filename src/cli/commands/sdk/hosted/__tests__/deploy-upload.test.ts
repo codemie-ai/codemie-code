@@ -203,41 +203,110 @@ describe('runUpload', () => {
     expect(logs.join('\n')).not.toContain('transfer torn down');
   });
 
-  it('on abort during the transfer cancels again with the current etag when the first cancel meets a revision conflict', async () => {
-    const controller = new AbortController();
-    fake.uploadArtifact.mockImplementationOnce(async (...args: unknown[]) => {
-      const body = args[2] as Readable;
-      return new Promise((_resolve, reject) => {
-        body.on('close', () => reject(new Error('transfer torn down')));
-        controller.abort();
-      });
-    });
-    fake.cancelVersion.mockRejectedValueOnce(
-      new RevisionConflictError('The version changed', { statusCode: 412, code: 'REVISION_CONFLICT' }),
-    );
-
-    const outcome = await runUpload(deps(), request(), controller.signal);
-
-    expect(outcome).toMatchObject({ status: 'interrupted', appId: 'app-1', versionId: 'v1', canceled: true });
-    expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
-    for (const call of fake.cancelVersion.mock.calls) {
-      expect(call.slice(0, 2)).toEqual(['app-1', 'v1']);
-      // No etag remembered from start or the transfer: the SDK reads the current one before each cancel.
-      expect((call[2] as { if_match?: string } | undefined)?.if_match).toBeUndefined();
-    }
-    expect(logs.join('\n')).not.toContain('may still be open');
-  });
-
-  it('prints the cancel command when the cancel meets a revision conflict twice', async () => {
-    fake.uploadArtifact.mockRejectedValueOnce(new HostedAppError('Upload expired', { statusCode: 410 }));
+  describe('a cancel refused with a revision conflict', () => {
     const conflict = () => new RevisionConflictError('The version changed', { statusCode: 412, code: 'REVISION_CONFLICT' });
-    fake.cancelVersion.mockRejectedValueOnce(conflict()).mockRejectedValueOnce(conflict());
 
-    const outcome = await runUpload(deps(), request(), new AbortController().signal);
+    /** A transfer the signal tears down; its promise settles `settleMs` after the body closes, or never. */
+    function tornDownTransfer(controller: AbortController, settleMs: number | null): void {
+      fake.uploadArtifact.mockImplementationOnce(async (...args: unknown[]) => {
+        const body = args[2] as Readable;
+        return new Promise((_resolve, reject) => {
+          if (settleMs !== null) {
+            body.on('close', () => setTimeout(() => reject(new Error('transfer torn down')), settleMs));
+          }
+          controller.abort();
+        });
+      });
+    }
 
-    expect(outcome).toMatchObject({ status: 'failed', versionId: 'v1', canceled: false });
-    expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
-    expect(logs.join('\n')).toContain('Cancel it with: codemie sdk hosted-apps cancel app-1 v1');
+    it('is retried after 250 ms, 500 ms and 1 s, each a fresh cancel with no remembered etag, until it succeeds', async () => {
+      fake.uploadArtifact.mockRejectedValueOnce(new HostedAppError('Upload expired', { statusCode: 410 }));
+      fake.cancelVersion
+        .mockRejectedValueOnce(conflict())
+        .mockRejectedValueOnce(conflict())
+        .mockRejectedValueOnce(conflict());
+      const pending = runUpload(deps(), request(), new AbortController().signal);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100); // 300 ms
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(400); // 700 ms
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(100); // 800 ms
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(900); // 1700 ms
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(100); // 1800 ms
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({ status: 'failed', appId: 'app-1', versionId: 'v1', canceled: true });
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(4);
+      for (const call of fake.cancelVersion.mock.calls) {
+        expect(call.slice(0, 2)).toEqual(['app-1', 'v1']);
+        // No etag remembered from start or the transfer: the SDK reads the current one before each cancel.
+        expect((call[2] as { if_match?: string } | undefined)?.if_match).toBeUndefined();
+      }
+      expect(logs.join('\n')).not.toContain('may still be open');
+    });
+
+    it('stops being retried before the 10 s window ends, then prints the cancel command', async () => {
+      fake.uploadArtifact.mockRejectedValueOnce(new HostedAppError('Upload expired', { statusCode: 410 }));
+      const started = Date.now();
+      const at: number[] = [];
+      fake.cancelVersion.mockImplementation(async () => {
+        at.push(Date.now() - started);
+        throw conflict();
+      });
+      let settled = false;
+      const pending = runUpload(deps(), request(), new AbortController().signal).then((outcome) => {
+        settled = true;
+        return outcome;
+      });
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(true);
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({ status: 'failed', versionId: 'v1', canceled: false });
+      expect(at.length).toBeGreaterThan(4);
+      expect(Math.max(...at)).toBeLessThan(9_000);
+      const text = logs.join('\n');
+      expect(text).toContain('Could not cancel version v1');
+      expect(text).toContain('Cancel it with: codemie sdk hosted-apps cancel app-1 v1');
+      expect(text).not.toContain('got no answer');
+    });
+
+    it('on abort waits for the torn-down transfer to settle before the first cancel', async () => {
+      const controller = new AbortController();
+      tornDownTransfer(controller, 1_500);
+      fake.cancelVersion.mockRejectedValueOnce(conflict());
+      const pending = runUpload(deps(), request(), controller.signal);
+
+      await vi.advanceTimersByTimeAsync(1_400);
+      expect(fake.cancelVersion).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200); // 1600 ms: settled at 1500
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(250);
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({ status: 'interrupted', appId: 'app-1', versionId: 'v1', canceled: true });
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
+    });
+
+    it('on abort waits at most 2 s for a transfer that never settles', async () => {
+      const controller = new AbortController();
+      tornDownTransfer(controller, null);
+      const pending = runUpload(deps(), request(), controller.signal);
+
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(fake.cancelVersion).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({ status: 'interrupted', versionId: 'v1', canceled: true });
+      expect(fake.cancelVersion).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('logs the version id and the cancel command when the cancel hangs past 10 s', async () => {

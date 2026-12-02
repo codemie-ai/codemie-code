@@ -25,6 +25,12 @@ import { describeHostedRefusal } from './errors.js';
 const CMD = 'codemie sdk hosted-apps';
 /** How long a cancel may take before deploy stops waiting and prints the cancel command. */
 const CANCEL_WAIT_MS = 10_000;
+/** A cancel refused with a revision conflict is not tried again this close to the end of that window. */
+const CANCEL_RETRY_MARGIN_MS = 1_000;
+/** The pauses before each new try of a cancel refused with a revision conflict; the last one repeats. */
+const CANCEL_BACKOFF_MS = [250, 500, 1_000];
+/** Longest wait for a transfer torn down by a signal to settle before the first cancel. */
+const TRANSFER_SETTLE_MS = 2_000;
 const BUSY_CODE = 'VALIDATION_CONCURRENCY_LIMIT';
 /** Refusals the SDK raises before sending anything: they carry no status, yet are no network failure. */
 const LOCAL_REFUSALS = [UnsupportedArtifactError, UploadTooLargeError, InvalidRequestError, NotManagerError];
@@ -196,13 +202,17 @@ async function withReplay<T>(step: () => Promise<T>, what: string): Promise<T> {
   }
 }
 
-/** Send the artifact; an abort destroys the body and wins over the transfer's own rejection. */
+/**
+ * Send the artifact; an abort destroys the body and wins over the transfer's own rejection, and leaves
+ * the still-settling request in `progress.transferring` for the cancel to wait on.
+ */
 async function transfer(
   deps: DeployDeps,
   appId: string,
   started: HostedApplicationVersionStart,
   artifact: Buffer,
   signal: AbortSignal,
+  progress: UploadProgress,
 ): Promise<HostedApplicationUploadReceipt> {
   const body = Readable.from([artifact]);
   const sending = deps.hosted.uploadArtifact(appId, started.version_id, body, {
@@ -216,6 +226,10 @@ async function transfer(
     const sent = await Promise.race([sending.then((receipt) => ({ receipt })), aborted.promise.then(() => null)]);
     if (sent === null) {
       body.destroy();
+      progress.transferring = sending.then(
+        () => undefined,
+        () => undefined,
+      );
       throw signal.reason;
     }
     return sent.receipt;
@@ -271,22 +285,45 @@ async function complete(
 
 /**
  * Cancel with the version's current etag: no `if_match` is passed, so the SDK reads the version right
- * before the cancel, as the cancel command does. A transfer torn down by a signal can still move the
- * revision between that read and the cancel, so a revision conflict reads it again and tries once more.
+ * before each cancel, as the cancel command does. A transfer torn down by a signal can still move the
+ * revision on the platform after that read, so the cancel first waits (at most 2 s) for that transfer
+ * to settle, and a revision conflict is tried again after 250 ms, 500 ms, then every 1 s. Any other
+ * refusal, or a conflict with no time left before `deadline`, is thrown.
  */
-async function cancelCurrent(deps: DeployDeps, appId: string, versionId: string): Promise<void> {
-  try {
-    await deps.hosted.cancelVersion(appId, versionId);
-  } catch (error) {
-    if (!(error instanceof RevisionConflictError)) throw error;
-    logger.debug('Hosted deploy cancel retried after a revision conflict', ...sanitizeLogArgs({ versionId }));
-    await deps.hosted.cancelVersion(appId, versionId);
+async function cancelCurrent(
+  deps: DeployDeps,
+  appId: string,
+  versionId: string,
+  deadline: number,
+  transferring: Promise<void> | undefined,
+): Promise<void> {
+  if (transferring) {
+    await Promise.race([transferring, deps.sleep(Math.max(0, Math.min(TRANSFER_SETTLE_MS, deadline - Date.now())))]);
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await deps.hosted.cancelVersion(appId, versionId);
+      return;
+    } catch (error) {
+      const pauseMs = CANCEL_BACKOFF_MS[Math.min(attempt, CANCEL_BACKOFF_MS.length - 1)];
+      if (!(error instanceof RevisionConflictError) || Date.now() + pauseMs > deadline) throw error;
+      logger.debug('Hosted deploy cancel refused with a revision conflict; trying again', ...sanitizeLogArgs({ versionId, pauseMs }));
+      await deps.sleep(pauseMs);
+    }
   }
 }
 
 /** Cancel the version, waiting at most 10 s; on failure print what to run instead. Returns whether it canceled. */
-async function cancel(deps: DeployDeps, appId: string, versionId: string, failure: string | undefined): Promise<boolean> {
-  const canceling = cancelCurrent(deps, appId, versionId).then(() => 'canceled' as const);
+async function cancel(
+  deps: DeployDeps,
+  appId: string,
+  versionId: string,
+  failure: string | undefined,
+  transferring?: Promise<void>,
+): Promise<boolean> {
+  // Tries stop a little before the window ends, so a refusal is reported rather than cut short as a hang.
+  const deadline = Date.now() + CANCEL_WAIT_MS - CANCEL_RETRY_MARGIN_MS;
+  const canceling = cancelCurrent(deps, appId, versionId, deadline, transferring).then(() => 'canceled' as const);
   canceling.catch(() => undefined);
   try {
     const result = await Promise.race([canceling, deps.sleep(CANCEL_WAIT_MS).then(() => 'hung' as const)]);
@@ -307,6 +344,8 @@ async function cancel(deps: DeployDeps, appId: string, versionId: string, failur
 interface UploadProgress {
   appId?: string;
   versionId?: string;
+  /** A transfer torn down by a signal, settling (never rejecting) once its request ends. */
+  transferring?: Promise<void>;
 }
 
 /** Start a version of `appId`; a network failure replays it once with the same idempotency key. */
@@ -350,7 +389,7 @@ async function sendVersion(
   deps.emit({ version_id: started.version_id });
   signal.throwIfAborted();
 
-  const receipt = await transfer(deps, appId, started, req.artifact, signal);
+  const receipt = await transfer(deps, appId, started, req.artifact, signal, progress);
   const versionEtag = receipt.version_etag || started.version_etag;
   signal.throwIfAborted();
 
@@ -397,8 +436,9 @@ export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: Ab
     stop = await logUploadStop(deps, error, progress.appId, creating, signal);
   }
 
-  const { appId, versionId } = progress;
-  const canceled = appId !== undefined && versionId !== undefined && (await cancel(deps, appId, versionId, stop?.text));
+  const { appId, versionId, transferring } = progress;
+  const canceled =
+    appId !== undefined && versionId !== undefined && (await cancel(deps, appId, versionId, stop?.text, transferring));
   if (creating && appId !== undefined && versionId === undefined) {
     deps.log(redeployHint(appId, req.inputPath));
   }

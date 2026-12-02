@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
-import { HostedAppError } from 'codemie-sdk';
+import { HostedAppError, RevisionConflictError } from 'codemie-sdk';
 import { ARTIFACT, ExitError, networkFailure, RECEIPT, runDeploy, STARTED, type DeployRun } from './deploy-fixtures.js';
 
 const client = vi.hoisted(() => ({
@@ -147,6 +147,30 @@ describe('deploy upload', () => {
     expect((process.exit as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)).toEqual([130]);
     expect(err.join('\n')).toContain('v1');
     expect(err.join('\n')).toContain('hosted-apps cancel app-1 v1');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await running;
+    vi.useRealTimers();
+  });
+
+  it('on a second signal while a refused cancel waits to retry, exits 130 at once with the cancel command', async () => {
+    const h = client.hostedApplications;
+    h.uploadArtifact.mockImplementation(
+      (_a: string, _v: string, body: Readable) =>
+        new Promise((_resolve, reject) => body.on('close', () => reject(new Error('torn down')))),
+    );
+    h.cancelVersion.mockRejectedValue(new RevisionConflictError('The version changed', { statusCode: 412, code: 'REVISION_CONFLICT' }));
+    const running = run('page.html', '--app', 'app-1', '--json');
+
+    await vi.waitFor(() => expect(h.uploadArtifact).toHaveBeenCalled());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    process.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.cancelVersion).toHaveBeenCalledTimes(2);
+    expect(() => process.emit('SIGINT')).toThrow(ExitError);
+    expect((process.exit as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)).toEqual([130]);
+    expect(err.join('\n')).toContain('hosted-apps cancel app-1 v1');
+    expect(JSON.parse(out.join('\n'))).toMatchObject({ status: 'interrupted', app_id: 'app-1', version_id: 'v1', canceled: false });
 
     await vi.advanceTimersByTimeAsync(10_000);
     await running;
