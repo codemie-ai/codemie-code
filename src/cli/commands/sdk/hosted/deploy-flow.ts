@@ -1,0 +1,297 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
+import { Readable } from 'node:stream';
+import {
+  ApiError,
+  InvalidRequestError,
+  NotManagerError,
+  UnsupportedArtifactError,
+  UploadTooLargeError,
+  type HostedApplicationCreateRequest,
+  type HostedApplicationService,
+  type HostedApplicationUploadReceipt,
+  type HostedApplicationVersionStart,
+} from 'codemie-sdk';
+import { isGenericNetworkFailure } from '@/cli/commands/sdk/utils/cli-utils.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { describeHostedRefusal } from './errors.js';
+
+const CMD = 'codemie sdk hosted-apps';
+/** How long a cancel may take before deploy stops waiting and prints the cancel command. */
+const CANCEL_WAIT_MS = 10_000;
+const BUSY_CODE = 'VALIDATION_CONCURRENCY_LIMIT';
+/** Refusals the SDK raises before sending anything: they carry no status, yet are no network failure. */
+const LOCAL_REFUSALS = [UnsupportedArtifactError, UploadTooLargeError, InvalidRequestError, NotManagerError];
+
+/** What the upload steps need from deploy; injected so tests drive them with a fake service and timers. */
+export interface DeployDeps {
+  hosted: HostedApplicationService;
+  /** Called with each id as soon as it exists. */
+  emit(ids: { app_id?: string; version_id?: string }): void;
+  /** One progress or failure line for the user. */
+  log(line: string): void;
+  sleep(ms: number): Promise<void>;
+}
+
+export interface UploadRequest {
+  app: { id: string } | { create: HostedApplicationCreateRequest };
+  artifact: Buffer;
+  filename: string;
+  routing: 'static' | 'spa_history';
+  siteRootHint?: string;
+  entryHint?: string;
+  timeoutSec: number;
+  pollSec: number;
+  /** The input as the user typed it, for the "deploy again" hint; `<path>` when absent. */
+  inputPath?: string;
+}
+
+export type UploadOutcome =
+  | { status: 'queued'; appId: string; versionId: string }
+  | { status: 'failed' | 'interrupted'; appId?: string; versionId?: string; error?: unknown; canceled: boolean };
+
+/** Port of the SDK's `artifactKindOf` (`hosted_application.ts`). */
+function artifactKindOf(filename: string): 'html' | 'zip' {
+  const extension = extname(filename).toLowerCase();
+  if (extension === '.html' || extension === '.htm') return 'html';
+  if (extension === '.zip') return 'zip';
+  throw new UnsupportedArtifactError(
+    `Unsupported artifact "${filename}": only .html, .htm and .zip files can be hosted`,
+  );
+}
+
+function platformCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** A failure that got no HTTP answer: the SDK's response-less shape, or an error with no status at all. */
+function isNetworkFailure(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    const status = error.statusCode;
+    if (status !== undefined) return isGenericNetworkFailure(error, status);
+    return platformCode(error) === undefined && !LOCAL_REFUSALS.some((type) => error instanceof type);
+  }
+  if (!(error instanceof Error)) return false;
+  const { status, statusCode, response } = error as Error & { status?: unknown; statusCode?: unknown; response?: unknown };
+  return status === undefined && statusCode === undefined && response === undefined && platformCode(error) !== undefined;
+}
+
+/** One plain line for a failure; never the idempotency key. */
+export function describeFailure(error: unknown, appId?: string): string {
+  const refusal = describeHostedRefusal(error, { appId });
+  if (refusal !== null) return refusal;
+  const message = error instanceof Error ? error.message : String(error);
+  return isNetworkFailure(error) ? `Network error: ${message}` : message;
+}
+
+/** The line for an app that was created but has no version: deploy the same input to it. */
+export function redeployHint(appId: string, inputPath?: string): string {
+  const shown = inputPath === undefined ? '<path>' : /\s/.test(inputPath) ? JSON.stringify(inputPath) : inputPath;
+  return `App ${appId} was created but has no version yet. Deploy to it with: ${CMD} deploy ${shown} --app ${appId}`;
+}
+
+/** Resolves when `signal` aborts; `dispose` drops the listener. */
+function whenAborted(signal: AbortSignal): { promise: Promise<void>; dispose(): void } {
+  let onAbort: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    onAbort = () => resolve();
+  });
+  if (signal.aborted) onAbort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+  return { promise, dispose: () => signal.removeEventListener('abort', onAbort) };
+}
+
+/** Sleep `ms`, cut short by `signal`; throws when the signal aborted. */
+async function pause(deps: DeployDeps, ms: number, signal: AbortSignal): Promise<void> {
+  const aborted = whenAborted(signal);
+  try {
+    await Promise.race([deps.sleep(ms), aborted.promise]);
+  } finally {
+    aborted.dispose();
+  }
+  signal.throwIfAborted();
+}
+
+/** Run a start or complete step; a network failure replays it once, with the same options (and key). */
+async function withReplay<T>(step: () => Promise<T>, what: string): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    if (!isNetworkFailure(error)) throw error;
+    logger.debug('Hosted deploy step replayed after a network failure', ...sanitizeLogArgs({ step: what }));
+    return step();
+  }
+}
+
+/** Send the artifact; an abort destroys the body and wins over the transfer's own rejection. */
+async function transfer(
+  deps: DeployDeps,
+  appId: string,
+  started: HostedApplicationVersionStart,
+  artifact: Buffer,
+  signal: AbortSignal,
+): Promise<HostedApplicationUploadReceipt> {
+  const body = Readable.from([artifact]);
+  const sending = deps.hosted.uploadArtifact(appId, started.version_id, body, {
+    upload_etag: started.upload_etag,
+    generation: started.generation,
+  });
+  // The transfer's own rejection after an abort is the torn-down body, not a second failure.
+  sending.catch(() => undefined);
+  const aborted = whenAborted(signal);
+  try {
+    const sent = await Promise.race([sending.then((receipt) => ({ receipt })), aborted.promise.then(() => null)]);
+    if (sent === null) {
+      body.destroy();
+      throw signal.reason;
+    }
+    return sent.receipt;
+  } finally {
+    aborted.dispose();
+  }
+}
+
+/** Complete the upload; the "wait for a running check" refusal keeps the version and retries every poll. */
+async function complete(
+  deps: DeployDeps,
+  req: UploadRequest,
+  appId: string,
+  started: HostedApplicationVersionStart,
+  sha256: string,
+  versionEtag: string,
+  signal: AbortSignal,
+): Promise<void> {
+  let deadline: number | undefined;
+  for (;;) {
+    const options = { if_match: versionEtag, idempotency_key: randomUUID() };
+    try {
+      await withReplay(
+        () =>
+          deps.hosted.completeVersion(
+            appId,
+            started.version_id,
+            { upload_id: started.upload_id, sha256, generation: started.generation },
+            options,
+          ),
+        'complete',
+      );
+      return;
+    } catch (error) {
+      if (platformCode(error) !== BUSY_CODE) throw error;
+      if (deadline === undefined) {
+        deadline = Date.now() + req.timeoutSec * 1000;
+        deps.log(
+          `Too many checks are running. Version ${started.version_id} is kept; trying again every ${req.pollSec} s for up to ${req.timeoutSec} s.`,
+        );
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        deps.log(`No check finished within ${req.timeoutSec} s.`);
+        throw error;
+      }
+      await pause(deps, Math.min(req.pollSec * 1000, left), signal);
+    }
+  }
+}
+
+/** Cancel the version, waiting at most 10 s; on failure print what to run instead. Returns whether it canceled. */
+async function cancel(deps: DeployDeps, appId: string, versionId: string, failure: string | undefined): Promise<boolean> {
+  const canceling = deps.hosted.cancelVersion(appId, versionId).then(() => 'canceled' as const);
+  canceling.catch(() => undefined);
+  try {
+    const result = await Promise.race([canceling, deps.sleep(CANCEL_WAIT_MS).then(() => 'hung' as const)]);
+    if (result === 'canceled') {
+      deps.log(`Canceled version ${versionId}.`);
+      return true;
+    }
+    deps.log(`The cancel of version ${versionId} got no answer within ${CANCEL_WAIT_MS / 1000} s.`);
+  } catch (error) {
+    const reason = describeFailure(error, appId);
+    deps.log(reason === failure ? `Could not cancel version ${versionId}.` : `Could not cancel version ${versionId}: ${reason}`);
+  }
+  deps.log(`Version ${versionId} may still be open. Cancel it with: ${CMD} cancel ${appId} ${versionId}`);
+  return false;
+}
+
+/**
+ * Create the app when asked, then start, transfer and complete a version, as the SDK's `uploadVersion`
+ * does, emitting each id as soon as it exists. A failure or an abort after start cancels the version
+ * (one `finally` owns the cancel). A network failure at start or complete replays that step once with
+ * the same idempotency key; the "wait for a running check" refusal at complete is retried every
+ * `pollSec` within `timeoutSec`. No key is ever logged.
+ */
+export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: AbortSignal): Promise<UploadOutcome> {
+  const creating = 'create' in req.app;
+  let appId: string | undefined = 'id' in req.app ? req.app.id : undefined;
+  let versionId: string | undefined;
+  let queued = false;
+  let interrupted = false;
+  let failure: unknown;
+  let failureText: string | undefined;
+  let canceled = false;
+
+  try {
+    signal.throwIfAborted();
+    appId = 'create' in req.app
+      ? (await deps.hosted.createApplication(req.app.create, { idempotency_key: randomUUID() })).id
+      : req.app.id;
+    if (creating) deps.emit({ app_id: appId });
+    signal.throwIfAborted();
+    const targetApp = appId;
+
+    const sha256 = createHash('sha256').update(req.artifact).digest('hex');
+    const startRequest = {
+      filename: req.filename,
+      artifact_kind: artifactKindOf(req.filename),
+      byte_size: req.artifact.length,
+      sha256,
+      routing_mode: req.routing,
+      site_root_hint: req.siteRootHint,
+      entrypoint_hint: req.entryHint,
+    };
+    const startOptions = { idempotency_key: randomUUID() };
+    const started = await withReplay(() => deps.hosted.startVersion(targetApp, startRequest, startOptions), 'start');
+    versionId = started.version_id;
+    deps.emit({ version_id: versionId });
+    signal.throwIfAborted();
+
+    const receipt = await transfer(deps, targetApp, started, req.artifact, signal);
+    const versionEtag = receipt.version_etag || started.version_etag;
+    signal.throwIfAborted();
+
+    await complete(deps, req, targetApp, started, sha256, versionEtag, signal);
+    signal.throwIfAborted();
+    queued = true;
+    return { status: 'queued', appId: targetApp, versionId };
+  } catch (error) {
+    if (!signal.aborted) {
+      failure = error;
+      failureText = describeFailure(error, appId);
+      logger.debug(
+        'Hosted deploy upload failed',
+        ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error, code: platformCode(error) }),
+      );
+      deps.log(failureText);
+    } else {
+      interrupted = true;
+      deps.log('Interrupted.');
+    }
+  } finally {
+    if (versionId !== undefined && appId !== undefined && !queued) {
+      canceled = await cancel(deps, appId, versionId, failureText);
+    }
+  }
+
+  if (creating && appId !== undefined && versionId === undefined) {
+    deps.log(redeployHint(appId, req.inputPath));
+  }
+  return {
+    status: interrupted ? 'interrupted' : 'failed',
+    appId,
+    versionId,
+    error: failure,
+    canceled,
+  };
+}
