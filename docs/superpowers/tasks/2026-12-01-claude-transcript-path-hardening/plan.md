@@ -15,7 +15,7 @@ Commit per task using the repository's existing convention.
 ## Acceptance criteria
 
 - Claude SessionStart with an existing transcript behaves as today (`matched`, path stored, marker written).
-- Claude SessionStart with a missing transcript waits at most ~2s, then stores `correlation.status: 'pending'`, no `agentSessionFile`, and logs a sanitized warning.
+- Claude SessionStart with a missing transcript waits at most ~2s, then stores `correlation.status: 'pending'`, no `agentSessionFile`, and logs a sanitized info line (not a warning: a healthy session may write the transcript after the wait). A warning is logged only at SessionEnd, if the transcript is still missing.
 - A transcript that appears within the wait is `matched`.
 - SessionEnd matches a `pending` claude record only when the transcript exists.
 - Other agents and headless `--task` flow are unchanged.
@@ -73,12 +73,12 @@ Test-first: yes — `waitForTranscript` returns false for a never-created file a
 
 - [ ] **Step 1: Write failing tests** with `waitForTranscript` mocked via `vi.mock('@/agents/core/session/no-transcript-correlation.js', ...)` (partial, keep other exports):
   - claude + helper resolves `true` -> saved record has `correlation.status === 'matched'` and `agentSessionFile === transcript_path`.
-  - claude + helper resolves `false` -> `status === 'pending'`, `agentSessionFile` undefined, `agentSessionId` kept, `logger.warn` called, no ownership marker written.
+  - claude + helper resolves `false` -> `status === 'pending'`, `agentSessionFile` undefined, `agentSessionId` kept, `logger.info` called and `logger.warn` NOT called, no ownership marker written. SessionEnd back-fill with a still-missing claude transcript calls `logger.warn`.
   - appears-late is covered by Task 1; here one case asserting the helper is called with a path and the default (short) budget.
   - non-claude agent (e.g. `codex`) + missing file -> `matched`, helper not called.
   - re-entry (live record, claude, helper `false`) -> status not set to `matched`, existing `agentSessionFile` untouched.
 - [ ] **Step 2: Run** `npx vitest run src/cli/commands/__tests__/hook.transcript-correlation.test.ts`; expect FAIL.
-- [ ] **Step 3: Implement** in `hook.ts`: before the re-entry correlation spread and before building the fresh `session`, compute `transcriptReady` = `true` unless `agentName === 'claude'` and `event.transcript_path` is set and not `isSharedTranscriptStore`, in which case `await waitForTranscript(event.transcript_path)`; on `false` `logger.warn` (path via `sanitizeLogArgs`) that the transcript is absent and correlation stays pending. Use `transcriptReady ? 'matched' : 'pending'` for status and omit `agentSessionFile` (and the re-entry marker write) when false. Leave `runtimeCheckpoint` unchanged.
+- [ ] **Step 3: Implement** in `hook.ts`: before the re-entry correlation spread and before building the fresh `session`, compute `transcriptReady` = `true` unless `agentName === 'claude'` and `event.transcript_path` is set and not `isSharedTranscriptStore`, in which case `await waitForTranscript(event.transcript_path)`; on `false` `logger.info` (path via `sanitizeLogArgs`) that the transcript is not written yet and correlation stays pending until SessionEnd (the warning is raised at SessionEnd, in `recordLocatedTranscript`, only if the file is still missing). Use `transcriptReady ? 'matched' : 'pending'` for status and omit `agentSessionFile` (and the re-entry marker write) when false. Leave `runtimeCheckpoint` unchanged.
 - [ ] **Step 4: Run** the test file plus `hook.session-origin.test.ts`; expect PASS.
 
 Test-first: yes — claude SessionStart with a transcript that never appears yields `pending` and no `agentSessionFile`.
