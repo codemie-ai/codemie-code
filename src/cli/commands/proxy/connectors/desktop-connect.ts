@@ -7,7 +7,6 @@
 
 import { join } from 'node:path';
 import {
-  appliedConfigId,
   writeProfile,
   type NormalizedProfile,
   type ProfileKind,
@@ -50,6 +49,7 @@ import {
   withDesktopLock,
   type DesktopState,
 } from './desktop-library.js';
+import { pickSource, type Candidate } from './desktop-source.js';
 import { buildProxyLlmModelsUrl } from './tenant-catalog.js';
 import type { fetchManagedMcpServers } from './managed-mcp-remote.js';
 
@@ -95,85 +95,6 @@ export interface DesktopConnectResult {
 }
 
 const CATEGORY_ORDER: Category[] = ['mcp', 'plugins', 'settings'];
-
-interface Candidate {
-  id: string;
-  name: string;
-  profile: LibraryProfile;
-}
-
-function names(candidates: Candidate[]): string {
-  return candidates.map((candidate) => `"${labelOf(candidate.name, candidate.id)}"`).join(', ');
-}
-
-function chooseCandidate(from: string, library: Library, kinds: Map<string, ProfileKind>, candidates: Candidate[]): Candidate {
-  const byId = [...library.profiles].filter(([id]) => id === from);
-  const matches = byId.length > 0 ? byId : [...library.profiles].filter(([, profile]) => profile.name === from);
-  if (matches.length === 0) {
-    throw new ConfigurationError(
-      `No Claude Desktop profile named or numbered "${displayName(from)}" in ${library.libDir}. ` +
-      `Profiles to import from: ${names(candidates) || 'none'}. No file was changed.`
-    );
-  }
-  if (matches.length > 1) {
-    throw new ConfigurationError(
-      `More than one Claude Desktop profile is named "${displayName(from)}"; give --from the profile id instead. No file was changed.`
-    );
-  }
-  const [id, profile] = matches[0];
-  const kind = kinds.get(id);
-  if (kind === 'user') return { id, name: profile.name, profile };
-  const why = kind === 'codemie'
-    ? "it is CodeMie's own profile"
-    : kind === 'legacy'
-      ? "it holds CodeMie's gateway from an earlier connect; re-enter your earlier gateway values in Desktop"
-      : 'it is not a gateway profile';
-  throw new ConfigurationError(
-    `Cannot import from "${displayName(from)}": ${why}. Profiles to import from: ${names(candidates) || 'none'}. No file was changed.`
-  );
-}
-
-/** Steps 2-3: the source profile, or null when there is none to import from (null result with `cancelled` set when asked and cancelled). */
-async function pickSource(
-  options: DesktopConnectOptions,
-  seams: DesktopConnectSeams,
-  library: Library,
-  kinds: Map<string, ProfileKind>,
-  record: DesktopState | null
-): Promise<{ source: Candidate | null; cancelled: boolean }> {
-  const candidates: Candidate[] = [...library.profiles]
-    .filter(([id]) => kinds.get(id) === 'user')
-    .map(([id, profile]) => ({ id, name: profile.name, profile }));
-
-  if (options.from !== undefined) return { source: chooseCandidate(options.from, library, kinds, candidates), cancelled: false };
-  if (candidates.length <= 1) return { source: candidates[0] ?? null, cancelled: false };
-
-  const appliedId = appliedConfigId(library.meta);
-  const applied = candidates.find((candidate) => candidate.id === appliedId);
-  if (applied) return { source: applied, cancelled: false };
-
-  // CodeMie's own profile applied (a reconnect or refresh), or nothing to import: no question to ask. The source of an
-  // earlier import, or the user's profile CodeMie replaced, still identifies it; with neither there is none.
-  if ((appliedId !== undefined && kinds.get(appliedId) === 'codemie') || options.import === 'none') {
-    const remembered = [record?.sourceProfile?.id, record?.previousAppliedId];
-    const known = remembered.map((id) => candidates.find((candidate) => candidate.id === id)).find((candidate) => candidate !== undefined);
-    return { source: known ?? null, cancelled: false };
-  }
-
-  if (!options.interactive) {
-    throw new ConfigurationError(
-      `Claude Desktop has several gateway profiles and none is applied: ${names(candidates)}. ` +
-      'Choose one with --from <profile name or id>. No file was changed.'
-    );
-  }
-  const plain = candidates.map((candidate) => labelOf(candidate.name, candidate.id));
-  const labels = plain.map((label, index) => (plain.indexOf(label) === index && plain.lastIndexOf(label) === index
-    ? label
-    : `${label} [${displayName(candidates[index].id)}]`));
-  const chosen = await seams.prompts.pickSource(labels);
-  const index = chosen === null ? -1 : labels.indexOf(chosen);
-  return index < 0 ? { source: null, cancelled: true } : { source: candidates[index], cancelled: false };
-}
 
 /** Step 5: the categories to import. `cancelled` when a prompt was closed. */
 async function chooseCategories(
