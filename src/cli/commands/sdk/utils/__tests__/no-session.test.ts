@@ -4,9 +4,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: { load: vi.fn(async () => ({ provider: 'ai-run-sso', baseUrl: 'https://codemie.test' })) },
 }));
-vi.mock('@/providers/core/codemie-auth-helpers.js', () => ({
-  getPlatformUrl: vi.fn(() => 'https://codemie.test'),
-  getStoredPlatformCredentials: vi.fn(async () => undefined),
+vi.mock('@/utils/security.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/security.js')>()),
+  CredentialStore: {
+    getInstance: () => ({
+      retrieveSSOCredentials: vi.fn(async () => null),
+      clearSSOCredentials: vi.fn(async () => undefined),
+      retrieveJWTCredentials: vi.fn(async () => null),
+    }),
+  },
 }));
 
 const { getSdkClient, SIGN_IN_MESSAGE } = await import('../cli-utils.js');

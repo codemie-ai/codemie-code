@@ -66,7 +66,7 @@ describe('getCodemieClient credential lookup', () => {
   it('marks the SSO client with the hosted write marker whatever the agent client type', async () => {
     vi.stubEnv('CODEMIE_CLIENT_TYPE', 'codemie-claude');
     mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
-    mockGetStoredCredentials.mockResolvedValue(creds);
+    seedCookies({ [P]: creds });
 
     await getCodemieClient(true);
 
