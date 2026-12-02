@@ -1854,7 +1854,7 @@ export class ConfigLoader {
 
 import { randomUUID } from 'node:crypto';
 
-const INSTALLATION_ID_PATH = getCodemiePath('installation-id');
+export const INSTALLATION_ID_PATH = getCodemiePath('installation-id');
 
 /**
  * Get or create installation ID
