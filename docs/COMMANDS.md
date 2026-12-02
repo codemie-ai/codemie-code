@@ -119,7 +119,7 @@ The import has three categories:
 | Category | What it carries |
 |---|---|
 | `mcp` | The MCP servers of the source profile. A server whose name matches an organisation or bundled CodeMie server (compared without regard to case) is not copied; the report names it. |
-| `plugins` | The plugin marketplaces (`allowedPluginMarketplaces`, every field of every entry copied as it is) and the two plugin switches, carried together. |
+| `plugins` | The plugin marketplaces (`allowedPluginMarketplaces`, every field of every entry copied as it is) and the two plugin switches (`userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`), carried together. |
 | `settings` | Every other setting of the source profile that is not part of the gateway connection. Values Desktop sealed for the source profile cannot be copied and are listed as skipped. |
 
 The gateway URL, key, provider and sign-in settings are always CodeMie's and are never taken from the source. Before asking, connect lists what the source holds by category, with counts and names, and says that projects from an earlier gateway profile stay available in gateway mode while projects from your Claude login do not appear there. Projects are not counted and not imported. Everything chosen but not carried over is listed with the reason. If you import none of the categories, the CodeMie profile holds only CodeMie's settings and your profile is untouched. When the source limits the allowed hosts, your list is kept and the host the gateway needs is added and named in the output.

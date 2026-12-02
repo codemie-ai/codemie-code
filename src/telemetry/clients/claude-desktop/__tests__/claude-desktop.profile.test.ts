@@ -167,8 +167,8 @@ describe('normalizeProfile', () => {
   it('reads the switches of both layouts', () => {
     const flat = normalizeProfile(flatGateway({
       [FLAT_KEYS.marketplaces]: [{ source: 'github', repo: 'a/b' }],
-      [UNCONFIRMED_KEYS.flat.userMarketplaces]: true,
-      [UNCONFIRMED_KEYS.flat.userPlugins]: false,
+      [FLAT_KEYS.userMarketplaces]: true,
+      [FLAT_KEYS.userPlugins]: false,
     }));
     expect(flat.marketplaces).toEqual([{ source: 'github', repo: 'a/b' }]);
     expect(flat.switches).toEqual({ userMarketplaces: true, userPlugins: false });
@@ -210,6 +210,14 @@ describe('normalizeProfile', () => {
     expect(shape.marketplaces).toEqual(entries);
     expect(shape.unrecognisedPlugin).toEqual([]);
     expect(shape.skippedOwned).toEqual([]);
+  });
+
+  it('names the real flat switch keys userPluginMarketplacesEnabled and userPluginUploadsEnabled', () => {
+    expect(FLAT_KEYS.userMarketplaces).toBe('userPluginMarketplacesEnabled');
+    expect(FLAT_KEYS.userPlugins).toBe('userPluginUploadsEnabled');
+    const shape = normalizeProfile(flatGateway({ userPluginMarketplacesEnabled: false, userPluginUploadsEnabled: true }));
+    expect(shape.switches).toEqual({ userMarketplaces: false, userPlugins: true });
+    expect(shape.unrecognisedPlugin).toEqual([]);
   });
 
   it('reads anything that is not an object as an empty flat profile', () => {
@@ -516,8 +524,12 @@ describe('writeProfile', () => {
 
   it('writes the flat marketplace list under allowedPluginMarketplaces, entries verbatim', () => {
     const entries = [{ source: 'github', repo: 'a/b', ref: 'v1', installationPreference: 'auto_install' }];
-    const written = writeProfile({ ...base, marketplaces: entries }, 'flat');
+    const written = writeProfile({ ...base, marketplaces: entries, switches: { userMarketplaces: true, userPlugins: false } }, 'flat');
     expect(written.allowedPluginMarketplaces).toEqual(entries);
+    expect(written.userPluginMarketplacesEnabled).toBe(true);
+    expect(written.userPluginUploadsEnabled).toBe(false);
+    expect(written).not.toHaveProperty('allowUserMarketplaces');
+    expect(written).not.toHaveProperty('allowUserPlugins');
     expect(written).not.toHaveProperty('pluginMarketplaces');
   });
 

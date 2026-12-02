@@ -327,8 +327,10 @@ describe('connectDesktop', () => {
       expect(state?.legacyProfiles.map((l) => l.id)).toEqual(['old']);
       // the other-provider path: the CodeMie profile is applied, and the account-plugins note is printed
       const { profile } = await codemieProfile();
-      expect(profile.allowUserMarketplaces).toBe(true);
-      expect(profile.allowUserPlugins).toBe(true);
+      expect(profile.userPluginMarketplacesEnabled).toBe(true);
+      expect(profile.userPluginUploadsEnabled).toBe(true);
+      expect(profile).not.toHaveProperty('allowUserMarketplaces');
+      expect(profile).not.toHaveProperty('allowUserPlugins');
       expect(result.report.join('\n')).toContain('claude.ai account plugins do not carry over');
     });
   });
@@ -432,10 +434,11 @@ describe('connectDesktop', () => {
         { source: 'github', repo: 'acme/plugins', ref: 'main', credentialKind: 'pat', installationPreference: 'auto_install' },
         { source: 'github', repo: 'acme/more', manifestSha256: 'abc' },
       ];
-      await seed(ONE_USER_META, { 'user-1': userProfile({ allowedPluginMarketplaces: entries }) });
+      await seed(ONE_USER_META, { 'user-1': userProfile({ allowedPluginMarketplaces: entries, userPluginUploadsEnabled: false }) });
       await connectDesktop(options({ import: ['plugins'] }), seams());
       const { profile } = await codemieProfile();
       expect(profile.allowedPluginMarketplaces).toEqual(entries);
+      expect(profile.userPluginUploadsEnabled).toBe(false);
       expect(profile).not.toHaveProperty('pluginMarketplaces');
     });
 
@@ -675,7 +678,8 @@ describe('connectDesktop', () => {
       expect(text).toContain('claude.ai account plugins do not carry over');
       expect(text.toLowerCase()).not.toContain('connector');
       const { profile } = await codemieProfile();
-      expect(profile.allowUserMarketplaces).toBe(true);
+      expect(profile.userPluginMarketplacesEnabled).toBe(true);
+      expect(profile.userPluginUploadsEnabled).toBe(true);
     });
   });
 
