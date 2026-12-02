@@ -295,7 +295,7 @@ function dropDeclinedClaudeRoutes(
 function printClaudeRoutePlan(plan: ClaudeRoutePlan, insiders: boolean): void {
   for (const { member, line, notInstalled } of plan.skipped) {
     if (member !== 'vscodeClaudeCode' || notInstalled) {
-      console.log(chalk.yellow(line));
+      console.log(chalk.yellow(`  ${line}`));
       continue;
     }
     console.log(chalk.green(line));
@@ -797,7 +797,7 @@ function extensionRerunCommand(insiders: boolean): string {
 
 /** A write that finds VS Code gone after the decision (it was removed meanwhile): the same skip, not a failure. */
 function vscodeClaudeCodeNotInstalledResult(host: string, rerun: string): TargetResult {
-  console.log(chalk.yellow(vscodeClaudeCodeNotInstalledLine(host, rerun)));
+  console.log(chalk.yellow(`  ${vscodeClaudeCodeNotInstalledLine(host, rerun)}`));
   return { label: 'VS Code Claude Code extension', ok: false, skipped: true };
 }
 
@@ -1445,7 +1445,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     }
   }
   for (const member of notFound) {
-    if (memberOk.get(member)) console.log(chalk.yellow(notInstalledLine(member)));
+    if (memberOk.get(member)) console.log(chalk.yellow(`  ${notInstalledLine(member)}`));
   }
   if (activeTargets.omp) {
     await runClient('--omp', runOmp(Boolean(opts.overwrite)));

@@ -1925,7 +1925,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
 
       expect(printed()).toContain(
-        'VS Code Claude Code extension: VS Code is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
+        '  VS Code Claude Code extension: VS Code is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, install VS Code and run `codemie proxy connect --claude-otlp`.');
       expect(printed().some((line) => line.startsWith('✗ VS Code Claude Code extension'))).toBe(false);
       expect(printed().some((line) => line.includes('Could not configure the VS Code Claude Code extension'))).toBe(false);
@@ -1947,7 +1947,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
 
       expect(printed()).toContain(
-        'VS Code Claude Code extension: VS Code Insiders is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
+        '  VS Code Claude Code extension: VS Code Insiders is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, install VS Code Insiders and run `codemie proxy connect --claude-otlp --insiders`.');
       expect(process.exitCode).toBe(0);
     });
@@ -1976,7 +1976,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
         expect(vi.mocked(promptAnalyticsConfirmation).mock.calls[0][0].routedClients).toEqual(['Claude Desktop']);
         expect(printed()).toContain(
-          `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
+          `  VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
           `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`);
         expect(printed().some((line) => line.startsWith('✓ VS Code Claude Code extension'))).toBe(false);
         expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
@@ -2021,10 +2021,10 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
       const BILLING = '  Its model requests now go through the gateway, not your Claude login.';
       const DESKTOP_PERSONAL_ROUTE_SKIP =
-        'Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
+        '  Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
       const DESKTOP_OTHER_GATEWAY_ROUTE_SKIP =
-        'Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
+        '  Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
         'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
 
       async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p') {
@@ -2327,7 +2327,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(w.writeCopilotChatOtlpConfig).toHaveBeenCalled();
       expect(w.writeCopilotCliOtlpConfig).toHaveBeenCalled();
-      expect(printed()).toContain('Copilot CLI: configured (not installed yet — takes effect once installed)');
+      expect(printed()).toContain('  Copilot CLI: configured (not installed yet — takes effect once installed)');
       expect(printed().some((line) => line.startsWith('Copilot Chat: configured (not installed'))).toBe(false);
       expect(process.exitCode).toBe(0);
     });
@@ -2349,7 +2349,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         expect(writer, name).toHaveBeenCalled();
       }
       for (const label of ['Claude Desktop', 'VS Code Claude Code extension', 'Claude Code']) {
-        expect(printed()).toContain(`${label}: configured (not installed yet — takes effect once installed)`);
+        expect(printed()).toContain(`  ${label}: configured (not installed yet — takes effect once installed)`);
       }
       expect(process.exitCode).toBe(0);
     });
@@ -2552,7 +2552,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(w.writeDesktopConfig).not.toHaveBeenCalled();
       expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
-      expect(printed()).toContain('Claude Code: configured (not installed yet — takes effect once installed)');
+      expect(printed()).toContain('  Claude Code: configured (not installed yet — takes effect once installed)');
       expect(printed().some((line) => line.startsWith('Claude Desktop: configured'))).toBe(false);
       expect(process.exitCode).toBe(1);
     });
