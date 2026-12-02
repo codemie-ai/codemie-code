@@ -57,6 +57,26 @@ describe('extractGeneratedConfig', () => {
     expect(() => extractGeneratedConfig(env)).toThrow('CODEMIE_BASE_URL is missing or invalid');
   });
 
+  it('prints a user-exported OPENCODE_CONFIG_CONTENT when there is no base URL (pre-fix behavior)', () => {
+    const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5' }) } as NodeJS.ProcessEnv;
+    expect(extractGeneratedConfig(env)).toEqual({ model: 'gpt-5' });
+  });
+
+  it('prints a user config file named by OPENCODE_CONFIG when there is no base URL (pre-fix behavior)', () => {
+    const path = join(tmpdir(), `print-config-test-${Date.now()}-d.json`);
+    writeFileSync(path, JSON.stringify({ model: 'from-file' }), 'utf-8');
+    tempFiles.push(path);
+    const env = { OPENCODE_CONFIG: path } as NodeJS.ProcessEnv;
+    expect(extractGeneratedConfig(env)).toEqual({ model: 'from-file' });
+  });
+
+  it('prints user config next to the injected depth when there is no base URL', () => {
+    const env = {
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'gpt-5', experimental: { subagent_depth: 2 } }),
+    } as NodeJS.ProcessEnv;
+    expect(extractGeneratedConfig(env)).toEqual({ model: 'gpt-5', experimental: { subagent_depth: 2 } });
+  });
+
   it('throws for a non-http base URL', () => {
     const env = { CODEMIE_BASE_URL: 'ftp://x', OPENCODE_CONFIG_CONTENT: '{}' } as NodeJS.ProcessEnv;
     expect(() => extractGeneratedConfig(env)).toThrow('CODEMIE_BASE_URL is missing or invalid');
