@@ -290,6 +290,34 @@ describe('runUpload', () => {
     expect(fake.cancelVersion).not.toHaveBeenCalled();
   });
 
+  it('names the app creator when start is refused by the upload limit on an app the caller did not create', async () => {
+    fake.startVersion.mockRejectedValue(new HostedAppError('Too many', { statusCode: 429, code: 'UPLOAD_CONCURRENCY_LIMIT' }));
+    const refusalContext = vi.fn(async (appId: string) => ({ appId, callerCreatedApp: false }));
+    const outcome = await runUpload({ ...deps(), refusalContext }, request({ app: { id: 'app-1' } }), new AbortController().signal);
+
+    expect(outcome.status).toBe('failed');
+    expect(refusalContext).toHaveBeenCalledWith('app-1', expect.any(HostedAppError));
+    const text = logs.join('\n');
+    expect(text).toContain("the app's creator");
+    expect(text).toContain('uploads --app app-1');
+  });
+
+  it('names plain uploads when the caller created the app', async () => {
+    fake.startVersion.mockRejectedValue(new HostedAppError('Too many', { statusCode: 429, code: 'UPLOAD_CONCURRENCY_LIMIT' }));
+    const refusalContext = vi.fn(async (appId: string) => ({ appId, callerCreatedApp: true }));
+    await runUpload({ ...deps(), refusalContext }, request({ app: { id: 'app-1' } }), new AbortController().signal);
+    const created = logs.join('\n');
+    expect(created).toContain('hosted-apps uploads');
+    expect(created).not.toContain("creator");
+
+    // An app this deploy just created: the caller is the creator, no lookup.
+    logs.length = 0;
+    refusalContext.mockClear();
+    await runUpload({ ...deps(), refusalContext }, request(), new AbortController().signal);
+    expect(refusalContext).not.toHaveBeenCalled();
+    expect(logs.join('\n')).not.toContain('creator');
+  });
+
   it('cancels a version still refused with VALIDATION_CONCURRENCY_LIMIT only after timeoutSec', async () => {
     fake.completeVersion.mockRejectedValue(new HostedAppError('Busy', { statusCode: 429, code: 'VALIDATION_CONCURRENCY_LIMIT' }));
     const pending = runUpload(deps(), request({ timeoutSec: 12 }), new AbortController().signal);

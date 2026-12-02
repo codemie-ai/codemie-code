@@ -36,6 +36,8 @@ export interface DeployDeps {
   /** One progress or failure line for the user. */
   log(line: string): void;
   sleep(ms: number): Promise<void>;
+  /** Extra context for describing a refusal on an existing app (whether the caller created it); absent in tests. */
+  refusalContext?(appId: string, error: unknown): Promise<{ appId?: string; callerCreatedApp?: boolean }>;
 }
 
 export interface UploadRequest {
@@ -53,7 +55,15 @@ export interface UploadRequest {
 
 export type UploadOutcome =
   | { status: 'queued'; appId: string; versionId: string; deadline: number }
-  | { status: 'failed' | 'interrupted'; appId?: string; versionId?: string; error?: unknown; canceled: boolean };
+  | {
+      status: 'failed' | 'interrupted';
+      appId?: string;
+      versionId?: string;
+      error?: unknown;
+      /** The line logged for the failure, with the refusal context applied. */
+      failureText?: string;
+      canceled: boolean;
+    };
 
 export interface SettleRequest {
   appId: string;
@@ -112,11 +122,38 @@ function isNetworkFailure(error: unknown): boolean {
 }
 
 /** One plain line for a failure; never the idempotency key. */
-export function describeFailure(error: unknown, appId?: string): string {
-  const refusal = describeHostedRefusal(error, { appId });
+export function describeFailure(
+  error: unknown,
+  appId?: string,
+  ctx: { callerCreatedApp?: boolean } = {},
+): string {
+  const refusal = describeHostedRefusal(error, { appId, ...ctx });
   if (refusal !== null) return refusal;
   const message = error instanceof Error ? error.message : String(error);
   return isNetworkFailure(error) ? `Network error: ${message}` : message;
+}
+
+/**
+ * Describe a failure on an app. The upload-limit refusal names the app's creator when the caller is not
+ * it: an app this deploy created has the caller as creator; for an existing one `deps.refusalContext`
+ * looks it up (a failed lookup leaves the generic wording).
+ */
+export async function describeDeployFailure(
+  deps: DeployDeps,
+  error: unknown,
+  appId: string | undefined,
+  createdHere: boolean,
+): Promise<string> {
+  if (appId === undefined || (error as { code?: unknown } | null)?.code !== 'UPLOAD_CONCURRENCY_LIMIT') {
+    return describeFailure(error, appId);
+  }
+  if (createdHere) return describeFailure(error, appId, { callerCreatedApp: true });
+  try {
+    const ctx = await deps.refusalContext?.(appId, error);
+    return describeFailure(error, ctx?.appId ?? appId, { callerCreatedApp: ctx?.callerCreatedApp });
+  } catch {
+    return describeFailure(error, appId);
+  }
 }
 
 /** The line for an app that was created but has no version: deploy the same input to it. */
@@ -243,7 +280,7 @@ async function cancel(deps: DeployDeps, appId: string, versionId: string, failur
     }
     deps.log(`The cancel of version ${versionId} got no answer within ${CANCEL_WAIT_MS / 1000} s.`);
   } catch (error) {
-    const reason = describeFailure(error, appId);
+    const reason = await describeDeployFailure(deps, error, appId, false);
     deps.log(reason === failure ? `Could not cancel version ${versionId}.` : `Could not cancel version ${versionId}: ${reason}`);
   }
   deps.log(`Version ${versionId} may still be open. Cancel it with: ${CMD} cancel ${appId} ${versionId}`);
@@ -303,7 +340,7 @@ export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: Ab
   } catch (error) {
     if (!signal.aborted) {
       failure = error;
-      failureText = describeFailure(error, appId);
+      failureText = await describeDeployFailure(deps, error, appId, creating);
       logger.debug(
         'Hosted deploy upload failed',
         ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error, code: platformCode(error) }),
@@ -327,6 +364,7 @@ export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: Ab
     appId,
     versionId,
     error: failure,
+    failureText,
     canceled,
   };
 }

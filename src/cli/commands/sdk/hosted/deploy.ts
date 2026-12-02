@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import type { CodeMieClient, HostedApplicationCapabilities } from 'codemie-sdk';
 import { getSdkClient, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
-import { appLink } from '@/cli/commands/sdk/services/hosted-apps.js';
+import { appLink, hostedErrorContext } from '@/cli/commands/sdk/services/hosted-apps.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -15,6 +15,7 @@ import {
   type DeployInput,
 } from './deploy-input.js';
 import {
+  describeDeployFailure,
   describeFailure,
   redeployHint,
   runUpload,
@@ -160,7 +161,7 @@ function reportOutcome(
   json: boolean,
 ): number {
   if (json) {
-    const error = outcome.status === 'failed' ? { error: describeFailure(outcome.error, outcome.appId) } : {};
+    const error = outcome.status === 'failed' ? { error: outcome.failureText ?? describeFailure(outcome.error, outcome.appId) } : {};
     outputJson(finalDocument(outcome.status, ids, checks, { canceled: outcome.canceled, ...error }));
   }
   return outcome.status === 'interrupted' ? EXIT_INTERRUPTED : 1;
@@ -243,7 +244,7 @@ async function settleAndReport(
       signal,
     );
   } catch (error) {
-    const reason = describeFailure(error, target.appId);
+    const reason = await describeDeployFailure(deps, error, target.appId, !opts.app);
     logger.debug(
       'Hosted deploy ending failed',
       ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error }),
@@ -292,6 +293,7 @@ export async function uploadAndReport(
     log: (line) => console.error(line),
     // Not unref'd: during the wait between tries of complete this timer is all that keeps the process alive.
     sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    refusalContext: (appId, error) => hostedErrorContext(client, appId, error),
   };
 
   let phase: 'upload' | 'wait' = 'upload';
@@ -413,7 +415,8 @@ async function runDeploy(argPath: string | undefined, opts: DeployOptions): Prom
       console.error(chalk.red(error.message));
       process.exit(1);
     }
-    handleHostedError(error, 'deploy hosted app', { appId: opts.app });
+    const ctx = opts.app ? await hostedErrorContext(client, opts.app, error) : {};
+    handleHostedError(error, 'deploy hosted app', ctx);
   }
   if (exitCode !== 0) {
     process.exit(exitCode);
