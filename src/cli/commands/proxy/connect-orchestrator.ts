@@ -18,6 +18,7 @@ import {
 } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
+import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '../../deprecation.js';
 import { syncRegisteredSkills } from '../skills/setup/sync.js';
 import { syncPluginSkills } from '../skills/setup/sync-plugin.js';
 import {
@@ -199,6 +200,15 @@ interface ClaudeRoutePlan {
   /** For a refreshed route: the way back to the client's own login. */
   refreshHints: string[];
 }
+
+/** `--claude-otlp` keeps routing Claude Desktop and the VS Code extension until the removal date; the per-client flags replace it. */
+export const CLAUDE_OTLP_APP_ROUTING_DEPRECATION: DeprecationEntry = {
+  kind: 'deprecated',
+  old: 'codemie proxy connect --claude-otlp routing Claude Desktop and the VS Code extension',
+  replacement: '--claude-desktop / --vscode-claude-code',
+  removeOn: DEPRECATION_REMOVE_ON,
+};
+registerDeprecation(CLAUDE_OTLP_APP_ROUTING_DEPRECATION);
 
 /** The line printed under a client's `configured` line once its model requests go through the proxy. */
 export function routeBillingLine(): string {
@@ -1275,6 +1285,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       }
     }
     if (!routePlanPrinted) printClaudeRoutePlan(routePlan);
+    // Once per run, when the aggregate (not an own flag) routes or refreshes Desktop or the extension.
+    if (routePlan.routed.some((member) => activeTargets[member as keyof ConnectTargets] && !opts.explicitRoutes?.[member as keyof ExplicitRoutes])) {
+      deprecate(CLAUDE_OTLP_APP_ROUTING_DEPRECATION);
+    }
 
     await settingsSwitch?.apply();
 

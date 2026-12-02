@@ -2378,6 +2378,46 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(printed()).toContain('VS Code Claude Code extension: not routed through the proxy.');
     });
 
+    describe('the --claude-otlp app-routing deprecation notice', () => {
+      const run = async (options: Partial<ConnectOptions>): Promise<string> => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const { connectTargets } = await import('../connect-orchestrator.js');
+        try {
+          await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true, ...options });
+          return stderr.mock.calls.map(([m]) => stripAnsi(String(m))).join('');
+        } finally {
+          stderr.mockRestore();
+        }
+      };
+
+      it('routing Desktop and the extension prints one Deprecated line naming both flags', async () => {
+        const err = await run({});
+
+        const lines = err.split('\n').filter((l) => l.startsWith('Deprecated:') && l.includes('--claude-otlp routing'));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('--claude-desktop');
+        expect(lines[0]).toContain('--vscode-claude-code');
+      });
+
+      it('both apps typed by their own flags: no notice', async () => {
+        const err = await run({ explicitRoutes: { claudeDesktop: true, vscodeClaudeCode: true } });
+
+        expect(err).not.toContain('--claude-otlp routing');
+      });
+
+      it('the analytics confirmation declined: no app is routed, no notice', async () => {
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+
+        const err = await run({ yes: false });
+
+        expect(err).not.toContain('--claude-otlp routing');
+      });
+    });
+
     it('--copilot-otlp with no scope keeps the lists; with scope user it resets them', async () => {
       await withFreshDaemon();
       await onMachine('vscode', 'copilot');
