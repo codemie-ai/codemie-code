@@ -16,10 +16,14 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { ...log, setAgentName: vi.fn(), setSessionId: vi.fn(), setProfileName: vi.fn(), isDebugMode: () => false, runWithContext: (_ctx: unknown, fn: () => unknown) => fn() },
 }));
 
-vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/providers/core/codemie-auth-helpers.js')>()),
-  getStoredAnalyticsCredentials: vi.fn(async () => ({ credentials: { cookies: { session: 'abc' } } })),
-}));
+vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => {
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+  return {
+    ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
+    resolveAnalyticsSSOAuth: vi.fn(async (ssoUrl: string) =>
+      toSSOAuth({ type: 'cookie', record: { cookies: { session: 'abc' }, apiUrl: ssoUrl } }, ssoUrl)),
+  };
+});
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'acp-fixture.jsonl');
 const SESSION_ID = '00000000-0000-4000-8000-0000000000e1';
