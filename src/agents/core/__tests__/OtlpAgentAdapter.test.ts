@@ -1,4 +1,3 @@
-import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { evidenceDir } from '../evidence/record-store.js';
 import { pendingOwnerDir } from '../evidence/owner-pending.js';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
@@ -12,7 +11,6 @@ import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 // The real daemon-manager resolves its state file at load and the real cold start writes Claude Code's settings:
 // both land under a home of this file's own.
-const backendPolicy = new BackendPolicy();
 const isolatedHome = await vi.hoisted(async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -104,11 +102,8 @@ vi.mock('@/cli/commands/proxy/daemon-manager.js', async () => ({
   writeConnectionRecord: writeConnectionRecordMock,
   seedConnectionRecord: seedConnectionRecordMock,
   checkStatus: checkStatusMock,
-  stopDaemon: stopDaemonMock,
-}));
-vi.mock('@/cli/commands/proxy/daemon-spawn.js', async () => ({
-  ...(await vi.importActual<typeof import('@/cli/commands/proxy/daemon-spawn.js')>('@/cli/commands/proxy/daemon-spawn.js')),
   spawnDaemon: spawnDaemonMock,
+  stopDaemon: stopDaemonMock,
 }));
 
 const { OtlpAgentAdapter } = await import('../OtlpAgentAdapter.js');
@@ -189,7 +184,7 @@ const cookieAuth = (cookies: Record<string, string>, apiUrl: string) =>
 describe('OtlpAgentAdapter.processOtlpEvent', () => {
   const ensureOtlpProxy = vi.fn(async () => {});
   const forwardToSpool = vi.fn(async () => true);
-  const deps = { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
+  const deps = { ensureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
   let adapter: FakeAdapter;
 
   const run = (input: Partial<FakeInput> = {}) =>
@@ -284,7 +279,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       const { ensureOtlpProxy: realEnsureOtlpProxy } = await import('@/cli/commands/proxy/otlp-cold-start.js');
       await adapter.processOtlpEvent(
         JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }], hook_event_name: event }),
-        { policy: backendPolicy, ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
+        { ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
       );
     };
 
@@ -379,7 +374,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
 
       await adapter.processOtlpEvent(
         JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }], block: true }),
-        { policy: backendPolicy, ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
+        { ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
       );
 
       expect(spawnDaemonMock).toHaveBeenCalledTimes(1);
@@ -999,7 +994,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       });
       // No proxy came up, so the spool refuses the batch; a later hook finds it accepted.
       forwardToSpool.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-      const realDeps = { policy: backendPolicy, ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
+      const realDeps = { ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
       const input = JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }] });
 
       await adapter.processOtlpEvent(input, realDeps);
