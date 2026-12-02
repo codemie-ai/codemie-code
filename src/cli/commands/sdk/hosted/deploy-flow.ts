@@ -5,6 +5,7 @@ import {
   ApiError,
   InvalidRequestError,
   NotManagerError,
+  RevisionConflictError,
   UnsupportedArtifactError,
   UploadTooLargeError,
   ValidationTimeoutError,
@@ -268,9 +269,24 @@ async function complete(
   }
 }
 
+/**
+ * Cancel with the version's current etag: no `if_match` is passed, so the SDK reads the version right
+ * before the cancel, as the cancel command does. A transfer torn down by a signal can still move the
+ * revision between that read and the cancel, so a revision conflict reads it again and tries once more.
+ */
+async function cancelCurrent(deps: DeployDeps, appId: string, versionId: string): Promise<void> {
+  try {
+    await deps.hosted.cancelVersion(appId, versionId);
+  } catch (error) {
+    if (!(error instanceof RevisionConflictError)) throw error;
+    logger.debug('Hosted deploy cancel retried after a revision conflict', ...sanitizeLogArgs({ versionId }));
+    await deps.hosted.cancelVersion(appId, versionId);
+  }
+}
+
 /** Cancel the version, waiting at most 10 s; on failure print what to run instead. Returns whether it canceled. */
 async function cancel(deps: DeployDeps, appId: string, versionId: string, failure: string | undefined): Promise<boolean> {
-  const canceling = deps.hosted.cancelVersion(appId, versionId).then(() => 'canceled' as const);
+  const canceling = cancelCurrent(deps, appId, versionId).then(() => 'canceled' as const);
   canceling.catch(() => undefined);
   try {
     const result = await Promise.race([canceling, deps.sleep(CANCEL_WAIT_MS).then(() => 'hung' as const)]);

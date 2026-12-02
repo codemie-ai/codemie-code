@@ -3,6 +3,7 @@ import type {
   HostedApplication,
   HostedApplicationCapabilities,
   HostedApplicationListParams,
+  HostedApplicationService,
   HostedApplicationValidationReport,
   HostedApplicationVersion,
 } from 'codemie-sdk';
@@ -109,42 +110,66 @@ export interface OpenUpload {
   created_at: string | null;
 }
 
+/** How many apps' versions are read at once when looking for open uploads. */
+const UPLOAD_SCAN_CONCURRENCY = 4;
+/** The largest page the catalog serves. */
+const APP_PAGE_LIMIT = 100;
+
 /**
- * Uploads that are still open (version state `uploading`). Without an app id
- * these are the uploads on the caller's own apps; with one, that app's.
+ * Every app of the caller (scope mine), all pages. No version_state filter: the platform matches it
+ * against an app's newest version only, which would hide an open upload behind a newer version.
+ */
+async function ownAppIds(svc: HostedApplicationService): Promise<string[]> {
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await svc.listApplications({ scope: 'mine', limit: APP_PAGE_LIMIT, ...(cursor ? { cursor } : {}) });
+    ids.push(...page.items.map((a) => a.id));
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return ids;
+}
+
+/** The versions of one app still in the upload state, all pages, newest first. */
+async function appUploads(svc: HostedApplicationService, appId: string): Promise<OpenUpload[]> {
+  const uploads: OpenUpload[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await svc.listVersions(appId, cursor ? { cursor } : undefined);
+    for (const v of page.items) {
+      if (v.validation_state === 'uploading') {
+        uploads.push({ app_id: appId, version_id: v.id, created_at: v.created_at ?? null });
+      }
+    }
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return uploads;
+}
+
+/** `fn` over `items`, at most `limit` at a time; results in the order of `items`. */
+async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/**
+ * Uploads that are still open (version state `uploading`). Without an app id these are the uploads on
+ * the caller's own apps, found by reading the versions of every one of them, a few apps at a time (the
+ * platform has no route across apps); with one, that app's.
  */
 export async function listOpenUploads(client: CodeMieClient, appId?: string): Promise<OpenUpload[]> {
   const svc = client.hostedApplications;
-  const appIds: string[] = [];
-  if (appId) {
-    appIds.push(appId);
-  } else {
-    let cursor: string | undefined;
-    do {
-      const page = await svc.listApplications({
-        scope: 'mine',
-        version_state: 'uploading',
-        ...(cursor ? { cursor } : {}),
-      });
-      appIds.push(...page.items.map((a) => a.id));
-      cursor = page.next_cursor ?? undefined;
-    } while (cursor);
-  }
-
-  const uploads: OpenUpload[] = [];
-  for (const id of appIds) {
-    let cursor: string | undefined;
-    do {
-      const page = await svc.listVersions(id, cursor ? { cursor } : undefined);
-      for (const v of page.items) {
-        if (v.validation_state === 'uploading') {
-          uploads.push({ app_id: id, version_id: v.id, created_at: v.created_at ?? null });
-        }
-      }
-      cursor = page.next_cursor ?? undefined;
-    } while (cursor);
-  }
-  return uploads;
+  const appIds = appId ? [appId] : await ownAppIds(svc);
+  const perApp = await mapWithConcurrency(appIds, UPLOAD_SCAN_CONCURRENCY, (id) => appUploads(svc, id));
+  return perApp.flat();
 }
 
 /**

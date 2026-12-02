@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Readable } from 'node:stream';
-import { HostedAppError, type HostedApplicationService } from 'codemie-sdk';
+import { HostedAppError, RevisionConflictError, type HostedApplicationService } from 'codemie-sdk';
 import { ARTIFACT, networkFailure, RECEIPT, SHA, STARTED } from './deploy-fixtures.js';
 
 const { runUpload } = await import('../deploy-flow.js');
@@ -201,6 +201,43 @@ describe('runUpload', () => {
     expect(fake.completeVersion).not.toHaveBeenCalled();
     await vi.runAllTimersAsync();
     expect(logs.join('\n')).not.toContain('transfer torn down');
+  });
+
+  it('on abort during the transfer cancels again with the current etag when the first cancel meets a revision conflict', async () => {
+    const controller = new AbortController();
+    fake.uploadArtifact.mockImplementationOnce(async (...args: unknown[]) => {
+      const body = args[2] as Readable;
+      return new Promise((_resolve, reject) => {
+        body.on('close', () => reject(new Error('transfer torn down')));
+        controller.abort();
+      });
+    });
+    fake.cancelVersion.mockRejectedValueOnce(
+      new RevisionConflictError('The version changed', { statusCode: 412, code: 'REVISION_CONFLICT' }),
+    );
+
+    const outcome = await runUpload(deps(), request(), controller.signal);
+
+    expect(outcome).toMatchObject({ status: 'interrupted', appId: 'app-1', versionId: 'v1', canceled: true });
+    expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
+    for (const call of fake.cancelVersion.mock.calls) {
+      expect(call.slice(0, 2)).toEqual(['app-1', 'v1']);
+      // No etag remembered from start or the transfer: the SDK reads the current one before each cancel.
+      expect((call[2] as { if_match?: string } | undefined)?.if_match).toBeUndefined();
+    }
+    expect(logs.join('\n')).not.toContain('may still be open');
+  });
+
+  it('prints the cancel command when the cancel meets a revision conflict twice', async () => {
+    fake.uploadArtifact.mockRejectedValueOnce(new HostedAppError('Upload expired', { statusCode: 410 }));
+    const conflict = () => new RevisionConflictError('The version changed', { statusCode: 412, code: 'REVISION_CONFLICT' });
+    fake.cancelVersion.mockRejectedValueOnce(conflict()).mockRejectedValueOnce(conflict());
+
+    const outcome = await runUpload(deps(), request(), new AbortController().signal);
+
+    expect(outcome).toMatchObject({ status: 'failed', versionId: 'v1', canceled: false });
+    expect(fake.cancelVersion).toHaveBeenCalledTimes(2);
+    expect(logs.join('\n')).toContain('Cancel it with: codemie sdk hosted-apps cancel app-1 v1');
   });
 
   it('logs the version id and the cancel command when the cancel hangs past 10 s', async () => {

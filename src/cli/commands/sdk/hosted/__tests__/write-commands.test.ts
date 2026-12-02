@@ -110,11 +110,62 @@ describe('hosted-apps write commands', () => {
 
   it('uploads lists open uploads of the own apps', async () => {
     const { stdout } = await run(['uploads', '--json']);
-    expect(svc.listApplications).toHaveBeenCalledWith({ scope: 'mine', version_state: 'uploading' });
+    expect(svc.listApplications).toHaveBeenCalledWith({ scope: 'mine', limit: 100 });
     expect(JSON.parse(stdout).uploads).toEqual([
       { app_id: 'app-1', version_id: 'v1', created_at: '2026-01-01T00:00:00Z' },
       { app_id: 'app-1', version_id: 'v2', created_at: '2026-01-02T00:00:00Z' },
     ]);
+  });
+
+  describe('an open upload behind a newer version that is not uploading', () => {
+    beforeEach(() => {
+      // As the platform does: the version_state filter looks at an app's newest version only.
+      svc.listApplications.mockImplementation(async (params: { version_state?: string }) => ({
+        items: params.version_state === 'uploading' ? [] : [{ id: 'app-1' }],
+        next_cursor: null,
+      }));
+      svc.listVersions.mockResolvedValue({
+        items: [
+          { id: 'v-new', validation_state: 'accepted', created_at: '2026-01-02T00:00:00Z' },
+          { id: 'v-old', validation_state: 'uploading', created_at: '2026-01-01T00:00:00Z' },
+        ],
+        next_cursor: null,
+      });
+    });
+
+    it('is listed by uploads without --app', async () => {
+      const { stdout } = await run(['uploads', '--json']);
+      expect(JSON.parse(stdout).uploads).toEqual([
+        { app_id: 'app-1', version_id: 'v-old', created_at: '2026-01-01T00:00:00Z' },
+      ]);
+    });
+
+    it('is canceled by uploads --cancel', async () => {
+      const { stdout } = await run(['uploads', '--cancel', 'v-old', '--json']);
+      expect(svc.cancelVersion).toHaveBeenCalledWith('app-1', 'v-old');
+      expect(JSON.parse(stdout)).toEqual({ canceled: ['v-old'], unknown: [], failed: [] });
+      expect(process.exitCode).toBeUndefined();
+    });
+  });
+
+  it('reads the versions of a few apps at a time, keeping the app order', async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => `app-${i}`);
+    svc.listApplications.mockResolvedValue({ items: ids.map((id) => ({ id })), next_cursor: null });
+    let inFlight = 0;
+    let most = 0;
+    svc.listVersions.mockImplementation(async (appId: string) => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return { items: [{ id: `${appId}-v`, validation_state: 'uploading' }], next_cursor: null };
+    });
+
+    const res = await listOpenUploads({ hostedApplications: svc } as never);
+
+    expect(res.map((u) => u.app_id)).toEqual(ids);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(4);
   });
 
   it('uploads --app skips the app list', async () => {
@@ -139,7 +190,7 @@ describe('hosted-apps write commands', () => {
       .mockResolvedValueOnce({ items: [{ id: 'b' }], next_cursor: null });
     svc.listVersions.mockResolvedValue({ items: [{ id: 'x', validation_state: 'uploading' }], next_cursor: null });
     const res = await listOpenUploads({ hostedApplications: svc } as never);
-    expect(svc.listApplications).toHaveBeenLastCalledWith({ scope: 'mine', version_state: 'uploading', cursor: 'c' });
+    expect(svc.listApplications).toHaveBeenLastCalledWith({ scope: 'mine', limit: 100, cursor: 'c' });
     expect(res.map((u) => u.app_id)).toEqual(['a', 'b']);
   });
 
