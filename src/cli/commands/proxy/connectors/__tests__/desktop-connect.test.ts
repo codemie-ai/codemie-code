@@ -402,29 +402,61 @@ describe('connectDesktop', () => {
 
     it('warns about the marketplaces it will not carry before anything is written, and then applies', async () => {
       await seed(ONE_USER_META, {
-        'user-1': userProfile({ pluginMarketplaces: ['github:acme/plugins'] }),
+        'user-1': userProfile({ allowedPluginMarketplaces: [{ source: 'github', repo: 'acme/plugins', ref: 'main' }] }),
       });
       const stateExistedAtWarning: boolean[] = [];
       const run = connectDesktop(options({ import: ['mcp'] }), {
         ...seams(),
         print: (line, level) => {
           printed.push(line);
-          if (level === 'warn' && line.includes('github:acme/plugins')) stateExistedAtWarning.push(existsSync(getDesktopStatePath()));
+          if (level === 'warn' && line.includes('acme/plugins')) stateExistedAtWarning.push(existsSync(getDesktopStatePath()));
         },
       });
       const result = await run;
 
       expect(stateExistedAtWarning).toEqual([false]);
-      expect(result.warnings.join('\n')).toContain('github:acme/plugins');
+      expect(result.warnings.join('\n')).toContain('acme/plugins');
       expect(result.warnings.join('\n')).toContain('remove');
       expect(result.status).toBe('applied');
     });
 
     it('no terminal and no --import: the loss warning is printed and the profile is applied', async () => {
-      await seed(ONE_USER_META, { 'user-1': userProfile({ pluginMarketplaces: ['github:acme/plugins'] }) });
+      await seed(ONE_USER_META, { 'user-1': userProfile({ allowedPluginMarketplaces: [{ source: 'github', repo: 'acme/plugins', ref: 'main' }] }) });
       const result = await connectDesktop(options(), seams());
       expect(result.status).toBe('applied');
-      expect(result.warnings.join('\n')).toContain('github:acme/plugins');
+      expect(result.warnings.join('\n')).toContain('acme/plugins');
+    });
+
+    it('copies a flat source marketplace list verbatim, every field, when plugins are accepted', async () => {
+      const entries = [
+        { source: 'github', repo: 'acme/plugins', ref: 'main', credentialKind: 'pat', installationPreference: 'auto_install' },
+        { source: 'github', repo: 'acme/more', manifestSha256: 'abc' },
+      ];
+      await seed(ONE_USER_META, { 'user-1': userProfile({ allowedPluginMarketplaces: entries }) });
+      await connectDesktop(options({ import: ['plugins'] }), seams());
+      const { profile } = await codemieProfile();
+      expect(profile.allowedPluginMarketplaces).toEqual(entries);
+      expect(profile).not.toHaveProperty('pluginMarketplaces');
+    });
+
+    it('writes a v2 source plugins.marketplaces into an existing flat CodeMie profile under allowedPluginMarketplaces', async () => {
+      const entries = [{ source: 'github', repo: 'acme/v2', ref: 'dev' }];
+      await seed({ entries: [{ id: 'cm', name: 'CodeMie Proxy' }, { id: 'user-v2', name: 'V2' }], appliedId: 'user-v2' }, {
+        cm: {
+          inferenceProvider: 'gateway',
+          inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
+          inferenceGatewayApiKey: `${GATEWAY_KEY}.claude-desktop`,
+        },
+        'user-v2': {
+          $schemaVersion: 2,
+          inference: { provider: 'gateway', baseUrl: 'https://gateway.example.com', credential: { kind: 'static', apiKey: 'user-secret-key' } },
+          plugins: { marketplaces: entries },
+        },
+      });
+      await connectDesktop(options({ import: ['plugins'] }), seams());
+      const { profile } = await codemieProfile();
+      expect(profile.allowedPluginMarketplaces).toEqual(entries);
+      expect(profile).not.toHaveProperty('pluginMarketplaces');
     });
 
     it('a failed model check changes nothing', async () => {

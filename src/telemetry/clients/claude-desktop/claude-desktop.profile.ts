@@ -74,6 +74,8 @@ export const FLAT_KEYS = {
   modelDiscovery: 'modelDiscoveryEnabled',
   hosts: 'coworkEgressAllowedHosts',
   mcp: 'managedMcpServers',
+  /** The list of plugin marketplaces; its entries carry fields beyond source/repo and are copied whole. */
+  marketplaces: 'allowedPluginMarketplaces',
   /** Every flat key with this prefix is CodeMie's: connection, sign-in, credential helper, Bedrock, model list. */
   ownedPrefix: 'inference',
 } as const;
@@ -95,7 +97,7 @@ export const V2_KEYS = {
 
 /**
  * Keys no real Desktop profile has confirmed yet. One candidate per layout, nothing else in the repository names them.
- * The flat marketplace key, both switch keys per layout and the switch value form are guesses; the v2 auth-scheme
+ * The flat switch keys, both v2 switch keys and the switch value form are guesses; the v2 auth-scheme
  * path (an owned, ignored setting) is a guess too, and so are the v2 paths of sign-in, Bedrock and the model list,
  * which are not named here at all: anything under `inference`/`models` that is not mapped is skipped as owned.
  */
@@ -104,7 +106,6 @@ export const V2_KEYS = {
 // `plugin` is named (`unrecognisedPlugin`) rather than copied silently.
 export const UNCONFIRMED_KEYS = {
   flat: {
-    marketplaces: 'pluginMarketplaces',
     userMarketplaces: 'allowUserMarketplaces',
     userPlugins: 'allowUserPlugins',
   },
@@ -303,12 +304,12 @@ function normalizeFlat(raw: Record<string, unknown>, localKey: string | undefine
     FLAT_KEYS.modelDiscovery, FLAT_KEYS.hosts, FLAT_KEYS.mcp,
   ]);
   const flat = UNCONFIRMED_KEYS.flat;
-  const marketplaces = raw[flat.marketplaces];
+  const marketplaces = raw[FLAT_KEYS.marketplaces];
   if (Array.isArray(marketplaces)) shape.marketplaces = marketplaces;
-  else if (marketplaces !== undefined) shape.unrecognisedPlugin.push(flat.marketplaces);
+  else if (marketplaces !== undefined) shape.unrecognisedPlugin.push(FLAT_KEYS.marketplaces);
   if (raw[flat.userMarketplaces] !== undefined) shape.switches.userMarketplaces = raw[flat.userMarketplaces];
   if (raw[flat.userPlugins] !== undefined) shape.switches.userPlugins = raw[flat.userPlugins];
-  for (const key of [flat.marketplaces, flat.userMarketplaces, flat.userPlugins]) known.add(key);
+  for (const key of [FLAT_KEYS.marketplaces, flat.userMarketplaces, flat.userPlugins]) known.add(key);
 
   for (const [key, value] of Object.entries(raw)) {
     if (known.has(key)) continue;
@@ -479,7 +480,7 @@ export function writeProfile(shape: Partial<NormalizedProfile>, layout: ProfileL
   if (shape.modelDiscovery !== undefined) out[FLAT_KEYS.modelDiscovery] = shape.modelDiscovery;
   if (shape.hosts) out[FLAT_KEYS.hosts] = listValue(shape.hosts, existingRecord[FLAT_KEYS.hosts]);
   if (shape.mcpServers !== undefined) out[FLAT_KEYS.mcp] = listValue(shape.mcpServers, existingRecord[FLAT_KEYS.mcp]);
-  if (shape.marketplaces?.length) out[flat.marketplaces] = shape.marketplaces;
+  if (shape.marketplaces?.length) out[FLAT_KEYS.marketplaces] = shape.marketplaces;
   if (shape.switches?.userMarketplaces !== undefined) out[flat.userMarketplaces] = shape.switches.userMarketplaces;
   if (shape.switches?.userPlugins !== undefined) out[flat.userPlugins] = shape.switches.userPlugins;
   for (const { path, value } of shape.other ?? []) {

@@ -164,9 +164,9 @@ describe('normalizeProfile', () => {
     });
   });
 
-  it('reads the switches of the unconfirmed candidate keys, in both layouts', () => {
+  it('reads the switches of both layouts', () => {
     const flat = normalizeProfile(flatGateway({
-      [UNCONFIRMED_KEYS.flat.marketplaces]: [{ source: 'github', repo: 'a/b' }],
+      [FLAT_KEYS.marketplaces]: [{ source: 'github', repo: 'a/b' }],
       [UNCONFIRMED_KEYS.flat.userMarketplaces]: true,
       [UNCONFIRMED_KEYS.flat.userPlugins]: false,
     }));
@@ -199,6 +199,17 @@ describe('normalizeProfile', () => {
     const clean = normalizeProfile(flatGateway({ managedMcpServers: [{ name: 'a', url: 'https://a' }] }));
     expect(clean.mcpDroppedCount).toBeUndefined();
     expect(clean.mcpUnreadable).toBeUndefined();
+  });
+
+  it('reads a flat allowedPluginMarketplaces whole, every field of every entry kept', () => {
+    const entries = [
+      { source: 'github', repo: 'acme/plugins', ref: 'main', credentialKind: 'pat', installationPreference: 'auto_install' },
+      { source: 'github', repo: 'acme/more', manifestSha256: 'abc123' },
+    ];
+    const shape = normalizeProfile(flatGateway({ allowedPluginMarketplaces: entries }));
+    expect(shape.marketplaces).toEqual(entries);
+    expect(shape.unrecognisedPlugin).toEqual([]);
+    expect(shape.skippedOwned).toEqual([]);
   });
 
   it('reads anything that is not an object as an empty flat profile', () => {
@@ -501,6 +512,13 @@ describe('writeProfile', () => {
     const flat = writeProfile({ ...shape, other: [{ path: 'userSetting', value: 1 }, { path: 'inferenceProvider', value: 'bedrock' }] }, 'flat');
     expect(flat.userSetting).toBe(1);
     expect(flat.inferenceProvider).toBe('gateway');
+  });
+
+  it('writes the flat marketplace list under allowedPluginMarketplaces, entries verbatim', () => {
+    const entries = [{ source: 'github', repo: 'a/b', ref: 'v1', installationPreference: 'auto_install' }];
+    const written = writeProfile({ ...base, marketplaces: entries }, 'flat');
+    expect(written.allowedPluginMarketplaces).toEqual(entries);
+    expect(written).not.toHaveProperty('pluginMarketplaces');
   });
 
   it.each(['flat', 'v2'] as const)('is read back by normalizeProfile as the shape it was given (%s)', (layout) => {
