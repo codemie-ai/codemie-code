@@ -49,11 +49,11 @@ export const LOCAL_REMEDIES: DoctorRemedies = {
 
 const BACKEND_ONLY_IDS: readonly string[] = ['auth', 'upstream', 'delivery'];
 
-/** Today's groups without those of the sign-in, upstream and delivery, and the `local` group after the connectors. */
+/** Today's groups without those of the sign-in, upstream and delivery, and the `local` group (its `local` and `sessions` sections) after the connectors. */
 const LOCAL_GROUPS: readonly ProxyDoctorGroup[] = PROXY_DOCTOR_GROUPS
   .filter((group) => !group.ids.some((id) => BACKEND_ONLY_IDS.includes(id)))
   .flatMap((group) => (group.title === 'Analytics connectors'
-    ? [group, { title: 'Local analytics', ids: ['local'] as const }, { title: 'Sessions', ids: ['sessions'] as const }]
+    ? [group, { title: 'Local analytics', ids: ['local', 'sessions'] as const }]
     : [group]));
 
 /** A folder file's write time; `undefined` when it is gone since the listing. */
