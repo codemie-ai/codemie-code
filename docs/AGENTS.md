@@ -61,16 +61,9 @@ codemie-claude health            # Health check
 
 ### Remote Control and /mobile
 
-**Support:** Claude Code Remote Control (`--remote-control`, `/remote-control`, `/rc`) is supported in CodeMie ONLY with the native Anthropic Subscription provider (`anthropic-subscription`, native Claude Code login via a claude.ai subscription such as Pro/Max). It is not supported in any other case:
-- ai-run-sso (CodeMie SSO)
-- jwt / bearer-auth
-- litellm
-- bedrock
-- ollama
-- moonshot-subscription
-- any profile that sets `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or an `ANTHROPIC_BASE_URL` other than `api.anthropic.com`
+**Support:** Remote Control (`--remote-control`, `/remote-control`, `/rc`) is a Claude Code feature, so it is available only in `codemie-claude`. It works only with the native Anthropic Subscription provider (`anthropic-subscription`, which uses your claude.ai subscription login such as Pro/Max). It is not supported in any other case.
 
-**Why:** Remote Control requires a claude.ai login. Gateway profiles inject a proxy token and a local proxy base URL, so Claude Code refuses with "You must be logged in to use Remote Control". The `anthropic-subscription` provider removes those variables, so the native login is used. See https://code.claude.com/docs/en/remote-control.
+**Why:** Remote Control requires a claude.ai login. Other profiles pass Claude Code a proxy token and a CodeMie proxy base URL instead, so Claude Code refuses with "You must be logged in to use Remote Control". The `anthropic-subscription` provider removes those variables, so the native login is used. See https://code.claude.com/docs/en/remote-control.
 
 **Usage:**
 ```bash
@@ -85,8 +78,8 @@ You can also run `/remote-control` (or `/rc`) inside a running session. Then ope
 
 **Notes:**
 - The UserPromptSubmit analytics hook still runs; its notices can also show on the phone.
-- The rejection with gateway profiles was shown at Claude Code CLI level with the same environment variables, not in a full manual SSO session.
-- For gateway profiles that must pair with a phone, use native `claude` outside CodeMie.
+- The rejection with other profiles was shown at Claude Code CLI level with the same environment variables, not in a full manual SSO session.
+- If you need to pair a phone and your profile is not `anthropic-subscription`, use native `claude` outside CodeMie.
 
 ## Claude Code ACP
 
