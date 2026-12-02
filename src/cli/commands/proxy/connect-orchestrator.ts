@@ -9,7 +9,6 @@
 import chalk from 'chalk';
 import { ConfigLoader } from '../../../utils/config.js';
 import { resolveLoginUrl, resolveProfileCodeMieUrl } from '../../../providers/core/login-url.js';
-import { ProviderRegistry } from '../../../providers/index.js';
 import { displaySetupInstructions } from '../../../providers/integration/setup-ui.js';
 import {
   ClientNotInstalledError,
@@ -109,7 +108,8 @@ import {
 import { printAnalyticsProject } from './analytics-project-report.js';
 import { printSessionAnalyticsNotice } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { writeStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { chooseConnectProfile, confirmConnectDestination, type ConnectDestination } from './connect-destination.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -337,82 +337,6 @@ export function daemonMatchesRequest(
 }
 
 // ── Config resolution + credential/error helpers ─────────────────────────────
-
-/**
- * Resolve an SSO-backed CodeMie profile for the proxy. `commandExample` is the
- * base command echoed back in remediation messages (e.g.
- * `codemie proxy connect --claude-desktop`).
- */
-export async function resolveSsoProxyConfig(
-  profileName: string | undefined,
-  clientLabel: string,
-  commandExample: string
-): Promise<{
-  config: Awaited<ReturnType<typeof ConfigLoader.load>>;
-  profileSource: 'explicit' | 'active';
-}> {
-  const listCodeMieProfiles = async (): Promise<string[]> => {
-    const profiles = await ConfigLoader.listProfiles(process.cwd());
-    return profiles
-      .filter(({ profile }) => {
-        const provider = ProviderRegistry.getProvider(profile.provider ?? '');
-        return provider?.authType === 'sso';
-      })
-      .map(({ name }) => name);
-  };
-
-  if (profileName) {
-    const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
-    const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
-
-    if (explicitProvider?.authType !== 'sso') {
-      const available = await listCodeMieProfiles();
-      const details = available.length > 0
-        ? `Profiles to try:\n- ${available.join('\n- ')}`
-        : renderHint({ reason: 'No SSO-backed CodeMie profiles were found', command: 'codemie setup' });
-
-      throw new ConfigurationError(
-        `Profile "${profileName}" cannot be used for ${clientLabel} proxy because it is not SSO-backed.\n\n` +
-        `${renderHint({ reason: 'Use an SSO-backed profile', command: `${commandExample} --profile <name>` })}\n\n` +
-        `${details}`
-      );
-    }
-
-    return {
-      config: explicitConfig,
-      profileSource: 'explicit'
-    };
-  }
-
-  // Resolve the active profile by name first so ConfigLoader.load()'s
-  // profile-protection branch engages - otherwise env vars like
-  // CODEMIE_BASE_URL silently clobber the profile's baseUrl below.
-  const activeProfileName = await ConfigLoader.getActiveProfileName(process.cwd());
-  const activeConfig = await ConfigLoader.load(
-    process.cwd(),
-    activeProfileName ? { name: activeProfileName } : undefined
-  );
-  const activeProvider = ProviderRegistry.getProvider(activeConfig.provider ?? '');
-  if (activeProvider?.authType === 'sso') {
-    return { config: activeConfig, profileSource: 'active' };
-  }
-
-  const available = await listCodeMieProfiles();
-  const providerName = activeConfig.provider ?? 'unknown';
-  const details = available.length > 0
-    ? `${renderHint({ reason: 'Switch to an SSO-backed profile', command: `codemie profile switch <codemie-profile> && ${commandExample}` })}\n\n` +
-    `Or run once with a specific profile:\n` +
-    `  ${commandExample} --profile <codemie-profile>\n\n` +
-    `Profiles to try:\n- ${available.join('\n- ')}`
-    : `No SSO-backed CodeMie profiles were found.\n\n` +
-    renderHint({ reason: 'Set up a profile', command: 'codemie setup' });
-
-  throw new ConfigurationError(
-    `${clientLabel} proxy needs an SSO-backed CodeMie profile.\n` +
-    `Current active profile: "${activeProfileName ?? 'unknown'}" (provider: ${providerName})\n\n` +
-    `${details}`
-  );
-}
 
 /**
  * Throwing, non-exiting credential check: safe on hook paths (no console, no process.exit).
@@ -1155,6 +1079,15 @@ export async function moveClientsToNamedKeys(state: DaemonState, targetOk: Reado
   await clearLegacyIdentityWhenUnused(state, targetOk);
 }
 
+/** How the verbose `Using profile` line names where the profile came from. */
+const PROFILE_SOURCE_LABELS: Record<ConnectDestination['profileSource'], string> = {
+  explicit: '--profile',
+  active: 'active profile',
+  record: 'proxy connection',
+  only: 'only SSO-backed profile',
+  chosen: 'chosen',
+};
+
 /**
  * Configure every requested target over a single daemon lifecycle. Bare invocation
  * (no target flag) prints the target list and returns without side effects. A member of an aggregate given whose
@@ -1221,6 +1154,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
+  let connectDestination: ConnectDestination;
   /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
   let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
@@ -1240,7 +1174,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       }));
     }
 
-    const resolved = await resolveSsoProxyConfig(opts.profile, label, commandExample);
+    // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
+    const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
+    const resolved = await chooseConnectProfile(destinationOptions);
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1265,7 +1201,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     const printProfileLine = () => console.log(verbose
       ? chalk.cyan(
         `Using profile: ${profile} ` +
-        `(source: ${resolved.profileSource === 'explicit' ? '--profile' : 'active profile'})`
+        `(source: ${PROFILE_SOURCE_LABELS[resolved.profileSource]})`
       )
       : chalk.cyan(`Using profile: ${profile}`));
     // The confirmation prompt opens with its own `Using profile:` summary line, so this
@@ -1283,6 +1219,11 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       config.provider,
       () => printFailures(results)
     );
+
+    // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
+    const confirmedDestination = await confirmConnectDestination(resolved, destinationOptions);
+    if (!confirmedDestination) return failBeforeDispatch();
+    connectDestination = confirmedDestination;
 
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
@@ -1336,11 +1277,14 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // The record is written after wiring succeeds (below), not at spawn time; the lock is
     // released before the targets are written.
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
-      await buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
+      await buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort(), connectDestination.destination),
       config,
-      Boolean(opts.restartDaemon),
+      // A replaced destination restarts the daemon: the match compares the project only, not the environment or login.
+      Boolean(opts.restartDaemon) || connectDestination.replaced,
       verbose,
-      false
+      false,
+      false,
+      connectDestination.destination
     ));
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
@@ -1356,6 +1300,18 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // `state`/`config` unassigned, independent of process.exit behavior.
     return;
   }
+
+  // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
+  let destinationSaved = !connectDestination.changed;
+  const saveDestination = async (): Promise<void> => {
+    if (destinationSaved) return;
+    destinationSaved = true;
+    try {
+      await writeStoredDestination(connectDestination.destination);
+    } catch (error) {
+      results.push({ label: 'Background destination', ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
 
   // Per-target dispatch (spec §3.4) — each writer runs independently.
   // The `proxy connect` flags of the client configs this run wrote, and whether each write succeeded.
@@ -1402,6 +1358,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     memberOk.set(target.key, r.ok);
     // The consent is recorded only once Claude Code settings are written; a denied question leaves the way to grant it later.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
+      await saveDestination();
       if (agreement.workConsent) results.push(await recordConnectConsent(scope, profile));
       else if (agreement.deniedQuestion) printEnableLaterHint(scope);
     }
@@ -1420,6 +1377,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   // configured nothing never redirects hook cold starts. A refused write only warns.
   // Only such a connect moves the other clients off the shared key, as `proxy start` and `proxy restart` do.
   if (results.some((r) => r.ok)) {
+    await saveDestination();
     await writeConnectionRecord(state, profile, { port: state.port });
     await moveClientsToNamedKeys(state, targetOk);
     await printAnalyticsProject({ profile: state.profile });

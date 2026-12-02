@@ -5,6 +5,9 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
@@ -144,8 +147,16 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
     name: 'ai-run-sso',
     authType: 'sso',
   } as ReturnType<typeof ProviderRegistry.getProvider>);
+  // One SSO-backed profile and a login with its environment and owner: the background destination connect saves.
+  vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+    [{ name: 'p', profile: { provider } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+  );
   vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-    return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 't' }) };
+    return {
+      getStoredCredentials: vi.fn().mockResolvedValue({
+        cookies: { session: 'c' }, apiUrl: 'https://x.example.com/code-assistant-api', email: 'u@example.com',
+      }),
+    };
   } as unknown as typeof CodeMieSSO);
   vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
   vi.mocked(spawnDaemon).mockResolvedValue({
@@ -190,16 +201,23 @@ function spyConsole(): { restore: () => void; err: () => string } {
 describe('connectTargets: Bedrock settings conflict gate', () => {
   let console_: ReturnType<typeof spyConsole>;
 
-  beforeEach(() => {
+  let home: string;
+
+  beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     process.exitCode = 0;
     console_ = spyConsole();
+    // The background destination a connect saves stays in this test's own home.
+    home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
+    vi.stubEnv('CODEMIE_HOME', home);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     console_.restore();
     process.exitCode = 0;
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('warns only for Claude Code analytics alone: no prompt, no paths, flow connect-otlp-only', async () => {

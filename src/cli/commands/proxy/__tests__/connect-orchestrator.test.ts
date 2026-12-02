@@ -212,6 +212,8 @@ beforeEach(async () => {
   for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
     vi.stubEnv(name, clientHome);
   }
+  // The stored background destination a connect saves stays in the test's own home.
+  vi.stubEnv('CODEMIE_HOME', clientHome);
   vi.stubEnv('CODEX_HOME', join(clientHome, '.codex'));
   vi.stubEnv('PI_CODING_AGENT_DIR', join(clientHome, '.omp', 'agent'));
 });
@@ -239,10 +241,17 @@ async function setupHappyMocks(configOverrides: Record<string, unknown> = {}): P
     name: 'ai-run-sso',
     authType: 'sso',
   } as ReturnType<typeof ProviderRegistry.getProvider>);
+  // One SSO-backed profile: a connect without --profile and nothing stored uses it without asking.
+  vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+    [{ name: 'p', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+  );
+  // A login with its environment and verified owner: the destination a connect saves is built from it.
   vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-    return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 't' }) };
+    return { getStoredCredentials: vi.fn().mockResolvedValue(HAPPY_LOGIN) };
   } as unknown as typeof CodeMieSSO);
 }
+
+const HAPPY_LOGIN = { cookies: { session: 'c' }, apiUrl: 'https://x.example.com/code-assistant-api', email: 'u@example.com' };
 
 /** A daemon state written by this CLI's version (`0.17.0`, see the cli-updater mock). */
 function daemonState(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -895,7 +904,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     );
     const expected = {
       targetUrl: 'https://t', provider: 'ai-run-sso', profile: 'p', model: 'm1', port: 4001, project: 'A',
-      projectBinding: 'own', syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', writeRecord: false, recordPort: false,
+      // The sync API URL is the destination's environment: the API base of the profile's login (background-destination-consent).
+      projectBinding: 'own', syncApiUrl: HAPPY_LOGIN.apiUrl, syncCodeMieUrl: 'https://c', writeRecord: false, recordPort: false,
     };
     const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -4831,5 +4841,160 @@ describe('connectTargets — scope confirmation pre-flight (D7, D18)', () => {
     expect(cli).not.toHaveBeenCalled();
     expect(chat).toHaveBeenCalledWith({ scope: 'user' });
     expect(process.exitCode).toBe(0);
+  });
+});
+
+describe('connectTargets — the stored background destination (background-destination-consent)', () => {
+  let console_: ReturnType<typeof spyConsole>;
+  /** Destination X, saved by an earlier connect; profile `p` (project `proj`, login on x.example.com) is destination Y. */
+  const X = {
+    project: 'X-proj',
+    environmentUrl: 'https://x-env.example.com/code-assistant-api',
+    owner: 'x@example.com',
+    loginUrl: 'https://x-env.example.com',
+  };
+  const Y = { project: 'proj', environmentUrl: HAPPY_LOGIN.apiUrl, owner: HAPPY_LOGIN.email, loginUrl: 'https://x.example.com' };
+  const destinationFile = (): string => join(clientHome, 'background-destination.json');
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    process.exitCode = 0;
+    console_ = spyConsole();
+  });
+
+  afterEach(() => {
+    console_.restore();
+    process.exitCode = 0;
+    vi.doUnmock('inquirer');
+  });
+
+  async function vscodeWrites(): Promise<void> {
+    const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
+    vi.mocked(writeVsCodeClaudeCodeConfig).mockResolvedValue({ written: true, path: '/vscode/settings.json' });
+  }
+
+  async function storeX(): Promise<string> {
+    const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeStoredDestination(X);
+    return readFile(destinationFile(), 'utf-8');
+  }
+
+  async function storedNow(): Promise<unknown> {
+    const { readStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const read = await readStoredDestination();
+    return read.kind === 'stored' ? { ...read.value, savedAt: undefined } : read;
+  }
+
+  /** A healthy daemon of this CLI running with Y's profile and project: only a forced restart replaces it. */
+  async function runningOnProfile(): Promise<void> {
+    const { checkStatus, readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { checkProxyHealth } = await import('../health-check.js');
+    const running = matchingDesktopState({ syncApiUrl: X.environmentUrl, syncCodeMieUrl: X.loginUrl });
+    vi.mocked(checkStatus).mockResolvedValue({ running: true, state: running as never });
+    vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true } as Awaited<ReturnType<typeof checkProxyHealth>>);
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    vi.mocked(readState).mockResolvedValue(running as never);
+  }
+
+  it('X stored, a confirmed change to Y (--yes): the daemon restarts and spawns with Y\'s values, Y is saved', async () => {
+    await storeX();
+    await setupHappyMocks();
+    await runningOnProfile();
+    const { stopDaemon } = await import('../daemon-manager.js');
+    await vscodeWrites();
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscodeClaudeCode: true }, profile: 'p', yes: true });
+
+    expect(stopDaemon).toHaveBeenCalled();
+    expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toMatchObject({
+      project: 'proj', syncApiUrl: Y.environmentUrl, syncCodeMieUrl: Y.loginUrl,
+    });
+    expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+    expect(console_.log().mock.calls.map(([m]) => stripAnsi(String(m))))
+      .toContainEqual(expect.stringMatching(/^Background destination replaced: project X-proj .* → project proj .*held up to 24 hours, then dropped\.$/));
+  });
+
+  it('a change declined at the confirmation leaves destination, daemon and settings untouched', async () => {
+    const before = await storeX();
+    await setupHappyMocks();
+    vi.doMock('inquirer', () => ({ default: { prompt: vi.fn(async () => ({ confirm: false })) } }));
+    const { checkStatus, stopDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscodeClaudeCode: true }, profile: 'p' });
+
+    expect(checkStatus).not.toHaveBeenCalled();
+    expect(stopDaemon).not.toHaveBeenCalled();
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+    expect(writeConnectionRecord).not.toHaveBeenCalled();
+    expect(await readFile(destinationFile(), 'utf-8')).toBe(before);
+  });
+
+  it('an unreadable stored record: refuses naming the file before the daemon or any setting is touched', async () => {
+    await writeFile(destinationFile(), '{broken');
+    await setupHappyMocks();
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await expect(connectTargets({ targets: { vscodeClaudeCode: true }, profile: 'p', yes: true })).rejects.toThrow('process.exit:1');
+
+    expect(vi.mocked(console.error).mock.calls.map(([m]) => String(m)).join('\n')).toContain(destinationFile());
+    expect(ConfigLoader.load).not.toHaveBeenCalled();
+    expect(checkStatus).not.toHaveBeenCalled();
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+    expect(writeConnectionRecord).not.toHaveBeenCalled();
+    expect(await readFile(destinationFile(), 'utf-8')).toBe('{broken');
+  });
+
+  it('a connection record and no destination: saves the record\'s profile\'s destination without a prompt (AC18)', async () => {
+    await setupHappyMocks();
+    vi.doMock('inquirer', () => ({ default: { prompt: vi.fn(async () => { throw new Error('no prompt expected'); }) } }));
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+      [{ name: 'p', profile: { provider: 'ai-run-sso' } }, { name: 'q', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+    );
+    const { checkStatus, readConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '' });
+    await vscodeWrites();
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscodeClaudeCode: true } });
+
+    expect(vi.mocked(ConfigLoader.load)).toHaveBeenCalledWith(expect.anything(), { name: 'p' });
+    expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+  });
+
+  it('the destination is saved before the work consent is recorded', async () => {
+    await setupHappyMocks();
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-spawn.js');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    const { recordConnectConsent } = await import('../connect-consent.js');
+    let atConsent: unknown;
+    vi.mocked(recordConnectConsent).mockImplementationOnce(async () => {
+      atConsent = await storedNow();
+      return { label: 'Personal subscription analytics', ok: true };
+    });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeCodeOtlp: true }, profile: 'p', yes: true, includePersonalSubscriptions: true });
+
+    expect(recordConnectConsent).toHaveBeenCalledTimes(1);
+    expect(atConsent).toEqual({ ...Y, savedAt: undefined });
   });
 });

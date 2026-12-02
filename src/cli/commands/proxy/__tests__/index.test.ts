@@ -211,6 +211,9 @@ async function withHeldLock<T>(fn: (lockPath: string) => Promise<T>, releaseAtRe
  * a restart or a status reads, and a connect, a start or a restart moves to its named key; the record's identity
  * removal is pointed back at the module's mock once the test ends.
  */
+/** A stored SSO login with its environment and verified owner: the background destination a connect saves is built from it. */
+const SSO_LOGIN = { cookies: { session: 'c' }, apiUrl: 'https://example.com/code-assistant-api', email: 'u@example.com' };
+
 let clientHome: string;
 beforeEach(async () => {
   clientHome = await mkdtemp(join(tmpdir(), 'proxy-client-home-'));
@@ -553,13 +556,14 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
@@ -593,13 +597,14 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
@@ -638,13 +643,14 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
@@ -664,7 +670,7 @@ describe('proxy connect --claude-desktop', () => {
     expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('managed settings'));
   });
 
-  it('uses the effective active profile when --profile is omitted', async () => {
+  it('--profile omitted, nothing stored, one SSO-backed profile: uses it without asking', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
     const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
@@ -678,6 +684,7 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
       model: 'selected-model',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
@@ -685,7 +692,7 @@ describe('proxy connect --claude-desktop', () => {
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue({
@@ -698,9 +705,13 @@ describe('proxy connect --claude-desktop', () => {
     } as Awaited<ReturnType<typeof spawnDaemon>>);
     vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/path/to/config', activated: false });
 
+    vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+      [{ name: 'selected-profile', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+    );
+
     await createProxyCommand().parseAsync(['connect', '--claude-desktop'], { from: 'user' });
 
-    expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), undefined);
+    expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'selected-profile' });
     expect(spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({
       profile: 'selected-profile',
     }));
@@ -760,7 +771,7 @@ describe('proxy start', () => {
       model: configModel,
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
@@ -801,7 +812,7 @@ describe('proxy start', () => {
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
@@ -834,7 +845,7 @@ describe('proxy start', () => {
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(ConfigLoader.load).mockResolvedValue(config);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
@@ -865,7 +876,7 @@ describe('proxy start', () => {
       baseUrl: 'https://custom.example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
@@ -904,7 +915,7 @@ describe('proxy start', () => {
       ssoConfig: { apiUrl: 'https://other.example.com/code-assistant-api' },
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001', profile: 'other', port: 4001, gatewayKey: 'local-key', startedAt: new Date().toISOString(),
@@ -938,7 +949,7 @@ describe('proxy start', () => {
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4005',
@@ -987,7 +998,7 @@ describe('proxy start', () => {
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
 
     await expect(createProxyCommand().parseAsync(['start'], { from: 'user' })).rejects.toThrow('process.exit:1');
@@ -1034,7 +1045,7 @@ describe('proxy start', () => {
       codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
 
     await expect(createProxyCommand().parseAsync(['start'], { from: 'user' })).rejects.toThrow('process.exit:1');
@@ -1097,7 +1108,7 @@ describe('proxy start', () => {
       { state: 'own', profileName: 'p', shared: {}, identity: {} } as unknown as Awaited<ReturnType<typeof ConfigLoader.resolveProfileIdentity>>
     );
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     return ConfigLoader;
   }
@@ -1279,7 +1290,7 @@ describe('proxy start', () => {
         baseUrl: 'https://example.com/api',
       }) as Awaited<ReturnType<typeof ConfigLoader.load>>);
       vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-        return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+        return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
       } as unknown as typeof CodeMieSSO);
       vi.mocked(spawner.spawnDaemon).mockImplementation(async opts => ({
         url: 'http://127.0.0.1:4001',
@@ -1623,7 +1634,7 @@ describe('proxy connect --vscode', () => {
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({
       configPath: '/mock/chatLanguageModels.json',
@@ -2786,7 +2797,7 @@ describe('proxy restart', () => {
       shared: {},
     }) as unknown as Awaited<ReturnType<typeof ConfigLoader.resolveProfileIdentity>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawner.spawnDaemon).mockImplementation(async opts => ({
       pid: 5151,
@@ -3520,7 +3531,7 @@ describe('the proxy commands in the local mode', () => {
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
+      return { getStoredCredentials: vi.fn().mockResolvedValue(SSO_LOGIN) };
     } as unknown as typeof CodeMieSSO);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',

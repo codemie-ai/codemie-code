@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file, following [Keep
 
 - CodeMie-inference agent sessions are always reported to the project that pays, so `codemie proxy analytics disable`, `codemie proxy analytics exclude` and `codemie proxy connect --scope project` no longer apply to them. The commands work as before, print a note saying so, and `codemie proxy analytics status` shows the same line; other sessions follow the settings as before
 - A JWT launch prints a one-line notice that its analytics are not reported, and its hooks stop
+- `codemie proxy connect` saves the background destination (project, environment and login owner) and background sessions (native Claude Code, Copilot and Claude Desktop collected by the proxy) are reported there whatever the profile, the folder or `proxy start|restart --profile` say later. With none saved it takes `--profile`, else the profile the proxy connection was recorded with, else the only SSO-backed profile, else asks which one. With one saved, connect without `--profile` keeps it; `--profile` naming another project, environment or login shows both and asks to confirm (`--yes` replaces it and says so in one line). `connect --yes` without `--profile` and nothing saved still uses the active profile and prints a deprecation notice
+- `codemie proxy connect` stops with how to set one when the chosen profile has no CodeMie project, and saves nothing
 
 ## [0.17.5] - 2026-12-01
 
@@ -144,6 +146,7 @@ Each form below still works until its removal date and prints a one-line notice 
 | `codemie proxy analytics disconnect-folder` | `codemie proxy analytics consent revoke` | 2026-12-31 |
 | `codemie proxy connect --force` | `codemie proxy connect --overwrite` / `codemie proxy restart` | 2026-12-31 |
 | `codemie proxy connect --silent` | `codemie proxy connect --yes` | 2026-12-31 |
+| `codemie proxy connect --yes without --profile` | `codemie proxy connect --yes --profile <name>` | 2026-12-31 |
 | `codemie analytics --include-external` | `codemie analytics --include-external always` | 2026-12-31 |
 | `codemie proxy connect --claude-code-otlp` | `codemie proxy connect --claude-otlp` (also connects Claude Desktop and the VS Code Claude Code extension) | 2026-12-31 |
 | `codemie proxy connect --copilot-chat-otlp` | `codemie proxy connect --copilot-otlp` (connects both Copilot Chat and Copilot CLI) | 2026-12-31 |
