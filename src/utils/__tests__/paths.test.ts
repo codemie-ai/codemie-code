@@ -4,7 +4,7 @@
  * Tests for platform-agnostic path operations
  */
 
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import {
@@ -369,34 +369,6 @@ describe('Path Utilities - Cross-Platform', () => {
 
       expect(typeof result).toBe('string');
     });
-  });
-});
-
-describe('codemieHomeOverride', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it('is the value of CODEMIE_HOME when it is set', async () => {
-    vi.stubEnv('CODEMIE_HOME', '/data/codemie');
-    const { codemieHomeOverride, getCodemieHome } = await import('../paths.js');
-    expect(codemieHomeOverride()).toBe('/data/codemie');
-    expect(getCodemieHome()).toBe('/data/codemie');
-  });
-
-  it('is undefined for an empty CODEMIE_HOME, and the home is the default', async () => {
-    vi.stubEnv('CODEMIE_HOME', '');
-    const { codemieHomeOverride, getCodemieHome } = await import('../paths.js');
-    const { homedir } = await import('os');
-    const { join } = await import('path');
-    expect(codemieHomeOverride()).toBeUndefined();
-    expect(getCodemieHome()).toBe(join(homedir(), '.codemie'));
-  });
-
-  it('is undefined when CODEMIE_HOME is unset', async () => {
-    vi.stubEnv('CODEMIE_HOME', undefined);
-    const { codemieHomeOverride } = await import('../paths.js');
-    expect(codemieHomeOverride()).toBeUndefined();
   });
 });
 

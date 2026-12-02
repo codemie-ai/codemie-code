@@ -4,7 +4,6 @@
  * settings/login files are replaced; the config resolver is real (EPMCDME-16440 review findings 1-3).
  * @group unit
  */
-import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,7 +36,7 @@ vi.mock('../../hook-credentials.js', async () => {
       ),
   };
 });
-// This contract covers the launcher-exported inputs: the proxy has no target profile (as in the local mode), so its
+// This contract covers the launcher-exported inputs: the proxy has no target profile, so its
 // analytics project never decides; otherwise the cwd tier of the target would pick the test folder's active profile.
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: async () => undefined }));
 vi.mock('../../session-project-pin.js', () => ({
@@ -88,8 +87,6 @@ const profile = (name: string, baseUrl: string, codeMieProject?: string) => ({
 /** One hook: the plugin's real context extraction, the real stamp, then the analytics headers. */
 async function frozen(sessionId: string) {
   const plugin = new ClaudeCodeOtlpPlugin();
-  // The context is built inside `processOtlpEvent`, under the policy of its call.
-  Object.assign(plugin, { activePolicy: new BackendPolicy() });
   const context = await (plugin as unknown as {
     extractHookContext: (i: { cwd: string; session_id: string; hook_event_name: string }) => Promise<Parameters<typeof stampEvidence>[0]>;
   }).extractHookContext({ cwd: repo, session_id: sessionId, hook_event_name: 'Stop' });
