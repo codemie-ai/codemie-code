@@ -11,7 +11,7 @@
  */
 
 import path from 'path';
-import { realpath } from 'fs';
+import { realpath, realpathSync } from 'fs';
 import { promisify } from 'util';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -258,6 +258,21 @@ export async function isSamePathResolved(a: string, b: string): Promise<boolean>
   };
   const [ra, rb] = await Promise.all([resolve(a), resolve(b)]);
   return isSamePath(ra, rb);
+}
+
+/**
+ * Synchronous twin of {@link isSamePathResolved}, for callers that cannot await (display labels).
+ * Same semantics: both sides go through `realpath.native`, and a side that cannot be resolved keeps its raw path.
+ */
+export function isSamePathResolvedSync(a: string, b: string): boolean {
+  const resolve = (p: string): string => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return p;
+    }
+  };
+  return isSamePath(resolve(a), resolve(b));
 }
 
 // ============================================================================
