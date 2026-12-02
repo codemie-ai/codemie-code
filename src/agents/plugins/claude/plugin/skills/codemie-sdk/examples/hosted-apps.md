@@ -1,0 +1,104 @@
+# Hosted Apps Examples
+
+A hosted app is a page or small site that CodeMie serves from its own address. You upload an `.html` or `.htm` file, a `.zip`, or a folder inside the working directory; each upload is a version, and one version is live at a time.
+
+## Publish a page (build, find, confirm, dry-run, deploy, check, activate)
+
+Follow the steps in order.
+
+**1. Build the page for hosting.** A hosted page must load nothing from other sites, so build it with `--hosted`, never `--cdn`:
+
+```bash
+node ${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/scripts/build.mjs page.src.html --out page.html --hosted
+```
+
+Exit 2 with "Not ready for hosting: loads from <hosts/files>" means the page still loads from another site or file; fix the source and build again. `--hosted` with `--cdn` exits 1 ("cannot be combined").
+
+**2. Pick the app.** If the user gave an app id, use it as `--app <id>`. Otherwise search both scopes, show the matches (id, name, project, creator, live version) and ask which app to use or whether to create a new one:
+
+```bash
+codemie sdk hosted-apps list --scope mine --search "<text>" --json
+codemie sdk hosted-apps list --scope project --search "<text>" --json
+```
+
+**3. Confirm a new app's details.** For a new app, ask the user to confirm the name, description and project before deploying (see Project Clarification in `SKILL.md`). All three are required.
+
+**4. Dry run.** Nothing is uploaded; the command checks the input and scans it for other sites:
+
+```bash
+codemie sdk hosted-apps deploy page.html --name "Q3 report" --description "Quarterly numbers" --project my-project --dry-run --json
+# existing app
+codemie sdk hosted-apps deploy page.html --app <app-id> --dry-run --json
+```
+
+If it lists other sites (`other_sites`), name them to the user and say that only references written into HTML and CSS are found, so a site reached from a script can go unlisted. Deploy only after the user says yes.
+
+**5. Deploy without `--activate`.** Run it in the foreground with the Bash tool's `timeout` at its maximum (`600000`) and `--timeout` 60 s below it (`540`):
+
+```bash
+codemie sdk hosted-apps deploy page.html --name "Q3 report" --description "Quarterly numbers" --project my-project --timeout 540
+# new version of an existing app
+codemie sdk hosted-apps deploy page.html --app <app-id> --timeout 540
+```
+
+Deploy prints the app id as soon as the app exists and the version id as soon as the version exists (under `--json` each is one JSON line on stderr). Tell the user each id as it appears. Deploy waits for validation and ends on its own within `--timeout`.
+
+If the Bash tool still moves the command to the background at its limit, do not stop it and do not deploy again: stopping sends SIGTERM, which cancels an upload that is still transferring. Read its output when it finishes.
+
+**6. Check the result.** Read `status` in the `--json` result (`app_id`, `version_id`, `status`, `other_sites`, `links`):
+
+| status | Meaning and next step |
+|---|---|
+| `accepted` | Ready. Go to step 7. |
+| `failed`, `rejected` | Validation refused it. Run `get <app-id> --version <version-id>` to read the report, fix the page, build and deploy again with `--app`. |
+| `canceled` | The version was canceled. Deploy again with `--app <app-id>`. |
+| `awaiting_configuration` | Roots and entries are listed. Rerun `deploy --app <app-id> --version <version-id> --site-root <dir> --entry <file>` with the user's choice. |
+| `timeout`, `interrupted`, `error` | Outcome unclear. Do not deploy again yet; run `get`, then `activate` (below). |
+
+Exit codes: 0 ok, 1 failure, refusal or timeout, 130 interrupted.
+
+After a timeout, a kill or any unclear outcome:
+
+```bash
+codemie sdk hosted-apps get <app-id>
+```
+
+If `get` shows the version ready (validation passed), go to step 7 and run `activate`. Deploy again with `--app <app-id>` only when `get` shows that version canceled, or no version.
+
+**7. Activate after a yes.** Ask the user before making the version live:
+
+```bash
+codemie sdk hosted-apps activate <app-id> <version-id>
+```
+
+It prints `Open it at: <link>`; give the user that link. Say that a new app is private, and that sharing, share links and the marketplace are set in the CodeMie UI, not here.
+
+## Change an app
+
+- If the app's source is in the workspace, edit the source, build it again with `--hosted`, and run the steps above with `--app <app-id>`.
+- Otherwise download the live original, change it, build or check it, and deploy it with `--app`:
+
+```bash
+codemie sdk hosted-apps download <app-id>
+codemie sdk hosted-apps download <app-id> --version <version-id> --output ./original.html --force
+```
+
+The download is the original upload and lands inside the working directory (`--output` takes a file or a directory; `--force` replaces an existing target).
+
+Rename or re-describe an app without a new version:
+
+```bash
+codemie sdk hosted-apps get <app-id>                      # shows the etag
+codemie sdk hosted-apps update <app-id> --name "New name" --description "New text" [--etag <etag>]
+```
+
+## Inspect and clean up
+
+```bash
+codemie sdk hosted-apps get <app-id> --version <version-id>   # adds that version's validation report
+codemie sdk hosted-apps uploads --app <app-id>                # uploads in progress
+codemie sdk hosted-apps cancel <app-id> <version-id>
+codemie sdk hosted-apps delete <app-id>                       # ask the user first
+```
+
+**List columns:** ID, Name, Project, Creator, Active version. Every command takes `--json`. `list` pages with `--limit` and `--cursor`.
