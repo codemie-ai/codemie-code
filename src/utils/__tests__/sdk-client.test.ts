@@ -63,6 +63,17 @@ describe('getCodemieClient credential lookup', () => {
     expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ codemie_api_domain: creds.apiUrl }));
   });
 
+  it('marks the SSO client with the hosted write marker whatever the agent client type', async () => {
+    vi.stubEnv('CODEMIE_CLIENT_TYPE', 'codemie-claude');
+    mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+    mockGetStoredCredentials.mockResolvedValue(creds);
+
+    await getCodemieClient(true);
+
+    expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ clientMarker: 'codemie-cli' }));
+    vi.unstubAllEnvs();
+  });
+
   it('falls back to codeMieUrl when the baseUrl lookup misses', async () => {
     mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P, codeMieUrl: W });
     seedCookies({ [W]: creds });

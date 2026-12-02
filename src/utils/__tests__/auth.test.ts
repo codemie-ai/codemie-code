@@ -7,8 +7,20 @@ import { ConfigurationError } from '../errors.js';
 
 // Mock dependencies
 vi.mock('../sdk-client.js', () => ({
-  getCodemieClient: vi.fn()
+  getCodemieClient: vi.fn(),
+  HOSTED_WRITE_CLIENT_MARKER: 'codemie-cli'
 }));
+
+const mockCodeMieClient = vi.fn();
+vi.mock('codemie-sdk', () => ({
+  CodeMieClient: class {
+    constructor(opts: unknown) {
+      mockCodeMieClient(opts);
+    }
+  }
+}));
+vi.mock('../system-proxy.js', () => ({ applySystemProxyEnvironment: vi.fn() }));
+vi.mock('../network-error-capture.js', () => ({ installNetworkErrorCapture: vi.fn() }));
 
 vi.mock('../../providers/core/registry.js', () => ({
   ProviderRegistry: {
@@ -48,6 +60,20 @@ describe('Auth Utilities', () => {
       provider: 'sso',
       baseUrl: 'https://test.com'
     } as any;
+
+    it('marks the JWT client with the hosted write marker whatever the agent client type', async () => {
+      vi.stubEnv('CODEMIE_CLIENT_TYPE', 'codemie-claude');
+      vi.stubEnv('CODEMIE_JWT_TOKEN', 'jwt-token');
+      const { getAuthenticatedClient } = await import('../auth.js');
+      await getAuthenticatedClient({
+        ...mockConfig,
+        authMethod: 'jwt',
+        jwtToken: 'jwt-token'
+      });
+      vi.unstubAllEnvs();
+
+      expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ clientMarker: 'codemie-cli' }));
+    });
 
     it('should return client when authentication succeeds', async () => {
       const mockClient = { assistants: { list: vi.fn() } } as any;

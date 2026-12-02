@@ -4,7 +4,7 @@
 
 import chalk from 'chalk';
 import { CodeMieClient } from 'codemie-sdk';
-import { getCodemieClient } from '@/utils/sdk-client.js';
+import { getCodemieClient, HOSTED_WRITE_CLIENT_MARKER } from '@/utils/sdk-client.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { resolveJwtToken, resolveJwtTokenEnvVar } from '@/providers/plugins/jwt/jwt.utils.js';
 import { AuthMethod } from '@/providers/core/types.js';
@@ -59,6 +59,7 @@ export async function getAuthenticatedClient(
       codemie_api_domain: config.baseUrl,
       external_token: token,
       verify_ssl: process.env.CODEMIE_INSECURE !== '1',
+      clientMarker: HOSTED_WRITE_CLIENT_MARKER,
     });
   }
 
