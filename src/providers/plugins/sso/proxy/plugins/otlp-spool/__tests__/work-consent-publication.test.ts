@@ -425,7 +425,21 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(posts()).toEqual([]);
   });
 
-  it('a session recorded before the folder was stored is released by an all-folders consent only', async () => {
+  it('a session recorded by an older build is released by the consent granted for its project', async () => {
+    const m = await load();
+    await heldPersonal(m, 's1');
+    const r = JSON.parse(readFileSync(recordFile(m, 's1'), 'utf-8'));
+    delete r.session_folder;
+    writeFileSync(recordFile(m, 's1'), JSON.stringify(r));
+    expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent' }]);
+
+    const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+    await writeAnswer({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, 'yes');
+
+    expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
+  });
+
+  it('a session recorded by an older build is not covered by an earlier agreement narrower than the whole account', async () => {
     const m = await load();
     await heldPersonal(m, 's1');
     const r = JSON.parse(readFileSync(recordFile(m, 's1'), 'utf-8'));

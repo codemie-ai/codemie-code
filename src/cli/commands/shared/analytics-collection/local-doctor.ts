@@ -13,7 +13,7 @@ import {
   localSpoolRoot,
   MOVING_SUFFIX,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
-import { listSessionIds, spoolBaseRoot, useSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
+import { listSessionIdsIn } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -183,15 +183,9 @@ async function deliveryRows(settings: SyncSettings, status: StatusDeps): Promise
 /** A folder session counts as recent when its newest file was written within this window. */
 const SESSION_WINDOW_MS = 24 * 3_600_000;
 
-/** The ids of the sessions in the local spool (the daemon's, not the proxy's, which this process names for this call alone). */
-async function localSpoolSessionIds(): Promise<string[]> {
-  const previous = spoolBaseRoot();
-  useSpoolRoot(localSpoolRoot());
-  try {
-    return await listSessionIds();
-  } finally {
-    useSpoolRoot(previous);
-  }
+/** The ids of the sessions in the local spool (the daemon's, not the proxy's), read by its path: this process's spool root is not renamed. */
+function localSpoolSessionIds(): Promise<string[]> {
+  return listSessionIdsIn(localSpoolRoot());
 }
 
 /** Each folder session written within the window, with the newest mtime of its files (ms). */

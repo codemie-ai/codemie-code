@@ -352,11 +352,11 @@ describe('analytics-status', () => {
           lastDeliveryAt: null,
           state: 'waiting_consent' as const,
           reason: 'work_consent_required',
-          command: 'codemie proxy analytics consent grant',
+          command: 'codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
         },
       ],
       olderDaemon: false,
-      doctorDetails: { 's-consent': 'then run codemie proxy analytics resend once a yes stands' },
+      doctorDetails: { 's-consent': 'doctor-only detail' },
     };
     let logSpy: ReturnType<typeof vi.spyOn>;
 
@@ -401,16 +401,16 @@ describe('analytics-status', () => {
       mockSessionReport(REPORT);
       const parsed = JSON.parse(await runStatus(['--json'])) as Record<string, unknown>;
       expect(parsed.sessions).toEqual(REPORT.lines);
-      expect(JSON.stringify(parsed)).not.toContain('once a yes stands');
+      expect(JSON.stringify(parsed)).not.toContain('doctor-only detail');
     });
 
     it('text prints each session with its state and command, without the doctor detail', async () => {
       mockSessionReport(REPORT);
       const out = await runStatus([]);
       expect(out).toContain(
-        's-consent · P · https://codemie.example.com (current destination) · no delivery recorded · Waiting for consent — run: codemie proxy analytics consent grant'
+        's-consent · P · https://codemie.example.com (current destination) · no delivery recorded · Waiting for consent — run: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands'
       );
-      expect(out).not.toContain('once a yes stands');
+      expect(out).not.toContain('doctor-only detail');
     });
   });
 

@@ -201,7 +201,10 @@ interface ClaudeRoutePlan {
   refreshHints: string[];
 }
 
-/** `--claude-otlp` keeps routing Claude Desktop and the VS Code extension until the removal date; the per-client flags replace it. */
+/**
+ * `--claude-otlp` keeps routing Claude Desktop and the VS Code extension while this entry is registered; the per-client
+ * flags replace it. There is no run-time date check: the release gate (`findPastDue`) fails a build that still registers the entry after its removal date, which forces the removal in code.
+ */
 export const CLAUDE_OTLP_APP_ROUTING_DEPRECATION: DeprecationEntry = {
   kind: 'deprecated',
   old: 'codemie proxy connect --claude-otlp routing Claude Desktop and the VS Code extension',

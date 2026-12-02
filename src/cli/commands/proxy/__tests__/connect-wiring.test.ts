@@ -409,6 +409,15 @@ describe('proxy connect --copilot-chat-otlp / --copilot-cli-otlp and proxy disco
     );
   });
 
+  it('routes `proxy disconnect --claude-otlp --yes` to disconnectTargets with yes: true', async () => {
+    const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+    const { createProxyCommand } = await import('../index.js');
+
+    await createProxyCommand().parseAsync(['disconnect', '--claude-otlp', '--yes'], { from: 'user' });
+
+    expect(disconnectTargets).toHaveBeenCalledWith(expect.objectContaining({ yes: true, aggregates: ['claude-otlp'] }));
+  });
+
   it('routes `proxy disconnect --copilot-chat-otlp` to disconnectTargets', async () => {
     const { disconnectTargets } = await import('../disconnect-orchestrator.js');
     const { createProxyCommand } = await import('../index.js');

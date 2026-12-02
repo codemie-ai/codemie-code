@@ -4,8 +4,9 @@ import type { HoldReleaseCheck, HoldReleaseContext, HoldReleaser, HoldReleaseVer
 
 /*
  * `work_consent_required`: the record froze no consent at the first stamp, and the tick re-decides the hold every
- * pass. Attaching the consent that covers the session now (looked up for its stored folder, as the stamp would have)
- * is the whole release; the tick and forwarder then send it under every guard of a consented session.
+ * pass. Attaching the consent that covers the session now is the whole release; the tick and forwarder then send it
+ * under every guard of a consented session. The lookup is the stamp's own (`lookupConsent`): the answer given for the
+ * session's project first, which covers it wherever it ran, then an agreement recorded before projects were answered.
  */
 
 const kept = (detail: 'no_consent' | 'not_eligible'): HoldReleaseVerdict => ({ outcome: 'kept', detail });
@@ -19,7 +20,6 @@ async function inspect({ key, identity }: HoldReleaseContext): Promise<HoldRelea
   const of = { ...(record.project && { project: record.project }), ...(record.session_folder && { folder: record.session_folder }) };
   if (record.funding_route === undefined || !record.project) return { ...kept('not_eligible'), ...of };
   if (record.consent_ref) return { outcome: 'released', ...of }; // attached by an earlier run; the next pass sends it
-  // No stored folder (recorded by an older build): only the all-folders consent can cover it.
   const consent = await lookupConsent({ ...identity, project: record.project, proxyProject: isProxyOrigin(record) }, record.session_folder);
   if (consent.kind === 'unknown') return { outcome: 'unavailable', ...of };
   if (consent.kind === 'none') return { ...kept('no_consent'), ...of };

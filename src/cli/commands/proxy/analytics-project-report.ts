@@ -30,7 +30,7 @@ import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { listSsoProfileNames } from './connect-destination.js';
 import { projectSessionLines } from './session-lines.js';
-import type { SessionLine, SessionStateId } from './session-state.js';
+import type { SessionLine, SessionReport, SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 
 const CONNECT_COMMAND = 'codemie proxy connect';
@@ -54,14 +54,18 @@ export function sessionCountsByState(lines: readonly SessionLine[]): Partial<Rec
   return counts;
 }
 
-/** The number of listed sessions in one state; the session lines are read once, on first use. */
-type HeldCount = (state: SessionStateId) => Promise<number>;
+/**
+ * The number of listed sessions in one state, or `undefined` when the session lines could not be read (never 0 for a
+ * failed read); the lines are read once, on first use.
+ */
+type HeldCount = (state: SessionStateId) => Promise<number | undefined>;
 
 function heldCounter(): HeldCount {
-  let counts: Promise<Partial<Record<SessionStateId, number>>> | undefined;
+  let report: Promise<SessionReport> | undefined;
   return async (state) => {
-    counts ??= projectSessionLines().then(({ lines }) => sessionCountsByState(lines));
-    return (await counts)[state] ?? 0;
+    report ??= projectSessionLines();
+    const { lines, failed } = await report;
+    return failed ? undefined : (sessionCountsByState(lines)[state] ?? 0);
   };
 }
 
@@ -96,7 +100,11 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
   }
 }
 
-const heldCount = (n: number): string => (n > 0 ? ` (${n} session(s) held)` : '');
+/** The held count of a finding; a count that could not be read is said, never left out as if nothing were held. */
+function heldCount(n: number | undefined): string {
+  if (n === undefined) return ' (held sessions could not be counted)';
+  return n > 0 ? ` (${n} session(s) held)` : '';
+}
 
 /** The stored destination cannot be read: named by its file, never replaced by a fallback project. */
 async function unreadableFinding(held: HeldCount): Promise<AnalyticsProjectFinding> {
@@ -263,7 +271,9 @@ async function consentFindings(project: string, identity: Identity | null, held:
   const answer = identity ? await answerFindings(project, identity, grant) : { findings: [], consented: false };
   const findings: AnalyticsProjectFinding[] = [...answer.findings];
   const waiting = await held('waiting_consent');
-  if (waiting > 0) {
+  if (waiting === undefined) {
+    findings.push({ level: 'warn', message: 'Governed sessions waiting for consent could not be counted' });
+  } else if (waiting > 0) {
     const fix = answer.consented ? { reason: 'send the held sessions', command: RESEND_COMMAND } : grant;
     findings.push({ level: 'warn', message: `${waiting} governed session(s) waiting for consent`, fix });
   }

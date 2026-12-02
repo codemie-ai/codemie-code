@@ -294,30 +294,42 @@ export function failAggregateInvalidProjectList(
   return undefined;
 }
 
+/** What a member's configuration read answered: something to remove, nothing, or a read that failed. */
+export type MemberConfiguration = 'configured' | 'absent' | 'unchecked';
+
+async function readMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+  switch (member) {
+    case 'claudeDesktop':
+      // The applied config, or the CodeMie entry while another config is applied: disconnect cleans either.
+      return (await readDesktopGateway()) !== null || (await readCodeMieDesktopGateway()) !== null;
+    case 'vscodeClaudeCode':
+      return existsSync(getVsCodeProductDir(run.insiders));
+    case 'claudeCodeOtlp':
+      return await hasClaudeCodeOtlpHooks();
+    case 'copilotChatOtlp':
+      return await isConnectorActive(COPILOT_CHAT_OTLP_AGENT_NAME);
+    case 'copilotCliOtlp':
+      return await isConnectorActive(COPILOT_CLI_OTLP_AGENT_NAME);
+  }
+}
+
 /**
  * Whether a disconnect has something of the member to remove: Claude Desktop, Claude Code and the Copilot members
- * read connected to this proxy; the extension — its VS Code directory exists. Never rejects; a reader that fails
- * reads as configured.
+ * read connected to this proxy; the extension — its VS Code directory exists. Never rejects; a reader that fails is
+ * `unchecked`, which a disconnect treats as configured and a listing names as not checked.
  */
-export async function isMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+export async function memberConfiguration(member: AnalyticsMember, run: { insiders: boolean }): Promise<MemberConfiguration> {
   try {
-    switch (member) {
-      case 'claudeDesktop':
-        // The applied config, or the CodeMie entry while another config is applied: disconnect cleans either.
-        return (await readDesktopGateway()) !== null || (await readCodeMieDesktopGateway()) !== null;
-      case 'vscodeClaudeCode':
-        return existsSync(getVsCodeProductDir(run.insiders));
-      case 'claudeCodeOtlp':
-        return await hasClaudeCodeOtlpHooks();
-      case 'copilotChatOtlp':
-        return await isConnectorActive(COPILOT_CHAT_OTLP_AGENT_NAME);
-      case 'copilotCliOtlp':
-        return await isConnectorActive(COPILOT_CLI_OTLP_AGENT_NAME);
-    }
+    return (await readMemberConfigured(member, run)) ? 'configured' : 'absent';
   } catch (error) {
     logger.debug(`[proxy] ${member} configuration read failed; counted as configured`, ...sanitizeLogArgs(error));
-    return true;
+    return 'unchecked';
   }
+}
+
+/** {@link memberConfiguration} as a yes or no: a reader that fails reads as configured. Never rejects. */
+export async function isMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+  return (await memberConfiguration(member, run)) !== 'absent';
 }
 
 function row({ client, label, lookedUp, connected, aggregateFlag, otherGateway = false, routed = false }: {

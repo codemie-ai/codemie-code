@@ -349,6 +349,31 @@ describe('localDoctorPlan — the session lines', () => {
     ]);
   });
 
+  it('the `sessions` sections belong to the Local analytics group, and to no other', async () => {
+    const { localDoctorPlan } = await import('../local-doctor.js');
+
+    const groups = localDoctorPlan(status()).groups.filter((group) => (group.ids as readonly string[]).includes('sessions'));
+
+    expect(groups.map((group) => group.title)).toEqual(['Local analytics']);
+  });
+
+  it('reading the local spool leaves the spool root of this process as it was', async () => {
+    const { spoolBaseRoot, proxySpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
+    spoolFile('sp1.hooks.ndjson');
+
+    const reports = await Promise.all([report(), report()]);
+
+    expect(reports.map(({ lines }) => lines.map((line) => line.id))).toEqual([['sp1'], ['sp1']]);
+    // No root is named by the read: the root still follows the CodeMie home, as in a process that starts no plugin.
+    const saved = process.env.CODEMIE_HOME;
+    process.env.CODEMIE_HOME = join(home, 'another-home');
+    try {
+      expect(spoolBaseRoot()).toBe(proxySpoolRoot());
+    } finally {
+      process.env.CODEMIE_HOME = saved;
+    }
+  });
+
   it('the per-target last-delivery rows stay as they were', async () => {
     spoolFile('sp1.hooks.ndjson');
     const { localDoctorPlan } = await import('../local-doctor.js');

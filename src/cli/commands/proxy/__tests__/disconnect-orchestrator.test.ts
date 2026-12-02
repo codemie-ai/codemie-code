@@ -260,7 +260,7 @@ describe('disconnectTargets — the analytics aggregates', () => {
    */
   async function machine(
     found: Array<'desktop' | 'vscode' | 'vscodeInsiders' | 'claude'>,
-    configured: Array<'desktop' | 'desktopProxy' | 'claudeCode' | 'routeStable' | 'routeInsiders' | 'routeStableThrows'> = [],
+    configured: Array<'desktop' | 'desktopProxy' | 'desktopThrows' | 'claudeCode' | 'routeStable' | 'routeInsiders' | 'routeStableThrows'> = [],
   ): Promise<void> {
     if (found.includes('desktop')) await mkdir(join(home, 'Applications', 'Claude.app'), { recursive: true });
     vi.doMock('@/telemetry/clients/claude-desktop/claude-desktop.paths.js', async (importOriginal) => ({
@@ -289,7 +289,10 @@ describe('disconnectTargets — the analytics aggregates', () => {
       return {
         ...actual,
         removeDesktopConfig: removers.desktop,
-        readDesktopGateway: configured.includes('desktopProxy') ? async () => ({ port: 4001 }) : actual.readDesktopGateway,
+        readDesktopGateway: async (...args: Parameters<typeof actual.readDesktopGateway>) => {
+          if (configured.includes('desktopThrows')) throw new Error('Claude Desktop config unreadable');
+          return configured.includes('desktopProxy') ? { port: 4001 } : actual.readDesktopGateway(...args);
+        },
       };
     });
     vi.doMock('@/telemetry/clients/claude-desktop/claude-desktop.gateway.js', async (importOriginal) => ({
@@ -597,6 +600,19 @@ describe('disconnectTargets — the analytics aggregates', () => {
       expect(lines()).toContain('  - VS Code Claude Code extension (could not be checked)');
       expect(confirmReplace).toHaveBeenCalledTimes(1);
       expect(removers.vscode.mock.calls).toEqual([['codemie-proxy', false]]);
+    });
+
+    it('Claude Desktop whose config read fails: listed as could not be checked, asked about, removed on Confirm', async () => {
+      await machine(['desktop', 'claude'], ['desktopThrows']);
+      terminal(true);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(lines()).toContain('  - Claude Desktop (could not be checked)');
+      expect(lines()).not.toContain('  - Claude Desktop');
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      expect(removers.desktop).toHaveBeenCalled();
     });
 
     it('no app in the plan: no question, the hook connector still removed', async () => {

@@ -51,10 +51,14 @@ export const HOLD_REASONS: Record<string, HoldReasonEntry> = {
   },
 };
 
-type StateCounts = Partial<Record<SessionStateId, number>>;
+/** The session lines by state, or `unread` when they could not be read (then no count is printed). */
+type StateCounts = Partial<Record<SessionStateId, number>> | 'unread';
 
 const sessionCount = (entry: HoldReasonEntry, counts: StateCounts): string => {
-  const count = entry.state ? (counts[entry.state] ?? 0) : 0;
+  if (!entry.state) return '';
+  // The byte amount on the line above is the daemon's; without the session list no count can stand beside it.
+  if (counts === 'unread') return " (session count could not be read; the amount above is the proxy daemon's)";
+  const count = counts[entry.state] ?? 0;
   return count > 0 ? ` (${count} session(s))` : '';
 };
 
@@ -64,7 +68,7 @@ const HOLD_LINE_INDENT = '      ';
 /**
  * An amount that could not be read is `unknown`, never `none`. The part held in sessions not sent for now is named after
  * it, followed by an `On hold` / `Fix` pair for each held reason that has a remedy, indented like a hint; the `On hold`
- * line counts the session lines in that reason's state.
+ * line counts the session lines in that reason's state, or says that they could not be read.
  */
 function unsentDataMessage(
   pendingBytes: number | undefined,
@@ -155,7 +159,8 @@ function holdsRemediedReason(health: DeliveryHealth): boolean {
 
 /**
  * The delivery verdict and its facts. Byte amounts come from the daemon's delivery health; the session counts of the
- * `On hold` rows from `sessionLines` (the plan's per-session lines), read only when such a row prints.
+ * `On hold` rows from `sessionLines` (the plan's per-session lines), read only when such a row prints; a list that
+ * could not be read prints no count and says whose amount the row stands under.
  */
 export async function deliverySections(
   state: DaemonState,
@@ -163,6 +168,10 @@ export async function deliverySections(
   sessionLines: () => Promise<SessionReport>
 ): Promise<Sections> {
   const health = await collectDeliveryHealth(state, reply);
-  const counts = holdsRemediedReason(health) ? sessionCountsByState((await sessionLines()).lines) : {};
+  let counts: StateCounts = {};
+  if (holdsRemediedReason(health)) {
+    const report = await sessionLines();
+    counts = report.failed ? 'unread' : sessionCountsByState(report.lines);
+  }
   return [verdict(health), ...deliveryDetails(health, counts)];
 }

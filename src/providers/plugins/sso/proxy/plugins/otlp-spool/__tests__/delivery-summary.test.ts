@@ -300,11 +300,22 @@ describe('sessionDeliveryFacts', () => {
   it('answers the live failure that retries first of a session held on no stream', async () => {
     await session('failing', { hooks: 100, logs: 50 }, (s) => {
       s.delivery = {
-        hooks: { reason: 'delivery_rejected', detail: 'http_413', since: 1, cursor: 0, end: 100, attempts: 1, nextAt: 3_000 },
+        hooks: { reason: 'destination_unavailable', since: 1, cursor: 0, end: 100, attempts: 1, nextAt: 3_000 },
         logs: { reason: 'delivery_failed', since: 1, cursor: 0, end: 50, attempts: 1, nextAt: 2_000 },
       };
     });
     expect((await sessionDeliveryFacts('failing')).failure).toEqual({ reason: 'delivery_failed', nextAt: 2_000 });
+  });
+
+  it('answers a backend rejection before a failure of another stream that retries sooner', async () => {
+    await session('rejected', { hooks: 100, logs: 50, traces: 20 }, (s) => {
+      s.delivery = {
+        hooks: { reason: 'delivery_rejected', detail: 'http_413', since: 1, cursor: 0, end: 100, attempts: 1, nextAt: 3_000 },
+        logs: { reason: 'delivery_failed', since: 1, cursor: 0, end: 50, attempts: 1, nextAt: 2_000 },
+        traces: { reason: 'delivery_rejected', detail: 'http_400', since: 1, cursor: 0, end: 20, attempts: 1, nextAt: 2_500 },
+      };
+    });
+    expect((await sessionDeliveryFacts('rejected')).failure).toEqual({ reason: 'delivery_rejected', detail: 'http_400', nextAt: 2_500 });
   });
 
   it('answers no unsent bytes for a drained session', async () => {

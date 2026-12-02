@@ -35,6 +35,7 @@ import { authHeadersFor, resolveSessionEndpoint, sessionPolicyState, type Analyt
 import { advertisesContract } from './policy-cache.js';
 import { MAX_SNAPSHOT_BYTES, proveHookLines, proveRange, type ProofReason } from './otlp-reader.js';
 import { proveJsonRecord } from './otlp-json-reader.js';
+import { countOtlpRecords } from './otlp-record-count.js';
 import { PROJECT_HEADER, producerAttributionHeaders, evidenceContext, evidenceHeaders, reclassify, sendGuard, type EvidenceContext } from './evidence-send.js';
 import { BOUND_PROJECT_HEADER, CONTRACT_HEADER, DESTINATION_HEADER, PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contract.js';
 import { writeNotice, writeStop } from '@/agents/core/evidence/stop-marker.js';
@@ -308,14 +309,24 @@ function acknowledge(
   end: number,
   bytes: number,
   o: SendOutcome,
-  records: number
+  records: number | undefined
 ): Promise<void> {
-  // The explicit accepted time, never "no discard": an answer that rejects every record accepted nothing.
-  const acceptedAt = o.kind === 'ok' && (!o.reason || o.rejected === undefined || o.rejected < records) ? Date.now() : undefined;
+  const acceptedAt = acceptedSome(o, records) ? Date.now() : undefined;
   const discard: Discard | undefined = o.reason ? { reason: o.reason, stream, bytes, at: Date.now() } : undefined;
   return acceptedAt === undefined
     ? discard ? advanceCursor(sessionId, stream, end, discard) : advanceCursor(sessionId, stream, end)
     : advanceCursor(sessionId, stream, end, discard, acceptedAt);
+}
+
+/**
+ * Whether the backend accepted at least one record of the batch — the explicit accepted time, never "no discard". An
+ * accepted answer counts unless it states that it accepted none (a hooks `accepted: 0`); an OTLP partial success, which
+ * is decoded as a discard, counts when it rejected fewer records than the `records` the batch carried. A batch whose
+ * record count is unknown is not stamped on a partial success.
+ */
+function acceptedSome(o: SendOutcome, records: number | undefined): boolean {
+  if (o.kind === 'ok') return o.accepted !== 0;
+  return o.kind === 'discarded' && o.rejected !== undefined && records !== undefined && o.rejected < records;
 }
 
 /** Head-of-line proof hold: `reason` past the verified prefix, `null` when fully verified. */
@@ -500,7 +511,7 @@ async function forwardOtelStream(
     });
     if (!acknowledged(result)) return result;
 
-    await acknowledge(sessionId, stream, pending.cursor + bytes.length, bytes.length, result, 1);
+    await acknowledge(sessionId, stream, pending.cursor + bytes.length, bytes.length, result, countOtlpRecords(bytes, stream));
     last = result;
     if (!pending.more) break;
   }
@@ -545,7 +556,7 @@ async function forwardOtelJsonStream(
       project: batch.project, range, evidence, guard, recordedProject });
     if (!acknowledged(result)) return result;
     cursor += recordByteLength;
-    await acknowledge(sessionId, stream, cursor, recordByteLength, result, 1);
+    await acknowledge(sessionId, stream, cursor, recordByteLength, result, countOtlpRecords(record, OTEL_SIGNAL_BY_JSON_STREAM[stream]));
   }
 
   return { kind: 'ok' };

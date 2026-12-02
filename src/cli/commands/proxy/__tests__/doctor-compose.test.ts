@@ -227,11 +227,11 @@ describe('composeProxyDoctor', () => {
     });
     const REPORT = {
       lines: [
-        line('s-consent', 'waiting_consent', { reason: 'work_consent_required', command: 'codemie proxy analytics consent grant' }),
+        line('s-consent', 'waiting_consent', { reason: 'work_consent_required', command: 'codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands' }),
         line('s-held', 'not_sent', { reason: 'stamp_pending' }),
       ],
       olderDaemon: false,
-      doctorDetails: { 's-consent': 'then run codemie proxy analytics resend once a yes stands', 's-held': 'stamp_pending' },
+      doctorDetails: { 's-held': 'stamp_pending' },
     };
 
     it('the analytics section lists every session with its state, command and doctor detail', async () => {
@@ -242,7 +242,7 @@ describe('composeProxyDoctor', () => {
 
       expect(sessions.map((s) => s.message)).toEqual(renderSessionLines(REPORT as never, { doctor: true }));
       expect(sessions.every((s) => s.status === 'info')).toBe(true);
-      expect(sessions[0].message).toContain('Waiting for consent — run: codemie proxy analytics consent grant (then run codemie proxy analytics resend once a yes stands)');
+      expect(sessions[0].message).toContain('Waiting for consent — run: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands');
       expect(sessions[1].message).toContain('Not sent yet (stamp_pending)');
     });
 
@@ -725,6 +725,14 @@ describe('composeProxyDoctor', () => {
       });
       collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650, heldBytes: 16650, heldByReason: { work_consent_required: 16650 } });
       expect((await unsent())[0].split('\n')[1]).toBe('      On hold: personal Claude subscription sessions need work consent (2 session(s))');
+    });
+
+    it('a session list that could not be read: the row says so instead of a count, and whose amount it is', async () => {
+      projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false, failed: true });
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650, heldBytes: 16650, heldByReason: { work_consent_required: 16650 } });
+      expect((await unsent())[0].split('\n')[1]).toBe(
+        "      On hold: personal Claude subscription sessions need work consent (session count could not be read; the amount above is the proxy daemon's)"
+      );
     });
 
     it('adds one block per reason, in table order', async () => {

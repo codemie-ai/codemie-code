@@ -16,7 +16,19 @@ const m = vi.hoisted(() => ({
   identity: { api_identity: 'api', owner_hash: 'owner' } as { api_identity: string; owner_hash: string } | null,
   records: new Map<string, string>(),
   stops: new Map<string, string>(),
+  storedThrows: false,
 }));
+
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', async (orig) => {
+  const actual = await orig<typeof import('@/cli/commands/shared/analytics-collection/stored-destination.js')>();
+  return {
+    ...actual,
+    readStoredDestination: async () => {
+      if (m.storedThrows) throw new Error('stored destination unreadable');
+      return actual.readStoredDestination();
+    },
+  };
+});
 
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../daemon-manager.js', () => ({
@@ -62,7 +74,7 @@ async function spoolSession(id: string, opts: { segment?: string; unsent?: numbe
   if (opts.record) await writeFile(join(base, `${id}.destination.json`), JSON.stringify(opts.record));
 }
 
-async function pending(id: string, fp: string, project?: string): Promise<void> {
+async function pending(id: string, fp: string, project?: string | number): Promise<void> {
   const { enqueuePendingOwner } = await mod();
   const ok = await enqueuePendingOwner({
     fp, agentName: 'claude-code-otlp', api_identity: 'api', session_id: id,
@@ -88,6 +100,7 @@ describe('projectSessionLines', () => {
     m.identity = { api_identity: 'api', owner_hash: 'owner' };
     m.records.clear();
     m.stops.clear();
+    m.storedThrows = false;
     const { useSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
     useSpoolRoot(base);
   });
@@ -200,19 +213,49 @@ describe('projectSessionLines', () => {
     expect(lines.unreadable).toMatchObject({ state: 'not_sent', reason: 'publication_stopped' });
   });
 
-  it('leaves out a session with nothing unsent', async () => {
-    const { projectSessionLines } = await mod();
-    await spoolSession('drained', { unsent: 0 });
-    expect((await projectSessionLines()).lines).toEqual([]);
+  it('lists a session the spool still holds with nothing unsent: no state, with its last delivery', async () => {
+    const { projectSessionLines, renderSessionLines } = await mod();
+    await spoolSession('drained', { unsent: 0, status: { lastDeliveryAt: 1_800_000_000_000 } });
+    const report = await projectSessionLines();
+    expect(report.lines).toHaveLength(1);
+    expect(report.lines[0]).toMatchObject({ id: 'drained', state: null, lastDeliveryAt: new Date(1_800_000_000_000).toISOString() });
+    const [text] = renderSessionLines(report, { doctor: false });
+    expect(text).toContain(`last delivery ${new Date(1_800_000_000_000).toISOString()}`);
+    expect(text).toContain('no state');
+  });
+
+  it('status and doctor both print the resend step of a session waiting for consent', async () => {
+    const { projectSessionLines, renderSessionLines } = await mod();
+    await spoolSession('consent', { status: { holds: { session: { reason: 'work_consent_required', since: 1 } } } });
+    const report = await projectSessionLines();
+    for (const doctor of [true, false]) {
+      expect(renderSessionLines(report, { doctor })[0]).toContain(
+        'Waiting for consent — run: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands'
+      );
+    }
   });
 
   it('keeps the doctor detail beside the lines, never in them', async () => {
     const { projectSessionLines, renderSessionLines } = await mod();
-    await spoolSession('consent', { status: { holds: { session: { reason: 'work_consent_required', since: 1 } } } });
+    await spoolSession('mismatch', { status: { holds: { session: { reason: 'analytics_endpoint_mismatch', since: 1 } } } });
     const report = await projectSessionLines();
-    expect(JSON.stringify(report.lines)).not.toContain('resend');
-    expect(renderSessionLines(report, { doctor: true })[0]).toContain('codemie proxy analytics resend');
-    expect(renderSessionLines(report, { doctor: false })[0]).not.toContain('codemie proxy analytics resend');
+    expect(JSON.stringify(report.lines)).not.toContain('restart');
+    expect(renderSessionLines(report, { doctor: true })[0]).toContain('codemie proxy restart');
+    expect(renderSessionLines(report, { doctor: false })[0]).not.toContain('codemie proxy restart');
+  });
+
+  it('one malformed session does not empty the report: the others keep their lines and it is listed as not sent', async () => {
+    const { projectSessionLines, NO_DESTINATION_HOLD } = await mod();
+    await spoolSession('good');
+    await pending('bad', NO_DESTINATION_HOLD, 42 as never);
+    await spoolSession('far', { status: { lastDeliveryAt: 1e20 } });
+    const report = await projectSessionLines();
+    expect(report.failed).toBeUndefined();
+    expect(report.lines.map((l) => l.id).sort()).toEqual(['bad', 'far', 'good']);
+    const lines = byId(report);
+    expect(lines.good).toMatchObject({ state: 'not_sent' });
+    expect(lines.bad).toMatchObject({ state: 'waiting_login', project: null });
+    expect(lines.far.lastDeliveryAt).toBeNull();
   });
 
   it('never rejects', async () => {
@@ -221,6 +264,17 @@ describe('projectSessionLines', () => {
     vi.mocked(dm.readDaemonStatus).mockRejectedValueOnce(new Error('boom'));
     await spoolSession('x');
     await expect(projectSessionLines()).resolves.toMatchObject({ olderDaemon: false });
+  });
+
+  it('a read that fails is marked failed, and its message is logged as a sanitized argument', async () => {
+    const { projectSessionLines } = await mod();
+    const { logger } = await import('@/utils/logger.js');
+    await spoolSession('x');
+    m.storedThrows = true;
+    expect(await projectSessionLines()).toEqual({ lines: [], olderDaemon: false, failed: true });
+    const call = vi.mocked(logger.debug).mock.calls.find(([text]) => String(text).startsWith('[session-lines] unavailable'));
+    expect(call?.[0]).toBe('[session-lines] unavailable');
+    expect(call).toHaveLength(2);
   });
 });
 

@@ -13,7 +13,10 @@ export interface ConfirmActionOptions {
   question: string;
   /** `--yes`: go on without asking. */
   yes: boolean;
-  /** The notice of a run without a terminal and without `--yes`, which still goes on until the entry's removal date. */
+  /**
+   * The notice of a run without a terminal and without `--yes`, which still goes on while the entry is registered.
+   * There is no run-time date check: the release gate (`findPastDue`) fails a build that still registers the entry after its removal date, which forces the removal in code.
+   */
   unattended: DeprecationEntry;
 }
 

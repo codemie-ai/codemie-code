@@ -15,6 +15,7 @@ import type { SSOCredentials } from '@/providers/core/types.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { renderHint } from '@/utils/hint.js';
 import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { isNonInteractiveEnvironment } from '@/utils/interactive.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
@@ -313,9 +314,10 @@ async function checkProjectAccess(destination: DestinationValue, credentials: SS
         renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
       );
     }
-    logger.debug('[connect] project access not checked', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    logger.debug(
+      '[connect] project access not checked',
+      ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) })
+    );
     membership = 'unknown';
   }
   if (membership === 'not_member') {

@@ -130,6 +130,20 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
     expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();
   });
 
+  it('a session read that failed is not reported as nothing held: the count is named as not read', async () => {
+    mocks.readConnectionRecord.mockResolvedValue(null);
+    mocks.coldStartTarget.mockResolvedValue(undefined);
+    mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false, failed: true });
+    const lines = await analyticsProjectLines();
+    expect(lines[0]).toContain('(held sessions could not be counted)');
+  });
+
+  it('a session read that failed: the sessions waiting for consent are named as not counted', async () => {
+    mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false, failed: true });
+    const findings = await analyticsProjectFindings();
+    expect(findings).toContainEqual({ level: 'warn', message: 'Governed sessions waiting for consent could not be counted' });
+  });
+
   it('a local-mode daemon state reports nothing', async () => {
     mocks.readConnectionRecord.mockResolvedValue(null);
     mocks.coldStartTarget.mockResolvedValue(undefined);

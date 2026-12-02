@@ -22,8 +22,8 @@ import { removeVsCodeLanguageModelsConfig } from './connectors/vscode.js';
 import {
   ANALYTICS_AGGREGATES,
   aggregateListRows,
-  isMemberConfigured,
   isMemberFound,
+  memberConfiguration,
   MEMBER_LABELS,
   membersOf,
   type AggregateId,
@@ -55,7 +55,10 @@ export interface DisconnectOptions {
   yes?: boolean;
 }
 
-/** `--claude-otlp` in a run without a terminal and without `--yes`: it still removes the routes until the removal date. */
+/**
+ * `--claude-otlp` in a run without a terminal and without `--yes`: it still removes the routes while this entry is
+ * registered. There is no run-time date check: the release gate (`findPastDue`) fails a build that still registers the entry after its removal date, which forces the removal in code.
+ */
 export const DISCONNECT_CLAUDE_OTLP_UNATTENDED_DEPRECATION: DeprecationEntry = {
   kind: 'deprecated',
   old: 'codemie proxy disconnect --claude-otlp without --yes in a non-interactive run',
@@ -274,7 +277,7 @@ export async function disconnectOmp(): Promise<void> {
   }
 }
 
-/** Whether an app's CodeMie proxy route was read as present, or its check failed (then counted as present). */
+/** Whether an app's CodeMie proxy route was read as present, or its check failed (then counted as present and said so). */
 type RouteCheck = 'routed' | 'unchecked';
 
 /** An app whose CodeMie proxy route this run removes. */
@@ -303,27 +306,29 @@ interface AggregateDisconnectPlan {
  * scope `project` the machine-wide Claude Desktop and extension, left connected; and any member neither found nor
  * configured, which has nothing to remove and prints `<client>: nothing to disconnect.` (not a failure). The extension
  * set by a vendor flag is checked per edition (both stable and Insiders, or Insiders alone with `--insiders`); an
- * edition whose route check throws counts as routed and is planned as `unchecked`.
+ * edition whose route check throws, and a Claude Desktop whose config read fails, count as routed and are planned as
+ * `unchecked`.
  */
 async function planAggregateDisconnect(opts: DisconnectOptions): Promise<AggregateDisconnectPlan> {
   if (!opts.aggregates?.length) return { targets: { ...opts.targets }, editions: [], apps: [] };
   const run = { insiders: Boolean(opts.insiders) };
   const members = [...membersOf(opts.aggregates)].filter((member) => opts.targets[member]);
-  type Kept = 'run' | 'routed' | 'kept' | 'nothing' | 'editions';
+  type Kept = 'run' | RouteCheck | 'kept' | 'nothing' | 'editions';
   const kept = await Promise.all(members.map(async (member): Promise<Kept> => {
     if (opts.scope === 'project' && (member === 'claudeDesktop' || member === 'vscodeClaudeCode')) return 'kept';
     if (member === 'vscodeClaudeCode') return 'editions';
-    const [found, configured] = await Promise.all([isMemberFound(member, run), isMemberConfigured(member, run)]);
-    // Desktop's route is its applied gateway config; a failed read already counts as configured.
-    if (member === 'claudeDesktop' && configured) return 'routed';
-    return found || configured ? 'run' : 'nothing';
+    const [found, configuration] = await Promise.all([isMemberFound(member, run), memberConfiguration(member, run)]);
+    // Desktop's route is its applied gateway config; a read that failed is removed too, listed as not checked.
+    if (member === 'claudeDesktop' && configuration !== 'absent') return configuration === 'unchecked' ? 'unchecked' : 'routed';
+    return found || configuration !== 'absent' ? 'run' : 'nothing';
   }));
   const targets: DisconnectTargets = { ...opts.targets };
   const apps: PlannedApp[] = [];
   let editions: PlannedEdition[] = [];
   for (const [i, member] of members.entries()) {
-    if (kept[i] === 'routed') apps.push({ label: MEMBER_LABELS[member], check: 'routed' });
-    if (kept[i] === 'run' || kept[i] === 'routed') continue;
+    const state = kept[i];
+    if (state === 'routed' || state === 'unchecked') apps.push({ label: MEMBER_LABELS[member], check: state });
+    if (state === 'run' || state === 'routed' || state === 'unchecked') continue;
     targets[member] = false;
     if (kept[i] === 'editions') editions = await planExtensionEditions(opts.insiders ? [true] : [false, true]);
     if (kept[i] === 'nothing') console.log(chalk.dim(`${MEMBER_LABELS[member]}: nothing to disconnect.`));

@@ -153,13 +153,22 @@ async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary
   };
 }
 
+/** Whether failure `a` stands before `b`: a backend rejection first, then the sooner retry. */
+function failureBefore(a: DeliveryFailure, b: DeliveryFailure): boolean {
+  const rejected = (f: DeliveryFailure): number => (f.reason === 'delivery_rejected' ? 0 : 1);
+  return rejected(a) - rejected(b) < 0 || (rejected(a) === rejected(b) && a.nextAt < b.nextAt);
+}
+
 /** What one session's spool files and status say about its delivery (see {@link sessionDeliveryFacts}). */
 export interface SessionDeliveryFacts {
   /** Sum of unsent bytes (size - cursor) across the session's streams. */
   unsentBytes: number;
   /** The hold of the session as a whole. */
   holdReason?: HoldReason;
-  /** The live failure record that retries first; absent while the session is held as a whole (it is not retried). */
+  /**
+   * The live failure record the session's state is read from: a backend rejection before any other failure (the order
+   * of the state table), then the one that retries first. Absent while the session is held as a whole (it is not retried).
+   */
   failure?: { reason: DeliveryLossReason; detail?: string; nextAt: number };
   /** The reason of the discard that ended the session's publication. */
   endingDiscardReason?: string;
@@ -181,7 +190,7 @@ export async function sessionDeliveryFacts(sessionId: string): Promise<SessionDe
   if (!status) return { unsentBytes };
   const holdReason = status.holds?.session?.reason;
   const live = holdReason ? [] : await Promise.all(SPOOL_STREAMS.map((stream) => liveDelivery(sessionId, status, stream)));
-  const failure = live.reduce<DeliveryFailure | undefined>((first, rec) => (rec && (!first || rec.nextAt < first.nextAt) ? rec : first), undefined);
+  const failure = live.reduce<DeliveryFailure | undefined>((first, rec) => (rec && (!first || failureBefore(rec, first)) ? rec : first), undefined);
   return {
     unsentBytes,
     ...(holdReason && { holdReason }),

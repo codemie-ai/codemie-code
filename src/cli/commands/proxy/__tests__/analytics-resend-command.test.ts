@@ -226,6 +226,19 @@ describe('proxy analytics resend', () => {
     expect(text).toContain('codemie proxy analytics consent grant');
   });
 
+  it('a mixed run names the released count, each session still held with its reason, and the grant hint', async () => {
+    holding(() => [
+      { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-a' },
+      { sessionId: 's2', reason: HELD, outcome: 'kept', detail: 'no_consent', project: 'proj-a' },
+    ]);
+    await run(['--yes']);
+    const text = said(out);
+    expect(realRuns()).toEqual([[id, { sessionIds: ['s1'] }]]);
+    expect(text).toContain('Released 1 held session.');
+    expect(text).toContain('Not released: s2: no consent covers its project');
+    expect(text).toContain('grant the consent for the project first, then run this again — run: codemie proxy analytics consent grant');
+  });
+
   it('the reasons it gives carry no folder-consent wording', async () => {
     holding(() => [
       { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-a' },

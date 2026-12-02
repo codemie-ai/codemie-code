@@ -1052,6 +1052,32 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', 9);
   });
 
+  it('does not stamp it for a hooks answer that accepts nothing and names no reason', async () => {
+    fetchMock.mockImplementation(async () => json({ accepted: 0, dropped: 1 }));
+    const { forwardSession } = await import('../forwarder.js');
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock.mock.calls).toEqual([['s1', 'hooks', expect.any(Number)]]);
+  });
+
+  it.each([
+    ['partly rejected: stamped beside its discard', '1', 5],
+    ['fully rejected: not stamped', '2', 4],
+  ])('an OTLP partial success of a two-record batch, %s', async (_name, rejectedLogRecords, argCount) => {
+    snapshotPendingHookRecordsMock.mockResolvedValue(null);
+    const logRecord = { attributes: [{ key: 'session.id', value: { stringValue: 's1' } }] };
+    const recordJson = JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [logRecord, logRecord] }] }] });
+    snapshotPendingNdjsonRecordsMock.mockImplementation(async (_id: string, stream: string) => stream === 'logsJson'
+      ? { project: 'Proj A', cursor: 0, records: [recordJson], byteLength: Buffer.byteLength(recordJson) + 1 } : null);
+    fetchMock.mockImplementation(async () => json({ partialSuccess: { rejectedLogRecords, errorMessage: 'some_records_refused' } }));
+    const { forwardSession } = await import('../forwarder.js');
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock).toHaveBeenCalledTimes(1);
+    const call = advanceCursorMock.mock.calls[0];
+    expect(call).toHaveLength(argCount);
+    expect(call[3]).toMatchObject({ reason: 'some_records_refused', stream: 'logsJson' });
+    if (argCount === 5) expect(call[4]).toEqual(expect.any(Number));
+  });
+
   it('uses the classification decided by the tick, without re-reading the policy', async () => {
     fetchMock.mockImplementation(async () => json({}));
     const { forwardSession } = await import('../forwarder.js');

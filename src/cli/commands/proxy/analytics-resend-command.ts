@@ -17,7 +17,10 @@ import { DEPRECATION_REMOVE_ON, registerDeprecation, type DeprecationEntry } fro
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { confirmAction } from './confirm-action.js';
 
-/** `resend` run without a terminal and without `--yes` still releases, with this notice, until the removal date. */
+/**
+ * `resend` run without a terminal and without `--yes` still releases, with this notice, while this entry is registered.
+ * There is no run-time date check: the release gate (`findPastDue`) fails a build that still registers the entry after its removal date, which forces the removal in code.
+ */
 export const RESEND_UNATTENDED_DEPRECATION: DeprecationEntry = {
   kind: 'deprecated',
   old: 'codemie proxy analytics resend without --yes in a non-interactive run',

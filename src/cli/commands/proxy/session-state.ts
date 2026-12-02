@@ -1,12 +1,14 @@
+/**
+ * The state of one queued session and the command that fixes it: the reason-to-state table `proxy analytics status`,
+ * `proxy doctor` and the held totals share, and the shapes of the per-session lines (the `sessions` of `--json`).
+ */
 import type { StopReason } from '@/agents/core/evidence/stop-marker.js';
-import {
-  HOLD_REASONS,
-  type DeliveryLossReason,
-  type HoldReason,
-} from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
+import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 
+/** The states a queued session can be in; a session with nothing unsent has none. */
 export type SessionStateId = 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent';
 
+/** What is known about one queued session, the input of {@link sessionState}. */
 export interface SessionFacts {
   pending?: { binding: 'no_destination' | 'stored_segment' | 'other' };
   holdReason?: HoldReason;
@@ -18,6 +20,7 @@ export interface SessionFacts {
   storedLoginUrl?: string;
 }
 
+/** The state of one session with the command that fixes it, as {@link sessionState} answers it. */
 export interface SessionVerdict {
   state: SessionStateId | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
@@ -25,6 +28,7 @@ export interface SessionVerdict {
   doctorDetail?: string; // printed by doctor only
 }
 
+/** One session line of status and doctor, and one element of `sessions` in `proxy analytics status --json`. */
 export interface SessionLine {
   id: string;
   mode: 'project' | 'local';
@@ -44,6 +48,8 @@ export interface SessionReport {
   olderDaemon: boolean;
   /** Each line's doctor-only text (`SessionVerdict.doctorDetail`) by session id; kept beside `lines` so `--json` never carries it. */
   doctorDetails?: Record<string, string>;
+  /** The sessions could not be read: `lines` is empty because of that, not because nothing is queued. */
+  failed?: true;
 }
 
 const CONNECT_COMMAND = 'codemie proxy connect';
@@ -54,17 +60,24 @@ const RESTART_COMMAND = 'codemie proxy restart';
 /** Stop codes the backend (or its response) caused; any other code, or an unreadable marker, is a local stop. */
 const BACKEND_STOP_CODES: readonly StopReason[] = ['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'];
 
+/** A time (epoch ms) as an ISO string; `undefined` for a value outside the date range, as a damaged file may carry. */
+export function isoTime(ms: number): string | undefined {
+  const at = new Date(ms);
+  return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
+}
+
 type HoldRow = (facts: SessionFacts) => SessionVerdict;
 
 const notSent = (reason: string, doctorDetail: string = reason): SessionVerdict => ({ state: 'not_sent', reason, doctorDetail });
 const plainHold = (reason: HoldReason): HoldRow => () => notSent(reason);
 
+/** One row per hold reason: the `Record` over `HoldReason` makes a reason without a row a compile error. */
 const HOLD_ROWS: Record<HoldReason, HoldRow> = {
+  // The resend step belongs to status and doctor alike, so it is part of the command, not a doctor-only detail.
   work_consent_required: () => ({
     state: 'waiting_consent',
     reason: 'work_consent_required',
-    command: CONSENT_COMMAND,
-    doctorDetail: `then run ${RESEND_COMMAND} once a yes stands`,
+    command: `${CONSENT_COMMAND}, then ${RESEND_COMMAND} once a yes stands`,
   }),
   publication_stopped: ({ stopCode }) =>
     stopCode !== undefined && BACKEND_STOP_CODES.includes(stopCode)
@@ -86,15 +99,12 @@ const HOLD_ROWS: Record<HoldReason, HoldRow> = {
   publication_contract_unavailable: plainHold('publication_contract_unavailable'),
 };
 
-/** Compile-time and load-time guard: every hold reason has a row. */
-for (const reason of HOLD_REASONS) {
-  if (!HOLD_ROWS[reason]) throw new Error(`session-state: no row for hold reason ${reason}`);
-}
-
 type FailureRow = (failure: NonNullable<SessionFacts['failure']>) => SessionVerdict;
 
-const retryRow: FailureRow = ({ reason, nextAt }) =>
-  notSent(reason, nextAt === undefined ? reason : `${reason}; next retry ${new Date(nextAt).toISOString()}`);
+const retryRow: FailureRow = ({ reason, nextAt }) => {
+  const next = nextAt === undefined ? undefined : isoTime(nextAt);
+  return notSent(reason, next === undefined ? reason : `${reason}; next retry ${next}`);
+};
 
 const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
   delivery_rejected: ({ reason, detail }) => ({ state: 'rejected', reason: detail ?? reason }),
@@ -104,7 +114,11 @@ const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
   delivery_failed: retryRow,
 };
 
-/** One session's state and the command that fixes it. Pure; first matching row wins, in the order of the spec's table. */
+/**
+ * One session's state and the command that fixes it. Pure; first matching row wins, in the order of the spec's table.
+ * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
+ * with that reason.
+ */
 export function sessionState(facts: SessionFacts): SessionVerdict {
   if (facts.pending) {
     if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
@@ -112,9 +126,15 @@ export function sessionState(facts: SessionFacts): SessionVerdict {
     }
     return { state: 'waiting_login', command: CONNECT_COMMAND };
   }
-  if (facts.holdReason) return HOLD_ROWS[facts.holdReason](facts);
+  if (facts.holdReason) {
+    const row: HoldRow | undefined = HOLD_ROWS[facts.holdReason];
+    return row ? row(facts) : notSent(facts.holdReason);
+  }
   if (facts.endingDiscardReason !== undefined) return { state: 'rejected', reason: facts.endingDiscardReason };
-  if (facts.failure) return FAILURE_ROWS[facts.failure.reason](facts.failure);
+  if (facts.failure) {
+    const row: FailureRow | undefined = FAILURE_ROWS[facts.failure.reason];
+    return (row ?? retryRow)(facts.failure);
+  }
   if (facts.hasUnsent) return { state: 'not_sent' };
   return { state: null };
 }

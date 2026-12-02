@@ -135,10 +135,27 @@ export async function listSessionIds(): Promise<string[]> {
 
 /** Like `listSessionIds`, but only a missing spool root is empty; any other read failure is thrown. */
 export async function listSessionIdsStrict(): Promise<string[]> {
+  return sessionIdsOf(spoolRoot());
+}
+
+/**
+ * The session ids present in the spool directory `root`, named by path: for a reader of a spool that is not this
+ * process's own (the local analytics spool, read by a CLI process), which must not rename the process's root to read
+ * it. Empty when `root` is missing or unreadable.
+ */
+export async function listSessionIdsIn(root: string): Promise<string[]> {
+  try {
+    return await sessionIdsOf(root);
+  } catch {
+    return [];
+  }
+}
+
+async function sessionIdsOf(root: string): Promise<string[]> {
   let entries: string[];
   try {
     // Files only: a destination segment (a subdirectory) is never a session, whatever its name.
-    entries = (await readdir(spoolRoot(), { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name);
+    entries = (await readdir(root, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // spool root may not exist yet
     throw err;

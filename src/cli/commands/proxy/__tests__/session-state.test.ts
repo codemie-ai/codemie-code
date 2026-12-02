@@ -34,12 +34,21 @@ describe('sessionState', () => {
     expect(v.state).toBe('waiting_login');
   });
 
-  it('work_consent_required: waiting for consent with grant command and resend note', () => {
+  it('work_consent_required: waiting for consent; the command carries the resend step, for status and doctor alike', () => {
     const v = sessionState({ ...base, holdReason: 'work_consent_required' });
     expect(v.state).toBe('waiting_consent');
     expect(v.reason).toBe('work_consent_required');
-    expect(v.command).toBe('codemie proxy analytics consent grant');
-    expect(v.doctorDetail).toContain('codemie proxy analytics resend');
+    expect(v.command).toBe('codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands');
+    expect(v.doctorDetail).toBeUndefined();
+  });
+
+  it('a hold or failure reason this build does not know: not sent yet with that reason, never a throw', () => {
+    expect(sessionState({ ...base, holdReason: 'future_hold' as never })).toEqual({ state: 'not_sent', reason: 'future_hold', doctorDetail: 'future_hold' });
+    expect(sessionState({ ...base, failure: { reason: 'future_failure' as never } })).toMatchObject({ state: 'not_sent', reason: 'future_failure' });
+  });
+
+  it('a retry time outside the date range names only the reason', () => {
+    expect(sessionState({ ...base, failure: { reason: 'delivery_failed', nextAt: 1e20 } }).doctorDetail).toBe('delivery_failed');
   });
 
   it.each(['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'] as const)(
