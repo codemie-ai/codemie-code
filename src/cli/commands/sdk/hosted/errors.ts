@@ -1,0 +1,101 @@
+import chalk from 'chalk';
+import {
+  AccountNotSupportedError,
+  ApiError,
+  AuthenticationRequiredError,
+  FeatureDisabledError,
+  NoLiveVersionError,
+  NotManagerError,
+  RevisionConflictError,
+  UnsupportedArtifactError,
+  UploadTooLargeError,
+  VersionNotDownloadableError,
+} from 'codemie-sdk';
+import { SIGN_IN_MESSAGE, handleSdkError } from '@/cli/commands/sdk/utils/cli-utils.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+
+export interface HostedRefusalContext {
+  appId?: string;
+  /** False when the caller is known not to be the creator of the app. */
+  callerCreatedApp?: boolean;
+}
+
+const CMD = 'codemie sdk hosted-apps';
+
+function platformCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function uploadLimitMessage(ctx: HostedRefusalContext): string {
+  if (ctx.callerCreatedApp === false) {
+    const app = ctx.appId ? ` --app ${ctx.appId}` : ' --app <id>';
+    return `Too many uploads are open for this app. The limit belongs to the app's creator. See the open uploads with "${CMD} uploads${app}".`;
+  }
+  return `Too many uploads are open. See them with "${CMD} uploads" and cancel one, then try again.`;
+}
+
+/**
+ * Map a hosted-app refusal to one plain sentence, or null when the error is
+ * not a hosted-only refusal. Never includes the idempotency key.
+ */
+export function describeHostedRefusal(error: unknown, ctx: HostedRefusalContext = {}): string | null {
+  // Subclasses of HostedAppNotFoundError first.
+  if (error instanceof NotManagerError) {
+    return 'You are not a manager of this app, so you cannot do this.';
+  }
+  if (error instanceof VersionNotDownloadableError) {
+    return 'This version cannot be downloaded: it has no stored artifact.';
+  }
+  if (error instanceof NoLiveVersionError) {
+    return 'This app has no live version yet. Pass a version id to download a specific version.';
+  }
+  if (error instanceof FeatureDisabledError) {
+    return 'Hosted apps are turned off for this CodeMie instance.';
+  }
+  if (error instanceof AccountNotSupportedError) {
+    return 'Hosted apps are not available for an external account. Sign in with a CodeMie account.';
+  }
+  if (error instanceof AuthenticationRequiredError) {
+    return SIGN_IN_MESSAGE;
+  }
+  if (error instanceof RevisionConflictError) {
+    const get = ctx.appId ? `${CMD} get ${ctx.appId}` : `${CMD} get <id>`;
+    return `The app changed since you last read it. Re-read it with "${get}" and try again.`;
+  }
+  if (error instanceof UploadTooLargeError || error instanceof UnsupportedArtifactError) {
+    return error.message;
+  }
+
+  switch (platformCode(error)) {
+    case 'VALIDATION_CONCURRENCY_LIMIT':
+      return 'Too many checks are running. Please wait for a running check to finish, then try again.';
+    case 'UPLOAD_CONCURRENCY_LIMIT':
+      return uploadLimitMessage(ctx);
+    case 'QUOTA_EXCEEDED':
+      return 'This upload would go over the storage quota. Delete an old version or app, then try again.';
+    case 'VERSION_LIMIT':
+      return 'This app reached its version limit. Delete an old version, then try again.';
+    default:
+      break;
+  }
+
+  if (error instanceof ApiError) {
+    if (error.statusCode === 401) return SIGN_IN_MESSAGE;
+    if (error.statusCode === 403) return 'You have no access to this app or action.';
+  }
+  return null;
+}
+
+/** Print a mapped hosted refusal in red and exit 1; otherwise delegate to handleSdkError. */
+export function handleHostedError(error: unknown, operation: string, ctx: HostedRefusalContext = {}): never {
+  const message = describeHostedRefusal(error, ctx);
+  if (message === null) {
+    return handleSdkError(error, operation);
+  }
+  const name = error instanceof Error ? error.constructor.name : typeof error;
+  logger.debug('Hosted refusal', ...sanitizeLogArgs({ operation, name, code: platformCode(error) }));
+  console.error(chalk.red(message));
+  return process.exit(1);
+}
