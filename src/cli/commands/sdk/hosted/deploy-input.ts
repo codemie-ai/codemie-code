@@ -1,7 +1,7 @@
 import { constants, type Stats } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { unzipSync, zip, type AsyncZippable, type UnzipFileInfo } from 'fflate';
+import { AsyncZipDeflate, unzipSync, Zip, ZipDeflate, type UnzipFileInfo } from 'fflate';
 import { ConfigurationError, PathSecurityError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
@@ -320,16 +320,51 @@ export function checkDeployInput(input: DeployInput, limits: Record<string, unkn
   return refusals;
 }
 
-function zipAsync(files: AsyncZippable): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    zip(files, { level: 6 }, (error, data) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve(toBuffer(data));
-    });
+/** fflate runs a stream on a worker thread from this size; below it, deflating a file is quick. */
+const WORKER_THRESHOLD_BYTES = 160000;
+
+/**
+ * Packs the non-metadata entries into a compressed ZIP, one file at a time: each file is read, deflated
+ * (off the main thread when large) and fully emitted before the next is read, and the event loop gets a
+ * turn between files. This bounds memory to one file plus the output and keeps a spinner and SIGINT alive.
+ */
+async function packEntries(entries: InputEntry[]): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let failure: Error | undefined;
+  const zip = new Zip((error, chunk) => {
+    if (error) {
+      failure ??= error;
+      return;
+    }
+    chunks.push(chunk);
   });
+  try {
+    for (const entry of entries) {
+      if (entry.metadata) continue;
+      const data = await entry.read();
+      const file = data.length >= WORKER_THRESHOLD_BYTES ? new AsyncZipDeflate(entry.path, { level: 6 }) : new ZipDeflate(entry.path, { level: 6 });
+      const emitted = new Promise<void>((resolve, reject) => {
+        zip.add(file);
+        // Zip installed its own handler on add; keep it and watch this file's last chunk.
+        const packed = file.ondata;
+        file.ondata = (error, chunk, final) => {
+          packed(error, chunk, final);
+          if (error) reject(error);
+          else if (final) resolve();
+        };
+      });
+      file.push(data, true);
+      await emitted;
+      if (failure) throw failure;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    zip.end();
+  } catch (error) {
+    zip.terminate();
+    throw error;
+  }
+  if (failure) throw failure;
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -344,13 +379,6 @@ export async function buildArtifact(input: DeployInput): Promise<{ bytes: Buffer
   if (input.kind !== 'folder') {
     throw new ConfigurationError(`${input.filename} has not been read`);
   }
-  // A null-prototype map, so an entry named like an Object.prototype key packs as a file.
-  const files = Object.create(null) as AsyncZippable;
-  for (const entry of input.entries) {
-    if (!entry.metadata) {
-      files[entry.path] = await entry.read();
-    }
-  }
-  input.artifact = await zipAsync(files);
+  input.artifact = await packEntries(input.entries);
   return { bytes: input.artifact, filename: input.filename };
 }

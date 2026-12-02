@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
@@ -290,5 +291,36 @@ describe('buildArtifact', () => {
     expect(input.links).toEqual(['again.html']);
     expect(input.artifact).toBe(bytes);
     expect((await buildArtifact(input)).bytes).toBe(bytes);
+  });
+
+  it('packs a large file and several small ones with identical contents, all deflated', async () => {
+    const site = path.join(realWork, 'big');
+    await mkdir(site);
+    const large = Buffer.concat([Buffer.alloc(100000, 'abc'), randomBytes(80000)]);
+    const contents: Record<string, Buffer> = { 'bundle.js': large, 'index.html': Buffer.from('<h1>x</h1>'.repeat(50)) };
+    for (let i = 0; i < 6; i++) {
+      contents[`parts/p${i}.txt`] = Buffer.from(`part ${i} `.repeat(200));
+    }
+    for (const [name, data] of Object.entries(contents)) {
+      await mkdir(path.dirname(path.join(site, name)), { recursive: true });
+      await writeFile(path.join(site, name), data);
+    }
+    expect(large.length).toBeGreaterThanOrEqual(160000);
+
+    const { bytes } = await buildArtifact(await readDeployInput('big', work, LIVE_LIMITS));
+    const methods: number[] = [];
+    const unpacked = unzipSync(bytes, {
+      filter: (file) => {
+        methods.push(file.compression);
+        return true;
+      },
+    });
+
+    expect(Object.keys(unpacked).sort()).toEqual(Object.keys(contents).sort());
+    for (const [name, data] of Object.entries(contents)) {
+      expect(Buffer.from(unpacked[name]).equals(data)).toBe(true);
+    }
+    expect(methods).toHaveLength(Object.keys(contents).length);
+    expect(methods.every((m) => m === 8)).toBe(true);
   });
 });
