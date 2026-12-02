@@ -108,6 +108,36 @@ describe('deploy --dry-run', () => {
     expect(client.hostedApplications.createApplication).not.toHaveBeenCalled();
   });
 
+  it('asks for one missing flag in the singular', async () => {
+    await writeFile(path.join(dir, 'page.html'), '<p>x</p>');
+    const res = await run('page.html', '--name', 'x', '--description', 'y');
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain('A new app needs --project. Pass it, or use --app');
+  });
+
+  it('asks for several missing flags in the plural', async () => {
+    await writeFile(path.join(dir, 'page.html'), '<p>x</p>');
+    const res = await run('page.html', '--name', 'x');
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain('A new app needs --description and --project. Pass them, or use --app');
+  });
+
+  it.each(['folder', 'zip'])('a %s dry run says only the local checks passed, and that the platform checks file types after upload', async (kind) => {
+    if (kind === 'folder') {
+      await mkdir(path.join(dir, 'site'));
+      await writeFile(path.join(dir, 'site', 'index.html'), '<p>hi</p>');
+    } else {
+      await writeFile(path.join(dir, 'site.zip'), zipSync({ 'index.html': strToU8('<p>hi</p>') }));
+    }
+
+    const res = await run(kind === 'folder' ? 'site' : 'site.zip', '--dry-run');
+
+    expect(res.exit).toBeUndefined();
+    expect(res.stdout).toContain('passed the local checks');
+    expect(res.stdout).toContain('the platform checks the file types (browser build files only) after upload');
+    expect(res.stdout).not.toContain('passes the checks');
+  });
+
   it('does not need name, description and project with --dry-run', async () => {
     await writeFile(path.join(dir, 'page.html'), '<p>x</p>');
     const res = await run('page.html', '--dry-run');

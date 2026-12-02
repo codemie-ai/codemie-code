@@ -407,12 +407,50 @@ function reasonsOf(report: HostedApplicationValidationReport | undefined): strin
   return reasons;
 }
 
-/** Choose the site root and entry page of a version that awaits that choice, from its validation report. */
-async function configure(deps: DeployDeps, req: SettleRequest, siteRoot: string, entry: string): Promise<void> {
+/**
+ * The outcome of a version whose checks are over: an accepted one is activated when asked. Null for a
+ * state that can still change (queued, being checked, awaiting configuration).
+ */
+async function finalOutcome(
+  deps: DeployDeps,
+  req: SettleRequest,
+  state: string,
+  report: HostedApplicationValidationReport | undefined,
+  signal: AbortSignal,
+): Promise<SettleOutcome | null> {
+  const ids: SettleIds = { appId: req.appId, versionId: req.versionId };
+  if (state === 'accepted') {
+    if (!req.activate) return { ...ids, status: 'accepted', activated: false };
+    if (signal.aborted) return { ...ids, status: 'interrupted' };
+    await deps.hosted.activate(req.appId, { version_id: req.versionId });
+    return { ...ids, status: 'accepted', activated: true };
+  }
+  if (state === 'failed' || state === 'rejected') {
+    return { ...ids, status: state, reasons: reasonsOf(report) };
+  }
+  if (state === 'canceled') return { ...ids, status: 'canceled' };
+  return null;
+}
+
+/**
+ * Choose the site root and entry page of a version that awaits that choice, from its validation report;
+ * returns null once configured. A version whose checks are already over is not configured: its outcome
+ * is returned as the wait would report it.
+ */
+async function configure(
+  deps: DeployDeps,
+  req: SettleRequest,
+  siteRoot: string,
+  entry: string,
+  signal: AbortSignal,
+): Promise<SettleOutcome | null> {
   const report = await deps.hosted.getVersionValidation(req.appId, req.versionId);
   const digest = report.candidate_manifest_digest;
   const revision = report.configuration_revision;
   if (report.state !== 'awaiting_configuration' || !digest || revision === null || revision === undefined) {
+    if (report.state === 'accepted') deps.log(`Version ${req.versionId} is already accepted; nothing was configured.`);
+    const settled = await finalOutcome(deps, req, report.state, report, signal);
+    if (settled) return settled;
     throw new CodeMieError(
       `Version ${req.versionId} is ${report.state}, not waiting for a site root and entry choice; nothing was configured.`,
     );
@@ -424,7 +462,8 @@ async function configure(deps: DeployDeps, req: SettleRequest, siteRoot: string,
     candidate_manifest_digest: digest,
     configuration_revision: revision,
   });
-  deps.log(`Configured version ${req.versionId}: site root ${siteRoot}, entry ${entry}.`);
+  deps.log(`Configured version ${req.versionId}: site root ${siteRoot || '. (top level)'}, entry ${entry}.`);
+  return null;
 }
 
 /** Wait for validation; null when `signal` aborts first (the SDK wait takes no signal, so it is raced). */
@@ -446,7 +485,8 @@ async function waitOrAbort(
 }
 
 /**
- * The ending of a deploy: configure the version when a site root and entry are given, wait for its
+ * The ending of a deploy: configure the version when a site root and entry are given (a version whose
+ * checks are already over is reported as it settled, never configured again), wait for its
  * validation within `timeoutSec` (or what is left of `deadline`), and activate it when it is accepted and `activate` is set. A signal
  * leaves the version as it is (no cancel, no activation). A timeout is an outcome; every other error of
  * the service propagates.
@@ -455,7 +495,8 @@ export async function settleVersion(deps: DeployDeps, req: SettleRequest, signal
   const ids: SettleIds = { appId: req.appId, versionId: req.versionId };
   if (signal.aborted) return { ...ids, status: 'interrupted' };
   if (req.siteRoot !== undefined && req.entry !== undefined) {
-    await configure(deps, req, req.siteRoot, req.entry);
+    const settled = await configure(deps, req, req.siteRoot, req.entry, signal);
+    if (settled) return settled;
     if (signal.aborted) return { ...ids, status: 'interrupted' };
   }
 
@@ -477,18 +518,10 @@ export async function settleVersion(deps: DeployDeps, req: SettleRequest, signal
 
   const { version, report } = settled;
   const state = version.validation_state;
-  if (state === 'accepted') {
-    if (!req.activate) return { ...ids, status: 'accepted', activated: false };
-    if (signal.aborted) return { ...ids, status: 'interrupted' };
-    await deps.hosted.activate(req.appId, { version_id: req.versionId });
-    return { ...ids, status: 'accepted', activated: true };
-  }
-  if (state === 'failed' || state === 'rejected') {
-    return { ...ids, status: state, reasons: reasonsOf(report) };
-  }
+  const outcome = await finalOutcome(deps, req, state, report, signal);
+  if (outcome) return outcome;
   if (state === 'awaiting_configuration') {
     return { ...ids, status: state, roots: report?.roots ?? [], entries: report?.entries ?? [] };
   }
-  if (state === 'canceled') return { ...ids, status: 'canceled' };
   throw new CodeMieError(`Version ${req.versionId} is ${state}; deploy waits only for a version that is queued or being checked.`);
 }

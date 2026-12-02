@@ -82,6 +82,24 @@ describe('deploy upload', () => {
     expect(client.hostedApplications.createApplication.mock.calls[0][0]).not.toHaveProperty('shared');
   });
 
+  it.each([
+    [['--site-root', 'dist', '--entry', 'index.html'], 'dist', 'dist/index.html'],
+    [['--site-root', 'dist', '--entry', 'dist/index.html'], 'dist', 'dist/index.html'],
+    [['--entry', 'index.html'], undefined, 'index.html'],
+    [['--site-root', 'dist/', '--entry', 'index.html'], 'dist', 'dist/index.html'],
+    [['--site-root', './dist', '--entry', 'index.html'], 'dist', 'dist/index.html'],
+    [['--site-root', '.', '--entry', 'index.html'], undefined, 'index.html'],
+    [['--site-root', '', '--entry', 'index.html'], undefined, 'index.html'],
+  ])('sends the start hints of %j with the entry as the path from the upload root', async (args, root, entry) => {
+    const res = await run('page.html', '--app', 'app-1', ...args, '--json');
+
+    expect(res.exit).toBeUndefined();
+    expect(client.hostedApplications.startVersion.mock.calls[0][1]).toMatchObject({
+      site_root_hint: root,
+      entrypoint_hint: entry,
+    });
+  });
+
   it('exits 1 with the sign-in message, the version id and the cancel command when complete and cancel get 401', async () => {
     client.hostedApplications.completeVersion.mockRejectedValue(new HostedAppError('Unauthorized', { statusCode: 401 }));
     client.hostedApplications.cancelVersion.mockRejectedValue(new HostedAppError('Unauthorized', { statusCode: 401 }));

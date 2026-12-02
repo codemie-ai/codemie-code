@@ -31,6 +31,8 @@ codemie sdk hosted-apps deploy page.html --name "Q3 report" --description "Quart
 codemie sdk hosted-apps deploy page.html --app <app-id> --dry-run --json
 ```
 
+A dry run checks the limits only. For a folder or ZIP the platform checks the file types (browser build files only) after upload, so a version can still be rejected for a file such as `README.md`.
+
 If it lists other sites (`other_sites`), name them to the user and say that only references written into HTML and CSS are found, so a site reached from a script can go unlisted. Deploy only after the user says yes.
 
 **5. Deploy without `--activate`.** Run it in the foreground with the Bash tool's `timeout` at its maximum (`600000`) and `--timeout` 60 s below it (`540`):
@@ -52,7 +54,7 @@ If the Bash tool still moves the command to the background at its limit, do not 
 | `accepted` | Ready. Go to step 7. |
 | `failed`, `rejected` | Validation refused it. Run `get <app-id> --version <version-id>` to read the report, fix the page, build and deploy again with `--app`. |
 | `canceled` | The version was canceled. Deploy again with `--app <app-id>`. |
-| `awaiting_configuration` | Roots and entries are listed. Rerun `deploy --app <app-id> --version <version-id> --site-root <dir> --entry <file>` with the user's choice. |
+| `awaiting_configuration` | Roots and entries are listed. Rerun `deploy --app <app-id> --version <version-id> --site-root <dir> --entry <file>` with the user's choice. `--entry` is the page inside the site root (`--site-root dist --entry index.html`); the listed form `dist/index.html` works too. `.` is the upload's top level. |
 | `refused` | The input breaks a limit or a platform rule, named in `refusals`. Nothing was uploaded; fix the input and deploy again. |
 | `timeout`, `interrupted`, `error` | Outcome unclear. Do not deploy again yet; run `get`, then `activate` (below). |
 

@@ -150,8 +150,9 @@ function printAppDetails(details: HostedAppDetails): void {
     { label: 'Creator', value: optional(app.created_by?.name ?? app.created_by?.username) },
     { label: 'Active version', value: optional(app.active_version_id) },
     { label: 'Etag', value: optional(details.etag) },
-    { label: 'Link', value: optional(details.link) },
   ]);
+  // On its own line, not in a table cell, which would cut it short.
+  if (details.link) console.log(`Link: ${details.link}`);
   if (details.versions.length > 0) {
     console.log(chalk.bold('\nVersions'));
     printTable(details.versions, [

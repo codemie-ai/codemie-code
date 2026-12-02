@@ -83,13 +83,36 @@ export function validateDeployOptions(argPath: string | undefined, opts: DeployO
     throw new ConfigurationError('--timeout must be a whole number of seconds above zero.');
   }
   if (!opts.app && !opts.dryRun) {
-    const missing = (['name', 'description', 'project'] as const).filter((key) => !opts[key]);
+    const missing = (['name', 'description', 'project'] as const).filter((key) => !opts[key]).map((key) => `--${key}`);
     if (missing.length > 0) {
+      const flags = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
       throw new ConfigurationError(
-        `A new app needs ${missing.map((key) => `--${key}`).join(', ')}. Pass them, or use --app to add a version to an existing app.`,
+        `A new app needs ${flags}. Pass ${missing.length === 1 ? 'it' : 'them'}, or use --app to add a version to an existing app.`,
       );
     }
   }
+}
+
+/** The site root as the platform names it: no leading `./` or trailing `/`; "" is the upload's top level (`.`). */
+export function normalizeSiteRoot(siteRoot: string): string {
+  const root = siteRoot.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  return root === '.' ? '' : root;
+}
+
+/**
+ * The entry page as the platform lists it: the path from the upload's top. `--entry` names the page
+ * inside the (normalized) site root, so a root other than the top level is put in front of it, unless
+ * the entry already starts with it.
+ */
+export function entryFromUploadRoot(root: string | undefined, entry: string): string {
+  if (!root) return entry;
+  return entry.startsWith(`${root}/`) ? entry : `${root}/${entry}`;
+}
+
+/** `--site-root` and `--entry` as the platform names them; each is absent when not given. */
+function siteChoice(opts: DeployOptions): { root?: string; entry?: string } {
+  const root = opts.siteRoot === undefined ? undefined : normalizeSiteRoot(opts.siteRoot);
+  return { root, entry: opts.entry === undefined ? undefined : entryFromUploadRoot(root, opts.entry) };
 }
 
 /** Read the input, check it against the limits (packing a folder first), and scan it for other sites. */
@@ -204,7 +227,8 @@ function printSettled(outcome: SettleOutcome, end: DeployEnding): { code: number
     }
     case 'awaiting_configuration':
       console.error(chalk.yellow(`${which} needs a site root and an entry page.`));
-      console.error(`Site roots found: ${listOrNone(outcome.roots)}`);
+      // The platform names the upload's top level "", which --site-root takes as ".".
+      console.error(`Site roots found: ${listOrNone(outcome.roots.map((root) => root || '.'))}`);
       console.error(`Entry pages found: ${listOrNone(outcome.entries)}`);
       console.error(`Choose them with: ${CMD} --app ${appId} --version ${versionId} --site-root <dir> --entry <file> [--spa]`);
       return { code: 1, extra: { roots: outcome.roots, entries: outcome.entries } };
@@ -240,6 +264,8 @@ async function settleAndReport(
   end: DeployEnding,
   signal: AbortSignal,
 ): Promise<number> {
+  // On an upload the site root and entry went to start as hints; only --version configures.
+  const site = opts.version ? siteChoice(opts) : {};
   let outcome: SettleOutcome;
   try {
     outcome = await settleVersion(
@@ -249,9 +275,8 @@ async function settleAndReport(
         timeoutSec: end.timeoutSec,
         // Set after an upload: the complete retries and the validation wait share one --timeout.
         activate: Boolean(opts.activate),
-        // On an upload the site root and entry went to start as hints; only --version configures.
-        siteRoot: opts.version ? opts.siteRoot : undefined,
-        entry: opts.version ? opts.entry : undefined,
+        siteRoot: site.root,
+        entry: site.entry,
         spa: Boolean(opts.spa),
       },
       signal,
@@ -320,6 +345,7 @@ async function uploadInput(
     throw new ConfigurationError(`A path is required, unless --version configures an existing version. Usage: ${CMD} <path>`);
   }
   const { bytes, filename } = await buildArtifact(end.checks.input);
+  const site = siteChoice(opts);
   const outcome = await runUpload(
     deps,
     {
@@ -329,8 +355,9 @@ async function uploadInput(
       artifact: bytes,
       filename,
       routing: opts.spa ? 'spa_history' : 'static',
-      siteRootHint: opts.siteRoot,
-      entryHint: opts.entry,
+      // The top level is the platform's default root, and start refuses "." as a hint: send none.
+      siteRootHint: site.root || undefined,
+      entryHint: site.entry,
       timeoutSec: end.timeoutSec,
       pollSec: POLL_SECONDS,
       inputPath: argPath,
@@ -395,7 +422,12 @@ function reportDryRun(checks: DeployChecks, json: boolean): void {
     return;
   }
   const { filename, kind, entries } = checks.input;
-  console.log(chalk.green(`Dry run: ${filename} (${kind}, ${entries.length} files) passes the checks. Nothing was uploaded.`));
+  const files = `${entries.length} ${entries.length === 1 ? 'file' : 'files'}`;
+  // The allowed file types are the platform's to decide, so a dry run cannot vouch for them.
+  const platformChecks = kind === 'html' ? '' : '; the platform checks the file types (browser build files only) after upload';
+  console.log(
+    chalk.green(`Dry run: ${filename} (${kind}, ${files}) passed the local checks. Nothing was uploaded${platformChecks}.`),
+  );
 }
 
 /** End on an error that is the user's to fix: under --json the final document first, then the message; exit 1. */
@@ -467,8 +499,8 @@ export function addDeployCommand(group: Command): void {
       '--version <versionId>',
       'Wait for this existing version instead of uploading, configuring it with --site-root and --entry (needs --app, no path)',
     )
-    .option('--site-root <dir>', 'Folder inside the upload that holds the site')
-    .option('--entry <file>', 'Entry page inside the site root')
+    .option('--site-root <dir>', 'Folder inside the upload that holds the site ("." for the top level)')
+    .option('--entry <file>', 'Entry page inside the site root (index.html, or the listed dist/index.html)')
     .option('--spa', 'Serve the entry page for unknown paths')
     .option('--activate', 'Make the version live once it is ready')
     .option('--timeout <seconds>', 'How long to wait for the checks', String(DEFAULT_TIMEOUT_SECONDS))

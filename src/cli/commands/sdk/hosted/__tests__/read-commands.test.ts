@@ -84,6 +84,24 @@ describe('hosted-apps read commands', () => {
     expect(svc.getVersionValidation).not.toHaveBeenCalled();
   });
 
+  it('get prints the full link on its own line, not cut to a table cell', async () => {
+    svc.capabilities.mockResolvedValue({
+      create: true,
+      view: true,
+      launch_policy: { ui_origins: ['https://a-long-ui-origin.example.test'] },
+      limits: {},
+    });
+    svc.getApplication.mockResolvedValue({ ...app, id: '795bc0bc-aea4-46e9-bffd-c0434d39e38d' });
+    const out: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a) => void out.push(a.join(' ')));
+
+    await createHostedAppsSubcommand().parseAsync(['get', '795bc0bc-aea4-46e9-bffd-c0434d39e38d'], { from: 'user' });
+
+    expect(out.join('\n').split('\n')).toContain(
+      'Link: https://a-long-ui-origin.example.test/apps/795bc0bc-aea4-46e9-bffd-c0434d39e38d/view',
+    );
+  });
+
   it('get has no link without launch_policy', async () => {
     svc.capabilities.mockResolvedValue({ create: true, view: true, launch_policy: null, limits: {} });
     const res = (await run(['get', 'app-1', '--json'])) as Record<string, unknown>;

@@ -143,6 +143,59 @@ describe('settleVersion', () => {
     ]);
   });
 
+  it.each(['failed', 'rejected'])(
+    'reports a %s version given a site root and entry like the wait does, configuring nothing',
+    async (state) => {
+      fake.getVersionValidation.mockResolvedValueOnce((SETTLED[state]() as { report: unknown }).report);
+
+      const outcome = await settleVersion(
+        deps(),
+        request({ siteRoot: 'dist', entry: 'dist/index.html', activate: true }),
+        new AbortController().signal,
+      );
+
+      expect(outcome).toEqual({
+        status: state,
+        appId: 'app-1',
+        versionId: 'v1',
+        reasons: state === 'failed' ? ['The archive could not be read (ZIP_INVALID)'] : ['The upload holds a blocked file (BLOCKED_FILE)'],
+      });
+      expect(fake.configureVersion).not.toHaveBeenCalled();
+      expect(fake.waitForValidation).not.toHaveBeenCalled();
+      expect(fake.activate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports a canceled version given a site root and entry as canceled', async () => {
+    fake.getVersionValidation.mockResolvedValueOnce(report({ state: 'canceled' }));
+
+    const outcome = await settleVersion(
+      deps(),
+      request({ siteRoot: 'dist', entry: 'dist/index.html', activate: true }),
+      new AbortController().signal,
+    );
+
+    expect(outcome).toEqual({ status: 'canceled', appId: 'app-1', versionId: 'v1' });
+    expect(fake.configureVersion).not.toHaveBeenCalled();
+    expect(fake.activate).not.toHaveBeenCalled();
+  });
+
+  it('does not configure an accepted version again, and activates it with --activate', async () => {
+    fake.getVersionValidation.mockResolvedValueOnce(report({ state: 'accepted' }));
+
+    const outcome = await settleVersion(
+      deps(),
+      request({ siteRoot: 'dist', entry: 'dist/index.html', activate: true }),
+      new AbortController().signal,
+    );
+
+    expect(outcome).toEqual({ status: 'accepted', appId: 'app-1', versionId: 'v1', activated: true });
+    expect(fake.configureVersion).not.toHaveBeenCalled();
+    expect(fake.waitForValidation).not.toHaveBeenCalled();
+    expect(fake.activate).toHaveBeenCalledTimes(1);
+    expect(logs.join('\n')).toMatch(/already accepted/);
+  });
+
   it('refuses to configure a version that does not await configuration', async () => {
     fake.getVersionValidation.mockResolvedValueOnce(report({ state: 'validating' }));
 

@@ -305,13 +305,95 @@ describe('deploy ending', () => {
     expect(h.getVersionValidation.mock.calls[0].slice(0, 2)).toEqual(['app-1', 'v1']);
     expect(h.configureVersion.mock.calls[0][2]).toEqual({
       site_root: 'dist',
-      entrypoint_path: 'index.html',
+      entrypoint_path: 'dist/index.html',
       routing_mode: 'spa_history',
       candidate_manifest_digest: 'abc123',
       configuration_revision: 4,
     });
     expect(h.waitForValidation).toHaveBeenCalledTimes(1);
     expect(h.capabilities).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['dist', 'index.html', 'dist', 'dist/index.html'],
+    ['dist', 'dist/index.html', 'dist', 'dist/index.html'],
+    ['dist/', 'index.html', 'dist', 'dist/index.html'],
+    ['./dist/', 'index.html', 'dist', 'dist/index.html'],
+    ['.', 'index.html', '', 'index.html'],
+    ['./', 'index.html', '', 'index.html'],
+    ['', 'index.html', '', 'index.html'],
+  ])('configures --site-root "%s" --entry %s as site root "%s" and entry %s', async (root, entry, sentRoot, sentEntry) => {
+    const res = await run('--app', 'app-1', '--version', 'v1', '--site-root', root, '--entry', entry);
+
+    expect(res.exit).toBeUndefined();
+    expect(h.configureVersion.mock.calls[0][2]).toMatchObject({ site_root: sentRoot, entrypoint_path: sentEntry });
+  });
+
+  it('lists the top level of the upload as "." among the site roots found', async () => {
+    h.waitForValidation.mockImplementation(async () => ({
+      version: { id: 'v1', validation_state: 'awaiting_configuration' },
+      report: report({ state: 'awaiting_configuration', roots: ['', 'dist'], entries: ['index.html', 'dist/index.html'] }),
+    }));
+
+    const res = await run('--app', 'app-1', '--version', 'v1');
+
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain('Site roots found: ., dist');
+  });
+
+  it('reports a rejected version given --site-root and --entry with its reasons, and no activate hint', async () => {
+    h.getVersionValidation.mockResolvedValue(
+      report({ state: 'rejected', errors: [{ code: 'UNSUPPORTED_ARTIFACT', message: 'The upload holds a file that cannot be hosted' }] }),
+    );
+
+    const res = await run('--app', 'app-1', '--version', 'v1', '--site-root', 'dist', '--entry', 'index.html', '--activate');
+
+    expect(res.exit).toBe(1);
+    expect(res.stderr).toContain('The upload holds a file that cannot be hosted (UNSUPPORTED_ARTIFACT)');
+    expect(res.stderr).toContain(GET_CMD);
+    expect(res.stdout + res.stderr).not.toContain('once it passes');
+    expect(res.stdout + res.stderr).not.toContain(ACTIVATE_CMD);
+    expect(h.configureVersion).not.toHaveBeenCalled();
+    expect(h.activate).not.toHaveBeenCalled();
+  });
+
+  it('returns the rejected status and the reasons in the --json document of a rejected --version', async () => {
+    h.getVersionValidation.mockResolvedValue(
+      report({ state: 'rejected', errors: [{ code: 'UNSUPPORTED_ARTIFACT', message: 'The upload holds a file that cannot be hosted' }] }),
+    );
+
+    const res = await run('--app', 'app-1', '--version', 'v1', '--site-root', 'dist', '--entry', 'index.html', '--json');
+
+    expect(res.exit).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      status: 'rejected',
+      app_id: 'app-1',
+      version_id: 'v1',
+      reasons: ['The upload holds a file that cannot be hosted (UNSUPPORTED_ARTIFACT)'],
+    });
+  });
+
+  it('reports a canceled version given --site-root and --entry as canceled', async () => {
+    h.getVersionValidation.mockResolvedValue(report({ state: 'canceled' }));
+
+    const res = await run('--app', 'app-1', '--version', 'v1', '--site-root', 'dist', '--entry', 'index.html', '--json');
+
+    expect(res.exit).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'canceled', app_id: 'app-1', version_id: 'v1' });
+    expect(res.stderr).not.toContain('once it passes');
+    expect(h.configureVersion).not.toHaveBeenCalled();
+  });
+
+  it('activates an accepted version given --site-root and --entry without configuring it again', async () => {
+    h.getVersionValidation.mockResolvedValue(report({ state: 'accepted' }));
+
+    const res = await run('--app', 'app-1', '--version', 'v1', '--site-root', 'dist', '--entry', 'index.html', '--activate');
+
+    expect(res.exit).toBeUndefined();
+    expect(res.stderr).toMatch(/already accepted/);
+    expect(h.configureVersion).not.toHaveBeenCalled();
+    expect(h.activate).toHaveBeenCalledTimes(1);
+    expect(res.stdout).toContain(LINK);
   });
 
   it('refuses --site-root without --entry on --version before any request', async () => {
