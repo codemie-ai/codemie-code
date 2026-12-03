@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { formatLogLine } from '../run-sync.js';
 import { parseLastFailure, parseLastRun, runStatus } from '../status.js';
@@ -496,5 +499,68 @@ describe('runStatus', () => {
     expect(output).not.toContain('Webhook:');
     expect(output).not.toContain('Last run:');
     expect(output).not.toContain('Last successful send:');
+  });
+});
+
+describe('a local machine whose include-external policy is never', () => {
+  const POLICY_LINE = /^ {2}Include external:/;
+  const WARNING = /warn|gather|nothing is|--include-external|change the/i;
+  const LOCAL: SyncSettings = { ...BASE_SETTINGS, includeExternal: 'never', local: true };
+  let home: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'status-local-never-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    // The folder the install makes: a missing one is the doctor's own warning, not the policy's.
+    mkdirSync(join(home, 'analytics', 'sessions'), { recursive: true });
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await (await import('@/utils/logger.js')).logger.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  async function localModeLines(settings: SyncSettings): Promise<() => string[]> {
+    const { localCollection } = await import('../../../shared/analytics-collection/local.js');
+    return () => localCollection(settings).statusLines();
+  }
+
+  // @case local-analytics-mode_TC_003
+  it('prints the same status for never as for always, but for the echoed policy value, and warns of nothing', async () => {
+    const run = async (includeExternal: 'never' | 'always'): Promise<string[]> => {
+      const settings: SyncSettings = { ...LOCAL, includeExternal };
+      const { deps, printed } = makeDeps({ loadSettings: async () => settings, modeLines: await localModeLines(settings) });
+      expect(await runStatus(deps)).toBe(0);
+      return printed;
+    };
+
+    const never = await run('never');
+    const always = await run('always');
+
+    expect(never.filter((line) => POLICY_LINE.test(line)).map((line) => line.replace(/\s+/g, ' ').trim())).toEqual(['Include external: never']);
+    expect(always.filter((line) => POLICY_LINE.test(line)).map((line) => line.replace(/\s+/g, ' ').trim())).toEqual(['Include external: always']);
+    expect(never.filter((line) => !POLICY_LINE.test(line))).toEqual(always.filter((line) => !POLICY_LINE.test(line)));
+    expect(never.some((line) => line.startsWith('Mode: local'))).toBe(true);
+    for (const line of never) expect(line, 'a status line warns of the policy').not.toMatch(WARNING);
+  });
+
+  // @case local-analytics-mode_TC_003
+  it('shows the same doctor rows for never as for always, none of them a warning or an error', async () => {
+    const { localDoctorPlan } = await import('../../../shared/analytics-collection/local-doctor.js');
+    const rowsFor = async (includeExternal: 'never' | 'always') => {
+      const settings: SyncSettings = { ...LOCAL, includeExternal };
+      const { deps } = makeDeps({ loadSettings: async () => settings });
+      return (await localDoctorPlan(deps).extraSections()).map(({ id, status, message, hint }) => ({ id, status, message, hint }));
+    };
+
+    const never = await rowsFor('never');
+    const always = await rowsFor('always');
+
+    expect(never.length).toBeGreaterThan(0);
+    expect(never).toEqual(always);
+    for (const row of never) {
+      expect(['ok', 'info'], `${row.message} is a ${row.status}`).toContain(row.status);
+      expect(`${row.message} ${row.hint ?? ''}`, 'a doctor row warns of the policy').not.toMatch(WARNING);
+    }
   });
 });
