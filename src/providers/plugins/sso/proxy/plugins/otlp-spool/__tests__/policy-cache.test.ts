@@ -160,6 +160,26 @@ describe('policy-cache', () => {
     }
   );
 
+  it.each([[false], [true]])(
+    'overlapping cold-cache refreshes with no injected now all return a usable policy (needContract=%s)',
+    async (needContract) => {
+      const count = 6;
+      const step = 15;
+      const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+      // Later callers start later (later clock) but answer sooner, so every save lands at about the same moment.
+      const delayed = (ms: number) => (async () => {
+        await sleep(ms);
+        return new Response(JSON.stringify({ organizations: [], version: 'v1', publication_contracts: ['1'] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch;
+      const calls = Array.from({ length: count }, async (_v, i) => {
+        await sleep(i * step);
+        return refreshPolicy(ns, { baseUrl: 'https://a.example.com/api/', headers: auth, fetchImpl: delayed((count - i) * step), needContract });
+      });
+      const states = await Promise.all(calls);
+      for (const s of states) expect(s).toMatchObject({ usable: true, capability: 'evidence' });
+    }
+  );
+
   describe('organization_encodings advertisement (CR-011)', () => {
     it('is cached with the usable policy of the same namespace and dies with it at expiry', async () => {
       await run(json(200, { organizations: ['Org A'], version: 'v1', organization_encodings: ['utf8-b64u.v1'] }), T0);

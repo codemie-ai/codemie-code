@@ -10,7 +10,7 @@ A concurrent refresh may already have replaced the file with a later `fetchedAt`
 
 For a record with `negotiate_publication`, `publicationMode` then has no mode (`publication-mode.ts:33-36`). `tick-processor.ts:124-138` holds the session as `publication_contract_unavailable` and writes `hold_contract_unavailable` on the first hold. The user sees "the analytics backend is not ready for this client yet" (`claude-code-otlp.notice.ts:21`), although the next tick delivers the data.
 
-The same early-`now` readback exists on the two backoff early returns (`policy-cache.ts:180`, `:182`): a concurrent successful write between `load` and the readback could give the same negative age there. This spec does not fix it; see Non-goals and Open risks.
+The same early-`now` readback exists on the two backoff early returns (`policy-cache.ts:180`, `:182`): a concurrent successful write between `load` and the readback could give the same negative age there. This spec fixes those readbacks too; see Approach and Decisions.
 
 The code matches the ticket's root cause on current main (analysis section 2). The ticket's reproduction script reports 2 of 600 refreshes affected.
 
@@ -20,7 +20,7 @@ A refresh never reports a policy that it fetched, or that a concurrent refresh f
 
 ## Approach
 
-Apply the ticket's fix only. At the end of `refreshPolicy`, the final `getPolicyState` readback (`policy-cache.ts:208`) uses a time taken at the moment of the readback, `input.now ?? Date.now()` evaluated again. The early `now` stays for the backoff comparisons and for the values written to the file. The two backoff early-return readbacks (`:180`, `:182`) are not changed.
+At the end of `refreshPolicy`, the final `getPolicyState` readback (`policy-cache.ts:208`) uses a time taken at the moment of the readback, `input.now ?? Date.now()` evaluated again. The two backoff early-return readbacks (`:180`, `:182`) get the same change. The early `now` stays for the backoff comparisons and for the values written to the file.
 
 Why this is enough for the final readback: any file visible there was written, by this or another refresh, before the readback. Its `fetchedAt` is that writer's pre-request wall time, so it is not later than the readback time. The age cannot be negative on one machine clock.
 
@@ -42,7 +42,6 @@ When a caller injects `now`, which is only tests, the final readback keeps using
 
 ## Non-goals
 
-- No change to the two backoff early-return readbacks (`policy-cache.ts:180`, `:182`). The ticket's fix covers the final readback only; the early-return race is left as a residual risk (see Open risks).
 - No single-flight or lock for policy refresh, in process or across processes. Concurrent ticks may still each probe the backend.
 - No change to last-writer-wins `atomicReplace`. A concurrent `unknown` outcome can still overwrite a good file written by another refresh.
 - No tolerance for negative age in `getPolicyState` and no change to the rule at `policy-cache.ts:128`. Real clock skew or future-dated files still count as not usable.
@@ -54,7 +53,7 @@ When a caller injects `now`, which is only tests, the final readback keeps using
 
 - Re-read the cache with a fresh `input.now ?? Date.now()` at the final readback over tolerating negative age in `getPolicyState`: it keeps the clock-skew guard and changes no consumer.
 - Keep the early `now` for backoff checks and written timestamps over using the late time there: the stored values keep their meaning of "time the request started".
-- Fix only the final readback (`:208`) over also changing the two backoff early returns (`:180`, `:182`): the user chose the ticket's narrower fix, and where the user's wishes and the reporter's conflict the ticket wins — user.
+- Also change the two backoff early returns (`:180`, `:182`) over fixing only the final readback (`:208`): they have the same negative-age race, and the code review asked for the narrower scope to be widened — user (decided at code review, replacing the earlier choice of the ticket's narrower fix).
 - Single-flight and cross-process locking are out of scope over adding them here: the bug is a wrong readback, not duplicate fetches. Extra probes are harmless and the last writer wins with equivalent data — user.
 - The `unknown`-overwrites-good-evidence case is out of scope over fixing it: it yields `hold_state_unknown`, not the false contract notice. It needs its own decision on merge semantics — user.
 - The ticket's reporter fix is adopted as written over a broader redesign, because the size is S.
@@ -62,7 +61,7 @@ When a caller injects `now`, which is only tests, the final readback keeps using
 
 ## Open risks
 
-- Early-return race: on a backoff early return (`policy-cache.ts:180`, `:182`) the readback still uses the early `now`. If a concurrent refresh saves a policy with a later `fetchedAt` between that call's `load` and its readback, the age is negative and the same false `hold_contract_unavailable` notice is possible. Needs an existing backoff entry plus a concurrent successful write; not reproduced. Left out on purpose to keep the ticket's fix narrow. A follow-up would apply the same fresh-time readback there.
+- Early-return race: the two backoff early returns (`policy-cache.ts:180`, `:182`) now use the fresh-time readback too. The window they close needs an existing backoff entry plus a concurrent successful write; it was reasoned from the code, not reproduced, and has no dedicated regression test.
 
 ## Assumptions
 

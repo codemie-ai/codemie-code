@@ -177,6 +177,7 @@ export async function refreshPolicy(id: NamespaceId, input: RefreshInput): Promi
   try {
     const prev = await load(id);
     if (!input.force && prev) {
+      // Early returns also re-read the clock: a concurrent refresh may have saved a later fetchedAt than the early `now`.
       if (prev.backoffUntil !== undefined && now < prev.backoffUntil) return getPolicyState(id, { now: input.now ?? Date.now(), needContract: input.needContract });
       if (prev.capability === 'legacy' && prev.probedAt !== undefined && now - prev.probedAt < LEGACY_REPROBE_MS) {
         return getPolicyState(id, { now: input.now ?? Date.now(), needContract: input.needContract });

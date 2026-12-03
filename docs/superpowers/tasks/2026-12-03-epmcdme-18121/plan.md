@@ -19,12 +19,12 @@ Test-first: yes — concurrent save with a later `fetchedAt` between a refresh's
 
 **Files:** modify `src/providers/plugins/sso/proxy/plugins/otlp-spool/policy-cache.ts:208`.
 
-- Change the final `return getPolicyState(id, { now, needContract })` to use a time taken at readback: `now: input.now ?? Date.now()`. Keep the early `now` (:176) for backoff comparisons and for `fetchedAt`/`probedAt`/`backoffUntil` written to the file. Do not touch the two backoff early returns (:180, :182), `getPolicyState`, the :128 rule, or any consumer. Add a one-line comment saying why the readback re-reads the clock (a concurrent refresh may have saved a later `fetchedAt`).
+- Change the final `return getPolicyState(id, { now, needContract })` to use a time taken at readback: `now: input.now ?? Date.now()`. Keep the early `now` (:176) for backoff comparisons and for `fetchedAt`/`probedAt`/`backoffUntil` written to the file. Apply the same fresh-time readback to the two backoff early returns (:180, :182). Do not touch `getPolicyState`, the :128 rule, or any consumer. Add a one-line comment saying why the readback re-reads the clock (a concurrent refresh may have saved a later `fetchedAt`).
 
 Test-first: no — covered by the Task 1 regression test, which must pass after this change; the existing injected-`now` tests in the same file must stay green.
 
 ## Self-review
 
 - Coverage: AC 1, 2, 6 via Tasks 1-2; AC 3, 4 hold because injected `now` and `getPolicyState` are unchanged; AC 5 follows from AC 1 (no consumer change).
-- negative-constraints: honored. No single-flight or lock (no task adds one); no change to `atomicReplace` last-writer-wins or the `unknown` branch; no negative-age tolerance in `getPolicyState`; no edit to `tick-processor.ts`, `publication-mode.ts`, constants, or the early-return readbacks; `tests/integration/hook-proxy-start-failure.test.ts` not recreated; no test injecting `now` as the regression test.
+- negative-constraints: honored. No single-flight or lock (no task adds one); no change to `atomicReplace` last-writer-wins or the `unknown` branch; no negative-age tolerance in `getPolicyState`; no edit to `tick-processor.ts`, `publication-mode.ts`, or constants; `tests/integration/hook-proxy-start-failure.test.ts` not recreated; no test injecting `now` as the regression test.
 - plan_notes from arch review: none.
