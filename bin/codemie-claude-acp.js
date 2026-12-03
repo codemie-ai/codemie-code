@@ -8,6 +8,14 @@
  * Uses @agentclientprotocol/claude-agent-acp for stdio JSON-RPC communication.
  */
 
-import { launchAgent } from '../dist/cli/launch-agent.js';
+import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
+import { AgentRegistry } from '../dist/agents/registry.js';
 
-await launchAgent('claude-acp', process.argv, '✗ Claude ACP agent not found in registry');
+const agent = AgentRegistry.getAgent('claude-acp');
+if (!agent) {
+  console.error('✗ Claude ACP agent not found in registry');
+  process.exit(1);
+}
+
+const cli = new AgentCLI(agent);
+await cli.run(process.argv);

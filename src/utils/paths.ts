@@ -385,12 +385,11 @@ export function resolveHomeDir(relativePath: string=""): string {
  * getCodemieHome() // => '/tmp/codemie-test-12345'
  */
 export function getCodemieHome(): string {
-  return codemieHomeOverride() ?? path.join(homedir(), '.codemie');
-}
+  if (process.env.CODEMIE_HOME) {
+    return process.env.CODEMIE_HOME;
+  }
 
-/** The value of `CODEMIE_HOME` when it is set and not empty, else `undefined`. */
-export function codemieHomeOverride(): string | undefined {
-  return process.env.CODEMIE_HOME || undefined;
+  return path.join(homedir(), '.codemie');
 }
 
 /**

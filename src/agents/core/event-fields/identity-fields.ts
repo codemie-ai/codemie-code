@@ -167,8 +167,7 @@ async function analyticsProjectOr(
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The analytics project of `profile`, else of the proxy's target profile for `cwd`; `none` for a local-mode daemon or a
- * profile without one.
+ * The analytics project of `profile`, else of the proxy's target profile for `cwd`; `none` for a profile without one.
  */
 async function proxyAnalyticsProject(cwd: string, profile?: string): Promise<ProxyAnalyticsProject> {
   try {

@@ -6,9 +6,7 @@
  * Native consumer: resolveSessionProject(), which stamps the session record and events.
  */
 
-import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const backendPolicy = new BackendPolicy();
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -27,7 +25,7 @@ vi.mock('../session-project-pin.js', () => ({
   readPinnedProjectName: async (id: string) => (pins.has(id) ? { project: pins.get(id)! } : undefined),
   pinProjectName: async (id: string, project: string) => ({ project: project ? (pins.get(id) ?? pins.set(id, project).get(id)!) : project }),
 }));
-// These cases cover the env → cwd fallback: the proxy has no target profile (local mode), so no analytics project.
+// These cases cover the env → cwd fallback: the proxy has no target profile, so no analytics project.
 vi.mock('../../../cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: async () => undefined }));
 
 /** The session project as the hook resolves it (pin → proxy → env/cwd). */
@@ -280,7 +278,7 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
   describe('native Copilot CLI hook event (real plugin, real config)', () => {
     async function forwardedProject(cwd: string): Promise<unknown> {
       const sent: Record<string, unknown>[] = [];
-      const deps = { policy: backendPolicy, ensureOtlpProxy: async () => {}, forwardOtlpEventsToSpool: async (events: Record<string, unknown>[]) => { sent.push(...events); return true; } };
+      const deps = { ensureOtlpProxy: async () => {}, forwardOtlpEventsToSpool: async (events: Record<string, unknown>[]) => { sent.push(...events); return true; } };
       const raw = JSON.stringify({ sessionId: 'cp-sid', cwd, timestamp: 1700000000000, codemieEventName: 'sessionStart' });
       await new CopilotCliOtlpPlugin().processOtlpEvent(raw, deps as never);
       return sent[0]?.codemie_project_name;
