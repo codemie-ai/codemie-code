@@ -24,21 +24,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const MAX_BODY_TEXT_LENGTH = 500;
+
+const HTML_BODY = /<(?:!doctype\s+html|html|head|body)[\s>]/i;
+
+/**
+ * Message of an API error, safe to print. The SDK uses a whole text body (a gateway's
+ * HTML page, for example) as the message; keep the status and a bounded excerpt instead.
+ */
+export function apiErrorText(error: ApiError): string {
+  const { body, statusCode } = error;
+  if (typeof body !== 'string' || body === '') return error.message;
+  const status = statusCode === undefined ? 'HTTP error' : `HTTP ${statusCode} error`;
+  const text = sanitizeText(body).trim();
+  if (text === '' || HTML_BODY.test(body)) return status;
+  const excerpt = text.length > MAX_BODY_TEXT_LENGTH ? `${text.slice(0, MAX_BODY_TEXT_LENGTH)}...` : text;
+  return `${status}: ${excerpt}`;
+}
+
+/** Keep records, turn non-empty strings into messages and drop anything else. */
+export function normalizeIssues(value: unknown): ContractIssue[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown): ContractIssue[] => {
+    if (isRecord(item)) return [item];
+    return typeof item === 'string' && item.trim() ? [{ message: item }] : [];
+  });
+}
+
 function errorsFromApiError(error: ApiError): ContractIssue[] {
   const body = error.body;
   const err = isRecord(body) && isRecord(body.error) ? body.error : undefined;
   const details = err?.details;
   if (isRecord(details)) {
-    if (Array.isArray(details.errors) && details.errors.length > 0) {
-      return details.errors as ContractIssue[];
-    }
+    const errors = normalizeIssues(details.errors);
+    if (errors.length > 0) return errors;
     if (typeof details.message === 'string' && details.message) {
       return [{ message: details.message }];
     }
   } else if (typeof details === 'string' && details) {
     return [{ message: details }];
   }
-  const message = typeof err?.message === 'string' && err.message ? err.message : error.message;
+  const message = typeof err?.message === 'string' && err.message ? err.message : apiErrorText(error);
   return [{ message }];
 }
 
@@ -48,9 +74,10 @@ function errorsFromApiError(error: ApiError): ContractIssue[] {
  */
 export function toReport(error: unknown): WorkflowReport | undefined {
   if (error instanceof ContractValidationError) {
+    const errors = normalizeIssues(error.errors);
     return {
-      errors: error.errors ?? [],
-      warnings: error.warnings ?? [],
+      errors: errors.length > 0 ? errors : [{ message: error.message }],
+      warnings: normalizeIssues(error.warnings),
       coverage: error.coverage ?? null,
       warnings_truncated: error.warnings_truncated ?? 0,
     };

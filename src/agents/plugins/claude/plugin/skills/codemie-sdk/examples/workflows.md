@@ -113,7 +113,7 @@ codemie sdk llm list --json | jq -r '.[] | "\(.base_name) (\(.label))"'
 
 ## Validate
 
-Dry-run a YAML config without saving. The file is checked as a **new** workflow, so results can differ from `update`.
+Dry-run a YAML config without saving. The file is checked as a **new** workflow, so results can differ from `update`. A clean validate does not cover `create`'s category, guardrail, autonomous-mode and access checks.
 
 ```bash
 # Text output: errors on stderr, warnings and coverage on stdout
