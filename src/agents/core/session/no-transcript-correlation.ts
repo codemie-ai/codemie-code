@@ -65,6 +65,10 @@ export async function waitForTranscript(path: string, options: WaitForTranscript
     }
     return false;
   } catch (error) {
+    // transcriptExists throws when it cannot tell whether the file is there (for example EACCES
+    // "permission denied" or EIO "disk error"). That is not proof the file is missing, so we stop
+    // waiting and report it as present. Waiting would not fix a permission or disk problem, and it
+    // would delay the hook for nothing. The error is logged at debug level so it can still be traced.
     const msg = error instanceof Error ? error.message : String(error);
     logger.debug(`[session] Transcript check failed; treating it as present: ${msg}`);
     return true;

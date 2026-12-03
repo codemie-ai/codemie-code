@@ -38,11 +38,15 @@ export async function isCompletedRecord(sessionId: string, hookName: string): Pr
   return true;
 }
 
-/** Whether the transcript is there; one that cannot be checked (EACCES, EIO) counts as there. */
+/** Whether the transcript is there. Returns false only when the file is confirmed missing. */
 function claudeTranscriptPresent(transcriptPath: string): boolean {
   try {
     return transcriptExists(transcriptPath);
   } catch {
+    // transcriptExists throws when it cannot tell (for example EACCES "permission denied" or EIO
+    // "disk error"). That is not the same as "the file is missing", so we assume it is there. We would
+    // rather match the session to a file that may exist than leave a healthy session unmatched
+    // because of a temporary read problem. Only a confirmed missing file keeps the record pending.
     return true;
   }
 }
