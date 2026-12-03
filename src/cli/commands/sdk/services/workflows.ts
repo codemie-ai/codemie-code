@@ -4,6 +4,8 @@ import type {
   WorkflowCreateParams,
   WorkflowUpdateParams,
   WorkflowListParams,
+  WorkflowDryRunParams,
+  WorkflowSaveResult,
 } from "codemie-sdk";
 
 export async function listWorkflows(
@@ -20,11 +22,10 @@ export async function getWorkflow(
   return client.workflows.get(workflowId);
 }
 
-export async function createWorkflow(
-  client: CodeMieClient,
+export function buildNewWorkflowParams(
   params: WorkflowCreateParams,
   yamlConfig?: string,
-): Promise<unknown> {
+): WorkflowCreateParams {
   const paramsWithDefaults: WorkflowCreateParams = {
     ...(params as Partial<WorkflowCreateParams>),
     mode: "Sequential",
@@ -36,7 +37,45 @@ export async function createWorkflow(
     (paramsWithDefaults as Record<string, unknown>).yaml_config = yamlConfig;
   }
 
-  return client.workflows.create(paramsWithDefaults);
+  return paramsWithDefaults;
+}
+
+export type WorkflowValidateInput = Pick<
+  WorkflowDryRunParams,
+  "project" | "name" | "description"
+>;
+
+export function buildDryRunParams(
+  params: WorkflowValidateInput,
+  yamlConfig: string,
+): WorkflowDryRunParams {
+  return {
+    mode: "Sequential",
+    project: params.project,
+    ...(params.name !== undefined && { name: params.name }),
+    ...(params.description !== undefined && {
+      description: params.description,
+    }),
+    yaml_config: yamlConfig,
+  };
+}
+
+export async function validateWorkflow(
+  client: CodeMieClient,
+  params: WorkflowValidateInput,
+  yamlConfig: string,
+): Promise<WorkflowSaveResult> {
+  return client.workflows.dryRun(buildDryRunParams(params, yamlConfig));
+}
+
+export async function createWorkflow(
+  client: CodeMieClient,
+  params: WorkflowCreateParams,
+  yamlConfig?: string,
+): Promise<WorkflowSaveResult> {
+  return client.workflows.create(buildNewWorkflowParams(params, yamlConfig), {
+    typedErrors: true,
+  });
 }
 
 export async function updateWorkflow(
@@ -44,7 +83,7 @@ export async function updateWorkflow(
   workflowId: string,
   params: WorkflowUpdateParams,
   yamlConfig?: string,
-): Promise<unknown> {
+): Promise<WorkflowSaveResult> {
   const existing = await client.workflows.get(workflowId);
 
   const mergedParams: WorkflowUpdateParams = {
@@ -57,7 +96,9 @@ export async function updateWorkflow(
     (mergedParams as Record<string, unknown>).yaml_config = yamlConfig;
   }
 
-  return client.workflows.update(workflowId, mergedParams);
+  return client.workflows.update(workflowId, mergedParams, {
+    typedErrors: true,
+  });
 }
 
 export async function deleteWorkflow(
