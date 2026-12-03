@@ -212,6 +212,16 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.listSsoProfileNames.mockResolvedValue(['work']);
   });
 
+  it.each([
+    ['stored', { kind: 'stored', value: STORED }],
+    ['unreadable', { kind: 'unreadable' }],
+  ])('S2 CR-046: a local-mode daemon beside a leftover %s destination file reports no destination', async (_n, read) => {
+    mocks.readStoredDestination.mockResolvedValue(read);
+    mocks.readState.mockResolvedValue({ mode: 'local' });
+    expect(await analyticsProjectLines()).toEqual([]);
+    expect(mocks.resolveHookCredentials).not.toHaveBeenCalled();
+  });
+
   it('shows the stored project and environment, whatever profile is passed (AC1, AC18)', async () => {
     const lines = await analyticsProjectLines({ profile: 'other' });
     expect(lines[0]).toBe('Analytics project: S (environment https://codemie.example.com)');

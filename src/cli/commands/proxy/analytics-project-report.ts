@@ -79,6 +79,8 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
   try {
     if (!(await hasActiveAnalyticsConnector())) return [];
     const stored = await readStoredDestination();
+    // A stored destination file left from an earlier connect names no destination of a local-mode daemon.
+    if (stored.kind !== 'none' && (await readState())?.mode === 'local') return [];
     const record = await readConnectionRecord();
     const held = heldCounter();
     let findings: AnalyticsProjectFinding[];

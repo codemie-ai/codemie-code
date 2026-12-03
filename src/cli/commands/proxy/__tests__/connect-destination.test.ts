@@ -127,6 +127,37 @@ afterEach(async () => {
 });
 
 describe('resolveConnectDestination — no destination stored', () => {
+  it.each(['ExitPromptError', 'AbortPromptError'])(
+    'S2 CR-034: a profile list closed with Ctrl+C (%s) says no profile was chosen and nothing changed',
+    async (name) => {
+      const s = await arrange({ profiles: ['work', 'prod'] });
+      s.prompt.mockRejectedValueOnce(Object.assign(new Error('User force closed the prompt'), { name }));
+      const { resolveConnectDestination } = await import('../connect-destination.js');
+      const { ConfigurationError } = await import('@/utils/errors.js');
+
+      const error = await resolveConnectDestination({ yes: false }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ConfigurationError);
+      expect((error as Error).message).toMatch(/No profile was chosen.*Nothing was changed/s);
+      await expect(readFile(file, 'utf-8')).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  );
+
+  it('S2 CR-036: a profile with no login address names codemie setup, not a login command without an address', async () => {
+    await arrange({ profiles: ['work'] });
+    const { ConfigLoader } = await import('@/utils/config.js');
+    vi.mocked(ConfigLoader.load).mockResolvedValue(
+      { ...PROFILES.work, baseUrl: '', codeMieUrl: '' } as unknown as Awaited<ReturnType<typeof ConfigLoader.load>>
+    );
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    const error = await resolveConnectDestination({ yes: false }).catch((e: unknown) => e);
+
+    expect((error as Error).message).toContain('has no verified owner');
+    expect((error as Error).message).toContain('codemie setup');
+    expect((error as Error).message).not.toContain('codemie profile login --url');
+  });
+
   it('several SSO-backed profiles, no connection record: asks which one (AC2)', async () => {
     const s = await arrange({ profiles: ['work', 'prod'] });
     s.prompt.mockResolvedValueOnce({ profile: 'prod' });

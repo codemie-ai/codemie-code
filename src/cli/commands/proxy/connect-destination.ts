@@ -183,16 +183,24 @@ async function promptForProfile(names: string[], commandExample: string): Promis
     );
   }
   const active = await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null);
-  const { profile } = await inquirer.prompt<{ profile: string }>([
-    {
-      type: 'list',
-      name: 'profile',
-      message: 'Which profile should background sessions be reported with?',
-      default: active && names.includes(active) ? active : names[0],
-      choices: names.map((name) => ({ name, value: name })),
-    },
-  ]);
-  return profile;
+  try {
+    const { profile } = await inquirer.prompt<{ profile: string }>([
+      {
+        type: 'list',
+        name: 'profile',
+        message: 'Which profile should background sessions be reported with?',
+        default: active && names.includes(active) ? active : names[0],
+        choices: names.map((name) => ({ name, value: name })),
+      },
+    ]);
+    return profile;
+  } catch (error) {
+    // A closed prompt (Ctrl+C) chooses nothing: connect stops before any side effect, as a declined confirmation does.
+    if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) {
+      throw new ConfigurationError('No profile was chosen. Nothing was changed.');
+    }
+    throw error;
+  }
 }
 
 /**
@@ -279,7 +287,10 @@ export async function destinationOfProfile(
   if (!credentials?.apiUrl || !owner) {
     throw new ConfigurationError(
       `The login of profile "${name}" has no verified owner, so the background destination cannot be saved. Nothing was saved.\n` +
-      renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
+      // A profile with no login address has nothing to sign in to: setup sets the address first.
+      (loginUrl
+        ? renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
+        : renderHint({ reason: `Set a CodeMie address for profile "${name}"`, command: 'codemie setup' }))
     );
   }
   return { destination: { project, environmentUrl: credentials.apiUrl, owner, loginUrl }, credentials };

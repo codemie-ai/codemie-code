@@ -51,3 +51,41 @@ Line format: `slice | id | disposition | reason`.
 - S1 | CR-052 | unfixed (hypothetical) | Final-flush rule on a background daemon stop; narrow timing, no reproduction built.
 - S1 | CR-053 | fixed | The sweep resolves the proxy's own segment itself; a session proxy knows it from its config, so a sweep before the first successful tick no longer applies the idle-removal rule to its own undelivered sessions. Test: `otlp.plugin.segments.test.ts` "S1 CR-053: a sweep before the first successful tick keeps the undelivered sessions of the proxy's own segment".
 - S1 | CR-054 | unfixed (hypothetical) | `beforeSessionTicks` called once per walked part; no lifecycle consequence traced.
+
+## Slice 2 (S2) findings — `2026-12-02-background-destination-consent/code-review-final.json`, 33 findings
+
+Line format: `slice | id | disposition | reason`. The 17 critical and major findings (CR-001 to CR-017) were resolved or decided in slice 2 and are not part of the 113.
+
+- S2 | CR-018 | keep released behaviour | Question: whether a launcher's legacy metrics gate follows the stored destination; before the change the same step answered with the proxy profile's project, so the shape is not new.
+- S2 | CR-019 | needs a product decision | Reproduces (a yes is stored and found for a non-Latin-1 project), but refusing it at connect adds a refusal and a message no spec states; such a project's sessions stop at send time (`consent_project_unsupported`) and the project report already says no consent covers it.
+- S2 | CR-020 | keep released behaviour | Question: all-or-nothing read of `project-consent.json`; the answer store refuses on doubt by design (spec: nothing is deleted or sent on doubt).
+- S2 | CR-021 | moot | Since slice 3a a local-mode machine's hooks run under `LocalPolicy`, which gives no evidence inputs, so `stampEvidence` and `holdBinding` are never reached there; `holdBinding` is unchanged (AC2 freeze).
+- S2 | CR-022 | needs a product decision | The in-session notice by contract never carries a project name (`claude-code-otlp.notice.ts`); naming the session's project and the connect command is new wording no spec states, for a narrow trigger (a session pinned earlier to another project).
+- S2 | CR-023 | fixed in Task 1 | The test seeds now name `background-destination.json`; no `analytics-destination.json` remains under `src/`.
+- S2 | CR-024 | needs a product decision | Display only: how the `Consented folders:` row of `proxy analytics status` should mark legacy entries is not stated (the slice 2 spec states it for `consent list` only).
+- S2 | CR-025 | unfixed (test-only) | Command-level status test gap; no product behaviour.
+- S2 | CR-026 | keep released behaviour | Question: confirmation before a revoke deletes held data; the breadth is slice 2's AC10.
+- S2 | CR-027 | already fixed | `revokeConsent` now removes the old folder agreements first and stores the "no" after, so a failing removal reports a failure with nothing stored.
+- S2 | CR-028 | needs a product decision | Reproduces, but a stored "no" now wins over every old entry for that project, so the released "still authorized by" lines would be untrue for it; which entries to name, if any, is not stated.
+- S2 | CR-029 | needs a product decision | Reproduces (a stored destination with no record and no daemon state reports ok while nothing starts), but the warn finding and its fix command are new text no spec states; slice 3b's per-session lines show the held sessions.
+- S2 | CR-030 | moot | The count now comes from slice 3b's per-session lines (`projectSessionLines`), which cover the spool root and every destination segment; the line names no project, and each session line names its environment.
+- S2 | CR-031 | needs a product decision | The flag's plain notice states what the form means (slice 2: a form that stays with a new meaning prints its notice), not that this run recorded; with an unreadable answers file the next line already says nothing is recorded.
+- S2 | CR-032 | keep released behaviour | Question: whether the consent question should say a decline deletes held sessions; storing the "no" is slice 2's stated behaviour.
+- S2 | CR-033 | keep released behaviour | Question: whether any revoke ends the all-folders carry-over; slice 2 states the carry-over rule.
+- S2 | CR-034 | fixed | Closing the profile list (Ctrl+C) at `proxy connect` now stops with "No profile was chosen. Nothing was changed." instead of a raw prompt error. Test: `connect-destination.test.ts` "S2 CR-034: a profile list closed with Ctrl+C (%s) says no profile was chosen and nothing changed".
+- S2 | CR-035 | keep released behaviour | Question: connect stops without a verified login; slice 2 requires a stored destination to have an owner.
+- S2 | CR-036 | fixed | A profile with no login address now gets the hint `codemie setup` instead of `codemie profile login --url ` with an empty address. Test: `connect-destination.test.ts` "S2 CR-036: a profile with no login address names codemie setup, not a login command without an address".
+- S2 | CR-037 | needs a product decision | A login-address-only change is the same destination (project, environment, owner) under slice 2's rule, which asks only on a different destination; printing a line for it is a new notice.
+- S2 | CR-038 | unfixed (test-only) | Scope/consent note has no test; no product behaviour.
+- S2 | CR-039 | unfixed (hypothetical) | No input found that leaves `connectDestination` unset for a Claude Code connect; reachability unconfirmed.
+- S2 | CR-040 | needs a product decision | Slice 2 states that the destination's owner is the owner of the answer; skipping the question when another account is signed in is a new rule no spec states.
+- S2 | CR-041 | not reproducible | For an SSO profile the daemon's sync URL and the login's API URL name the same API identity; no input was found where they differ, so the daemon's segment matches the hooks'.
+- S2 | CR-042 | unfixed (test-only) | Failed destination save has no test; no product behaviour.
+- S2 | CR-043 | needs a product decision | Reproduces on a failing store write, but what connect should do with a daemon already started on the unsaved destination (restart on the stored one, or keep) is not stated; the run exits non-zero and names the failure.
+- S2 | CR-044 | keep released behaviour | Question: whether a corrupt analytics record should stop the proxy start; slice 2 states readers never fall back on an unreadable record.
+- S2 | CR-045 | unfixed (hypothetical) | Undefined keys spread into spawn options; reachability unconfirmed, no consumer that overwrites a derived value traced.
+- S2 | CR-046 | fixed | `proxy analytics status` on a local-mode daemon beside a leftover `background-destination.json` (readable or not) no longer prints a background destination, as the report's own contract says for a local-mode daemon. The hook-path readers (`backgroundDestination`, `resolveHookCredentials`) are moot: since slice 3a a local machine's hooks resolve their destination through the local collection (`destination: async () => null`) and stamp nothing; `backgroundDestination` is unchanged (AC2 freeze), so no hook p95 rerun. Test: `analytics-project-report.test.ts` "S2 CR-046: a local-mode daemon beside a leftover %s destination file reports no destination".
+- S2 | CR-047 | fixed | A stored destination with a blank project, environment, owner or login address reads as unreadable (named by its file, never a fallback), and the writer refuses to save one. Test: `stored-destination.test.ts` "S2 CR-047: stored destination with an empty project is rejected" (and the three other fields).
+- S2 | CR-048 | not reproducible | Session-proxy sessions spool under their destination segment, not at the spool root, so the root pass meets no session-proxy session; no input was found that spools one at the root.
+- S2 | CR-049 | needs a new mechanism | The refusal pass and a CLI grant or a release run in two processes with no shared lock (the session lock is single-process); decided in the spec.
+- S2 | CR-050 | unfixed (performance) | Refusal pass rewalks the spool on each tick while a "no" exists; no behaviour consequence.

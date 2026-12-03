@@ -85,4 +85,18 @@ describe('stored destination', () => {
     expect(sameDestination(stored, { ...value, owner: 'someone@example.com' })).toBe(false);
     expect(ownerHash(value.owner)).toHaveLength(64);
   });
+
+  it.each(['project', 'environmentUrl', 'owner', 'loginUrl'] as const)(
+    'S2 CR-047: stored destination with an empty %s is rejected',
+    async (field) => {
+      const bytes = JSON.stringify({ version: 1, ...value, [field]: '  ', savedAt: 1 });
+      writeFileSync(file, bytes);
+      expect(await readStoredDestination()).toEqual({ kind: 'unreadable' });
+
+      rmSync(file);
+      const err = await writeStoredDestination({ ...value, [field]: '' }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConfigurationError);
+      expect(await readStoredDestination()).toEqual({ kind: 'none' });
+    }
+  );
 });

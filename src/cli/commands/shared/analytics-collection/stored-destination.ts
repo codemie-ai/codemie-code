@@ -9,7 +9,8 @@ import { atomicReplace } from '@/agents/core/evidence/record-store.js';
 /*
  * The stored destination: the one background destination the user chose with `codemie proxy connect`, kept user-local
  * (never in a repo or profile). Holds no credentials, intake URL, key or daemon-start values. Written only by proxy
- * connect. An unreadable or unknown-version file is `unreadable`: readers never fall back, the writer never overwrites.
+ * connect. An unreadable or unknown-version file, or one with a blank field, is `unreadable`: readers never fall back,
+ * the writer never overwrites.
  */
 
 const STORE_VERSION = 1;
@@ -32,12 +33,15 @@ export function storedDestinationPath(): string {
   return getCodemiePath('background-destination.json');
 }
 
+/** Every record field connect sets is a non-blank string: a blank one names no destination. */
+const nonBlank = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
+
 function validRecord(v: unknown): v is StoredDestination & { version: number } {
   if (!v || typeof v !== 'object') return false;
   const r = v as Record<string, unknown>;
   return (
     r.version === STORE_VERSION &&
-    STRING_KEYS.every((k) => typeof r[k] === 'string') &&
+    STRING_KEYS.every((k) => nonBlank(r[k])) &&
     typeof r.savedAt === 'number' &&
     Number.isFinite(r.savedAt)
   );
@@ -66,6 +70,10 @@ export async function readStoredDestination(): Promise<StoredDestinationRead> {
 
 /** Replaces the stored destination. Refuses to overwrite an unreadable or unknown-version file. Only caller: proxy connect. */
 export async function writeStoredDestination(value: Omit<StoredDestination, 'savedAt'>): Promise<void> {
+  const blank = STRING_KEYS.filter((k) => !nonBlank(value[k]));
+  if (blank.length > 0) {
+    throw new ConfigurationError(`The background destination was not saved: ${blank.join(', ')} is empty.`);
+  }
   const path = storedDestinationPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
