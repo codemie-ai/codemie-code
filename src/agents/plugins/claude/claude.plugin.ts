@@ -22,6 +22,8 @@ import {
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import chalk from 'chalk';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import stripAnsi from 'strip-ansi';
 import { resolveHomeDir } from '../../../utils/paths.js';
 import {
@@ -68,6 +70,20 @@ const TELEMETRY_OFF_ENV: Readonly<Record<string, string>> = {
 
 /** The OTLP agent the shipped plugin's marked hook entries run as: the value that confirms them in the launch env. */
 const CLAUDE_MARKED_HOOK_AGENT = 'claude-code-otlp';
+/** The command of the shipped plugin's marked hook entry, as its hooks.json names it (also after the installer localizes it). */
+const CLAUDE_MARKED_HOOK_COMMAND = `hook --agent ${CLAUDE_MARKED_HOOK_AGENT} --source plugin`;
+
+/**
+ * Whether the plugin installed at `dir` carries the marked hook entry. An installed copy of an older CLI with the same
+ * plugin version is not replaced, so the installed hooks.json is read, not assumed. Never throws.
+ */
+function installedPluginHasMarkedHooks(dir: string): boolean {
+  try {
+    return readFileSync(join(dir, 'hooks', 'hooks.json'), 'utf-8').includes(CLAUDE_MARKED_HOOK_COMMAND);
+  } catch {
+    return false;
+  }
+}
 
 // Module-level flag to track statusline management within a session.
 // Using module scope (not env var) avoids leaking internal state into subprocess environments.
@@ -668,9 +684,11 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // The shipped plugin's marked hook entries send this launch's hooks to the session proxy, and the connector's
       // entries stand down only once the launch confirms those entries are loaded: a `claude` launch whose plugin was
       // installed (the provider hook set CODEMIE_CLAUDE_EXTENSION_DIR before this one, and enrichArgs passes it as
-      // --plugin-dir). `claude-acp` passes no plugin dir, so its connector entries keep sending.
+      // --plugin-dir) and whose installed hooks.json carries the marked entry. `claude-acp` passes no plugin dir, so its
+      // connector entries keep sending.
       delete env.CODEMIE_SESSION_ANALYTICS_HOOKS;
-      if (sessionTelemetry && this.metadata.name === 'claude' && env.CODEMIE_CLAUDE_EXTENSION_DIR?.trim()) {
+      const pluginDir = env.CODEMIE_CLAUDE_EXTENSION_DIR?.trim();
+      if (sessionTelemetry && this.metadata.name === 'claude' && pluginDir && installedPluginHasMarkedHooks(pluginDir)) {
         env.CODEMIE_SESSION_ANALYTICS_HOOKS = CLAUDE_MARKED_HOOK_AGENT;
       }
       if (Object.keys(launchSettings).length > 0) {

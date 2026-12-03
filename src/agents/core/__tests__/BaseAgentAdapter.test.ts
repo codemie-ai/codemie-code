@@ -495,6 +495,37 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('https://codemie.example.com/api');
     });
 
+    it('SSO launch whose login carries the email only as an identity-token claim still gets a destination owned by it', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      const claims = Buffer.from(JSON.stringify({ email: 'claim@example.com' })).toString('base64url');
+      // A cookie login with codemie_access_token: no stored email, the claim is the owner (withVerifiedOwner returns it as is).
+      mockStoredCredentials.mockResolvedValueOnce({
+        cookies: {},
+        identityToken: `e30.${claims}.sig`,
+        apiUrl: 'https://codemie.example.com/api',
+      });
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SYNC_API_URL: 'https://codemie.example.com/api',
+        CODEMIE_PROJECT: 'proj-a',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsDestination).toEqual({
+        project: 'proj-a',
+        environmentUrl: 'https://codemie.example.com/api',
+        owner: 'claim@example.com',
+      });
+      expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBe('claim@example.com');
+    });
+
     it('SSO launch without CODEMIE_SYNC_API_URL takes the environment from the stored login apiUrl and exports it, sync env untouched', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();

@@ -46,6 +46,7 @@ vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', async (
 });
 
 import * as fs from 'fs';
+import { join } from 'path';
 import * as fsPromises from 'fs/promises';
 import { ClaudePluginMetadata } from '../claude.plugin.js';
 import { CODEMIE_ENV_FIXED_VALUES } from '../../../../cli/commands/proxy/connectors/claude-code-otlp.js';
@@ -267,6 +268,9 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
 
     it('confirms the marked hook entry only for a claude launch whose plugin is loaded (CR-016)', async () => {
       isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+      const markedHooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'codemie hook --agent claude-code-otlp --source plugin' }] }] } });
+      vi.mocked(fs.readFileSync).mockImplementation(((path: fs.PathOrFileDescriptor) =>
+        String(path).endsWith(join('hooks', 'hooks.json')) ? markedHooks : '') as typeof fs.readFileSync);
 
       const loaded = await runBeforeRun({ ...sessionEnv(), CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' });
       expect(loaded.CODEMIE_SESSION_ANALYTICS_HOOKS).toBe('claude-code-otlp');
@@ -279,6 +283,16 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
 
       const noProxy = await runBeforeRun({ CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' });
       expect(noProxy.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
+    });
+
+    it('leaves the connector entries sending when the installed plugin predates the marked entry (same plugin version)', async () => {
+      isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+      const olderHooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'codemie hook' }] }] } });
+      vi.mocked(fs.readFileSync).mockImplementation(((path: fs.PathOrFileDescriptor) =>
+        String(path).endsWith(join('hooks', 'hooks.json')) ? olderHooks : '') as typeof fs.readFileSync);
+
+      const env = await runBeforeRun({ ...sessionEnv(), CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' });
+      expect(env.CODEMIE_SESSION_ANALYTICS_HOOKS).toBeUndefined();
     });
 
     it('writes no settings file carrying a key for a launch without a session proxy', async () => {

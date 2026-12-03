@@ -1325,16 +1325,18 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     targetApiUrl: string
   ): Promise<{ owner: string; environmentUrl: string }> {
     try {
-      const [{ resolveSSOAuthForUrl }, { withVerifiedOwner }] = await Promise.all([
+      const [{ resolveSSOAuthForUrl }, { withVerifiedOwner }, { resolveEmailFromCredentials }] = await Promise.all([
         import('@/providers/plugins/sso/auth/index.js'),
         import('@/providers/core/credential-owner.js'),
+        import('@/agents/core/identity-resolver.js'),
       ]);
       const credentials =
         (env.CODEMIE_URL ? await resolveSSOAuthForUrl(env.CODEMIE_URL) : null) ??
         (await resolveSSOAuthForUrl(targetApiUrl));
       if (!credentials) return { owner: '', environmentUrl: '' };
       return {
-        owner: (await withVerifiedOwner(credentials)).email?.trim() ?? '',
+        // The owner as every other caller reads it: the identity token's claim, else the backend's answer.
+        owner: resolveEmailFromCredentials(await withVerifiedOwner(credentials)).trim(),
         environmentUrl: credentials.apiUrl?.trim() ?? '',
       };
     } catch (error) {
