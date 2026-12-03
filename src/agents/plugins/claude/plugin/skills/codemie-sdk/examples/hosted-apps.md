@@ -76,7 +76,11 @@ If `get` shows the version ready (validation passed), go to step 7 and run `acti
 codemie sdk hosted-apps activate <app-id> <version-id>
 ```
 
-It prints `Open it at: <link>`; give the user that link. Say that a new app is private, and that sharing, share links and the marketplace are set in the CodeMie UI, not here.
+It prints `Open it at: <link>`. Give the user that link and say, briefly:
+
+- The link opens the app in CodeMie, where they can see how it looks. A new app is private until they share it.
+- On the app's page in CodeMie they can share it: **Share** to pick people, or **Copy share link** for anyone with a CodeMie account (both can view, not change it), or **Publish to Marketplace** to show it to every CodeMie user.
+- Sharing is done in CodeMie, not from the CLI.
 
 ## Change an app
 

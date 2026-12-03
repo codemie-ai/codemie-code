@@ -198,7 +198,7 @@ built with `--hosted`, never `--cdn`: it exits 2 with "Not ready for hosting" wh
 from another site or file in the page: in its tags and CSS, or as an absolute URL written literally
 into an inline script (`fetch`, `WebSocket`, `import`, `new Worker`, `.src =`). It reads the page and
 does not run it, so a URL a script builds or keeps in a variable is not found; keep such URLs on the
-page's own address. To publish it, follow `codemie-sdk` `examples/hosted-apps.md`.
+page's own address. To publish it, see Step 5.
 
 - **Exit 0**: ready. **Exit 2**: a high finding, a medium look finding in the page's own
   markup or styles, or, for a deck, a "Fix:" line from the slide or layout check
@@ -220,3 +220,15 @@ page's own address. To publish it, follow `codemie-sdk` `examples/hosted-apps.md
   Self-contained: opens offline."
 
 Without Node, say so: the build cannot run. The skill's README has the manual steps.
+
+## Step 5 — Offer to publish (optional)
+
+Once the build passes, end your reply with one question: "Would you like to publish it to CodeMie
+hosted apps? You get a link you can share in CodeMie." Ask once per page; when another skill
+called this one, ask after that skill's own questions. Skip the question when the user already
+asked to publish (publish it) or said where the page goes instead (a website, an email
+attachment). Publish nothing without a yes.
+
+On a yes, build again with `--hosted` (in place of `--cdn`), then follow `codemie-sdk`
+`examples/hosted-apps.md`: it confirms the app's name, description and project, deploys, asks
+before the version goes live, and gives the user the link and what they can do with it in CodeMie.
