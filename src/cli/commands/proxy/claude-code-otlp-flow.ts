@@ -8,7 +8,7 @@ import chalk from 'chalk';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
-import { CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE, writeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
+import { writeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
 import type { AllowlistScope } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { readAllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
@@ -44,7 +44,6 @@ export async function runClaudeCodeOtlp(options: ClaudeCodeOtlpRunOptions): Prom
   const label = CLAUDE_CODE_OTLP_LABEL;
   try {
     await writeClaudeCodeOtlpConfig({
-      promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE,
       overwrite: options.overwrite,
       scope: options.scope,
       keepProjectList: options.keepProjectList,
@@ -94,7 +93,7 @@ export async function confirmClaudeCodeOtlp(
   const repositoryName = scope === 'project' ? await resolveRepositoryName(resolveProjectRoot()) : undefined;
 
   if (includePersonalSubscriptions && scope === 'project') {
-    await resolveConsentProject(resolveProjectRoot());
+    await resolveConsentProject(resolveProjectRoot(), undefined, display.profile);
   }
 
   if (yes) {
@@ -105,7 +104,7 @@ export async function confirmClaudeCodeOtlp(
     return { workConsent: includePersonalSubscriptions, deniedQuestion: false };
   }
 
-  const askConsent = !includePersonalSubscriptions && (await canAskWorkConsent(scope));
+  const askConsent = !includePersonalSubscriptions && (await canAskWorkConsent(scope, display.profile));
   const confirmation = await promptAnalyticsConfirmation({
     profile: display.profile,
     codeMieUrl: display.codeMieUrl,
@@ -127,10 +126,11 @@ export async function confirmClaudeCodeOtlp(
  * A `ConfigurationError` is the expected "no usable project" answer; any other failure (config or filesystem) is logged
  * and also skips the question, so the connect itself keeps working.
  */
-async function canAskWorkConsent(scope: AllowlistScope): Promise<boolean> {
+async function canAskWorkConsent(scope: AllowlistScope, profile: string): Promise<boolean> {
   if (scope === 'user') return true;
   try {
-    await resolveConsentProject(resolveProjectRoot());
+    // The profile being connected: the daemon still runs on the previous one until the connect switches it
+    await resolveConsentProject(resolveProjectRoot(), undefined, profile);
     return true;
   } catch (error) {
     if (!(error instanceof ConfigurationError)) {

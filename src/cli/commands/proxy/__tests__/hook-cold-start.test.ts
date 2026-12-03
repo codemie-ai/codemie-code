@@ -12,9 +12,9 @@ const AGENT = 'claude-code-otlp';
 vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: { getActiveProfileName: vi.fn(), load: vi.fn() },
 }));
-vi.mock('../../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../../providers/core/codemie-auth-helpers.js')>()),
-  getStoredPlatformCredentials: vi.fn().mockResolvedValue({ token: 't' }),
+vi.mock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuth: vi.fn().mockResolvedValue({ type: 'jwt', token: 't', apiUrl: 'https://codemie.example.invalid', url: 'https://codemie.example.invalid' }),
 }));
 vi.mock('@/utils/processes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/processes.js')>()),
@@ -165,7 +165,7 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
   it('looks up the credentials of the profile provider, not a hard-coded one', async () => {
     const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { getStoredPlatformCredentials } = await import('../../../../providers/core/codemie-auth-helpers.js');
+    const { resolveSSOAuth } = await import('../../../../providers/plugins/sso/auth/index.js');
     const { logger } = await import('../../../../utils/logger.js');
     // An unstubbed logger opens a log file under the temporary home; Windows cannot delete it while open.
     for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
@@ -180,7 +180,7 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
 
     await ensureOtlpProxy(AGENT);
 
-    expect(getStoredPlatformCredentials).toHaveBeenCalledWith(
+    expect(resolveSSOAuth).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'custom-sso' })
     );
   });

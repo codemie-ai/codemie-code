@@ -28,11 +28,11 @@ import {
   isOlderDaemon,
   readConnectionRecord,
   readState,
+  spawnDaemon,
   stopDaemon,
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
-import { spawnDaemon } from './daemon-spawn.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, DaemonLockError, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { describeProjectBinding, sanitizeDisplayText, type ProjectBindingState } from '../../../utils/project-binding.js';
@@ -107,6 +107,7 @@ import {
   type AnalyticsTargetKey,
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
+import { printAnalyticsProject } from './analytics-project-report.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -423,9 +424,10 @@ export async function assertSsoCredentials(
 ): Promise<void> {
   let loginUrl: string | null = null;
   try {
-    const { getStoredPlatformCredentials } = await import('../../../providers/core/codemie-auth-helpers.js');
-    const creds = await getStoredPlatformCredentials({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
-    if (!creds) {
+    const { resolveSSOAuth } = await import('../../../providers/plugins/sso/auth/index.js');
+    // Any stored login counts, whichever credential type it holds.
+    const auth = await resolveSSOAuth({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
+    if (!auth) {
       // Bare `profile login` targets the active profile; any other profile needs its own host.
       const activeProfileName = await resolveActiveProfileName();
       loginUrl = activeProfileName === profileName ? '' : ` --url ${resolveLoginUrl(baseUrl, codeMieUrl)}`;
@@ -1401,7 +1403,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     memberOk.set(target.key, r.ok);
     // The consent is recorded only once Claude Code settings are written; a denied question leaves the way to grant it later.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
-      if (agreement.workConsent) results.push(await recordConnectConsent(scope));
+      if (agreement.workConsent) results.push(await recordConnectConsent(scope, profile));
       else if (agreement.deniedQuestion) printEnableLaterHint(scope);
     }
   }
@@ -1421,6 +1423,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   if (results.some((r) => r.ok)) {
     await writeConnectionRecord(state, profile, { port: state.port });
     await moveClientsToNamedKeys(state, targetOk);
+    await printAnalyticsProject({ profile: state.profile });
   }
 
   // Spec §3.4: after all requested targets run, list the ones that failed; successes

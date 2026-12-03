@@ -19,11 +19,15 @@ export const TEXT_FIELD_LIMITS: Readonly<Record<string, number>> = {
   description: MAX_TOOL_FIELD_CHARS,
 };
 
-/** Top-level identifier fields that are never free text; masking must not touch them. */
+/**
+ * Top-level fields that are never free text; masking must not touch them: the identifier fields, and `tools`, the
+ * per-tool counters of a session summary and a subagent usage event. Its keys are tool names, and masking by key name
+ * would replace the counters of a tool whose name looks like a secret (`mcp__vault__request_secret`).
+ */
 export const UNMASKED_FIELD_KEYS: ReadonlySet<string> = new Set([
   'session_id', 'type', 'timestamp', 'file_path', 'skill_name', 'subagent_type', 'fork_agent_id',
   'hook_event_name', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'agent_name',
-  'notification_type', 'error_type',
+  'notification_type', 'error_type', 'tools',
 ]);
 
 export function boundedText(value: unknown, maxChars: number): string {
