@@ -6,6 +6,14 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Added
 
+- On a machine in the local analytics mode (no client connected to a CodeMie project), the `codemie-<agent>` launchers, `codemie setup` and `--task` runs work as on any machine and no launcher starts the backend proxy daemon: an SSO launch starts only its own session proxy, and the background daemon is started by a hook or the `codemie-claude` refresh through the local collection
+- `codemie analytics sync install` follows a live connection: a machine with a connected client gets the project-backed collection, one without gets the local mode, and the install prints the profile line it chose. A machine whose install had no local mode is switched to it once by a scheduled run, with one notice on stderr at the next command in a terminal
+- `codemie proxy connect` on a local-mode machine asks before it replaces the local analytics folder with the project connection (`--yes` replaces it); "Local analytics folder replaced by the project connection." prints only after a client was wired, and a connect that wires nothing says the machine stays in the local mode
+- `codemie proxy doctor`, `codemie doctor`, `codemie analytics sync status` and `codemie proxy analytics status` show one line per analytics session; `codemie proxy analytics status --json` carries them as `sessions`
+- Before it saves a new background destination, `codemie proxy connect` checks that the signed-in account holds the project: a project it does not hold, or a refused login, stops connect with nothing saved (`--yes` included); a failed check lets connect go on with a notice on stderr
+- `codemie proxy analytics resend` lists the held sessions it would release and asks `Release <n> held sessions?`; `--yes` asks nothing. A session held in both the spool root and the signed-in segment counts once
+- `codemie proxy disconnect --claude-otlp` lists the routed Claude Desktop and VS Code extension routes and asks before it removes them (`--yes` asks nothing)
+- `codemie proxy connect --claude-otlp` prints a notice, when it routes or refreshes Claude Desktop or the VS Code extension, naming `--claude-desktop` and `--vscode-claude-code`
 - `codemie-claude` and `codemie-copilot` launches on CodeMie inference (SSO) report their analytics through their own session proxy to the launch profile's project, with no `codemie proxy connect` needed. The Copilot launcher writes `hooks/codemie-copilot-launcher-hooks.json` into `$COPILOT_HOME`
 - `codemie hook --source <name>` tells a hook which entry invoked it, so an event reaches the analytics once when both a launch's entry and a connector's entry fire
 
@@ -21,6 +29,28 @@ All notable changes to this project are documented in this file, following [Keep
 - Consent for analytics from personal Claude subscriptions is one answer, yes or no, per project, environment and login owner, valid in every folder. `codemie proxy connect --claude-otlp` asks it once, only when no answer is stored for the background destination; Decline stores a "no", which is never asked again and still wires the hooks (connect says these sessions are not reported, with `codemie proxy analytics consent grant`). A stored "no" stands against `--yes` and `--include-personal-subscriptions`, which then print a notice; `--yes` alone records no answer. An existing all-repositories agreement becomes a yes for the chosen project at the next connect without a question, and sessions already running under the old agreement keep publishing; repeating a yes changes nothing for the sessions under it; folder-only agreements no longer count for it. `consent grant [path]`, `grant --all` and `grant --project <the chosen project>` record a yes for the whole project, `grant --project <another>` records nothing; `consent revoke [path]` and `revoke --all` store a "no" and still remove the old agreements they removed before (with no background destination saved they remove the old agreement and say that no "no" was stored); the path, `--all` and `connect --scope project` forms print a note saying so. `consent list` shows the answers and the old agreements. `work-consent.json` is left as it is (older CLIs still read it); answers live in `project-consent.json`
 - `codemie proxy disconnect` keeps the saved background destination and the consent answer: the next connect without `--profile` asks for neither
 - A `proxy connect` without a background connector (`--vscode`, `--codex-desktop`, `--omp` alone) runs on its profile as before and saves no background destination
+
+### Fixed
+
+- An SSO launch with a session proxy started from a JWT launch's shell reports its analytics to its own session proxy; it was silently not reported before
+- A session's destination record is written atomically, so an interrupted write no longer leaves a partial record that holds the session for good
+- Undelivered sessions in other destination segments keep their evidence records against eviction, and a running background daemon follows a re-login as another user to that user's segment
+- Closing the profile list at `codemie proxy connect` ends with "No profile was chosen. Nothing was changed."; a chosen profile with no address hints `codemie setup`; a `background-destination.json` with a blank project, environment, owner or login is treated as unreadable
+- `codemie proxy analytics status` on a local-mode machine no longer prints background destination lines from a leftover `background-destination.json`
+- `codemie doctor` and `codemie analytics sync status` keep the local spool's session lines when the analytics folder cannot be read
+
+### Deprecated
+
+Each form below still works until its removal date and prints a one-line notice to stderr naming its replacement.
+
+<!-- deprecation-table:start -->
+| Old | New | Removal |
+| --- | --- | --- |
+| `codemie proxy connect --yes without --profile` | `codemie proxy connect --yes --profile <name>` | 2026-12-31 |
+| `codemie proxy analytics resend without --yes in a non-interactive run` | `codemie proxy analytics resend --yes` | 2026-12-31 |
+| `codemie proxy disconnect --claude-otlp without --yes in a non-interactive run` | `codemie proxy disconnect --claude-otlp --yes` | 2026-12-31 |
+| `codemie proxy connect --claude-otlp routing Claude Desktop and the VS Code extension` | `--claude-desktop` / `--vscode-claude-code` | 2026-12-31 |
+<!-- deprecation-table:end -->
 
 ## [0.17.5] - 2026-12-01
 
@@ -152,11 +182,7 @@ Each form below still works until its removal date and prints a one-line notice 
 | `codemie proxy analytics disconnect-folder` | `codemie proxy analytics consent revoke` | 2026-12-31 |
 | `codemie proxy connect --force` | `codemie proxy connect --overwrite` / `codemie proxy restart` | 2026-12-31 |
 | `codemie proxy connect --silent` | `codemie proxy connect --yes` | 2026-12-31 |
-| `codemie proxy connect --yes without --profile` | `codemie proxy connect --yes --profile <name>` | 2026-12-31 |
-| `codemie proxy analytics resend without --yes in a non-interactive run` | `codemie proxy analytics resend --yes` | 2026-12-31 |
-| `codemie proxy disconnect --claude-otlp without --yes in a non-interactive run` | `codemie proxy disconnect --claude-otlp --yes` | 2026-12-31 |
 | `codemie analytics --include-external` | `codemie analytics --include-external always` | 2026-12-31 |
-| `codemie proxy connect --claude-otlp routing Claude Desktop and the VS Code extension` | `--claude-desktop` / `--vscode-claude-code` | 2026-12-31 |
 | `codemie proxy connect --claude-code-otlp` | `codemie proxy connect --claude-otlp` (also connects Claude Desktop and the VS Code Claude Code extension) | 2026-12-31 |
 | `codemie proxy connect --copilot-chat-otlp` | `codemie proxy connect --copilot-otlp` (connects both Copilot Chat and Copilot CLI) | 2026-12-31 |
 | `codemie proxy connect --copilot-cli-otlp` | `codemie proxy connect --copilot-otlp` (connects both Copilot Chat and Copilot CLI) | 2026-12-31 |
