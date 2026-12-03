@@ -5,7 +5,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SSOCredentials } from '../../../../../core/types.js';
@@ -87,5 +87,21 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
     expect(posts).toEqual([{ url: 'https://seg.example.com/v1/analytics/cli-analytics/event-hooks', project: 'Proj Seg' }]);
     expect(await readFile(join(otherDir, 's-other.status'))).toEqual(before);
     expect(readStateMock).not.toHaveBeenCalled();
+  });
+
+  it('S1 CR-053: a sweep before the first successful tick keeps the undelivered sessions of the proxy\'s own segment', async () => {
+    const dir = await seed('s-own', DEST);
+    const at = new Date(Date.now() - 91 * 86_400_000); // idle past the evidence idle limit, never delivered
+    for (const name of await readdir(dir)) await utimes(join(dir, name), at, at);
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    // No login yet: no tick has computed the segment.
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentials: undefined,
+      config: { analyticsKey: 'test-launch-key', analyticsDestination: DEST },
+    } as never);
+
+    await (interceptor as unknown as { runSweep: () => Promise<void> }).runSweep();
+
+    expect((await readdir(dir)).sort()).toEqual(['s-own.hooks.ndjson', 's-own.status']);
   });
 });

@@ -1392,6 +1392,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       // The single place a launch learns its session proxy's analytics intake (SSO launches only): the hook path and
       // the agent-specific launchers read these, and add nothing but their own variables afterwards.
       if (config.analyticsKey && config.analyticsDestination) {
+        // A JWT session's off marker inherited from the parent shell would win over this launch's own intake.
+        delete env.CODEMIE_SESSION_ANALYTICS_OFF;
         env.CODEMIE_SESSION_ANALYTICS_URL = url;
         env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
         env.CODEMIE_SESSION_ANALYTICS_OWNER = config.analyticsDestination.owner;

@@ -672,6 +672,26 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBeUndefined();
       log.mockRestore();
     });
+
+    it('S1 CR-032: an SSO launch started from a JWT session\'s shell reports its analytics to its own session proxy', async () => {
+      mockStoredCredentials.mockResolvedValueOnce({ email: 'owner@example.com', cookies: {}, apiUrl: 'https://codemie.example.com/api' });
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_URL: 'https://codemie.example.com',
+        CODEMIE_SYNC_API_URL: 'https://codemie.example.com/api',
+        CODEMIE_PROJECT: 'proj-a',
+        CODEMIE_SESSION_ANALYTICS_OFF: 'jwt', // inherited from the parent JWT launch
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const { destinationFromEnv } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBeUndefined();
+      expect(destinationFromEnv(env)).toMatchObject({ source: 'session-proxy', owner: 'owner@example.com', project: 'proj-a' });
+    });
   });
 
   describe('reasoning effort injection', () => {

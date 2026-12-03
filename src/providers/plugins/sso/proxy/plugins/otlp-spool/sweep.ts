@@ -37,9 +37,8 @@ import { abandonedSessionGraceMs, endedSessionGraceMs, evidenceRecordIdleDays } 
  * than the abandonment timeout may have its spool removed. That is safe — the
  * next producer write recreates the status and spool files from scratch.
  */
-/** Sessions with undelivered spool bytes: their evidence records must never be evicted. */
-export async function pendingSpoolSessionIds(): Promise<Set<string>> {
-  const pending = new Set<string>();
+/** Adds to `pending` each session of the current segment (or the root) that still has undelivered spool bytes. */
+async function addPendingHere(pending: Set<string>): Promise<void> {
   for (const sessionId of await listSessionIds()) {
     try {
       const status = (await readStatus(sessionId)) ?? createStatus();
@@ -49,12 +48,26 @@ export async function pendingSpoolSessionIds(): Promise<Set<string>> {
       pending.add(sessionId); // unknown state: protect
     }
   }
+}
+
+/**
+ * Sessions with undelivered spool bytes, here (the spool root or the current segment) and in every other destination
+ * segment: evidence records are shared by all segments, so none of these may have its record evicted.
+ */
+export async function pendingSpoolSessionIds(): Promise<Set<string>> {
+  const pending = new Set<string>();
+  await addPendingHere(pending);
+  const here = currentSpoolSegment();
+  for (const segment of await listSpoolSegments()) {
+    if (segment !== here) await withSpoolSegment(segment, () => addPendingHere(pending));
+  }
   return pending;
 }
 
 /**
  * Sweeps the spool root and the proxy's own destination segment (`segment`) by the drained/grace rules, and removes
- * every session of another segment idle past the evidence idle limit, judged by its files' mtimes alone.
+ * every session of another segment idle past the evidence idle limit, judged by its files' mtimes alone. The undelivered
+ * sessions of every segment keep their evidence records.
  */
 export async function sweepSpool(segment?: string): Promise<void> {
   const pending = new Set<string>();
@@ -72,7 +85,12 @@ export async function sweepSpool(segment?: string): Promise<void> {
     }
   });
   for (const other of await listSpoolSegments()) {
-    if (other !== segment) await withSpoolSegment(other, removeIdleSessions);
+    if (other === segment) continue;
+    // Another proxy's undelivered sessions pin their evidence records as well (the records are shared).
+    await withSpoolSegment(other, async () => {
+      await addPendingHere(pending);
+      await removeIdleSessions();
+    });
   }
   // Evidence records have their own retention (90 d idle / file cap); records of sessions with
   // undelivered spool are never evicted. reserve:1 keeps room for the next new session.

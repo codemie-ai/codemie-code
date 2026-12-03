@@ -81,6 +81,8 @@ class OtlpInterceptor implements ProxyInterceptor {
   private lastStoredRead = 0;
   private stopped = false;
   private segment?: string;
+  /** The login owner `segment` was computed for (a background daemon's). */
+  private segmentOwner?: string;
   private readonly intake: OtlpIntake;
 
   constructor(
@@ -108,14 +110,17 @@ class OtlpInterceptor implements ProxyInterceptor {
   }
 
   /**
-   * This proxy's own destination segment, computed once, by the startup tick: a session proxy's from its configured
-   * destination; a background daemon's from its login's verified owner on its environment (retried by each tick until
-   * one is known). A JWT login or an unknown owner has none and walks the spool root only.
+   * This proxy's own destination segment: a session proxy's from its configured destination, computed once; a background
+   * daemon's from its login's verified owner on its environment (retried by each tick until one is known, and computed
+   * again when a re-login changes the owner). A JWT login or an unknown owner has none and walks the spool root only.
+   * Called without credentials it answers what is known.
    */
   private async ownSegment(creds?: SSOCredentials | JWTCredentials): Promise<string | undefined> {
-    if (this.segment === undefined && (this.config?.analyticsDestination || creds)) {
-      const owner = creds ? resolveEmailFromCredentials(creds) : '';
+    const owner = creds ? resolveEmailFromCredentials(creds) : '';
+    const ownerChanged = !this.config?.analyticsDestination && !!creds && owner !== this.segmentOwner;
+    if ((this.segment === undefined || ownerChanged) && (this.config?.analyticsDestination || creds)) {
       this.segment = await ownSpoolSegment(this.config, creds, owner);
+      this.segmentOwner = owner;
     }
     return this.segment;
   }
@@ -206,7 +211,8 @@ class OtlpInterceptor implements ProxyInterceptor {
     }
 
     try {
-      await sweepSpool(this.segment);
+      // Resolved here too: a session proxy knows its segment from its config before any tick has computed it.
+      await sweepSpool(await this.ownSegment());
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.debug('[otlp-ingest] sweep error', ...sanitizeLogArgs({ err: msg }));

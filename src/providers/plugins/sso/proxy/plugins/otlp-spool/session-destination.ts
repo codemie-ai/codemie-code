@@ -2,8 +2,9 @@
  * The destination a session is spooled with: recorded once, by the first session proxy that spools the session, and
  * kept for every later post of the same session id (a resumed session stays in its first destination's segment).
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
+import { publish } from '@/agents/core/evidence/record-store.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SessionAnalyticsDestination } from '../../proxy-types.js';
@@ -31,7 +32,9 @@ export async function readSessionDestination(sessionId: string): Promise<Session
 
 /**
  * The destination `sessionId` is spooled with: the recorded one, else `configured`, recorded now with an exclusive
- * create so two concurrent first posts agree on one. An unreadable record is left as it is and `configured` is used.
+ * create so two concurrent first posts agree on one. The record is written to a temp file and linked into place, so
+ * no reader ever sees a partial record and an interrupted write leaves no record behind. An unreadable record is left as it
+ * is and `configured` is used.
  * A session id that is not a safe file name (it may come from a request body) or a `configured` destination with no
  * environment or owner is never recorded: `configured` is answered and no path is built from the id.
  */
@@ -49,10 +52,11 @@ export async function claimSessionDestination(
   if (!isSafeSessionId(sessionId) || !asDestination(own)) return own;
   try {
     await mkdir(spoolBaseRoot(), { recursive: true, mode: 0o700 });
-    await writeFile(destinationRecordFile(sessionId), JSON.stringify(own), { flag: 'wx', mode: 0o600 });
-    return own;
+    // Strict: where a hard link is unsupported nothing is recorded, rather than an exclusive create a reader could see
+    // half-written.
+    if ((await publish(destinationRecordFile(sessionId), JSON.stringify(own), { strict: true })) === 'won') return own;
+    return (await readSessionDestination(sessionId)) ?? own;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return (await readSessionDestination(sessionId)) ?? own;
     logger.debug(
       '[otlp-spool] session destination record not written',
       ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.name : 'error' })

@@ -21,3 +21,33 @@
 - **Deprecation tables** — the tips validator (`checkDeprecationTables`, `src/utils/tips-validator.ts`) accepts the union
   of the two marked deprecation tables (`CHANGELOG.md` and `docs/PROXY-AND-ANALYTICS.md`) as one set: a registry entry
   needs a row in at least one of them, so either table alone may be incomplete without the check failing.
+
+## Slice 1 (S1) findings — `2026-12-01-session-proxy-analytics/code-review-final.json`, 25 findings
+
+Line format: `slice | id | disposition | reason`.
+
+- S1 | CR-030 | needs a product decision | Reproduces: a non-proxy CodeMie launch keeps the parent SSO session's intake env. No spec states the outcome for a nested CodeMie launch, and slice 1 Behaviour 4 intends child processes to inherit the key; the JWT half is already covered (the off marker wins over an inherited intake).
+- S1 | CR-031 | unfixed (hypothetical) | Unbounded login lookup on launch; reachability unconfirmed, no trigger built.
+- S1 | CR-032 | fixed | An SSO launch with a session proxy now drops an inherited `CODEMIE_SESSION_ANALYTICS_OFF=jwt` before exporting its intake, so its hooks report to its own session proxy. Test: `BaseAgentAdapter.test.ts` "S1 CR-032: an SSO launch started from a JWT session's shell reports its analytics to its own session proxy".
+- S1 | CR-033 | unfixed (hypothetical) | Orphan destination records at the spool root for sessions never spooled; small files, no data or user outcome.
+- S1 | CR-034 | unfixed (test-only) | Test state reset in the test body and a shared temp directory; no product behaviour.
+- S1 | CR-035 | unfixed (hypothetical) | Routing proof built from env without a liveness check; reachability unconfirmed, no trigger built.
+- S1 | CR-036 | needs a product decision | Reproduces on an unwritable temp dir, but the fallback the review proposes (route Claude's OTel through the connected home's background daemon for a session-proxy launch) is a new routing no spec states.
+- S1 | CR-037 | unfixed (performance) | A process start per hook event that then stands down; no behaviour consequence.
+- S1 | CR-038 | needs a product decision | The launcher's Copilot hook file has no heal or uninstall counterpart; adding one is new behaviour on the connector/uninstall paths, and a stale entry fails open.
+- S1 | CR-039 | needs a new mechanism | A failed session-proxy batch is dropped by design (`forwardOtlpEventsToSpool` never holds it); keeping it needs a recovery sender, a slice 1 non-goal.
+- S1 | CR-040 | unfixed (hypothetical) | URL-only vs URL-and-key predicates differ only for a half-set env the launcher never produces.
+- S1 | CR-041 | needs a product decision | The note states a standing rule that is true whatever the command did; no spec says it prints only on success. Keep released behaviour.
+- S1 | CR-042 | needs a product decision | `resend` walks the background destination's segment only; releasing other environments' segments needs a login per environment and a choice of scope no spec states.
+- S1 | CR-043 | unfixed (hypothetical) | A third adapter's hook inheriting the session env; narrow trigger, no reproduction built.
+- S1 | CR-044 | unfixed (hypothetical) | A session-proxy launch on a local-mode machine; what it means there is a design question, no reproduction built.
+- S1 | CR-045 | unfixed (hypothetical) | `endpoint.profile` undefined for segment sessions; no consumer traced.
+- S1 | CR-046 | moot | Slice 3b's per-session status lines (`session-lines.ts`, printed by `proxy analytics status`, the project report and doctor) list every session of the spool root and of every destination segment with its state, so held session-proxy sessions are reported.
+- S1 | CR-047 | fixed | The session destination record is published through the evidence store's temp-file + hard-link `publish` (strict), so a reader never sees a partial record and an interrupted write leaves no record that holds the session for good. A record damaged by other means still splits intake (configured) and forwarder (hold): left as is. Test: `otlp-spool/__tests__/session-destination.test.ts` "S1 CR-047: destination record survives an interrupted write".
+- S1 | CR-048 | fixed | The sweep and `pendingSpoolSessionIds` now count the undelivered sessions of every destination segment as pending, so their shared evidence records are not evicted. Tests: `otlp-spool/__tests__/sweep.test.ts` "S1 CR-048: an undelivered session in another segment keeps its evidence record" and "S1 CR-048: a new record's eviction pass also keeps the record of an undelivered session in another segment".
+- S1 | CR-049 | needs a new mechanism | The idle-segment delete races the owning proxy, another process; the session lock is single-process, so no existing lock is taken by both parties (decided in the spec).
+- S1 | CR-050 | unfixed (performance) | Hooks spool parsed at stop for every session with hooks; no behaviour consequence shown.
+- S1 | CR-051 | fixed | A background daemon computes its own segment again when a re-login changes the verified owner, so it walks the new login's segment and stops walking the previous one. Test: `otlp.plugin.owner-refresh.test.ts` "S1 CR-051: after a re-login as another user the daemon walks the new login's segment, not the previous one".
+- S1 | CR-052 | unfixed (hypothetical) | Final-flush rule on a background daemon stop; narrow timing, no reproduction built.
+- S1 | CR-053 | fixed | The sweep resolves the proxy's own segment itself; a session proxy knows it from its config, so a sweep before the first successful tick no longer applies the idle-removal rule to its own undelivered sessions. Test: `otlp.plugin.segments.test.ts` "S1 CR-053: a sweep before the first successful tick keeps the undelivered sessions of the proxy's own segment".
+- S1 | CR-054 | unfixed (hypothetical) | `beforeSessionTicks` called once per walked part; no lifecycle consequence traced.

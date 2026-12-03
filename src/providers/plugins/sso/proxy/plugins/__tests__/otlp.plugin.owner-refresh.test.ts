@@ -15,6 +15,8 @@ const m = vi.hoisted(() => ({
   fresh: vi.fn(),
   userInfo: vi.fn(),
   tick: vi.fn(),
+  /** Session ids listed inside each destination segment (none unless a test sets them). */
+  segments: {} as Record<string, string[]>,
 }));
 
 vi.mock('../otlp-spool/auth-state.js', () => ({
@@ -26,7 +28,13 @@ vi.mock('../otlp-spool/auth-state.js', () => ({
 vi.mock('../otlp-spool/spool-paths.js', async (orig) => {
   const actual = await orig<typeof import('../otlp-spool/spool-paths.js')>();
   // One root session; the daemon's own login segment (its login's apiUrl, no syncApiUrl) holds none.
-  return { ...actual, listSessionIds: async () => (actual.currentSpoolSegment() ? [] : ['sess-1']) };
+  return {
+    ...actual,
+    listSessionIds: async () => {
+      const segment = actual.currentSpoolSegment();
+      return segment ? (m.segments[segment] ?? []) : ['sess-1'];
+    },
+  };
 });
 vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick, applyConsentRefusals: async () => 0, applyStoredDestinationRefusals: async () => 0 }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (orig) => ({
@@ -60,6 +68,7 @@ beforeEach(() => {
   m.fresh.mockReset().mockImplementation(async () => m.stored);
   m.userInfo.mockReset();
   m.tick.mockReset().mockResolvedValue(undefined);
+  m.segments = {};
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -85,6 +94,27 @@ describe('OtlpInterceptor tick follows the stored login without a stale marker',
     const hookSide = forwarderIdentity(await withVerifiedOwner(login('B')));
     expect(sentOwner(1)).toBe(ownerHash('b@example.com'));
     expect(sentOwner(1)).toBe(hookSide!.owner_hash);
+  });
+
+  it('S1 CR-051: after a re-login as another user the daemon walks the new login\'s segment, not the previous one', async () => {
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    m.segments = {
+      [spoolSegment({ environmentUrl: API, owner: 'a@example.com' })]: ['sess-a'],
+      [spoolSegment({ environmentUrl: API, owner: 'b@example.com' })]: ['sess-b'],
+    };
+    m.userInfo.mockImplementation(async (_api: string, cookies: Record<string, string>) =>
+      user(cookies._oauth2_proxy === 'A' ? 'a@example.com' : 'b@example.com'));
+    m.stored = login('A');
+    const interceptor = daemonStartedWith(login('A'));
+
+    await tickOf(interceptor);
+    expect(m.tick.mock.calls.map((call) => call[0])).toEqual(['sess-1', 'sess-a']);
+
+    m.stored = login('B'); // user signs in as someone else; the daemon is not restarted
+    vi.setSystemTime(Date.now() + CREDENTIAL_REFRESH_INTERVAL_MS + 1);
+    m.tick.mockClear();
+    await tickOf(interceptor);
+    expect(m.tick.mock.calls.map((call) => call[0])).toEqual(['sess-1', 'sess-b']);
   });
 
   it('old login rejected by /v1/user -> still moves to the fresh stored login', async () => {
