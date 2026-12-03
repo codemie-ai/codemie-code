@@ -29,8 +29,7 @@ export interface ProxyStartOptions {
   profile?: string;
 }
 
-/** The port in `value`, or `fallback` when it is empty. Throws a `ConfigurationError` when it is not a positive integer. */
-export function parsePortOption(value: string | undefined, fallback: number): number {
+function parsePortOption(value: string | undefined, fallback: number): number {
   if (!value) {
     return fallback;
   }

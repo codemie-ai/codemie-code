@@ -24,7 +24,6 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { SyncTargetMissingError } from '@/utils/errors.js';
 
 import { loadSyncSettings } from './config-store.js';
-import { realIdentityDeps, resolveSyncIdentity } from './identity.js';
 import { lookbackText, webhookHost } from './format.js';
 import { readMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
@@ -33,7 +32,6 @@ import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from '
 import type { JobState, Scheduler } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
-import type { StatusContext } from '../../shared/analytics-collection/types.js';
 
 /** Every side effect `runStatus` needs, injected so tests run without a real scheduler, fs
  * or clock. `createRealStatusDeps()` below wires the real ones. */
@@ -49,11 +47,6 @@ export interface StatusDeps {
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
   now(): Date;
   print(line: string): void;
-  /** The mode's own lines, printed after the first line of an installed status; `context.job` is the
-   * scheduler of the saved name. */
-  modeLines(context: StatusContext): string[] | Promise<string[]>;
-  /** The sync email; rejects when there is none. */
-  resolveIdentity(): Promise<string>;
 }
 
 /** One parsed outcome line from the run log. */
@@ -63,7 +56,7 @@ export interface LastRun {
 }
 
 // Matches a run-log line's `<ISO> <outcome> ...` prefix (see `run-sync.ts#formatLogLine`):
-// `ok sent <name> <bytes>` | `ok sent <n> files <total bytes>` | `skip <reason>` | `fail <category> <detail>`, with an optional
+// `ok sent <name> <bytes>` | `skip <reason>` | `fail <category> <detail>`, with an optional
 // trailing ` target=<id>` (single leading space, very end of line). Lines that don't start
 // this way (legacy collector lines, stack traces) are ignored.
 const LAST_RUN_LINE = /^(\S+) ((?:ok sent|skip|fail \w+).*)$/;
@@ -136,11 +129,6 @@ export function parseLastFailure(log: string, target: TargetId): LastRun | null 
   return last;
 }
 
-/** Whether a parsed outcome is a run that ended `ok sent` or `skip` with a warning on its line. */
-export function endedWithWarning(outcome: string): boolean {
-  return (outcome.startsWith('ok sent') || outcome.startsWith('skip')) && outcome.includes(' (warning: ');
-}
-
 /** Turn a parsed outcome (`ok sent ...` | `skip ...` | `fail <category> ...`) into the
  * human text status prints: "sent / skipped / failed", each with its detail. */
 function describeOutcome(outcome: string): string {
@@ -156,33 +144,20 @@ function describeOutcome(outcome: string): string {
   return outcome;
 }
 
-/** The status line of the last run: `never`, or its time and its outcome as sent / skipped / failed with the detail. */
-export function lastRunText(lastRun: LastRun | null): string {
+function lastRunText(lastRun: LastRun | null): string {
   return lastRun === null ? 'never' : `${lastRun.at} — ${describeOutcome(lastRun.outcome)}`;
 }
 
-/** A target's marker: its time, none yet, or the redacted reason it cannot be read. */
-export type MarkerState =
-  | { kind: 'at'; at: Date }
-  | { kind: 'none' }
-  | { kind: 'unreadable'; reason: string };
-
-/** The marker of `target`; a marker that cannot be read (EACCES, EISDIR) is answered, not thrown. */
-export async function readMarkerState(deps: StatusDeps, target: TargetId, now: Date): Promise<MarkerState> {
+/** The "Last successful send"/"Last successful push" value for `target`: the marker time,
+ * `never`, or — when the marker cannot be read (EACCES, EISDIR) —
+ * `unknown (<redacted reason>)`, so status reports instead of rejecting. */
+async function lastMarkerText(deps: StatusDeps, target: TargetId, now: Date): Promise<string> {
   try {
     const marker = await deps.readMarker(target, now);
-    return marker === null ? { kind: 'none' } : { kind: 'at', at: marker };
+    return marker === null ? 'never' : marker.toISOString();
   } catch (err) {
-    return { kind: 'unreadable', reason: errorMessage(err) };
+    return `unknown (${errorMessage(err)})`;
   }
-}
-
-/** The "Last successful send"/"Last successful push" value for `target`: the marker time,
- * `never`, or — when the marker cannot be read — `unknown (<redacted reason>)`. */
-async function lastMarkerText(deps: StatusDeps, target: TargetId, now: Date): Promise<string> {
-  const state = await readMarkerState(deps, target, now);
-  if (state.kind === 'none') return 'never';
-  return state.kind === 'at' ? state.at.toISOString() : `unknown (${state.reason})`;
 }
 
 /** `path` is a normalised posix-relative path within the repo; `undefined` means the repo
@@ -212,9 +187,6 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   const log = await deps.readLog();
 
   deps.print(`Analytics sync: ${enabled}`);
-  for (const line of await deps.modeLines({ job: deps.schedulerFor(jobName), settings, resolveIdentity: deps.resolveIdentity })) {
-    deps.print(line);
-  }
   deps.print(`  OS job name:           ${jobName}`);
   if (enabled === 'disabled') {
     deps.print('  The OS job is missing or disabled outside the CLI. Run install again (the command your team lead shared):');
@@ -255,11 +227,9 @@ async function readSyncLog(): Promise<string | null> {
 }
 
 /** Real dependencies for `runStatus`: the real settings store, scheduler query, run log read
- * and marker read, `console.log`, the sync email, and `modeLines` for the mode's own lines. */
-export function createRealStatusDeps(modeLines: StatusDeps['modeLines']): StatusDeps {
+ * and marker read, and `console.log`. */
+export function createRealStatusDeps(): StatusDeps {
   return {
-    modeLines,
-    resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
     loadSettings: () => loadSyncSettings(),
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
     readLog: readSyncLog,
