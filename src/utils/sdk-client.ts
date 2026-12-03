@@ -11,7 +11,7 @@ import type { CodeMieConfigOptions } from '../env/types.js';
 import { getPlatformUrl } from '../providers/core/codemie-auth-helpers.js';
 import { resolveSSOAuth, toSdkAuthOptions } from '../providers/plugins/sso/auth/index.js';
 import { ConfigLoader } from './config.js';
-import { ConfigurationError } from './errors.js';
+import { ConfigurationError, SignInRequiredError } from './errors.js';
 import { logger } from './logger.js';
 import { applySystemProxyEnvironment } from './system-proxy.js';
 import { installNetworkErrorCapture } from './network-error-capture.js';
@@ -82,8 +82,9 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
       credentials: auth ? 'exists but incomplete' : 'not found',
       baseUrl: config.baseUrl
     });
-    throw new ConfigurationError(
-      'SSO authentication required. Please run "codemie setup" with SSO provider first.'
+    throw new SignInRequiredError(
+      'SSO authentication required. Please run "codemie setup" with SSO provider first.',
+      'missing',
     );
   }
 

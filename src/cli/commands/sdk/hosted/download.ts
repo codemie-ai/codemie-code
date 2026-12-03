@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { lstatSync, unlinkSync } from 'node:fs';
 import { lstat, open, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type TransformCallback, type Writable } from 'node:stream';
@@ -47,10 +48,15 @@ export class DownloadSizeMismatchError extends CodeMieError {
 export interface SaveDownloadOptions {
   force: boolean;
   signal?: AbortSignal;
+  /**
+   * The files this run has created and not handed over yet (the reservation and the temporary file):
+   * added on creation, dropped once renamed or removed. A forced exit removes what is left.
+   */
+  created?: Set<CreatedFile>;
 }
 
 /** A file this run created, identified so cleanup never removes a file that replaced it. */
-interface CreatedFile {
+export interface CreatedFile {
   path: string;
   dev: number;
   ino: number;
@@ -194,6 +200,19 @@ async function removeCreated(file: CreatedFile | null): Promise<void> {
   }
 }
 
+/**
+ * {@link removeCreated} for a forced exit, which cannot wait: synchronous, and silent, as the process is
+ * about to end.
+ */
+export function removeCreatedSync(file: CreatedFile): void {
+  try {
+    const st = lstatSync(file.path);
+    if (st.dev === file.dev && st.ino === file.ino) unlinkSync(file.path);
+  } catch {
+    // Already gone, or no longer ours.
+  }
+}
+
 async function reserveTarget(target: string): Promise<CreatedFile> {
   try {
     const { handle, created } = await createExclusive(target);
@@ -247,9 +266,11 @@ export async function saveDownload(
     opts.signal?.throwIfAborted();
     if (!opts.force) {
       reservation = await reserveTarget(target);
+      opts.created?.add(reservation);
     }
     const tempPath = path.join(path.dirname(target), `.codemie-download-${randomBytes(6).toString('hex')}.tmp`);
     ({ handle, created: temp } = await createExclusive(tempPath));
+    opts.created?.add(temp);
     sink = handle.createWriteStream();
     handle = null; // the write stream owns and closes it
 
@@ -263,6 +284,9 @@ export async function saveDownload(
     }
     await waitClosed(sink);
     await rename(temp.path, target);
+    // The target now holds the download: neither file is left to clean up.
+    opts.created?.delete(temp);
+    if (reservation) opts.created?.delete(reservation);
     temp = null;
     reservation = null;
   } catch (error) {
@@ -272,6 +296,8 @@ export async function saveDownload(
     await handle?.close().catch(() => undefined);
     await removeCreated(temp);
     await removeCreated(reservation);
+    if (temp) opts.created?.delete(temp);
+    if (reservation) opts.created?.delete(reservation);
     throw error;
   }
 }
@@ -282,11 +308,15 @@ interface SignalTrap {
   release(): void;
 }
 
-/** The first SIGINT/SIGTERM/SIGHUP aborts the download; a repeated one exits at once. */
-function trapSignals(): SignalTrap {
+/**
+ * The first SIGINT/SIGTERM/SIGHUP aborts the download; a repeated one runs `onForcedExit` (which removes
+ * the files this run created) and exits at once.
+ */
+export function trapSignals(onForcedExit: () => void = () => undefined): SignalTrap {
   const controller = new AbortController();
   const onSignal = (signal: NodeJS.Signals): void => {
     if (controller.signal.aborted) {
+      onForcedExit();
       process.exit(EXIT_INTERRUPTED);
     }
     logger.debug(`[hosted-apps download] ${signal} received; aborting the download`);
@@ -321,6 +351,7 @@ async function downloadTo(
   appId: string,
   opts: DownloadCommandOptions,
   signal: AbortSignal,
+  created: Set<CreatedFile>,
 ): Promise<SavedDownload> {
   const dl = await client.hostedApplications.downloadOriginal(appId, opts.version);
   let target: string;
@@ -330,19 +361,22 @@ async function downloadTo(
     dl.stream.destroy();
     throw error;
   }
-  await saveDownload(dl, target, { force: Boolean(opts.force), signal });
+  await saveDownload(dl, target, { force: Boolean(opts.force), signal, created });
   return { path: target, bytes: (await lstat(target)).size };
 }
 
 async function runDownload(appId: string, opts: DownloadCommandOptions): Promise<void> {
   const json = Boolean(opts.json);
-  const client = await getSdkClient();
+  const client = await getSdkClient({ json });
   const spinner = ora({ text: 'Downloading hosted app...', stream: json ? process.stderr : process.stdout }).start();
-  const trap = trapSignals();
+  const created = new Set<CreatedFile>();
+  const trap = trapSignals(() => {
+    for (const file of created) removeCreatedSync(file);
+  });
   let saved: SavedDownload | undefined;
   let failure: unknown;
   try {
-    saved = await downloadTo(client, appId, opts, trap.signal);
+    saved = await downloadTo(client, appId, opts, trap.signal, created);
   } catch (error) {
     failure = error;
   } finally {

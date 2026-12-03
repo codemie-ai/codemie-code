@@ -32,6 +32,8 @@ const CANCEL_BACKOFF_MS = [250, 500, 1_000];
 /** Longest wait for a transfer torn down by a signal to settle before the first cancel. */
 const TRANSFER_SETTLE_MS = 2_000;
 const BUSY_CODE = 'VALIDATION_CONCURRENCY_LIMIT';
+/** At most this many report pages of warnings are read for an accepted version. */
+const WARNING_PAGES = 5;
 /** Refusals the SDK raises before sending anything: they carry no status, yet are no network failure. */
 const LOCAL_REFUSALS = [UnsupportedArtifactError, UploadTooLargeError, InvalidRequestError, NotManagerError];
 /** Node's codes for a request that got no answer; any other code (EACCES, ENOENT...) is a local failure. */
@@ -89,8 +91,8 @@ export interface SettleRequest {
   /** With `entry`: configure a version that awaits a site root and entry choice before waiting. */
   siteRoot?: string;
   entry?: string;
-  /** Routing of that configuration: single-page when true. */
-  spa: boolean;
+  /** Routing of that configuration: single-page when true, static when false; unset, the version's own. */
+  spa?: boolean;
 }
 
 interface SettleIds {
@@ -99,7 +101,7 @@ interface SettleIds {
 }
 
 export type SettleOutcome =
-  | (SettleIds & { status: 'accepted'; activated: boolean })
+  | (SettleIds & { status: 'accepted'; activated: boolean; warnings: string[] })
   | (SettleIds & { status: 'failed' | 'rejected'; reasons: string[] })
   | (SettleIds & { status: 'awaiting_configuration'; roots: string[]; entries: string[] })
   | (SettleIds & { status: 'canceled' | 'timeout' | 'interrupted' });
@@ -232,6 +234,40 @@ function uploadSignal(outer: AbortSignal, ms: number): UploadSignal {
       outer.removeEventListener('abort', onAbort);
     },
   };
+}
+
+/**
+ * Await a create, start or complete request, cut short by `signal`, so neither the deadline nor a user
+ * signal waits on a stalled request. The SDK cannot stop the request itself, so after an abort it gets up
+ * to 2 s to settle: a value that comes in goes to `onLate` (a started version is then still canceled), and
+ * one that never comes leaves the outcome unknown, so `unknown` is logged to say what to check. The
+ * signal's reason is thrown either way.
+ */
+async function awaitStep<T>(
+  deps: DeployDeps,
+  step: Promise<T>,
+  signal: AbortSignal,
+  late: { onLate?: (value: T) => void; unknown?: string } = {},
+): Promise<T> {
+  // A rejection after an abort is not a second failure.
+  step.catch(() => undefined);
+  const aborted = whenAborted(signal);
+  try {
+    const first = await Promise.race([step.then((value) => ({ value })), aborted.promise.then(() => null)]);
+    if (first) return first.value;
+  } finally {
+    aborted.dispose();
+  }
+  const settled = await Promise.race([
+    step.then(
+      (value) => ({ value }),
+      () => ({ failed: true }),
+    ),
+    deps.sleep(TRANSFER_SETTLE_MS).then(() => null),
+  ]);
+  if (settled && 'value' in settled) late.onLate?.(settled.value);
+  else if (settled === null && late.unknown) deps.log(late.unknown);
+  throw signal.reason;
 }
 
 /** Run a create, start or complete step; a network failure replays it once, with the same options (and key). */
@@ -429,7 +465,8 @@ async function createApp(deps: DeployDeps, create: HostedApplicationCreateReques
 /**
  * Create the app when asked, then start, transfer and complete a version, recording each id in `progress`.
  * The upload timer bounds create, start and the transfer; complete keeps its own deadline loop, so a
- * retry that lands at the deadline still completes and the version is kept for the checks.
+ * retry that lands at the deadline still completes and the version is kept for the checks. A user signal
+ * cuts every step short, complete included (see {@link awaitStep}).
  */
 async function sendVersion(
   deps: DeployDeps,
@@ -440,15 +477,33 @@ async function sendVersion(
 ): Promise<Extract<UploadOutcome, { status: 'queued' }>> {
   const { signal } = upload;
   signal.throwIfAborted();
-  const appId = 'create' in req.app ? await createApp(deps, req.app.create) : req.app.id;
-  progress.appId = appId;
-  if ('create' in req.app) deps.emit({ app_id: appId });
+  let appId: string;
+  if ('create' in req.app) {
+    const announce = (id: string): void => {
+      progress.appId = id;
+      deps.emit({ app_id: id });
+    };
+    appId = await awaitStep(deps, createApp(deps, req.app.create), signal, {
+      onLate: announce,
+      unknown: `The create got no answer before the deploy stopped, so an app may have been made. Check with: ${CMD} list --scope mine`,
+    });
+    announce(appId);
+  } else {
+    appId = req.app.id;
+    progress.appId = appId;
+  }
   signal.throwIfAborted();
 
   const sha256 = createHash('sha256').update(req.artifact).digest('hex');
-  const started = await startVersion(deps, req, appId, sha256);
-  progress.versionId = started.version_id;
-  deps.emit({ version_id: started.version_id });
+  const begin = (version: HostedApplicationVersionStart): void => {
+    progress.versionId = version.version_id;
+    deps.emit({ version_id: version.version_id });
+  };
+  const started = await awaitStep(deps, startVersion(deps, req, appId, sha256), signal, {
+    onLate: begin,
+    unknown: `The start got no answer before the deploy stopped, so a version may have been started. Check with: ${CMD} uploads --app ${appId}`,
+  });
+  begin(started);
   signal.throwIfAborted();
 
   const receipt = await transfer(deps, appId, started, req.artifact, signal, progress);
@@ -456,7 +511,8 @@ async function sendVersion(
   const versionEtag = receipt.version_etag || started.version_etag;
   signal.throwIfAborted();
 
-  await complete(deps, req, appId, started, sha256, versionEtag, signal, deadline);
+  // The timer is stopped, so here only a user signal cuts complete short; the version is then canceled.
+  await awaitStep(deps, complete(deps, req, appId, started, sha256, versionEtag, signal, deadline), signal);
   signal.throwIfAborted();
   return { status: 'queued', appId, versionId: started.version_id, deadline };
 }
@@ -530,15 +586,47 @@ export async function runUpload(deps: DeployDeps, req: UploadRequest, signal: Ab
   };
 }
 
+/** One report item as a plain line: `message (code)`, or whichever of the two it has. */
+function itemLine(item: unknown): string {
+  if (typeof item === 'string') return item;
+  const { message, code } = (item ?? {}) as { message?: unknown; code?: unknown };
+  const text = typeof message === 'string' ? message : undefined;
+  const name = typeof code === 'string' ? code : undefined;
+  return text && name ? `${text} (${name})` : (text ?? name ?? JSON.stringify(item));
+}
+
 /** The report's errors as plain lines: `message (code)`, the bare error code when there are none. */
 function reasonsOf(report: HostedApplicationValidationReport | undefined): string[] {
-  const reasons = (report?.errors ?? []).map((item) => {
-    const message = typeof item.message === 'string' ? item.message : undefined;
-    const code = typeof item.code === 'string' ? item.code : undefined;
-    return message && code ? `${message} (${code})` : (message ?? code ?? JSON.stringify(item));
-  });
+  const reasons = (report?.errors ?? []).map(itemLine);
   if (reasons.length === 0 && report?.error_code) reasons.push(report.error_code);
   return reasons;
+}
+
+/**
+ * The warnings the checks recorded for an accepted version (a missing local file, a load from another
+ * site, a restricted capability), page by page from `report` or a fresh read. Best effort: a failed read
+ * gives none, so it never stops the deploy.
+ */
+async function acceptedWarnings(
+  deps: DeployDeps,
+  req: SettleRequest,
+  report: HostedApplicationValidationReport | undefined,
+): Promise<string[]> {
+  try {
+    let page = report ?? (await deps.hosted.getVersionValidation(req.appId, req.versionId));
+    const items: unknown[] = [...page.warnings];
+    for (let read = 1; typeof page.next_offset === 'number' && read < WARNING_PAGES; read++) {
+      page = await deps.hosted.getVersionValidation(req.appId, req.versionId, { offset: page.next_offset });
+      items.push(...page.warnings);
+    }
+    return items.map(itemLine);
+  } catch (error) {
+    logger.debug(
+      'Hosted deploy could not read the warnings of an accepted version',
+      ...sanitizeLogArgs({ name: error instanceof Error ? error.constructor.name : typeof error }),
+    );
+    return [];
+  }
 }
 
 /**
@@ -554,16 +642,24 @@ async function finalOutcome(
 ): Promise<SettleOutcome | null> {
   const ids: SettleIds = { appId: req.appId, versionId: req.versionId };
   if (state === 'accepted') {
-    if (!req.activate) return { ...ids, status: 'accepted', activated: false };
+    // Read before activating, so the warnings are known whether or not the version goes live.
+    const warnings = await acceptedWarnings(deps, req, report);
+    if (!req.activate) return { ...ids, status: 'accepted', activated: false, warnings };
     if (signal.aborted) return { ...ids, status: 'interrupted' };
     await deps.hosted.activate(req.appId, { version_id: req.versionId });
-    return { ...ids, status: 'accepted', activated: true };
+    return { ...ids, status: 'accepted', activated: true, warnings };
   }
   if (state === 'failed' || state === 'rejected') {
     return { ...ids, status: state, reasons: reasonsOf(report) };
   }
   if (state === 'canceled') return { ...ids, status: 'canceled' };
   return null;
+}
+
+/** The routing the version was uploaded with, which a configuration keeps unless told otherwise. */
+async function requestedRouting(deps: DeployDeps, req: SettleRequest): Promise<'static' | 'spa_history'> {
+  const version = await deps.hosted.getVersion(req.appId, req.versionId);
+  return version.requested_configuration?.routing_mode === 'spa_history' ? 'spa_history' : 'static';
 }
 
 /**
@@ -592,7 +688,7 @@ async function configure(
   await deps.hosted.configureVersion(req.appId, req.versionId, {
     site_root: siteRoot,
     entrypoint_path: entry,
-    routing_mode: req.spa ? 'spa_history' : 'static',
+    routing_mode: req.spa === undefined ? await requestedRouting(deps, req) : req.spa ? 'spa_history' : 'static',
     candidate_manifest_digest: digest,
     configuration_revision: revision,
   });

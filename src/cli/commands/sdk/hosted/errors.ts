@@ -11,7 +11,7 @@ import {
   UploadTooLargeError,
   VersionNotDownloadableError,
 } from 'codemie-sdk';
-import { SIGN_IN_MESSAGE, handleSdkError } from '@/cli/commands/sdk/utils/cli-utils.js';
+import { SIGN_IN_MESSAGE, handleSdkError, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
 import { MANAGERS_ONLY } from '@/cli/commands/sdk/services/hosted-apps.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -96,14 +96,23 @@ export function describeHostedRefusal(error: unknown, ctx: HostedRefusalContext 
   return null;
 }
 
-/** Print a mapped hosted refusal in red and exit 1; otherwise delegate to handleSdkError. */
-export function handleHostedError(error: unknown, operation: string, ctx: HostedRefusalContext = {}): never {
+/**
+ * Print a mapped hosted refusal in red and exit 1; otherwise delegate to handleSdkError. With `json`, one
+ * `{ status: "error", error }` document with the same text goes to stdout first.
+ */
+export function handleHostedError(
+  error: unknown,
+  operation: string,
+  ctx: HostedRefusalContext = {},
+  json = false,
+): never {
   const message = describeHostedRefusal(error, ctx);
   if (message === null) {
-    return handleSdkError(error, operation);
+    return handleSdkError(error, operation, { json });
   }
   const name = error instanceof Error ? error.constructor.name : typeof error;
   logger.debug('Hosted refusal', ...sanitizeLogArgs({ operation, name, code: platformCode(error) }));
+  if (json) outputJson({ status: 'error', error: message });
   console.error(chalk.red(message));
   return process.exit(1);
 }

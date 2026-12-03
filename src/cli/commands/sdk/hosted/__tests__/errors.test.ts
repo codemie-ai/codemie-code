@@ -132,7 +132,24 @@ describe('handleHostedError', () => {
   it('delegates an unmapped error to handleSdkError', () => {
     const err = new ApiError('boom', 500);
     expect(() => handleHostedError(err, 'list apps')).toThrow('delegated');
-    expect(handleSdkError).toHaveBeenCalledWith(err, 'list apps');
+    expect(handleSdkError).toHaveBeenCalledWith(err, 'list apps', { json: false });
     expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('puts one error document with the refusal on stdout first under --json', () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => void logs.push(String(m)));
+
+    expect(() => handleHostedError(new FeatureDisabledError('x'), 'list apps', {}, true)).toThrow('exit');
+
+    expect(logs).toHaveLength(1);
+    expect(JSON.parse(logs[0])).toEqual({ status: 'error', error: 'Hosted apps are turned off for this CodeMie instance.' });
+    expect(String(errSpy.mock.calls[0][0])).toContain('turned off');
+  });
+
+  it('asks handleSdkError for the document of an unmapped error under --json', () => {
+    const err = new ApiError('boom', 500);
+    expect(() => handleHostedError(err, 'list apps', {}, true)).toThrow('delegated');
+    expect(handleSdkError).toHaveBeenCalledWith(err, 'list apps', { json: true });
   });
 });

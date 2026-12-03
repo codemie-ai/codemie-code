@@ -21,12 +21,14 @@ vi.mock('@/cli/commands/sdk/utils/cli-utils.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/cli/commands/sdk/utils/cli-utils.js')>();
   return { ...actual, getSdkClient: vi.fn(async () => ({ hostedApplications: svc, users })) };
 });
-vi.mock('../errors.js', () => ({ handleHostedError }));
+vi.mock('../errors.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../errors.js')>()), handleHostedError }));
 vi.mock('ora', () => ({
   default: () => ({ start() { return this; }, stop() { return this; }, succeed() { return this; }, fail() { return this; } }),
 }));
 
 const { createHostedAppsSubcommand } = await import('../../hosted-apps.js');
+const { MANAGERS_ONLY } = await import('../../services/hosted-apps.js');
+const { NotManagerError } = await import('codemie-sdk');
 const { listOpenUploads } = await import('../../services/hosted-apps.js');
 
 async function run(args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -102,7 +104,7 @@ describe('hosted-apps write commands', () => {
     const { RevisionConflictError } = await import('codemie-sdk');
     svc.updateApplication.mockRejectedValue(new (RevisionConflictError as new (m: string) => Error)('stale'));
     await expect(run(['update', 'app-1', '--name', 'n', '--etag', 'x'])).rejects.toThrow('hosted-error-handled');
-    expect(handleHostedError).toHaveBeenCalledWith(expect.any(Error), 'update hosted app', { appId: 'app-1' });
+    expect(handleHostedError).toHaveBeenCalledWith(expect.any(Error), 'update hosted app', { appId: 'app-1' }, false);
   });
 
   it('delete calls deleteApplication', async () => {
@@ -191,6 +193,23 @@ describe('hosted-apps write commands', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('uploads --cancel names a refused cancel as a single cancel would', async () => {
+    svc.cancelVersion.mockRejectedValueOnce(new NotManagerError('gone')).mockResolvedValueOnce({});
+
+    const { stdout } = await run(['uploads', '--cancel', 'v1', 'v2', '--json']);
+
+    expect(JSON.parse(stdout)).toEqual({ canceled: ['v2'], unknown: [], failed: [{ version_id: 'v1', error: MANAGERS_ONLY }] });
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('passes --json to the error handler, so a failed write still ends in one document', async () => {
+    svc.deleteApplication.mockRejectedValueOnce(new Error('boom'));
+
+    await expect(run(['delete', 'app-1', '--json'])).rejects.toThrow('hosted-error-handled');
+
+    expect(handleHostedError.mock.calls[0][3]).toBe(true);
+  });
+
   it('listOpenUploads pages through apps and versions', async () => {
     svc.listApplications
       .mockResolvedValueOnce({ items: [{ id: 'a' }], next_cursor: 'c' })
@@ -209,7 +228,7 @@ describe('hosted-apps write commands', () => {
       svc.getApplication.mockResolvedValue({ id: 'app-1', created_by: { id: 'other' } });
       users.aboutMe.mockResolvedValue({ user_id: 'me' });
       await expect(run(['cancel', 'app-1', 'v1'])).rejects.toThrow('hosted-error-handled');
-      expect(handleHostedError).toHaveBeenCalledWith(limit, expect.any(String), { appId: 'app-1', callerCreatedApp: false });
+      expect(handleHostedError).toHaveBeenCalledWith(limit, expect.any(String), { appId: 'app-1', callerCreatedApp: false }, false);
     });
 
     it('says the caller created the app', async () => {
@@ -217,7 +236,7 @@ describe('hosted-apps write commands', () => {
       svc.getApplication.mockResolvedValue({ id: 'app-1', created_by: { id: 'me' } });
       users.aboutMe.mockResolvedValue({ user_id: 'me' });
       await expect(run(['cancel', 'app-1', 'v1'])).rejects.toThrow('hosted-error-handled');
-      expect(handleHostedError).toHaveBeenCalledWith(limit, expect.any(String), { appId: 'app-1', callerCreatedApp: true });
+      expect(handleHostedError).toHaveBeenCalledWith(limit, expect.any(String), { appId: 'app-1', callerCreatedApp: true }, false);
     });
 
     it('leaves it undefined when a lookup fails', async () => {
@@ -225,7 +244,7 @@ describe('hosted-apps write commands', () => {
       svc.getApplication.mockRejectedValue(new Error('x'));
       users.aboutMe.mockResolvedValue({ user_id: 'me' });
       await expect(run(['cancel', 'app-1', 'v1'])).rejects.toThrow('hosted-error-handled');
-      expect(handleHostedError).toHaveBeenCalledWith(limit, expect.any(String), { appId: 'app-1' });
+      expect(handleHostedError).toHaveBeenCalledWith(limit, expect.any(String), { appId: 'app-1' }, false);
     });
   });
 });

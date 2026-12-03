@@ -35,26 +35,29 @@ codemie sdk hosted-apps deploy page.html --app <app-id> --dry-run --json
 
 A dry run checks the limits only. For a folder or ZIP the platform checks the file types (browser build files only) after upload, so a version can still be rejected for a file such as `README.md`.
 
-If it lists other sites (`other_sites`), name them to the user and say that only references written into HTML and CSS are found, so a site reached from a script can go unlisted. Deploy only after the user says yes.
+If it lists other sites (`other_sites`), name them to the user and say that the scan finds references in HTML and CSS and absolute URLs written into inline scripts, so a URL a script builds or keeps in a variable can go unlisted. A `scan_warning` means there was no scan; say so. Deploy only after the user says yes.
 
-**5. Deploy without `--activate`.** Run it in the foreground with the Bash tool's `timeout` at its maximum (`600000`) and `--timeout` 60 s below it (`540`):
+**Routing.** Pass `--spa` for a single-page app whose own router handles paths (React Router, Vue Router and the like), so deep links and page reloads serve its entry page. With `--app`, deploy keeps the routing of the live version unless `--spa` or `--no-spa` is given, and prints which it used (`routing` in the `--json` result).
+
+**5. Deploy without `--activate`.** Run it in the foreground with the Bash tool's `timeout` at its maximum (`600000`) and `--timeout` 60 s below it (`540`), with `--json`, as step 6 reads the result:
 
 ```bash
-codemie sdk hosted-apps deploy page.html --name "Q3 report" --description "Quarterly numbers" --project my-project --timeout 540
+codemie sdk hosted-apps deploy page.html --name "Q3 report" --description "Quarterly numbers" --project my-project --timeout 540 --json
 # new version of an existing app
-codemie sdk hosted-apps deploy page.html --app <app-id> --timeout 540
+codemie sdk hosted-apps deploy page.html --app <app-id> --timeout 540 --json
 ```
 
 Deploy prints the app id as soon as the app exists and the version id as soon as the version exists (under `--json` each is one JSON line on stderr). Tell the user each id as it appears. Deploy waits for validation and ends on its own within `--timeout`.
 
 If the Bash tool still moves the command to the background at its limit, do not stop it and do not deploy again: stopping sends SIGTERM, which cancels an upload that is still transferring. Read its output when it finishes.
 
-**6. Check the result.** Read `status` in the `--json` result (`app_id`, `version_id`, `status`, `link`, `other_sites`, `links`). `link` is the app's page in the CodeMie UI, null when the platform publishes none; it shows the live version, so before activation it does not show this one:
+**6. Check the result.** Read `status` in the `--json` result (`app_id`, `version_id`, `status`, `link`, `routing`, `warnings`, `other_sites`, `links`). `link` is the app's page in the CodeMie UI, null when the platform publishes none; it shows the live version, so before activation it does not show this one:
 
 | status | Meaning and next step |
 |---|---|
-| `accepted` | Ready. Go to step 7. |
+| `accepted` | Ready. If `warnings` is not empty (a file the page refers to is missing from the upload, a load from another site, a restricted capability), name them to the user. Go to step 7. |
 | `failed`, `rejected` | Validation refused it. Run `get <app-id> --version <version-id>` to read the report, fix the page, build and deploy again with `--app`. |
+| `upload_failed` | The upload did not finish (`error` says why), so nothing was checked and the page may be fine. Do not edit it. Run `get <app-id>` and `uploads --app <app-id>` (an `app_id` means the app exists), then deploy again with `--app <app-id>`. |
 | `canceled` | The version was canceled. Deploy again with `--app <app-id>`. |
 | `awaiting_configuration` | Roots and entries are listed. Rerun `deploy --app <app-id> --version <version-id> --site-root <dir> --entry <file>` with the user's choice. `--entry` is the page inside the site root (`--site-root dist --entry index.html`); the listed form `dist/index.html` works too. `.` is the upload's top level. |
 | `refused` | The input breaks a limit or a platform rule, named in `refusals`. Nothing was uploaded; fix the input and deploy again. |
@@ -70,7 +73,7 @@ codemie sdk hosted-apps get <app-id>
 
 If `get` shows the version ready (validation passed), go to step 7 and run `activate`. Deploy again with `--app <app-id>` only when `get` shows that version canceled, or no version.
 
-**7. Activate after a yes.** Ask the user before making the version live:
+**7. Activate after a yes.** Ask the user before making the version live, naming any `warnings` from step 6 in the question:
 
 ```bash
 codemie sdk hosted-apps activate <app-id> <version-id>

@@ -99,7 +99,7 @@ function printAppRows(res: { items: HostedAppRow[]; next_cursor: string | null }
 
 async function runList(opts: ListOptions): Promise<void> {
   const json = Boolean(opts.json);
-  const client = await getSdkClient();
+  const client = await getSdkClient({ json });
   const spinner = startSpinner('Fetching hosted apps...', json);
   try {
     const res = await listHostedApps(client, toListParams(opts));
@@ -111,7 +111,7 @@ async function runList(opts: ListOptions): Promise<void> {
     printAppRows(res);
   } catch (error) {
     spinner.stop();
-    handleHostedError(error, 'list hosted apps');
+    handleHostedError(error, 'list hosted apps', {}, json);
   }
 }
 
@@ -176,7 +176,7 @@ function printAppDetails(details: HostedAppDetails): void {
 
 async function runGet(id: string, opts: GetOptions): Promise<void> {
   const json = Boolean(opts.json);
-  const client = await getSdkClient();
+  const client = await getSdkClient({ json });
   const spinner = startSpinner('Fetching hosted app...', json);
   try {
     const details = await getAppDetails(client, id, opts.version);
@@ -188,7 +188,7 @@ async function runGet(id: string, opts: GetOptions): Promise<void> {
     printAppDetails(details);
   } catch (error) {
     spinner.stop();
-    handleHostedError(error, 'get hosted app', { appId: id });
+    handleHostedError(error, 'get hosted app', { appId: id }, json);
   }
 }
 

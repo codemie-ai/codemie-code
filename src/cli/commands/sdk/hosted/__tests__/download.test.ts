@@ -21,7 +21,8 @@ vi.mock('ora', () => ({
   default: () => ({ start() { return this; }, stop() { return this; }, succeed() { return this; }, fail() { return this; } }),
 }));
 
-const { resolveDownloadTarget, saveDownload, DOWNLOAD_UNSUPPORTED_MESSAGE } = await import('../download.js');
+const { resolveDownloadTarget, saveDownload, removeCreatedSync, trapSignals, DOWNLOAD_UNSUPPORTED_MESSAGE } = await import('../download.js');
+type CreatedFile = import('../download.js').CreatedFile;
 const { HostedAppNotFoundError } = await import('codemie-sdk');
 const { createHostedAppsSubcommand } = await import('../../hosted-apps.js');
 const { ConfigurationError, PathSecurityError } = await import('@/utils/errors.js');
@@ -269,6 +270,46 @@ describe('saveDownload', () => {
     expect(await readFile(target, 'utf8')).toBe('again');
   });
 
+  it('keeps the files it created in `created` until it hands them over, so a forced exit can remove them', async () => {
+    const target = path.join(realWork, 'page.html');
+    const stream = new PassThrough();
+    const created = new Set<CreatedFile>();
+    const saving = saveDownload(download([], { stream }), target, { force: false, created });
+    saving.catch(() => undefined);
+    stream.write('part');
+    await until(async () => created.size === 2);
+
+    // What the second signal does before it exits.
+    for (const file of created) removeCreatedSync(file);
+
+    expect(await entries(realWork)).toEqual([]);
+    stream.destroy(new Error('stop'));
+    await saving.catch(() => undefined);
+    expect(created.size).toBe(0);
+  });
+
+  it('hands both files over once saved, leaving nothing for a forced exit', async () => {
+    const created = new Set<CreatedFile>();
+    await saveDownload(download(['done']), path.join(realWork, 'page.html'), { force: false, created });
+
+    expect(created.size).toBe(0);
+  });
+
+  it('never removes a file that replaced one this run created', async () => {
+    const target = path.join(realWork, 'page.html');
+    await writeFile(target, 'first');
+    const { dev, ino } = await lstat(target);
+    await rm(target);
+    await writeFile(target, 'someone else');
+
+    const replaced = await lstat(target);
+    expect(replaced.ino).not.toBe(ino);
+
+    removeCreatedSync({ path: target, dev, ino });
+
+    expect(await readFile(target, 'utf8')).toBe('someone else');
+  });
+
   it('creates nothing when the signal is already aborted', async () => {
     const target = path.join(realWork, 'page.html');
     const dl = download(['x']);
@@ -387,5 +428,25 @@ describe('hosted-apps download command', () => {
     expect(stream.destroyed).toBe(true);
     expect(await entries(realWork)).toEqual([]);
     for (const s of TRAPPED) expect(process.listeners(s)).toEqual(before.get(s));
+  });
+});
+
+describe('the download signal trap', () => {
+  it('aborts on the first signal and cleans up, then exits 130, on the second', () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const cleanup = vi.fn();
+    const trap = trapSignals(cleanup);
+    try {
+      process.emit('SIGINT', 'SIGINT');
+      expect(trap.signal.aborted).toBe(true);
+      expect(cleanup).not.toHaveBeenCalled();
+
+      process.emit('SIGINT', 'SIGINT');
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(130);
+    } finally {
+      trap.release();
+      exit.mockRestore();
+    }
   });
 });

@@ -11,6 +11,7 @@ const client = vi.hoisted(() => ({
     capabilities: vi.fn(),
     createApplication: vi.fn(),
     getApplication: vi.fn(),
+    getVersion: vi.fn(),
     startVersion: vi.fn(),
     uploadArtifact: vi.fn(),
     completeVersion: vi.fn(),
@@ -59,6 +60,7 @@ describe('deploy upload', () => {
       limits: { html_bytes: 1000, zip_bytes: 100000, files: 5, file_bytes: 1000, expanded_bytes: 100000 },
     });
     h.createApplication.mockReset().mockResolvedValue({ id: 'app-1' });
+    h.getVersion.mockReset();
     h.startVersion.mockReset().mockResolvedValue(STARTED);
     h.uploadArtifact.mockReset().mockResolvedValue(RECEIPT);
     h.completeVersion.mockReset().mockResolvedValue({ state: 'queued' });
@@ -83,6 +85,44 @@ describe('deploy upload', () => {
     expect(lines).toContain('{"app_id":"app-1"}');
     expect(lines).toContain('{"version_id":"v1"}');
     expect(client.hostedApplications.createApplication.mock.calls[0][0]).not.toHaveProperty('shared');
+  });
+
+  describe('routing', () => {
+    const LIVE_SPA = { id: 'app-1', etag: '"app:app-1:2"', active_version_id: 'v0' };
+
+    it('keeps the single-page routing of the live version for --app, and says so', async () => {
+      const h = client.hostedApplications;
+      h.getApplication.mockResolvedValue(LIVE_SPA);
+      h.getVersion.mockResolvedValue({ id: 'v0', accepted: { routing_mode: 'spa_history' }, requested_configuration: {} });
+
+      const res = await run('page.html', '--app', 'app-1', '--json');
+
+      expect(res.exit).toBeUndefined();
+      expect(h.getVersion.mock.calls[0].slice(0, 2)).toEqual(['app-1', 'v0']);
+      expect(h.startVersion.mock.calls[0][1]).toMatchObject({ routing_mode: 'spa_history' });
+      expect(res.stderr).toContain('Routing: single-page, as the live version (pass --no-spa to change it).');
+      expect(JSON.parse(res.stdout)).toMatchObject({ routing: 'spa_history' });
+    });
+
+    it('sends static routing for --no-spa without reading the live version', async () => {
+      client.hostedApplications.getApplication.mockResolvedValue(LIVE_SPA);
+
+      const res = await run('page.html', '--app', 'app-1', '--no-spa', '--json');
+
+      expect(res.exit).toBeUndefined();
+      expect(client.hostedApplications.getVersion).not.toHaveBeenCalled();
+      expect(client.hostedApplications.startVersion.mock.calls[0][1]).toMatchObject({ routing_mode: 'static' });
+      expect(JSON.parse(res.stdout)).toMatchObject({ routing: 'static' });
+    });
+
+    it('sends static routing for a new app unless --spa is given', async () => {
+      await run('page.html', '--name', 'R', '--description', 'Q3', '--project', 'proj', '--json');
+      await run('page.html', '--name', 'R', '--description', 'Q3', '--project', 'proj', '--spa', '--json');
+
+      const modes = client.hostedApplications.startVersion.mock.calls.map((call) => (call[1] as { routing_mode: string }).routing_mode);
+      expect(modes).toEqual(['static', 'spa_history']);
+      expect(client.hostedApplications.getVersion).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
@@ -113,7 +153,7 @@ describe('deploy upload', () => {
     expect(res.stderr).toContain(SIGN_IN_MESSAGE);
     expect(res.stderr).toContain('v1');
     expect(res.stderr).toContain('hosted-apps cancel app-1 v1');
-    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'failed', app_id: 'app-1', version_id: 'v1', canceled: false });
+    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'upload_failed', app_id: 'app-1', version_id: 'v1', canceled: false });
   });
 
   it('prints no idempotency key when complete fails twice on the network', async () => {
@@ -129,7 +169,7 @@ describe('deploy upload', () => {
 
     expect(res.exit).toBe(1);
     expect(keys).toHaveLength(2);
-    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'failed', app_id: 'app-1', version_id: 'v1', canceled: true });
+    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'upload_failed', app_id: 'app-1', version_id: 'v1', canceled: true });
     for (const key of keys) expect(res.stdout + res.stderr).not.toContain(key);
   });
 

@@ -3,7 +3,7 @@ import { ApiError } from "codemie-sdk";
 import { handleSdkError, getSdkClient, isGenericNetworkFailure, SIGN_IN_MESSAGE } from "../cli-utils.js";
 import { ConfigLoader } from "@/utils/config.js";
 import { getAuthenticatedClient } from "@/utils/auth.js";
-import { ConfigurationError } from "@/utils/errors.js";
+import { ConfigurationError, SignInRequiredError } from "@/utils/errors.js";
 import {
   recordNetworkError,
   takeNetworkError,
@@ -135,19 +135,40 @@ describe("getSdkClient", () => {
     expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: false, quiet: false });
   });
 
-  it.each(["SSO authentication required. Run codemie setup", "Authentication expired. Re-login"])(
-    "prints the sign-in message once and exits 1 on %s",
-    async (message) => {
-      const errors: string[] = [];
-      vi.spyOn(console, "error").mockImplementation((m: unknown) => void errors.push(String(m)));
-      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-      vi.mocked(getAuthenticatedClient).mockRejectedValue(new ConfigurationError(message));
-      await expect(getSdkClient()).resolves.toBeUndefined();
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).toContain(SIGN_IN_MESSAGE);
-      expect(exit).toHaveBeenCalledWith(1);
-    },
-  );
+  it.each([
+    ["SSO authentication required. Run codemie setup", "missing"],
+    ["Authentication expired. Re-login", "expired"],
+  ] as const)("prints the sign-in message once and exits 1 on %s", async (message, reason) => {
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((m: unknown) => void errors.push(String(m)));
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    vi.mocked(getAuthenticatedClient).mockRejectedValue(new SignInRequiredError(message, reason));
+    await expect(getSdkClient()).resolves.toBeUndefined();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(SIGN_IN_MESSAGE);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("matches the sign-in case by its class, not by the wording", async () => {
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((m: unknown) => void errors.push(String(m)));
+    vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    vi.mocked(getAuthenticatedClient).mockRejectedValue(new ConfigurationError("Authentication expired. Re-login"));
+    await getSdkClient();
+    expect(errors[0]).toContain("Authentication expired. Re-login");
+    expect(errors[0]).not.toContain(SIGN_IN_MESSAGE);
+  });
+
+  it("puts one error document on stdout first with json", async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: unknown) => void logs.push(String(m)));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    vi.mocked(getAuthenticatedClient).mockRejectedValue(new SignInRequiredError("Authentication expired. Re-login", "expired"));
+    await getSdkClient({ json: true });
+    expect(logs).toHaveLength(1);
+    expect(JSON.parse(logs[0])).toEqual({ status: "error", error: SIGN_IN_MESSAGE });
+  });
 
   it("prints any other client-build error and exits 1", async () => {
     const errors: string[] = [];

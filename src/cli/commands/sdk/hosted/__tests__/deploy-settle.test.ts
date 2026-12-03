@@ -5,7 +5,7 @@ import { report, SETTLED } from './deploy-fixtures.js';
 const { settleVersion } = await import('../deploy-flow.js');
 
 type Fake = Record<
-  'waitForValidation' | 'getVersionValidation' | 'configureVersion' | 'activate' | 'cancelVersion',
+  'waitForValidation' | 'getVersionValidation' | 'getVersion' | 'configureVersion' | 'activate' | 'cancelVersion',
   ReturnType<typeof vi.fn>
 >;
 
@@ -40,6 +40,7 @@ describe('settleVersion', () => {
       getVersionValidation: record('getVersionValidation', async () =>
         report({ state: 'awaiting_configuration', candidate_manifest_digest: 'abc123', configuration_revision: 4, roots: ['dist'], entries: ['index.html'] }),
       ),
+      getVersion: record('getVersion', async () => ({ id: 'v1', requested_configuration: { routing_mode: 'static' } })),
       configureVersion: record('configureVersion', async () => ({ state: 'queued' })),
       activate: record('activate', async () => ({ id: 'app-1' })),
       cancelVersion: record('cancelVersion', async () => ({ state: 'canceled' })),
@@ -129,7 +130,8 @@ describe('settleVersion', () => {
     );
 
     expect(outcome.status).toBe('accepted');
-    expect(timeline).toEqual(['getVersionValidation', 'configureVersion', 'waitForValidation']);
+    // The last read is the accepted version's report, for its warnings.
+    expect(timeline).toEqual(['getVersionValidation', 'configureVersion', 'waitForValidation', 'getVersionValidation']);
     expect(fake.configureVersion.mock.calls[0].slice(0, 3)).toEqual([
       'app-1',
       'v1',
@@ -189,11 +191,51 @@ describe('settleVersion', () => {
       new AbortController().signal,
     );
 
-    expect(outcome).toEqual({ status: 'accepted', appId: 'app-1', versionId: 'v1', activated: true });
+    expect(outcome).toEqual({ status: 'accepted', appId: 'app-1', versionId: 'v1', activated: true, warnings: [] });
     expect(fake.configureVersion).not.toHaveBeenCalled();
     expect(fake.waitForValidation).not.toHaveBeenCalled();
     expect(fake.activate).toHaveBeenCalledTimes(1);
     expect(logs.join('\n')).toMatch(/already accepted/);
+  });
+
+  it('configures with the routing the version was uploaded with when neither --spa nor --no-spa is given', async () => {
+    fake.getVersion.mockResolvedValueOnce({ id: 'v1', requested_configuration: { routing_mode: 'spa_history' } });
+
+    await settleVersion(deps(), request({ siteRoot: 'dist', entry: 'index.html', spa: undefined }), new AbortController().signal);
+
+    expect(fake.configureVersion.mock.calls[0][2]).toMatchObject({ routing_mode: 'spa_history' });
+  });
+
+  it('reads the warnings of an accepted version page by page before activating it', async () => {
+    fake.getVersionValidation
+      .mockResolvedValueOnce(
+        report({
+          state: 'accepted',
+          warnings: [{ code: 'MISSING_LOCAL_RESOURCE', message: 'img/logo.png is not in the upload' }],
+          next_offset: 1,
+        }),
+      )
+      .mockResolvedValueOnce(report({ state: 'accepted', warnings: ['EXTERNAL_DEPENDENCY'], next_offset: null }));
+
+    const outcome = await settleVersion(deps(), request({ activate: true }), new AbortController().signal);
+
+    expect(outcome).toMatchObject({
+      status: 'accepted',
+      activated: true,
+      warnings: ['img/logo.png is not in the upload (MISSING_LOCAL_RESOURCE)', 'EXTERNAL_DEPENDENCY'],
+    });
+    expect(fake.getVersionValidation).toHaveBeenCalledTimes(2);
+    expect(fake.getVersionValidation.mock.calls[1][2]).toEqual({ offset: 1 });
+    // Both pages are read before the version goes live.
+    expect(Math.max(...fake.getVersionValidation.mock.invocationCallOrder)).toBeLessThan(fake.activate.mock.invocationCallOrder[0]);
+  });
+
+  it('activates without warnings when the report of an accepted version cannot be read', async () => {
+    fake.getVersionValidation.mockRejectedValueOnce(new Error('socket hang up'));
+
+    const outcome = await settleVersion(deps(), request({ activate: true }), new AbortController().signal);
+
+    expect(outcome).toMatchObject({ status: 'accepted', activated: true, warnings: [] });
   });
 
   it('refuses to configure a version that does not await configuration', async () => {

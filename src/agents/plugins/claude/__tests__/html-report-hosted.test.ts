@@ -39,6 +39,13 @@ describe('hostedLoads', () => {
     expect([...hosts.keys()].sort()).toEqual(['beacon.test', 'esm.test', 'ws.test', 'xhr.test']);
   });
 
+  it('does not count window.open links, which open a page rather than load one', () => {
+    const { hosts } = hostedLoads(
+      `<script>button.onclick = () => window.open("https://docs.test/guide", "_blank"); open('//help.test/faq');</script>`,
+    );
+    expect([...hosts.keys()]).toEqual([]);
+  });
+
   it('counts static imports, workers and sources written into inline scripts as absolute URLs', () => {
     const { hosts } = hostedLoads(
       `<script type="module">import { a } from "https://esm.test/a.js"; import 'https://side.test/s.js'; export * from "//re.test/x.js";</script>` +

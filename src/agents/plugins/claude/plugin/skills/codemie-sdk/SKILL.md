@@ -260,7 +260,7 @@ codemie sdk assistant-categories delete <id>
 codemie sdk hosted-apps list [--scope mine|project|marketplace|shared] [--search <text>] [--project <name>] [--json]
 codemie sdk hosted-apps get <app-id> [--version <id>] [--json]
 codemie sdk hosted-apps download <app-id> [--version <id>] [--output <path>] [--force]
-codemie sdk hosted-apps deploy [path] [--app <id>] [--name <n> --description <t> --project <p>] [--dry-run] [--activate] [--timeout <s>] [--json]
+codemie sdk hosted-apps deploy [path] [--app <id>] [--name <n> --description <t> --project <p>] [--spa | --no-spa] [--dry-run] [--activate] [--timeout <s>] [--json]
 codemie sdk hosted-apps activate <app-id> <version-id>
 codemie sdk hosted-apps update <app-id> [--name <n>] [--description <t>] [--etag <etag>]
 codemie sdk hosted-apps delete <app-id>

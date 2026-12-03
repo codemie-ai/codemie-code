@@ -37,8 +37,6 @@ export class DeployInputRefusedError extends ConfigurationError {
 }
 
 const HTML_EXTENSIONS = new Set(['.html', '.htm']);
-/** ZIP entries inflated on read, for the other-sites scan. */
-const INSPECTED_EXTENSIONS = new Set(['.html', '.htm', '.css']);
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 
 // codemie core/hosted_applications/paths.py:23 and content_policy.py:21
@@ -181,8 +179,8 @@ function htmlInput(filename: string, bytes: Buffer): DeployInput {
   return { kind: 'html', filename, entries: [entry], links: [], artifact: bytes };
 }
 
-function zipEntryBytes(zipBytes: Buffer, name: string, inflated: Uint8Array | undefined): Buffer {
-  const data = inflated ?? unzipSync(zipBytes, { filter: (file) => file.name === name })[name];
+function zipEntryBytes(zipBytes: Buffer, name: string): Buffer {
+  const data = unzipSync(zipBytes, { filter: (file) => file.name === name })[name];
   if (!(data instanceof Uint8Array)) {
     throw new ConfigurationError(`Cannot read ${name} from the ZIP`);
   }
@@ -190,38 +188,32 @@ function zipEntryBytes(zipBytes: Buffer, name: string, inflated: Uint8Array | un
 }
 
 /**
- * Inspect a ZIP in memory: record every file's name and size, and inflate only HTML and CSS entries
- * (within `file_bytes` when known). Other entries are inflated when read.
+ * Inspect a ZIP in memory: list every file's name and size from the archive's directory, inflating
+ * nothing. An entry is inflated only when read, which comes after {@link checkDeployInput} has held the
+ * listed sizes to `files`, `file_bytes` and `expanded_bytes`; inflation never writes past the size an
+ * entry declares, so an archive that lies about its sizes cannot make the read exceed those limits.
  */
-function zipInput(filename: string, bytes: Buffer, limits: Record<string, unknown>, argPath: string): DeployInput {
-  const fileLimit = numericLimit(limits, 'file_bytes');
+function zipInput(filename: string, bytes: Buffer, argPath: string): DeployInput {
   const listed: UnzipFileInfo[] = [];
-  let inflated: Record<string, Uint8Array>;
   try {
-    inflated = unzipSync(bytes, {
+    unzipSync(bytes, {
       filter: (file) => {
-        if (file.name.endsWith('/')) return false;
-        listed.push(file);
-        return (
-          INSPECTED_EXTENSIONS.has(path.posix.extname(file.name).toLowerCase()) &&
-          (file.compression === 0 || file.compression === 8) &&
-          (fileLimit === undefined || file.originalSize <= fileLimit)
-        );
+        if (!file.name.endsWith('/')) listed.push(file);
+        return false;
       },
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new ConfigurationError(`${argPath} is not a readable ZIP archive: ${reason}`);
   }
-  const entries = listed.map((file): InputEntry => {
-    const own = Object.hasOwn(inflated, file.name) ? inflated[file.name] : undefined;
-    return {
+  const entries = listed.map(
+    (file): InputEntry => ({
       path: file.name,
       size: file.originalSize,
       metadata: isMetadata(file.name),
-      read: () => Promise.resolve().then(() => zipEntryBytes(bytes, file.name, own)),
-    };
-  });
+      read: () => Promise.resolve().then(() => zipEntryBytes(bytes, file.name)),
+    }),
+  );
   return { kind: 'zip', filename, entries, links: [], artifact: bytes };
 }
 
@@ -286,7 +278,7 @@ export async function readDeployInput(
     throw new DeployInputRefusedError([refusal]);
   }
   const bytes = await readNoFollow(realInput);
-  return kind === 'html' ? htmlInput(name, bytes) : zipInput(name, bytes, limits, argPath);
+  return kind === 'html' ? htmlInput(name, bytes) : zipInput(name, bytes, argPath);
 }
 
 /**

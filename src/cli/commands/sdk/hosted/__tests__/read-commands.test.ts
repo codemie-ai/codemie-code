@@ -170,7 +170,7 @@ describe('hosted-apps read commands', () => {
   it('routes errors through handleHostedError', async () => {
     svc.getApplication.mockRejectedValue(new Error('boom'));
     await expect(run(['get', 'app-1', '--json'])).rejects.toThrow('hosted-error-handled');
-    expect(handleHostedError).toHaveBeenCalledWith(expect.any(Error), 'get hosted app', { appId: 'app-1' });
+    expect(handleHostedError).toHaveBeenCalledWith(expect.any(Error), 'get hosted app', { appId: 'app-1' }, true);
   });
 
   it('appLink narrows ui_origins safely', () => {

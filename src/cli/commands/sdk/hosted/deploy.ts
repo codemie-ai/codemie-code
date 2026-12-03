@@ -45,6 +45,7 @@ export interface DeployOptions {
   version?: string;
   siteRoot?: string;
   entry?: string;
+  /** `--spa` (true) or `--no-spa` (false); unset, a new version keeps the routing of the live version. */
   spa?: boolean;
   activate?: boolean;
   timeout?: string;
@@ -56,6 +57,8 @@ export interface DeployOptions {
 export interface DeployChecks {
   input: DeployInput;
   otherSites: OtherSite[];
+  /** Why there was no other-sites scan, when the scanner could not be loaded. */
+  scanWarning?: string;
   /** The capabilities read for the limits; deploy's ending takes the link origin from them. */
   capabilities: HostedApplicationCapabilities;
 }
@@ -74,9 +77,9 @@ export function validateDeployOptions(argPath: string | undefined, opts: DeployO
   if (opts.version && !opts.app) {
     throw new ConfigurationError('--version needs --app: name the app the version belongs to.');
   }
-  if (opts.version && ((opts.siteRoot === undefined) !== (opts.entry === undefined) || (opts.spa && opts.siteRoot === undefined))) {
+  if (opts.version && ((opts.siteRoot === undefined) !== (opts.entry === undefined) || (opts.spa !== undefined && opts.siteRoot === undefined))) {
     throw new ConfigurationError(
-      'With --version, pass --site-root and --entry together (and --spa only with them) to configure the version, or none of them to wait for it.',
+      'With --version, pass --site-root and --entry together (and --spa or --no-spa only with them) to configure the version, or none of them to wait for it.',
     );
   }
   if (opts.timeout !== undefined && !(/^\d+$/.test(opts.timeout) && Number(opts.timeout) > 0)) {
@@ -154,7 +157,8 @@ export async function checkAndScan(
   if (refusals.length > 0) {
     throw new DeployInputRefusedError(refusals);
   }
-  return { input, otherSites: await scanOtherSites(input), capabilities };
+  const scan = await scanOtherSites(input);
+  return { input, otherSites: scan.sites, scanWarning: scan.warning, capabilities };
 }
 
 interface DeployIds {
@@ -172,7 +176,11 @@ interface DeployEnding {
   capabilities?: HostedApplicationCapabilities;
   json: boolean;
   timeoutSec: number;
+  /** The routing the upload sent, once chosen. */
+  routing?: Routing;
 }
+
+type Routing = 'static' | 'spa_history';
 
 interface SettleTarget {
   appId: string;
@@ -189,8 +197,10 @@ function finalDocument(status: string, end: DeployEnding, extra: Record<string, 
     version_id: end.ids.version_id ?? null,
     link: appId && end.capabilities ? appLink(end.capabilities, appId) : null,
     ...extra,
+    ...(end.routing ? { routing: end.routing } : {}),
     other_sites: end.checks?.otherSites ?? [],
     links: end.checks?.input.links ?? [],
+    ...(end.checks?.scanWarning ? { scan_warning: end.checks.scanWarning } : {}),
   };
 }
 
@@ -213,13 +223,18 @@ function listOrNone(items: string[]): string {
   return items.length > 0 ? items.join(', ') : 'none';
 }
 
-/** Report an upload that did not reach the wait; returns the exit code. The steps logged their failures already. */
+/**
+ * Report an upload that did not reach the wait; returns the exit code. The steps logged their failures
+ * already. A failed upload is `upload_failed` in the final document, apart from `failed`, a version the
+ * checks refused: nothing was checked, so the page itself may be fine.
+ */
 function reportOutcome(outcome: Exclude<UploadOutcome, { status: 'queued' }>, end: DeployEnding): number {
   const line = outcome.appId ? linkLine(end, outcome.appId, false) : null;
   if (line) console.error(line);
   if (end.json) {
-    const error = outcome.status === 'failed' ? { error: outcome.failureText ?? describeFailure(outcome.error, outcome.appId) } : {};
-    outputJson(finalDocument(outcome.status, end, { canceled: outcome.canceled, ...error }));
+    const failed = outcome.status === 'failed';
+    const error = failed ? { error: outcome.failureText ?? describeFailure(outcome.error, outcome.appId) } : {};
+    outputJson(finalDocument(failed ? 'upload_failed' : outcome.status, end, { canceled: outcome.canceled, ...error }));
   }
   return outcome.status === 'interrupted' ? EXIT_INTERRUPTED : 1;
 }
@@ -231,14 +246,20 @@ function printSettled(outcome: SettleOutcome, end: DeployEnding): { code: number
   const info = (line: string): void => (end.json ? console.error(line) : console.log(line));
 
   switch (outcome.status) {
-    case 'accepted':
+    case 'accepted': {
+      const warn = (): void => {
+        for (const warning of outcome.warnings) console.error(chalk.yellow(`Warning from the checks: ${warning}`));
+      };
       if (outcome.activated) {
         info(chalk.green(`${which} is live.`));
+        warn();
       } else {
         info(chalk.green(`${which} passed the checks and is not live yet.`));
+        warn();
         info(`Make it live with: ${HOSTED_CMD} activate ${appId} ${versionId}`);
       }
-      return { code: 0, extra: { activated: outcome.activated } };
+      return { code: 0, extra: { activated: outcome.activated, warnings: outcome.warnings } };
+    }
     case 'failed':
     case 'rejected': {
       const verdict = outcome.status === 'failed' ? 'failed the checks' : 'was rejected by the checks';
@@ -299,7 +320,7 @@ async function settleAndReport(
         activate: Boolean(opts.activate),
         siteRoot: site.root,
         entry: site.entry,
-        spa: Boolean(opts.spa),
+        spa: opts.spa,
       },
       signal,
     );
@@ -355,6 +376,24 @@ function forcedExit(end: DeployEnding, phase: 'upload' | 'wait', opts: DeployOpt
   return process.exit(EXIT_INTERRUPTED);
 }
 
+const ROUTING_NAMES: Record<Routing, string> = { static: 'static', spa_history: 'single-page' };
+
+/**
+ * The routing of an upload: `--spa` or `--no-spa` when given. Otherwise a new version of an existing app
+ * keeps the routing of its live version, as the platform takes routing from each upload and `static` would
+ * drop a single-page app's deep links and reloads; a new app, or an app with no live version, is static. A
+ * caller who only views the app gets no etag and is refused at start, so nothing is read for them.
+ */
+async function uploadRouting(deps: DeployDeps, opts: DeployOptions): Promise<{ routing: Routing; kept: boolean }> {
+  if (opts.spa !== undefined) return { routing: opts.spa ? 'spa_history' : 'static', kept: false };
+  if (!opts.app) return { routing: 'static', kept: false };
+  const app = await deps.hosted.getApplication(opts.app);
+  if (!app.etag || !app.active_version_id) return { routing: 'static', kept: false };
+  const live = await deps.hosted.getVersion(opts.app, app.active_version_id);
+  const mode = live.accepted?.routing_mode ?? live.requested_configuration?.routing_mode;
+  return { routing: mode === 'spa_history' ? 'spa_history' : 'static', kept: true };
+}
+
 /** Upload the checked input as a new app or a new version; returns the version to wait for, or the exit code. */
 async function uploadInput(
   deps: DeployDeps,
@@ -368,6 +407,14 @@ async function uploadInput(
   }
   const { bytes, filename } = await buildArtifact(end.checks.input);
   const site = siteChoice(opts);
+  const { routing, kept } = await uploadRouting(deps, opts);
+  end.routing = routing;
+  const switchFlag = routing === 'spa_history' ? '--no-spa' : '--spa';
+  deps.log(
+    kept
+      ? `Routing: ${ROUTING_NAMES[routing]}, as the live version (pass ${switchFlag} to change it).`
+      : `Routing: ${ROUTING_NAMES[routing]}.`,
+  );
   const outcome = await runUpload(
     deps,
     {
@@ -376,7 +423,7 @@ async function uploadInput(
         : { create: { name: opts.name ?? '', description: opts.description ?? '', project: opts.project ?? '' } },
       artifact: bytes,
       filename,
-      routing: opts.spa ? 'spa_history' : 'static',
+      routing,
       // The top level is the platform's default root, and start refuses "." as a hint: send none.
       siteRootHint: site.root || undefined,
       entryHint: site.entry,
@@ -425,6 +472,7 @@ async function uploadAndReport(
 }
 
 function printWarnings(checks: DeployChecks): void {
+  if (checks.scanWarning) console.error(chalk.yellow(checks.scanWarning));
   for (const site of checks.otherSites) {
     console.error(chalk.yellow(`Loads from another site: ${site.host} (${site.count})`));
   }
@@ -443,6 +491,7 @@ function reportDryRun(checks: DeployChecks, json: boolean): void {
       entries: checks.input.entries.length,
       other_sites: checks.otherSites,
       links: checks.input.links,
+      ...(checks.scanWarning ? { scan_warning: checks.scanWarning } : {}),
       refusals: [],
     });
     return;
@@ -488,7 +537,7 @@ async function runDeploy(argPath: string | undefined, opts: DeployOptions): Prom
   } catch (error) {
     failDeploy(end, error);
   }
-  const client = await getSdkClient();
+  const client = await getSdkClient({ json: end.json });
   const spinner = ora({ text: 'Checking the input...', stream: process.stderr }).start();
   let exitCode = 0;
   try {
@@ -527,7 +576,8 @@ export function addDeployCommand(group: Command): void {
     )
     .option('--site-root <dir>', 'Folder inside the upload that holds the site ("." for the top level)')
     .option('--entry <file>', 'Entry page inside the site root (index.html, or the listed dist/index.html)')
-    .option('--spa', 'Serve the entry page for unknown paths')
+    .option('--spa', 'Single-page app: serve the entry page for unknown paths (deep links, reloads)')
+    .option('--no-spa', 'Static routing: unknown paths are not found. Without either, --app keeps the live version\'s routing')
     .option('--activate', 'Make the version live once it is ready')
     .option('--timeout <seconds>', 'How long the whole deploy may take: the upload, then the checks', String(DEFAULT_TIMEOUT_SECONDS))
     .option('--dry-run', 'Check the input and scan it for other sites; upload nothing')

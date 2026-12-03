@@ -10,6 +10,7 @@ const client = vi.hoisted(() => ({
     capabilities: vi.fn(),
     createApplication: vi.fn(),
     getApplication: vi.fn(),
+    getVersion: vi.fn(),
     startVersion: vi.fn(),
     uploadArtifact: vi.fn(),
     completeVersion: vi.fn(),
@@ -65,6 +66,8 @@ describe('deploy ending', () => {
     }) as never);
     // The start reads the app's etag once, to send it with the start's key.
     h.getApplication.mockReset().mockResolvedValue({ id: 'app-1', etag: '"app:app-1:1"' });
+    // A configuration without --spa or --no-spa keeps the routing the version was uploaded with.
+    h.getVersion.mockReset().mockResolvedValue({ id: 'v1', requested_configuration: { routing_mode: 'static' } });
     h.capabilities.mockReset().mockResolvedValue({
       create: true,
       view: true,
@@ -124,6 +127,19 @@ describe('deploy ending', () => {
     const res = await run('page.html', '--app', 'app-1', '--json');
 
     expect(JSON.parse(res.stdout)).toMatchObject({ status: 'accepted', activated: false, link: LINK });
+  });
+
+  it('names the warnings of an accepted version on stderr and in the --json document', async () => {
+    const line = 'img/logo.png is not in the upload (MISSING_LOCAL_RESOURCE)';
+    h.getVersionValidation.mockResolvedValue(
+      report({ state: 'accepted', warnings: [{ code: 'MISSING_LOCAL_RESOURCE', message: 'img/logo.png is not in the upload' }] }),
+    );
+
+    const res = await run('page.html', '--app', 'app-1', '--json');
+
+    expect(res.exit).toBeUndefined();
+    expect(res.stderr).toContain(`Warning from the checks: ${line}`);
+    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'accepted', activated: false, warnings: [line] });
   });
 
   it('returns the app link in the --json document of a failed version', async () => {

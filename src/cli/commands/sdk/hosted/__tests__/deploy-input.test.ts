@@ -188,6 +188,26 @@ describe('deploy input entries', () => {
     expect((await input.entries.find((e) => e.path === 'assets/app.js')!.read()).toString()).toBe('console.log(1)');
   });
 
+  it('inflates no ZIP entry until it is read, so the limits refuse an archive before any inflation', async () => {
+    const files: Zippable = {};
+    for (let i = 0; i < 6; i++) files[`page${i}.html`] = [strToU8(`<p>${'x'.repeat(200)}</p>`), { level: 9 }];
+    const zip = Buffer.from(zipSync(files));
+    // Break the compressed data of every entry: reading one now fails, listing must not.
+    for (let i = 0; i < zip.length - 4; i++) {
+      if (zip.readUInt32LE(i) !== 0x04034b50) continue;
+      const nameLength = zip.readUInt16LE(i + 26);
+      const extraLength = zip.readUInt16LE(i + 28);
+      zip[i + 30 + nameLength + extraLength] = 0xff;
+    }
+    await writeFile(path.join(realWork, 'site.zip'), zip);
+
+    const input = await readDeployInput('site.zip', work, LIVE_LIMITS);
+
+    expect(input.entries).toHaveLength(6);
+    expect(checkDeployInput(input, { ...LIVE_LIMITS, files: 5 })).toEqual(['6 files, over the files limit 5']);
+    await expect(input.entries[0].read()).rejects.toThrow();
+  });
+
   it('refuses ZIP entries that fail the platform path rule', async () => {
     const refused = ['con.html', 'LPT1.txt.html', '_Platform/x.html', 'a%20b.html', 'dir./x.html', 'a\\b.html', 'é.html'];
     const files: Zippable = { 'index.html': strToU8('<p/>') };

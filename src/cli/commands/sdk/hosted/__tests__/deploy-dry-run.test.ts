@@ -82,6 +82,16 @@ describe('deploy --dry-run', () => {
     expect(client.hostedApplications.startVersion).not.toHaveBeenCalled();
   });
 
+  it('reports the hosts an inline script calls, as html-report --hosted does, but not window.open links', async () => {
+    await writeFile(
+      path.join(dir, 'page.html'),
+      '<script>fetch("https://api.test/data"); window.open("https://docs.test/guide", "_blank");</script>',
+    );
+    const doc = JSON.parse((await run('page.html', '--dry-run', '--json')).stdout);
+    expect(doc.other_sites).toEqual([{ host: 'api.test', count: 1 }]);
+    expect(doc).not.toHaveProperty('scan_warning');
+  });
+
   it('exits 1 naming the limit when the page is over html_bytes', async () => {
     await writeFile(path.join(dir, 'big.html'), 'x'.repeat(2000));
     const res = await run('big.html', '--dry-run');

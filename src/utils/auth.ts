@@ -5,7 +5,7 @@
 import chalk from 'chalk';
 import { CodeMieClient } from 'codemie-sdk';
 import { getCodemieClient, HOSTED_WRITE_CLIENT_MARKER } from '@/utils/sdk-client.js';
-import { ConfigurationError } from '@/utils/errors.js';
+import { ConfigurationError, SignInRequiredError } from '@/utils/errors.js';
 import { resolveJwtToken, resolveJwtTokenEnvVar } from '@/providers/plugins/jwt/jwt.utils.js';
 import { AuthMethod } from '@/providers/core/types.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
@@ -75,8 +75,8 @@ export async function getAuthenticatedClient(
   } catch (error) {
     if (
       !options.nonInteractive
-      && error instanceof ConfigurationError
-      && error.message.includes('SSO authentication required')
+      && error instanceof SignInRequiredError
+      && error.reason === 'missing'
     ) {
       const reauthed = await promptReauthentication(config);
       if (reauthed) {
@@ -107,5 +107,5 @@ export async function promptReauthentication(config: CodeMieConfigOptions): Prom
     }
   }
 
-  throw new ConfigurationError('Authentication expired. Please re-authenticate.');
+  throw new SignInRequiredError('Authentication expired. Please re-authenticate.', 'expired');
 }

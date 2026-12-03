@@ -432,6 +432,53 @@ describe('runUpload', () => {
     expect(logs.join('\n')).not.toContain('Interrupted');
   });
 
+  it('stops a start that outlasts timeoutSec, and cancels the version it answers with within 2 s', async () => {
+    fake.startVersion.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      return STARTED;
+    });
+    const pending = runUpload(deps(), request({ timeoutSec: 5 }), new AbortController().signal);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.runAllTimersAsync();
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({ status: 'timeout', appId: 'app-1', versionId: 'v1', canceled: true });
+    expect(fake.uploadArtifact).not.toHaveBeenCalled();
+    expect(emitted).toContain('{"version_id":"v1"}');
+  });
+
+  it('says what to check when a stalled create never answers after a signal', async () => {
+    fake.createApplication.mockImplementationOnce(() => new Promise(() => undefined));
+    const controller = new AbortController();
+    const pending = runUpload(deps(), request(), controller.signal);
+
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    await vi.runAllTimersAsync();
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({ status: 'interrupted', canceled: false });
+    expect(outcome.appId).toBeUndefined();
+    expect(fake.startVersion).not.toHaveBeenCalled();
+    expect(logs.join('\n')).toContain('The create got no answer before the deploy stopped');
+    expect(logs.join('\n')).toContain('hosted-apps list --scope mine');
+  });
+
+  it('answers a signal during complete without waiting for it, and cancels the version', async () => {
+    fake.completeVersion.mockImplementationOnce(() => new Promise(() => undefined));
+    const controller = new AbortController();
+    const pending = runUpload(deps(), request(), controller.signal);
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fake.completeVersion).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await vi.runAllTimersAsync();
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({ status: 'interrupted', versionId: 'v1', canceled: true });
+  });
+
   it('gives the checks only what the upload left of timeoutSec', async () => {
     fake.uploadArtifact.mockImplementationOnce(async () => {
       await new Promise((resolve) => setTimeout(resolve, 3_000));

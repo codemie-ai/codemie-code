@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ConfigurationError } from '../errors.js';
+import { ConfigurationError, SignInRequiredError } from '../errors.js';
 
 // Mock dependencies
 vi.mock('../sdk-client.js', () => ({
@@ -98,7 +98,7 @@ describe('Auth Utilities', () => {
 
     it('should retry after successful re-authentication', async () => {
       const mockClient = { assistants: { list: vi.fn() } } as any;
-      const authError = new ConfigurationError('SSO authentication required. Please run "codemie setup" with SSO provider first.');
+      const authError = new SignInRequiredError('SSO authentication required. Please run "codemie setup" with SSO provider first.', 'missing');
 
       getCodemieClient
         .mockRejectedValueOnce(authError)
@@ -124,7 +124,7 @@ describe('Auth Utilities', () => {
     });
 
     it('should never prompt for re-authentication in non-interactive mode', async () => {
-      const authError = new ConfigurationError('SSO authentication required. Please run "codemie setup" with SSO provider first.');
+      const authError = new SignInRequiredError('SSO authentication required. Please run "codemie setup" with SSO provider first.', 'missing');
       getCodemieClient.mockRejectedValue(authError);
 
       const mockSetupSteps = {
@@ -140,6 +140,17 @@ describe('Auth Utilities', () => {
       expect(handleAuthValidationFailure).not.toHaveBeenCalled();
       expect(mockSetupSteps.validateAuth).not.toHaveBeenCalled();
       expect(getCodemieClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not prompt for an error that only carries the sign-in wording: the class decides', async () => {
+      const lookalike = new ConfigurationError('SSO authentication required. Please run "codemie setup" with SSO provider first.');
+      getCodemieClient.mockRejectedValue(lookalike);
+      ProviderRegistry.getSetupSteps.mockReturnValue({ validateAuth: vi.fn() });
+
+      const { getAuthenticatedClient } = await import('../auth.js');
+
+      await expect(getAuthenticatedClient(mockConfig)).rejects.toBe(lookalike);
+      expect(handleAuthValidationFailure).not.toHaveBeenCalled();
     });
 
     it('should throw error if re-authentication fails', async () => {
