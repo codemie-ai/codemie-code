@@ -224,8 +224,12 @@ afterEach(async () => {
  * removed — Windows does not remove a directory that holds an open log file.
  */
 const loggers = new Set<(typeof import('../../../../utils/logger.js'))['logger']>();
-async function closeLoggers(): Promise<void> {
+/** Records the current graph's logger: a nested afterEach calls it before its vi.resetModules, which runs before closeLoggers. */
+async function trackLogger(): Promise<void> {
   loggers.add((await import('../../../../utils/logger.js')).logger);
+}
+async function closeLoggers(): Promise<void> {
+  await trackLogger();
   await Promise.all([...loggers].map((instance) => instance.close()));
 }
 
@@ -3282,10 +3286,11 @@ describe('ensureOtlpProxy', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const spy of [...consoleSpies, ...loggerSpies]) spy.mockRestore();
     exitSpy.mockRestore();
     vi.doUnmock('../../../../providers/plugins/sso/auth/index.js');
+    await trackLogger();
     vi.resetModules();
   });
 
@@ -4169,7 +4174,11 @@ describe('runCodexDesktop', () => {
   // describes, and vi.doMock only affects modules imported after the registry is
   // clear. Without this the first case silently runs the real connector.
   beforeEach(() => { vi.resetModules(); });
-  afterEach(() => { vi.doUnmock('../connectors/codex-desktop.js'); vi.resetModules(); });
+  afterEach(async () => {
+    vi.doUnmock('../connectors/codex-desktop.js');
+    await trackLogger();
+    vi.resetModules();
+  });
 
   const codexDesktopMock = (overrides: Record<string, unknown> = {}) => ({
     findCodexDesktopApp: vi.fn().mockReturnValue('/Applications/ChatGPT.app'),
@@ -4438,10 +4447,11 @@ describe('assertSsoCredentials', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     consoleErrorSpy.mockRestore();
     exitSpy.mockRestore();
     vi.doUnmock('../../../../providers/plugins/sso/auth/index.js');
+    await trackLogger();
     vi.resetModules();
   });
 
@@ -4636,9 +4646,10 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
     ];
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const spy of outputSpies) spy.mockRestore();
     vi.doUnmock('../../../../providers/plugins/sso/auth/index.js');
+    await trackLogger();
     vi.resetModules();
   });
 
