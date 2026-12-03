@@ -48,6 +48,11 @@ export function displayName(raw: string): string {
   return chars.length > MAX_DISPLAY_LENGTH ? `${chars.slice(0, MAX_DISPLAY_LENGTH - 1).join('')}…` : clean;
 }
 
+/** A file path for display: control characters removed like {@link displayName}, but never cut, so the whole file name stays readable. */
+export function displayPath(raw: string): string {
+  return raw.replace(UNSAFE_DISPLAY_CHARS, '');
+}
+
 /** `a, b, c and N more`: the first names and then a count, so a long list stays on one short line. */
 export function summarizeNames(names: string[], max = 3): string {
   // "and 1 more" would hide one name to save no space, so a list one over the cap is shown whole.

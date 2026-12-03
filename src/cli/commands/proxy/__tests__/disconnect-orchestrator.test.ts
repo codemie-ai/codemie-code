@@ -658,6 +658,21 @@ describe('disconnectClaudeDesktop — the profile library', () => {
     expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBe('user-1');
   });
 
+  it('shows the whole path of an unreadable file, however long', async () => {
+    const longId = `profile-${'x'.repeat(90)}`;
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: longId, name: 'Long' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      {}
+    );
+    await writeFile(join(libDir, `${longId}.json`), '{nope', 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain(join(libDir, `${longId}.json`));
+  });
+
   it('with the previous profile unreadable, names that file and the user\'s other profiles', async () => {
     await seed(
       { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'user-2', name: 'Other mine' }] },

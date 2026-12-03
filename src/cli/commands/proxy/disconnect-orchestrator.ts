@@ -15,7 +15,7 @@ import { removeCopilotChatOtlpConfig } from './connectors/copilot-chat-otlp.js';
 import { removeCopilotCliOtlpConfig } from './connectors/copilot-cli-otlp.js';
 import { removeOmpExtension } from './connectors/omp.js';
 import { getDesktopBaseDir, removeDesktopConfig } from './connectors/desktop.js';
-import { displayName, summarizeNames } from './connectors/desktop-import.js';
+import { displayName, displayPath, summarizeNames } from './connectors/desktop-import.js';
 import { restoreUserProfile, type RestoreResult } from './connectors/desktop-library.js';
 import { removeVsCodeClaudeCodeConfig } from './connectors/vscode-claude-code.js';
 import { removeVsCodeLanguageModelsConfig } from './connectors/vscode.js';
@@ -111,7 +111,7 @@ function describeLibraryAdvice(result: RestoreResult, applied: string | null): s
   if (broken.length > 0) {
     lines.push(
       '⚠ Claude Desktop will not load its configuration while these profile files cannot be read. Fix or remove them:',
-      ...broken.slice(0, 3).map((path) => `    ${displayName(path)}`),
+      ...broken.slice(0, 3).map((path) => `    ${displayPath(path)}`),
       ...(broken.length > 3 ? [`    and ${broken.length - 3} more`] : [])
     );
   }
