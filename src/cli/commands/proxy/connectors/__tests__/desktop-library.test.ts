@@ -24,6 +24,7 @@ vi.mock('@/utils/atomic-write.js', async (importOriginal) => {
 
 import { readLibrary } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import { ConfigurationError } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
 import {
   applyCodemieProfile,
   getDesktopStatePath,
@@ -109,6 +110,7 @@ describe('desktop library', () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    await logger.close();
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 

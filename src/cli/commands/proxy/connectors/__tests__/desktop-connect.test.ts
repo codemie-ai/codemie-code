@@ -23,6 +23,7 @@ vi.mock('@/utils/atomic-write.js', async (importOriginal) => {
 });
 
 import { ConfigurationError } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
 import type { DaemonState } from '../../daemon-manager.js';
 import { connectDesktop, type DesktopConnectOptions, type DesktopConnectSeams } from '../desktop-connect.js';
 import { getDesktopStatePath, readDesktopState } from '../desktop-library.js';
@@ -149,6 +150,7 @@ describe('connectDesktop', () => {
     writes.failOn = undefined;
     writes.onWrite = undefined;
     vi.unstubAllEnvs();
+    await logger.close();
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -242,6 +244,7 @@ describe('connectDesktop', () => {
       expect(asked.status).toBe('applied');
       const { profile } = await codemieProfile();
 
+      await logger.close();
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       await mkdir(root, { recursive: true });
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
@@ -262,6 +265,7 @@ describe('connectDesktop', () => {
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
       await connectDesktop(options({ from: 'Beta', import: 'all' }), seams());
       expect(servers((await codemieProfile()).profile).map((s) => s.name)).toContain('from-beta');
+      await logger.close();
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       await mkdir(root, { recursive: true });
       await seed(TWO_USERS.meta, TWO_USERS.profiles);

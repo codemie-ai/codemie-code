@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { logger } from '@/utils/logger.js';
 import type { DaemonState } from '../../daemon-manager.js';
 import { connectDesktop, type DesktopConnectOptions, type DesktopConnectResult, type DesktopConnectSeams } from '../desktop-connect.js';
 
@@ -81,6 +82,7 @@ export function useConnectHarness(): ConnectHarness {
   afterEach(async () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    await logger.close();
     await rm(h.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
