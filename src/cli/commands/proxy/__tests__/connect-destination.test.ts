@@ -158,6 +158,24 @@ describe('resolveConnectDestination — no destination stored', () => {
     expect((error as Error).message).not.toContain('codemie profile login --url');
   });
 
+  it('CR-008: the login address in the sign-in hint is printed without control characters', async () => {
+    await arrange({ profiles: ['work'] });
+    const { ConfigLoader } = await import('@/utils/config.js');
+    const address = 'https://nologin.example.com/\u001b[2K\u0007\u009b1A';
+    vi.mocked(ConfigLoader.load).mockResolvedValue(
+      { ...PROFILES.work, baseUrl: address, codeMieUrl: address } as unknown as Awaited<ReturnType<typeof ConfigLoader.load>>
+    );
+    const { resolveConnectDestination } = await import('../connect-destination.js');
+
+    const error = await resolveConnectDestination({ yes: false }).catch((e: unknown) => e);
+
+    const message = (error as Error).message;
+    expect(message).toContain('codemie profile login --url https://nologin.example.com/[2K1A');
+    expect(message).not.toContain('\u0007');
+    expect(message).not.toContain('\u009b');
+    expect(message).not.toContain('\u001b[2K');
+  });
+
   it('several SSO-backed profiles, no connection record: asks which one (AC2)', async () => {
     const s = await arrange({ profiles: ['work', 'prod'] });
     s.prompt.mockResolvedValueOnce({ profile: 'prod' });

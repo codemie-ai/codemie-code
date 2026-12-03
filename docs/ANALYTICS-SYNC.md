@@ -317,9 +317,9 @@ CodeMie project, with a CodeMie proxy that has an
 upstream or the trace of one (a connection record that names a profile, a stopped proxy's state with
 an upstream), with a `userEmail` in the CodeMie CLI config, or whose `--include-external` policy
 gathers nothing there (`never`; `windows` off Windows): such a machine goes on delivering the JSON
-report. An install made by this CLI on a machine that had a profile then holds no `localSwitchTried`
-either: it is taken the same way at a later scheduled run, once the profile and every trace above
-are gone. After a switch the next command the developer runs in a terminal prints once, on stderr:
+report. An install made by this CLI on a machine connected to a CodeMie project registers the job
+alone and holds no `localSwitchTried` either: it is taken the same way at a later scheduled run, once
+the connection, the profile and every trace above are gone. After a switch the next command the developer runs in a terminal prints once, on stderr:
 ``Local analytics mode was turned on by a scheduled run of `codemie analytics sync`: Claude Code and Copilot sessions on this machine are gathered into the local folder and delivered by the daily job. `codemie analytics sync status` shows it; `codemie analytics sync uninstall` turns it off.``
 The scheduled run, a hook, `codemie completion`, `codemie mcp-proxy` and `--json` output never print it,
 and the notice waits for the first command that may. See [Limitations](#limitations).
@@ -834,14 +834,17 @@ A file is no larger than 70 MB: a larger run is cut into several (see [Export si
   `proxy start` / `restart` with `--profile` are still refused until `sync uninstall`, with
   ``This machine runs the local analytics mode of `codemie analytics sync`. Run `codemie analytics sync uninstall` first.``
 - **The hints.** Where another machine's `proxy doctor` or clients' list names `proxy connect` or
-  `proxy disconnect`, a local machine's names `codemie analytics sync install`, the one command that
-  writes the clients' settings there and never refuses in the mode. It is named for a routed VS Code
+  `proxy disconnect`, a local machine's names `codemie analytics sync install`, which writes the
+  clients' settings and keeps the machine in the mode (`codemie proxy connect` runs there too, and
+  replaces the local folder with the project connection, see above). It is named for a routed VS Code
   extension or a project list as well, which the mode has no command of its own for. `codemie doctor`
   names no `codemie setup` for the missing profile; inside a repository with a `.codemie/` of its own
   its profile rows still do, and so does the first-run screen.
 - **Settings that do not load.** A `~/.codemie/analytics-sync.json` that cannot be read or is not valid
-  is taken as no local mode: Claude Code's hooks gather nothing, while a hook of Copilot CLI or
-  Copilot Chat is still stored by the running local proxy and its session moved into the folder,
+  is taken as no local mode: every hook and the pre-spawn refresh of `codemie-claude` then take the
+  project-backed collection, as on a machine that is not local, and may start the proxy of a profile
+  an earlier `proxy connect` recorded (with none recorded they start nothing), while a hook of
+  Copilot CLI or Copilot Chat is still stored by the running local proxy and its session moved into the folder,
   under your own folder filters and without the lead's `--include-external` — until the file is
   mended or `sync install` runs again. `sync status` and `sync uninstall` stop on the file.
   While the machine still holds something of the local mode — its proxy's state, the local spool or

@@ -146,7 +146,7 @@ export function createAnalyticsCommand(): Command {
 function createSyncCommand(): Command {
   const sync = new Command('sync')
     .description(
-      "Send this machine's analytics reports one way to the team's webhook and/or a team git repository on a daily schedule (on a machine with no CLI profile: also the OTLP files the local analytics mode gathers)"
+      "Send this machine's analytics reports one way to the team's webhook and/or a team git repository on a daily schedule (in the local analytics mode: also the OTLP files it gathers)"
     )
     .enablePositionalOptions();
 
@@ -198,7 +198,7 @@ function createSyncInstallCommand(): Command {
   return new Command('install')
     .allowExcessArguments(false)
     .description(
-      'Developer: register the daily delivery job on this machine; on a machine with no CLI profile also turn on the local analytics mode (the local proxy and the hooks of Claude Code, Copilot CLI and Copilot Chat)'
+      'Developer: register the daily delivery job on this machine; unless a client is connected to a CodeMie project, also turn on the local analytics mode (the local proxy and the hooks of Claude Code, Copilot CLI and Copilot Chat)'
     )
     .option(
       '--webhook <url>',

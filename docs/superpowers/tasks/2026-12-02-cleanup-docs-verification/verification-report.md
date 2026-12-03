@@ -238,6 +238,31 @@ alias cm='HOME=$T CODEMIE_HOME=$T/.codemie CLAUDE_CONFIG_DIR=$T/.claude PATH=$T/
   `run.sh <home> codemie proxy analytics status`; `run.sh <home> codemie profile login` as another account and run
   status again; `run.sh <home> codemie proxy stop`, `run.sh <home> codemie profile delete <p>`, status again. Each time
   check that the stored destination (`background-destination.json`) still decides project, environment and owner.
+- **S2 gap 3** (slice 2 AC6 step 1: the consent question answered "no" at the first connect, interactively). Not
+  verified. Reason: the question comes after the credential check, which refuses signed out (the table above), and
+  slice 2's own run recorded a yes there because its expect driver's down-arrow did not reach the prompt; the
+  after-no behaviour was shown in slice 2 on a "no" stored by `consent revoke`. No command in the gaps file; to run
+  later, in a signed-in isolated home with no answer stored, in a terminal:
+  `run.sh <home> codemie proxy connect --claude-otlp --profile <p>`, choose Decline at
+  `Include analytics from personal Claude subscriptions …`, then `run.sh <home> codemie proxy analytics consent list`
+  (expect a "no" for the project) and the same connect again (expect no question and the line saying these
+  sessions are not reported).
+- **S2 gap 5** (`proxy start --profile <p>` while the daemon runs). Not verified here. Reason: it needs a running
+  daemon on an SSO profile, and `proxy start` refuses signed out (the table above). Slice 2 saw the released guard
+  refuse it with "A proxy is already running with different settings" and showed the leg as stop + start and as
+  restart. Commands to run later, in a signed-in isolated home after a connect:
+  `run.sh <home> codemie proxy start --profile <other> --port <the daemon's port>` (expect the refusal and the
+  daemon unchanged), then `run.sh <home> codemie proxy stop`, `run.sh <home> codemie proxy start --profile <other>
+  --port <free port>`, `run.sh <home> codemie proxy restart --profile <other>`, and after each
+  `run.sh <home> codemie proxy status` (expect the `Analytics project` line of the stored destination, not the
+  profile's).
+- **S2 gap 6** (the real `~/.claude/settings.json` modification time across the run). Not verified: this run
+  recorded no modification time of the real file before its first leg, so "unchanged" cannot be shown afterwards.
+  What is shown is section 11: every command's `HOME`, `CODEMIE_HOME` and `CLAUDE_CONFIG_DIR` were under `$V`. In
+  slice 2 the time did change during the run, at moments when no command of that run was executing, and the file
+  held neither the run's port nor a path of its home (another process on the machine rewrites it). Commands to run
+  around a later verification: `stat -f '%m %N' ~/.claude/settings.json` before the first leg and after the last;
+  if the time differs, `grep -c -e '<the run's port>' -e '<the isolated home>' ~/.claude/settings.json` (expect 0).
 
 ## 7. Case 3 — local folder (`h-local`, non-SSO profile, local git remote)
 
@@ -393,7 +418,8 @@ Commands that also ran end to end in this report: `proxy connect` (`--claude-otl
 
 ## 10. Observations, not changed
 
-No source, test or doc file was changed by this task.
+No source, test or doc file was changed by this task. The review of this slice (CR-007) later corrected the two help
+texts below (first and third item) and listed F1 in `follow-ups.md`; CR-002 corrected the docs sentence of the second.
 
 - From Task 6: the `proxy connect --include-personal-subscriptions` help text (`src/cli/commands/proxy/index.ts:402`)
   still says "for this repository (--scope project) or any repository (--scope user)", which contradicts the

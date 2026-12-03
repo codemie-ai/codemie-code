@@ -475,16 +475,10 @@ the only source of configuration.
 For team leads setting up the Power Automate flow for the first time, see `codemie analytics
 sync bootstrap` in [COMMANDS.md](COMMANDS.md#team-lead-setup-analytics-sync-bootstrap).
 
-On a machine with no client connected to a CodeMie project (a CLI profile does not matter), `install` turns on the local analytics
-mode ([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) when it sets up a supported client: a local proxy gathers Claude
-Code, Copilot CLI and Copilot Chat, and the job delivers an OTLP file,
-`codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
-`~/.codemie/analytics/sessions/` — or several, each no larger than 70 MB, when one would be
-larger — beside the JSON report, which it goes on delivering as on any other machine, the Codex,
-Gemini and Pi sessions in it. An install made by a CLI that had no local mode is switched to it
-once, at its first scheduled run after the update — never at a run started by hand, and not on a
-machine with a profile, a connected client, a `userEmail` in the CLI config, the trace of a CodeMie proxy with an
-upstream, or a policy that gathers nothing there. The next command the developer runs in a terminal prints once, on stderr, that the switch happened. Launchers, `codemie setup` and `codemie proxy connect` keep working on a local machine ([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#limitations)).
+On a machine with no client connected to a CodeMie project, `install` also turns on the local analytics mode,
+and the job then delivers OTLP files beside the JSON report; the install rule, the one-time switch of an
+earlier install and what keeps working on such a machine are described in
+[ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode).
 
 ### Commands
 

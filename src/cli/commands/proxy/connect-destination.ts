@@ -289,7 +289,7 @@ export async function destinationOfProfile(
       `The login of profile "${name}" has no verified owner, so the background destination cannot be saved. Nothing was saved.\n` +
       // A profile with no login address has nothing to sign in to: setup sets the address first.
       (loginUrl
-        ? renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
+        ? renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${sanitizeDisplayText(loginUrl)}` })
         : renderHint({ reason: `Set a CodeMie address for profile "${name}"`, command: 'codemie setup' }))
     );
   }

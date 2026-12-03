@@ -135,7 +135,7 @@ describe('analytics sync CLI wiring — command surface', () => {
 
     const install = sync.commands.find((c) => c.name() === 'install')!;
     expect(install.description()).toBe(
-      'Developer: register the daily delivery job on this machine; on a machine with no CLI profile also turn on the local analytics mode (the local proxy and the hooks of Claude Code, Copilot CLI and Copilot Chat)'
+      'Developer: register the daily delivery job on this machine; unless a client is connected to a CodeMie project, also turn on the local analytics mode (the local proxy and the hooks of Claude Code, Copilot CLI and Copilot Chat)'
     );
 
     const run = sync.commands.find((c) => c.name() === 'run')!;

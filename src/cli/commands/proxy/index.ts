@@ -399,7 +399,7 @@ export function createProxyCommand(): Command {
     .addOption(deprecatedOption(CONNECT_SILENT_DEPRECATION, '--silent', 'Same as --yes'))
     .option(
       '--include-personal-subscriptions',
-      'With --claude-otlp: also send analytics from personal Claude subscriptions, for this repository (--scope project) or any repository (--scope user). Without it, an interactive connect asks (not with --yes).',
+      'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
     )
     .action(async (opts: UnifiedConnectOptions) => {
       const targets = connectTargetsOf(opts);

@@ -1,14 +1,14 @@
 /**
- * The destination record of a session (`session-destination.ts`): real files in a temp spool root; only `writeFile` is
- * wrapped, to interrupt one write part-way.
+ * The destination record of a session (`session-destination.ts`): real files in a temp spool root; `writeFile` is
+ * wrapped to interrupt one write part-way, and `link` to stand for a filesystem without hard links.
  * @group unit
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const io = vi.hoisted(() => ({ failNext: false }));
+const io = vi.hoisted(() => ({ failNext: false, noHardLinks: false }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -21,6 +21,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.writeFile(...args);
     },
+    link: async (...args: Parameters<typeof actual.link>) => {
+      if (io.noHardLinks) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      return actual.link(...args);
+    },
   };
 });
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -28,9 +32,12 @@ vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), i
 const DEST = { project: 'Proj A', environmentUrl: 'https://env.example.com', owner: 'a@example.com' };
 let root = '';
 
+const tempFiles = async (): Promise<string[]> => (await readdir(root)).filter((name) => name.endsWith('.tmp'));
+
 beforeEach(async () => {
   vi.resetModules();
   io.failNext = false;
+  io.noHardLinks = false;
   root = await mkdtemp(join(tmpdir(), 'session-destination-'));
   const { useSpoolRoot } = await import('../spool-paths.js');
   useSpoolRoot(root);
@@ -55,4 +62,27 @@ it('a recorded destination is kept: a later claim with another destination gets 
 
   expect(await claimSessionDestination('s-2', DEST)).toEqual(DEST);
   expect(await claimSessionDestination('s-2', other)).toEqual(DEST);
+});
+
+it('CR-009: a spool root without hard links still records the destination once', async () => {
+  const { claimSessionDestination, readSessionDestination } = await import('../session-destination.js');
+  const other = { ...DEST, project: 'Proj B' };
+  io.noHardLinks = true;
+
+  expect(await claimSessionDestination('s-3', DEST)).toEqual(DEST);
+  expect(await readSessionDestination('s-3')).toEqual(DEST);
+  // Recorded once: a later post under another proxy keeps the first destination.
+  expect(await claimSessionDestination('s-3', other)).toEqual(DEST);
+  expect(await tempFiles()).toEqual([]);
+});
+
+it('CR-009: without hard links an unreadable record is left as it is', async () => {
+  const { claimSessionDestination } = await import('../session-destination.js');
+  const { destinationRecordFile } = await import('../spool-paths.js');
+  io.noHardLinks = true;
+  await writeFile(destinationRecordFile('s-4'), '{"project":"Proj');
+
+  expect(await claimSessionDestination('s-4', DEST)).toEqual(DEST);
+  expect(await readFile(destinationRecordFile('s-4'), 'utf-8')).toBe('{"project":"Proj');
+  expect(await tempFiles()).toEqual([]);
 });
