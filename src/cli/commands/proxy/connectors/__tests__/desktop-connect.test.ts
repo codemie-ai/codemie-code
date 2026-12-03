@@ -149,7 +149,7 @@ describe('connectDesktop', () => {
     writes.failOn = undefined;
     writes.onWrite = undefined;
     vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('non-interactive with no --import leaves the user profile byte-identical, applies the CodeMie profile and returns the found-items line', async () => {
@@ -242,7 +242,7 @@ describe('connectDesktop', () => {
       expect(asked.status).toBe('applied');
       const { profile } = await codemieProfile();
 
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       await mkdir(root, { recursive: true });
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
       const none = await connectDesktop(options({ interactive: true, import: 'none' }), seams());
@@ -262,7 +262,7 @@ describe('connectDesktop', () => {
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
       await connectDesktop(options({ from: 'Beta', import: 'all' }), seams());
       expect(servers((await codemieProfile()).profile).map((s) => s.name)).toContain('from-beta');
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       await mkdir(root, { recursive: true });
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
       await connectDesktop(options({ from: 'user-a', import: 'all' }), seams());

@@ -109,7 +109,7 @@ describe('desktop library', () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   describe('state record', () => {
@@ -151,7 +151,7 @@ describe('desktop library', () => {
       })).rejects.toThrow(ConfigurationError);
 
       expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
-      expect(await readdir(libDir)).toEqual(['_meta.json', 'user-1.json']);
+      expect((await readdir(libDir)).sort()).toEqual(['_meta.json', 'user-1.json']);
       expect(existsSync(getDesktopStatePath())).toBe(false);
       expect(writes.order).toEqual([]);
     });

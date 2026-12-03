@@ -81,7 +81,7 @@ export function useConnectHarness(): ConnectHarness {
   afterEach(async () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-    await rm(h.root, { recursive: true, force: true });
+    await rm(h.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   h.seed = async (meta, profiles) => {
