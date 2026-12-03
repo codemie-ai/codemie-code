@@ -185,6 +185,15 @@ describe('stampEvidence — a background hook with no usable login holds its bat
     expect(await stamp({ cwd: '/repo', sessionId: 's-rec2', destination: resolvedFromRecord } as never, inputs)).toEqual({ ok: false, reason: 'no_credentials' });
   });
 
+  it('AC2 home (connection record, no stored destination): a login-less batch gets no hold, resolved or not', async () => {
+    readStored.mockResolvedValue({ kind: 'none' });
+    const { stampEvidence: stamp } = await loadStamp();
+    const fromRecord = { project: 'Recorded-P', environmentUrl: 'https://recorded.example.com/api', owner: 'owner@example.com', source: 'background' as const };
+    expect(await stamp({ cwd: '/repo', sessionId: 's-ac2', destination: fromRecord } as never, inputs)).toEqual({ ok: false, reason: 'no_credentials' });
+    // A failed recorded-profile lookup (no destination resolved) is not held either.
+    expect(await stamp({ cwd: '/repo', sessionId: 's-ac2-null', destination: null } as never, inputs)).toEqual({ ok: false, reason: 'no_credentials' });
+  });
+
   it('a session-proxy destination is held for its own destination, whatever is stored (AC13)', async () => {
     const { stampEvidence: stamp } = await loadStamp();
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');

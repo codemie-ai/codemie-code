@@ -80,6 +80,19 @@ describe('backgroundDestination', () => {
     expect(bg.analyticsProjectOf).toHaveBeenCalledWith('work');
   });
 
+  it("AC2 home (connection record, no stored destination): built from the recorded profile's project, environment and owner", async () => {
+    bg.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'recorded' });
+    bg.analyticsProjectOf.mockImplementation(async (name: string) => (name === 'recorded' ? 'Recorded-P' : undefined));
+    bg.resolveHookCredentials.mockResolvedValue({ cookies: {}, apiUrl: 'https://recorded.example.com/api', email: 'owner@example.com' });
+    expect(await backgroundDestination()).toEqual({
+      project: 'Recorded-P',
+      environmentUrl: 'https://recorded.example.com/api',
+      owner: 'owner@example.com',
+      source: 'background',
+    });
+    expect(bg.resolveHookCredentials).toHaveBeenCalledWith({ recordedProfile: true });
+  });
+
   it('with neither a connection record nor a stored destination, there is none and no folder lookup is made', async () => {
     bg.readConnectionRecord.mockResolvedValue(null);
     expect(await backgroundDestination()).toBeNull();

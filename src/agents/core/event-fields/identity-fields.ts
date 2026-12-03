@@ -160,23 +160,14 @@ export async function resolveLaunchAnalyticsProject(
   return analyticsProjectOr(sessionId, async () => launchProject?.trim() ?? '');
 }
 
-/** The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin, no stored destination). */
-export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<ResolvedAnalyticsProject> {
-  return analyticsProjectOr(undefined, () => fallbackProject(cwd, {}), profile);
-}
-
 /** A resolved analytics project; `unresolved`: the proxy lookup failed, so `project` is a fallback that must not be frozen. */
 export type ResolvedAnalyticsProject = PinnedProject & { unresolved?: true };
 
 async function analyticsProjectOr(
   sessionId: string | undefined,
-  fallback: () => Promise<string>,
-  profile?: string
+  fallback: () => Promise<string>
 ): Promise<ResolvedAnalyticsProject> {
-  // An explicit profile is asked about on its own: the stored destination and the pin are not consulted for it.
-  const stored: StoredDestinationRead = profile
-    ? { kind: 'none' }
-    : await readStoredDestination().catch((): StoredDestinationRead => ({ kind: 'unreadable' }));
+  const stored = await readStoredDestination().catch((): StoredDestinationRead => ({ kind: 'unreadable' }));
   // A pin taken under another environment or login than the stored destination's is not the session's project any more.
   const binding = stored.kind === 'stored' ? spoolSegment(stored.value) : undefined;
   const pinned = sessionId ? await readPinnedProjectName(sessionId, binding) : undefined;
@@ -184,7 +175,7 @@ async function analyticsProjectOr(
     return pinned;
   }
 
-  const proxy = await proxyAnalyticsProject(stored, profile);
+  const proxy = await proxyAnalyticsProject(stored);
   if (proxy.kind === 'found') {
     return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy', binding) : { project: proxy.project, origin: 'proxy' };
   }
@@ -198,14 +189,13 @@ async function analyticsProjectOr(
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The stored destination's project, else (none stored) the analytics project of `profile` or of the proxy's target
- * profile; `none` for a local-mode daemon or a profile without one; `failed` for an unreadable stored destination.
+ * The stored destination's project, else (none stored) the analytics project of the proxy's target profile; `none` for a local-mode daemon or a profile without one; `failed` for an unreadable stored destination.
  */
-async function proxyAnalyticsProject(stored: StoredDestinationRead, profile?: string): Promise<ProxyAnalyticsProject> {
+async function proxyAnalyticsProject(stored: StoredDestinationRead): Promise<ProxyAnalyticsProject> {
   try {
     if (stored.kind === 'unreadable') return { kind: 'failed' };
     if (stored.kind === 'stored') return stored.value.project ? { kind: 'found', project: stored.value.project } : { kind: 'none' };
-    const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget())?.profile);
+    const project = await ConfigLoader.analyticsProjectOf((await coldStartTarget())?.profile);
     return project ? { kind: 'found', project } : { kind: 'none' };
   } catch (error) {
     logger.debug(`[event-fields] proxy analytics project unavailable (${errorName(error)})`);

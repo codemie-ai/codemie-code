@@ -40,7 +40,6 @@ const {
   resolveIdentityCandidateFields,
   resolveAnalyticsProject,
   resolveLaunchAnalyticsProject,
-  resolveProfileAnalyticsProject,
 } = await import('../identity-fields.js');
 
 describe('identity-fields', () => {
@@ -137,6 +136,15 @@ describe('identity-fields', () => {
       expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'P', 'proxy', undefined);
     });
 
+    it("AC2 home (connection record, no stored destination): the recorded profile's project, origin proxy", async () => {
+      project.readStoredDestination.mockResolvedValue({ kind: 'none' });
+      project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'work' });
+      project.analyticsProjectOf.mockImplementation(async (name) => (name === 'work' ? 'Recorded-P' : undefined));
+      expect(await resolveAnalyticsProject('/repo', 's-ac2')).toEqual({ project: 'Recorded-P', origin: 'proxy' });
+      expect(project.coldStartTarget).toHaveBeenCalledWith();
+      expect(project.pinProjectName).toHaveBeenCalledWith('s-ac2', 'Recorded-P', 'proxy', undefined);
+    });
+
     it('with no proxy analytics project, the env → cwd chain applies and is pinned with no origin', async () => {
       project.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'my-project' });
@@ -212,23 +220,6 @@ describe('identity-fields', () => {
         project.coldStartTarget.mockRejectedValue(new Error('boom'));
         expect(await resolveLaunchAnalyticsProject('native-1', 'Y')).toEqual({ project: 'Y', unresolved: true });
         expect(project.pinProjectName).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('resolveProfileAnalyticsProject (proxy connect --profile, before the daemon moves)', () => {
-      it('takes the named profile, not the profile the proxy runs on now, and never pins', async () => {
-        project.coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'profile-a', state: {} });
-        project.analyticsProjectOf.mockImplementation(async (name) => (name === 'profile-b' ? 'B' : 'A'));
-        expect(await resolveProfileAnalyticsProject('/repo', 'profile-b')).toEqual({ project: 'B', origin: 'proxy' });
-        expect(project.coldStartTarget).not.toHaveBeenCalled();
-        expect(project.readStoredDestination).not.toHaveBeenCalled();
-        expect(project.readPinnedProjectName).not.toHaveBeenCalled();
-        expect(project.pinProjectName).not.toHaveBeenCalled();
-      });
-
-      it('a named profile with no analytics project falls back to the env → cwd chain', async () => {
-        delete process.env.CODEMIE_PROJECT;
-        expect(await resolveProfileAnalyticsProject('/repo', 'repo-only')).toEqual({ project: 'epm-cdme' });
       });
     });
 

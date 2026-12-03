@@ -21,7 +21,6 @@ const mocks = vi.hoisted(() => ({
   isOlderDaemon: vi.fn(),
   resolveHookCredentials: vi.fn(),
   readAnswer: vi.fn(),
-  countPendingOwnerSessions: vi.fn(),
   summarizeSpoolDelivery: vi.fn(),
   listSsoProfileNames: vi.fn(),
   projectSessionLines: vi.fn(),
@@ -37,7 +36,7 @@ vi.mock('@/agents/core/evidence/consent-store.js', () => ({ listConsents: mocks.
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
   readStoredDestination: mocks.readStoredDestination,
-  storedDestinationPath: () => '/home/.codemie/analytics-destination.json',
+  storedDestinationPath: () => '/home/.codemie/background-destination.json',
 }));
 vi.mock('../daemon-manager.js', () => ({
   readConnectionRecord: mocks.readConnectionRecord,
@@ -51,7 +50,6 @@ vi.mock('@/agents/core/evidence/project-consent.js', () => ({
   projectConsentPath: () => '/home/.codemie/project-consent.json',
   answerKeyOf: (d: { project: string }) => ({ owner_hash: 'o', api_identity: 'a', project: d.project }),
 }));
-vi.mock('@/agents/core/evidence/owner-pending.js', () => ({ countPendingOwnerSessions: mocks.countPendingOwnerSessions }));
 vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', () => ({
   summarizeSpoolDelivery: mocks.summarizeSpoolDelivery,
 }));
@@ -83,7 +81,6 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
     mocks.hasActiveAnalyticsConnector.mockResolvedValue(true);
     mocks.countUnresolvedStarts.mockResolvedValue(0);
     mocks.readAnswer.mockResolvedValue('none');
-    mocks.countPendingOwnerSessions.mockResolvedValue(0);
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
     mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
   });
@@ -210,7 +207,6 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.resolveHookCredentials.mockResolvedValue({ apiUrl: STORED.environmentUrl, email: STORED.owner });
     mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
     mocks.readAnswer.mockResolvedValue({ ...own, project: 'S', answer: 'yes', id: '0'.repeat(16), answered_at: 1 });
-    mocks.countPendingOwnerSessions.mockResolvedValue(0);
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
     mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
     mocks.listSsoProfileNames.mockResolvedValue(['work']);
@@ -247,7 +243,6 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.readAnswer.mockResolvedValue('none');
     // The old sources disagree on purpose: the totals must come from the lines alone.
-    mocks.countPendingOwnerSessions.mockResolvedValue(7);
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 1, heldSessions: { work_consent_required: 9 } });
     mocks.projectSessionLines.mockResolvedValue(withLines(
       sessionLine('pending', 'waiting_login', { command: 'codemie proxy connect' }),
@@ -297,7 +292,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
   it('an unreadable stored destination names its file and shows no fallback project', async () => {
     mocks.readStoredDestination.mockResolvedValue({ kind: 'unreadable' });
     const lines = await analyticsProjectLines();
-    expect(lines[0]).toContain('/home/.codemie/analytics-destination.json');
+    expect(lines[0]).toContain('/home/.codemie/background-destination.json');
     expect(lines[0]).toContain('codemie proxy connect');
     expect(lines.some((l) => /Analytics project: /.test(l))).toBe(false);
     expect(mocks.analyticsProjectOf).not.toHaveBeenCalled();

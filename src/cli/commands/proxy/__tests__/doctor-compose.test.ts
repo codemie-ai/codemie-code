@@ -16,7 +16,7 @@ vi.mock('../daemon-manager.js', () => ({
 const readStoredDestination = vi.fn();
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
   readStoredDestination: () => readStoredDestination(),
-  storedDestinationPath: () => '/home/.codemie/analytics-destination.json',
+  storedDestinationPath: () => '/home/.codemie/background-destination.json',
 }));
 const resolveHookCredentials = vi.fn();
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: () => resolveHookCredentials() }));
@@ -25,7 +25,6 @@ vi.mock('@/agents/core/evidence/project-consent.js', () => ({
   projectConsentPath: () => '/home/.codemie/project-consent.json',
   answerKeyOf: (d: { project: string }) => ({ owner_hash: 'o', api_identity: 'a', project: d.project }),
 }));
-vi.mock('@/agents/core/evidence/owner-pending.js', () => ({ countPendingOwnerSessions: async () => 0 }));
 vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', () => ({
   summarizeSpoolDelivery: async () => ({ pendingBytes: 0 }),
 }));

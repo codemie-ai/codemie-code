@@ -17,7 +17,6 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { getDirname } from '@/utils/paths.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import {
-  isCopilotProjectTracked,
   isCopilotConnectorEnabled,
   readCopilotConnectorScope,
   readKeptCopilotConnectorScope,
@@ -226,18 +225,4 @@ export async function removeCopilotCliOtlpConfig(
 export async function hasCopilotCliOtlpHooks(): Promise<boolean> {
   if (existsSync(getCopilotCliHookFilePath())) return true;
   return isCopilotConnectorEnabled(COPILOT_CLI_OTLP_AGENT_NAME);
-}
-
-/** Allowlist read used by `codemie proxy status`. */
-export async function describeCopilotCliScope(): Promise<string> {
-  const scope = await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME);
-  if (scope.kind === 'corrupt') return 'corrupt (fix manually or reconnect)';
-  if (!scope.value.enabled) return 'disabled';
-  if (scope.value.scope === 'user') return 'all projects';
-  return scope.value.paths.join(', ') || 'no projects tracked';
-}
-
-/** Exposed for tests / `isTracked()` parity checks only; not part of the write path above. */
-export async function isCopilotCliCwdTracked(cwd: string | undefined): Promise<boolean> {
-  return isCopilotProjectTracked(cwd, await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME));
 }

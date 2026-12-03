@@ -165,7 +165,6 @@ vi.mock('../connect-consent.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connect-consent.js')>()),
   recordConnectConsent: vi.fn(async () => ({ label: 'Personal subscription analytics', ok: true })),
 }));
-vi.mock('../consent-project.js', () => ({ resolveConsentProject: vi.fn(async () => 'proj') }));
 // Each analytics connector's tracking scope, as its readScope reads it; every test starts in user scope.
 const scopeReads = vi.hoisted(() => ({
   values: {} as Record<string, Array<{ scope: 'user' | 'project'; paths: string[] } | { invalid: string }>>,
