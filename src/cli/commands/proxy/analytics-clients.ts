@@ -136,6 +136,8 @@ export interface AnalyticsClientRow {
   client: 'claude-code' | 'vscode-claude-code' | 'claude-desktop' | 'copilot-chat' | 'copilot-cli';
   label: string;
   found: boolean;
+  /** Its application is on this machine, whether or not its analytics are on (`found` also counts a connected client). */
+  installed: boolean;
   /** Its analytics are on: the hooks for Claude Code and the extension, the gateway for Desktop, the scope for Copilot. */
   connected: boolean;
   flag: string;
@@ -330,7 +332,7 @@ function row({ client, label, lookedUp, connected, aggregateFlag, otherGateway =
   routed?: boolean;
 }): AnalyticsClientRow {
   // The vendor flag connects a client whether or not its application is found.
-  return { client, label, found: lookedUp || connected, connected, flag: aggregateFlag, otherGateway, routed };
+  return { client, label, found: lookedUp || connected, installed: lookedUp, connected, flag: aggregateFlag, otherGateway, routed };
 }
 
 /**
@@ -397,7 +399,10 @@ export const ANALYTICS_CLIENT_TARGET_IDS: Record<AnalyticsClientRow['client'], s
 };
 
 /** The extension whose hooks are on and whose model route is not CodeMie's. */
-export const EXTENSION_ANALYTICS_ON = 'analytics on (uses your Claude login; model routing unchanged)';
+export const EXTENSION_ANALYTICS_ON = 'configured (uses your Claude login; model routing unchanged)';
+
+/** The extension whose hooks are on while VS Code is not on this machine: nothing runs it yet. */
+export const EXTENSION_ANALYTICS_ON_NOT_INSTALLED = 'analytics on (VS Code not installed yet)';
 
 /** The note of an extension routed through CodeMie, with the command that gives it back its Claude login. */
 export function routedExtensionNote(flag: string, remedies: DoctorRemedies): string {
@@ -414,7 +419,8 @@ export function routedExtensionNote(flag: string, remedies: DoctorRemedies): str
  */
 export function analyticsClientHint(row: AnalyticsClientRow, commands: boolean, remedies: DoctorRemedies): string | undefined {
   if (row.client === 'vscode-claude-code' && row.connected) {
-    return row.routed ? routedExtensionNote(row.flag, remedies) : EXTENSION_ANALYTICS_ON;
+    if (row.routed) return routedExtensionNote(row.flag, remedies);
+    return row.installed ? EXTENSION_ANALYTICS_ON : EXTENSION_ANALYTICS_ON_NOT_INSTALLED;
   }
   if (row.connected) return undefined;
   if (row.found && !commands) return 'not connected';
