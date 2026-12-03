@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -282,9 +283,14 @@ describe('saveDownload', () => {
     // What the second signal does before it exits.
     for (const file of created) removeCreatedSync(file);
 
-    expect(await entries(realWork)).toEqual([]);
+    // The reservation is closed, so it goes at once everywhere. The temporary file is still open for
+    // writing: POSIX removes it at once, while Windows only marks it delete-pending until its handle
+    // closes, which at a forced exit is the end of the process (here, the end of the download).
+    expect(existsSync(target)).toBe(false);
+    if (process.platform !== 'win32') expect(await entries(realWork)).toEqual([]);
     stream.destroy(new Error('stop'));
     await saving.catch(() => undefined);
+    expect(await entries(realWork)).toEqual([]);
     expect(created.size).toBe(0);
   });
 
