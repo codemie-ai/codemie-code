@@ -9,7 +9,7 @@ function makeClient() {
   const workflows = {
     create: vi.fn().mockResolvedValue({ ok: "create" }),
     update: vi.fn().mockResolvedValue({ ok: "update" }),
-    dryRun: vi.fn().mockResolvedValue({ ok: "dryRun" }),
+    dryRun: vi.fn().mockResolvedValue({ message: "ok" }),
     get: vi.fn(),
   };
   return { client: { workflows } as unknown as CodeMieClient, workflows };
@@ -19,7 +19,7 @@ describe("validateWorkflow", () => {
   it("calls dryRun once with Sequential mode and the YAML, without create", async () => {
     const { client, workflows } = makeClient();
     const result = await validateWorkflow(client, { project: "p" }, "a: 1");
-    expect(result).toEqual({ ok: "dryRun" });
+    expect(result).toEqual({ message: "ok" });
     expect(workflows.dryRun).toHaveBeenCalledTimes(1);
     expect(workflows.dryRun).toHaveBeenCalledWith({
       mode: "Sequential",
@@ -40,6 +40,20 @@ describe("validateWorkflow", () => {
       yaml_config: "",
       name: "n",
     });
+  });
+});
+
+describe("validateWorkflow response check", () => {
+  it.each([
+    ["empty object", {}],
+    ["undefined", undefined],
+    ["html spread into index keys", { 0: "<", 1: "h", message: "x" }],
+  ])("rejects %s", async (_label, body) => {
+    const { client, workflows } = makeClient();
+    workflows.dryRun.mockResolvedValue(body);
+    await expect(
+      validateWorkflow(client, { project: "p" }, "a: 1"),
+    ).rejects.toThrow(/unexpected response/);
   });
 });
 

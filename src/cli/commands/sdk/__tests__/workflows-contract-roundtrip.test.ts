@@ -66,16 +66,20 @@ input_schema:
 save_validation: strict
 runtime_validation: warn
 require_input_contracts: true
+custom_nodes: []
+tools: []
 assistants:
   - id: asst
-    assistant_id: placeholder
-    model: gpt-4o
+    model: gpt-4.1
+    system_prompt: You are a helpful assistant.
+    tools: []
 states:
-  - id: first
+  - id: asst
     assistant_id: asst
     task: Echo the ticket
     next:
       state_id: end
+    resolve_dynamic_values_in_prompt: true
 `;
 
 describe("contract key comparison helper (offline)", () => {
