@@ -120,12 +120,16 @@ describe("updateAssistant with MCP servers", () => {
   });
 });
 
-describe("updateAssistant with no headroom_config", () => {
-  it("does not send back a null headroom_config", async () => {
+describe("updateAssistant null handling", () => {
+  it("does not send null keys the update schema rejects", async () => {
     const update = vi.fn().mockResolvedValue({ message: "ok" });
     const client = {
       assistants: {
-        get: vi.fn().mockResolvedValue({ id: "a1", system_prompt: "old", headroom_config: null }),
+        get: vi.fn().mockResolvedValue({
+          id: "a1", name: "N", description: null, project: "p", system_prompt: "old",
+          headroom_config: null, skill_ids: null,
+          context: [], toolkits: [], conversation_starters: [], assistant_ids: [], mcp_servers: [],
+        }),
         update,
       },
       llms: { list: vi.fn().mockResolvedValue([{ base_name: "m", default: true }]) },
@@ -133,7 +137,11 @@ describe("updateAssistant with no headroom_config", () => {
 
     await updateAssistant(client, "a1", { system_prompt: "new" });
 
-    expect(update.mock.calls[0][1]).not.toHaveProperty("headroom_config");
+    const sent = update.mock.calls[0][1] as Record<string, unknown>;
+    expect(sent).not.toHaveProperty("headroom_config");
+    expect(sent).not.toHaveProperty("skill_ids");
+    expect(sent).not.toHaveProperty("description");
+    expect(() => AssistantUpdateParamsSchema.parse(sent)).not.toThrow();
   });
 });
 
