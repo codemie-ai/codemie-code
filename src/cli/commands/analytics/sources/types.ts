@@ -12,7 +12,7 @@
  *   "analyticsSources": { "prod-langfuse": { "type": "langfuse", "url": "…", "authEnv": "LANGFUSE_TOKEN" } }
  * where `authEnv` names the env var holding the token. No connector code exists yet.
  */
-import type { RawSessionData } from '../data-loader.js';
+import type { LeftOutRecord, RawSessionData } from '../data-loader.js';
 import type { AnalyticsFilter } from '../types.js';
 import type { SessionCostIndex, CostSummary } from '../cost/types.js';
 
@@ -30,6 +30,8 @@ export interface SourceResult {
    * (local sessions → cost-enricher); the runner enriches in that case.
    */
   cost?: { index: SessionCostIndex; summary: CostSummary };
+  /** Session records left out because their file is broken; only the sessions source sets it. */
+  leftOut?: LeftOutRecord[];
 }
 
 export interface AnalyticsSource {

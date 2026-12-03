@@ -1,6 +1,6 @@
 /**
  * The local doctor's folder row when a folder file is gone between the listing and its `stat`, and its rows of a
- * missing Node or CLI of the registered job and of the Copilot hooks.
+ * missing Node or CLI of the registered job and of the Claude Code and Copilot hooks.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -188,6 +188,76 @@ describe('localDoctorPlan — the rows of a missing Node or CLI', () => {
       message: `The Copilot Chat hook points at a missing Node or CLI (${gonePath})`,
       hint: REINSTALL,
     });
+  });
+
+  function writeClaudeHook(head: string): void {
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(
+      join(home, '.claude', 'settings.json'),
+      JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: `${head} hook --agent claude-code-otlp` }] }] } })
+    );
+  }
+
+  const hookMessages = async (): Promise<string[]> =>
+    (await rows(status({ command: async () => jobOf(process.execPath, entry()) })))
+      .filter((row) => row.message.includes('hook points at'))
+      .map((row) => row.message);
+
+  it('a Claude Code hook whose shim is gone: its row with the reinstall hint, before the Copilot rows', async () => {
+    const shim = join(home, 'gone', 'codemie');
+    const node = join(home, 'gone', 'node');
+    writeClaudeHook(`"${shim}"`);
+    const { writeCopilotCliOtlpConfig } = await import('../../../proxy/connectors/copilot-cli-otlp.js');
+    await writeCopilotCliOtlpConfig({ runtime: { node, env: {} } });
+
+    const found = await rows(status({ command: async () => jobOf(process.execPath, entry()) }));
+
+    expect(found).toContainEqual({
+      status: 'error',
+      message: `The Claude Code hook points at a missing Node or CLI (${shim})`,
+      hint: REINSTALL,
+    });
+    expect((await hookMessages())[0]).toBe(`The Claude Code hook points at a missing Node or CLI (${shim})`);
+    expect(await hookMessages()).toContain(`The Copilot CLI hook points at a missing Node or CLI (${node})`);
+  });
+
+  it('a Claude Code hook of a Node and script pair, both gone: two rows', async () => {
+    const node = join(home, 'gone', 'node');
+    const script = join(home, 'gone', 'codemie.js');
+    writeClaudeHook(`"${node}" "${script}"`);
+
+    expect(await hookMessages()).toEqual([
+      `The Claude Code hook points at a missing Node or CLI (${node})`,
+      `The Claude Code hook points at a missing Node or CLI (${script})`,
+    ]);
+  });
+
+  it('a Claude Code hook whose shim exists: no hook row', async () => {
+    const shim = join(home, 'bin', 'codemie');
+    mkdirSync(join(home, 'bin'), { recursive: true });
+    writeFileSync(shim, '');
+    writeClaudeHook(`"${shim}"`);
+
+    expect(await hookMessages()).toEqual([]);
+  });
+
+  it('a Claude Code hook of a bare node and a script that exists: no hook row', async () => {
+    writeClaudeHook(`"node" "${entry()}"`);
+
+    expect(await hookMessages()).toEqual([]);
+  });
+
+  it('a Claude Code hook of a bare node and a script that is gone: one row, for the script', async () => {
+    const script = join(home, 'gone', 'codemie.js');
+    writeClaudeHook(`"node" "${script}"`);
+
+    expect(await hookMessages()).toEqual([`The Claude Code hook points at a missing Node or CLI (${script})`]);
+  });
+
+  it('a Claude Code hook of a bare codemie: no hook row', async () => {
+    writeClaudeHook('codemie');
+
+    expect(await hookMessages()).toEqual([]);
   });
 
   it('no hook file: no hook row', async () => {

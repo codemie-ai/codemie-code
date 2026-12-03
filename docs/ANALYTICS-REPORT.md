@@ -610,10 +610,11 @@ no user to notify.
 
 Exports the window since the last successful send (never narrower than the lookback) as
 the priced JSON report and POSTs it to the webhook in the collector's message shape, with
-the attachment name `codemie-analytics-<lowercased email slug>-<UTC date>.report.json`
-(the email slug is lowercased for sync only — the interactive `--export` naming is
-unchanged). Existing downstream Power Automate flows and harvesting keep working
-unchanged. The marker moves to the run's start time only after the webhook returns a 2xx.
+the attachment name `codemie-analytics-<lowercased email slug>-<hash>-<UTC date>.report.json`
+(`<hash>` is 8 hex digits made from the email and the machine's installation id; the lowercased
+slug and the hash are the sync's alone — the interactive `--export` naming has neither). A Power
+Automate flow that stores the attachment under its name keeps working; a harvester that picks
+reports by a name pattern has to allow the hash between the slug and the date. The marker moves to the run's start time only after the webhook returns a 2xx.
 No sessions in the window sends nothing and leaves the marker untouched. The export has the
 same 70 MB ceiling as `--export json`; an export larger than that, a failed/unreachable
 webhook, or missing settings/identity are all logged and failed without moving the marker,

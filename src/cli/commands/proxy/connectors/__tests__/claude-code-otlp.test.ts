@@ -21,6 +21,7 @@ import {
   hasClaudeCodeOtlpEntries,
   hasClaudeCodeOtlpHooks,
 } from '../claude-code-otlp.js';
+import { readClaudeCodeHookCommand, readClaudeCodeHookInstall } from '../claude-code-hook-install.js';
 import {
   checkClaudeCodeOtlpEndpoint,
   isClaudeCodeOtlpConnected,
@@ -1884,6 +1885,42 @@ describe('claude-code-otlp connector', () => {
       await writeSettings('{ "env": ');
 
       await expect(hasClaudeCodeOtlpEntries()).rejects.toBeInstanceOf(ConfigurationError);
+    });
+  });
+
+  describe('readClaudeCodeHookCommand', () => {
+    async function writeHook(command: string): Promise<void> {
+      await mkdir(join(homeDir, '.claude'), { recursive: true });
+      await writeFile(
+        join(homeDir, '.claude', 'settings.json'),
+        JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command }] }] } })
+      );
+    }
+
+    it('answers an absolute shim as the script with no Node; the install is that script', async () => {
+      await writeHook(`/abs/bin/codemie ${CODEMIE_COMMAND_MARKER}`);
+
+      expect(await readClaudeCodeHookCommand()).toEqual({ node: null, script: '/abs/bin/codemie' });
+      expect(await readClaudeCodeHookInstall()).toBe('/abs/bin/codemie');
+    });
+
+    it('answers a Node and script pair as both; the install is the script', async () => {
+      await writeHook(`"C:/n/node.exe" "C:/x/bin/codemie.js" ${CODEMIE_COMMAND_MARKER}`);
+
+      expect(await readClaudeCodeHookCommand()).toEqual({ node: 'C:/n/node.exe', script: 'C:/x/bin/codemie.js' });
+      expect(await readClaudeCodeHookInstall()).toBe('C:/x/bin/codemie.js');
+    });
+
+    it('answers null for a bare codemie resolved through PATH', async () => {
+      await writeHook(`codemie ${CODEMIE_COMMAND_MARKER}`);
+
+      expect(await readClaudeCodeHookCommand()).toBeNull();
+      expect(await readClaudeCodeHookInstall()).toBeNull();
+    });
+
+    it('answers null with no settings file', async () => {
+      expect(await readClaudeCodeHookCommand()).toBeNull();
+      expect(await readClaudeCodeHookInstall()).toBeNull();
     });
   });
 

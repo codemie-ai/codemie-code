@@ -99,7 +99,7 @@ function scheduler(overrides: Partial<Scheduler> = {}): Scheduler {
 const NOW = new Date('2026-10-29T12:00:00.000Z');
 const EMAIL = 'Jane.Doe@x.com';
 const OTLP_NAME = 'codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.otlp.jsonl.gz';
-const REPORT_NAME = 'codemie-analytics-jane-doe-x-com-2026-10-29.report.json';
+const REPORT_NAME = 'codemie-analytics-jane-doe-x-com-0e5329f1-2026-10-29.report.json';
 
 /** A session in the analytics folder, its file written a day before NOW. */
 function folderSession(home: string, sessionId: string): void {
@@ -138,7 +138,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { OtlpFolderSource } = await import('../../../analytics/sync/otlp-file-builder.js');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
-    return new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource(source)).build(input());
+    return new LocalExportSource(new OtlpFolderSource(undefined, async () => 'install-0001'), new ReportSource(source, async () => 'install-0001')).build(input());
   }
 
   it('is the export source of the local collection', async () => {
@@ -149,7 +149,7 @@ describe('LocalExportSource', () => {
   it('a folder session and a report session: the OTLP file, then the report ReportSource alone builds', async () => {
     folderSession(home, 's1');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
-    const alone = await new ReportSource(reportSessions('r1')).build(input());
+    const alone = await new ReportSource(reportSessions('r1'), async () => 'install-0001').build(input());
 
     const files = await build(reportSessions('r1'));
 
@@ -175,7 +175,7 @@ describe('LocalExportSource', () => {
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
     const failing = { build: async () => { throw new Error('cannot read s1.hooks.jsonl'); } };
 
-    const files = await new LocalExportSource(failing, new ReportSource(reportSessions('r1'))).build(input());
+    const files = await new LocalExportSource(failing, new ReportSource(reportSessions('r1'), async () => 'install-0001')).build(input());
 
     expect(files?.map((file) => file.fileName)).toEqual([REPORT_NAME]);
     expect(files?.warning).toBe('OTLP files not built, the marker stays and the next run tries them again: cannot read s1.hooks.jsonl');
@@ -186,7 +186,7 @@ describe('LocalExportSource', () => {
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
     const failing = { build: async () => { throw new Error('cannot read s1.hooks.jsonl'); } };
 
-    await expect(new LocalExportSource(failing, new ReportSource(reportSessions())).build(input())).rejects.toThrow('cannot read s1.hooks.jsonl');
+    await expect(new LocalExportSource(failing, new ReportSource(reportSessions(), async () => 'install-0001')).build(input())).rejects.toThrow('cannot read s1.hooks.jsonl');
   });
 
   const failingReport = { build: async () => { throw new Error('cannot load the sessions'); } };
@@ -230,7 +230,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
 
-    const files = await new LocalExportSource(leavingOut([OTLP_NAME], 'X'), new ReportSource(reportSessions('r1'))).build(input());
+    const files = await new LocalExportSource(leavingOut([OTLP_NAME], 'X'), new ReportSource(reportSessions('r1'), async () => 'install-0001')).build(input());
 
     expect(files?.map((file) => file.fileName)).toEqual([OTLP_NAME, REPORT_NAME]);
     expect(files?.leftOut).toBe('X');
@@ -241,7 +241,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
 
-    const files = await new LocalExportSource(leavingOut([], 'X'), new ReportSource(reportSessions())).build(input());
+    const files = await new LocalExportSource(leavingOut([], 'X'), new ReportSource(reportSessions(), async () => 'install-0001')).build(input());
 
     expect(files).toHaveLength(0);
     expect(files?.leftOut).toBe('X');
@@ -261,7 +261,7 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
 
-    const files = await new LocalExportSource(answering([OTLP_NAME], { warning: 'W' }), new ReportSource(reportSessions('r1'))).build(input());
+    const files = await new LocalExportSource(answering([OTLP_NAME], { warning: 'W' }), new ReportSource(reportSessions('r1'), async () => 'install-0001')).build(input());
 
     expect(files?.map((file) => file.fileName)).toEqual([OTLP_NAME, REPORT_NAME]);
     expect(files?.warning).toBe('W');
@@ -283,10 +283,48 @@ describe('LocalExportSource', () => {
     const { LocalExportSource } = await import('../local.js');
     const { ReportSource } = await import('../../../analytics/sync/report-builder.js');
 
-    const files = await new LocalExportSource(answering([], { warning: 'W' }), new ReportSource(reportSessions())).build(input());
+    const files = await new LocalExportSource(answering([], { warning: 'W' }), new ReportSource(reportSessions(), async () => 'install-0001')).build(input());
 
     expect(files).toHaveLength(0);
     expect(files?.warning).toBe('W');
+  });
+
+  it('the folder and the report both leaving records out: both files, the two leftOut joined', async () => {
+    const { LocalExportSource } = await import('../local.js');
+
+    const files = await new LocalExportSource(leavingOut([OTLP_NAME], 'A'), leavingOut([REPORT_NAME], 'B')).build(input());
+
+    expect(files?.map((file) => file.fileName)).toEqual([OTLP_NAME, REPORT_NAME]);
+    expect(files?.leftOut).toBe('A; B');
+  });
+
+  it('the report alone leaving records out: its leftOut carried', async () => {
+    const { LocalExportSource } = await import('../local.js');
+
+    const files = await new LocalExportSource(answering([OTLP_NAME], {}), leavingOut([REPORT_NAME], 'B')).build(input());
+
+    expect(files?.map((file) => file.fileName)).toEqual([OTLP_NAME, REPORT_NAME]);
+    expect(files?.leftOut).toBe('B');
+  });
+
+  it('the folder failing and the report leaving records out: the report, the OTLP warning and the report\'s leftOut', async () => {
+    const { LocalExportSource } = await import('../local.js');
+    const failing = { build: async () => { throw new Error('cannot read s1.hooks.jsonl'); } };
+
+    const files = await new LocalExportSource(failing, leavingOut([REPORT_NAME], 'B')).build(input());
+
+    expect(files?.map((file) => file.fileName)).toEqual([REPORT_NAME]);
+    expect(files?.warning).toBe('OTLP files not built, the marker stays and the next run tries them again: cannot read s1.hooks.jsonl');
+    expect(files?.leftOut).toBe('B');
+  });
+
+  it('no folder file and a report of no file that leaves records out: an empty list with leftOut, not null', async () => {
+    const { LocalExportSource } = await import('../local.js');
+
+    const files = await new LocalExportSource({ build: async () => null }, leavingOut([], 'B')).build(input());
+
+    expect(files).toHaveLength(0);
+    expect(files?.leftOut).toBe('B');
   });
 });
 

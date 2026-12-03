@@ -2,7 +2,6 @@
  * The files `codemie analytics sync` delivers on a machine in the local mode: the analytics folder's sessions whose
  * newest line was written inside the window, as gzipped OTLP JSON Lines files no larger than the export cap.
  */
-import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -19,15 +18,14 @@ import {
   folderSessionIdOf,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { setUserEmail } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/hook-record-format.js';
-import { emailSlug } from '../report/report-generator.js';
+import { exportBaseName } from './export-name.js';
+import { leftOutText } from './left-out.js';
 import { errorMessage } from './redact.js';
 import { MAX_EXPORT_BYTES } from './targets/webhook-target.js';
-import { formatUtcDate, type SyncWindow } from './window.js';
+import type { SyncWindow } from './window.js';
 import type { ExportSource, SyncFiles } from './types.js';
 
 const NEWLINE = 0x0a;
-/** How many sessions left out the run's line names per list before `and <k> more`. */
-const LEFT_OUT_SHOWN = 3;
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
 
@@ -143,7 +141,7 @@ export class OtlpFolderSource implements ExportSource {
     if (pieces.length === 0 && leftOut.length === 0 && notRead.length === 0) return null;
     const files = pieces.length === 0 ? [] : await packFiles(pieces, this.cap);
 
-    const base = `codemie-analytics-${emailSlug(email.toLowerCase())}-${await this.nameHash(email)}-${formatUtcDate(now)}`;
+    const base = await exportBaseName(email, now, this.installationId);
     const width = Math.max(2, String(files.length).length);
     const part = (k: number) => `part-${String(k).padStart(width, '0')}-of-${String(files.length).padStart(width, '0')}.`;
     const reports: SyncFiles = files.map((bytes, i) => ({
@@ -151,15 +149,9 @@ export class OtlpFolderSource implements ExportSource {
       bytes,
       contentType: 'application/gzip',
     }));
-    if (notRead.length > 0) reports.warning = leftOutText(notRead, ', the marker stays and the next run tries them again');
-    if (leftOut.length > 0) reports.leftOut = leftOutText(leftOut, '');
+    if (notRead.length > 0) reports.warning = leftOutText(sessionsLead(notRead, ', the marker stays and the next run tries them again'), notRead);
+    if (leftOut.length > 0) reports.leftOut = leftOutText(sessionsLead(leftOut, ''), leftOut);
     return reports;
-  }
-
-  /** The first 8 hex digits of SHA-256 of the lowercased email, a line feed and the installation id; the id's error is thrown. */
-  private async nameHash(email: string): Promise<string> {
-    const input = `${email.toLowerCase()}\n${await this.installationId()}`;
-    return createHash('sha256').update(input).digest('hex').slice(0, 8);
   }
 
   /**
@@ -186,9 +178,7 @@ export class OtlpFolderSource implements ExportSource {
   }
 }
 
-/** `OTLP files built without <n> session(s)<note>: …` naming the first sessions left out, each with its error. */
-function leftOutText(sessions: string[], note: string): string {
-  const shown = sessions.slice(0, LEFT_OUT_SHOWN).join(', ');
-  const more = sessions.length > LEFT_OUT_SHOWN ? `, and ${sessions.length - LEFT_OUT_SHOWN} more` : '';
-  return `OTLP files built without ${sessions.length} session${sessions.length === 1 ? '' : 's'}${note}: ${shown}${more}`;
+/** `OTLP files built without <n> session(s)<note>`, the lead of the list of sessions left out. */
+function sessionsLead(sessions: string[], note: string): string {
+  return `OTLP files built without ${sessions.length} session${sessions.length === 1 ? '' : 's'}${note}`;
 }

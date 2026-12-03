@@ -1,0 +1,329 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "approve (the owner of the change, 2026-12-02)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "The review approved with three advisory findings (CR-001, CR-002, CR-003); all three are fixed in a follow-up commit before the merge."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "approve (the owner of the change, 2026-12-02)"
+    }
+  ],
+  "reviewed_head": "4399d4aa87ff81272ba9e8db4e9292af6ab8bb01",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Prior verdict had no blocking findings; the fix set held three advisory ids (CR-001..003), all resolved at HEAD 4399d4aa by source inspection and recorded in advisory_status. CR-003's test uses the webhook target rather than a git target; the report name is what separates the two deliveries, so the guarantee is covered. No new findings on this targeted round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/data-loader.ts",
+      "line": 77,
+      "title": "Undocumented any on synthetic event helpers",
+      "problem": "The loadSession split introduces syntheticStartEvent(sessionId, sessionMetadata: any) at :77 and syntheticEndEvent(sessionId, sessionMetadata: any) at :95. code-quality.md allows any but asks to document why; no reason is stated. On main the same value was an implicit any from JSON.parse inside loadSession.",
+      "impact": "No behaviour consequence today; the type checker cannot catch a wrong field read in these helpers. ESLint no-explicit-any is off, so no gate flags it.",
+      "recommendation": "Type the parameter with the session record shape from session-records.ts (or unknown plus narrowing), or add a one-line comment stating why any is needed.",
+      "status": "resolved",
+      "check_notes": "data-loader.ts:78 and :99 doc comments now state why sessionMetadata is any; no type change.",
+      "disposition": {
+        "rationale": "Fixed in commit 4399d4aa: the doc comments of syntheticStartEvent and syntheticEndEvent state why the record is typed any.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/__tests__/run-sync.test.ts",
+      "title": "No run-sync test for a broken record",
+      "problem": "EPMCDME-18128's recommended test (local mode: one bad record still sends both files, logs the path and moves the marker) is not added. The behaviour is tested in pieces: data-loader.test.ts, report-builder.test.ts and local.test.ts.",
+      "impact": "A regression in how run-sync.ts:159-183 combines the leftOut note with the marker would be caught only indirectly; the pieces each pass today.",
+      "recommendation": "Add one run-sync.test.ts case in local mode with a broken session record: assert both files are sent, the line names the path, and the marker moves.",
+      "status": "resolved",
+      "check_notes": "run-sync.test.ts:638 local-mode case with a broken record asserts both posts, the warning line naming the path, and one marker write.",
+      "disposition": {
+        "rationale": "Fixed in commit 4399d4aa: run-sync.test.ts runs a broken session record through a local run and asserts both files, the marker and the line that names the record.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/__tests__/run-sync.test.ts",
+      "title": "No run-sync test for two emails one day",
+      "problem": "EPMCDME-18127's recommended test (two runs on one day with two same-slug emails into one git target leave two files) is not added; run-sync.test.ts only updates the expected report name. Name separation is tested in report-builder.test.ts.",
+      "impact": "The end-to-end guarantee that one delivery no longer replaces the other is covered only through the name builder's unit test.",
+      "recommendation": "Add a run-sync.test.ts case: two runs on one day with john.doe@x.com and john_doe@x.com into one git target leave two files, neither modified.",
+      "status": "resolved",
+      "check_notes": "run-sync.test.ts:679 two same-slug emails, same day and installation, assert two distinct report names (webhook target, not git).",
+      "disposition": {
+        "rationale": "Fixed in commit 4399d4aa: run-sync.test.ts runs two emails with one slug on one day and asserts two report names.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127: two different emails never map to the same JSON report file name",
+      "status": "pass",
+      "notes": "exportBaseName gives <slug>-<hash8>-<date>; report-builder.test asserts distinct hashes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127: the same email in any letter case maps to the same name",
+      "status": "partial",
+      "notes": "Declared not done: case-insensitive, but per machine because the hash holds the installation id (product decision)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127: name keeps a short hash of the lowercased email",
+      "status": "pass",
+      "notes": "sha256(lowered + LF + id).slice(0,8) between slug and date"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127: change noted for leads (old-name readers, day with both names)",
+      "status": "pass",
+      "notes": "ANALYTICS-SYNC.md and ANALYTICS-REPORT.md updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127 recommended test: name length bounded for a long email",
+      "status": "fail",
+      "notes": "Recommended test, declared not done in refinement; Known gap in ANALYTICS-SYNC.md"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127 recommended test: run-sync two emails one day leave two files",
+      "status": "partial",
+      "notes": "Recommended test not added; naming covered in report-builder.test; advisory CR-003"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: report and OTLP files named by one function on every machine",
+      "status": "pass",
+      "notes": "export-name.ts used by otlp-file-builder and report-builder"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: unreadable/empty installation id -> fail export, nothing delivered, marker kept",
+      "status": "pass",
+      "notes": "ConfigurationError on blank id; run-sync maps build throw to fail export"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: a run with no session in its window reads no id",
+      "status": "pass",
+      "notes": "report-builder and OTLP builder return before exportBaseName"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: hash sits between the slug and the date",
+      "status": "pass",
+      "notes": "export-name.ts template"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: reports already delivered are not removed or merged",
+      "status": "pass",
+      "notes": "no delete/list code added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18128: an unreadable record is skipped with a warning naming the file path",
+      "status": "pass",
+      "notes": "LeftOutRecord {file, reason} -> leftOut note on the run line"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18128: report built from the other records and delivered; marker moves",
+      "status": "pass",
+      "notes": "leftOut separate from warning; marker moves"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18128: no report run fails because of one record",
+      "status": "pass",
+      "notes": "broken records returned, never thrown"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18128 regression: a report failing for another reason keeps the marker",
+      "status": "pass",
+      "notes": "local.ts report-throw path still sets the warning"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18128 recommended test: run-sync local with one bad record sends both files, logs path, moves marker",
+      "status": "partial",
+      "notes": "Recommended test not added; covered piecewise in data-loader, report-builder, local tests; advisory CR-002"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: broken = not JSON, not a JSON object, or agentName present and not text",
+      "status": "pass",
+      "notes": "isJsonObject / isTextOrAbsent with tests"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: line names first three files sorted by path then 'and N more'; fixed reasons",
+      "status": "pass",
+      "notes": "left-out.ts LEFT_OUT_SHOWN=3; fixed REASON_TEXT"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: every record broken -> skip line carrying the note; skip moves no marker",
+      "status": "pass",
+      "notes": "run-sync.ts:167 skip with leftOut note"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: note is a leftOut, not a warning (marker moves)",
+      "status": "pass",
+      "notes": "markerWarning depends on warning only"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: broken record named only while mtime is not before the window start",
+      "status": "pass",
+      "notes": "writtenSince(file, fromDate) with tests"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: a record whose file does not open is left out with no line",
+      "status": "pass",
+      "notes": "readFileSync catch returns null; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: local mode joins OTLP note then report note with '; '",
+      "status": "pass",
+      "notes": "local.ts joinedLeftOut; local.test"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: codemie analytics and session report print nothing about broken records",
+      "status": "pass",
+      "notes": "loadSessions returns readSessions().sessions"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: metrics file that does not read is not named",
+      "status": "pass",
+      "notes": "readMetricDeltas swallows read errors"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18117: a Node upgrade does not stop the job or the hooks",
+      "status": "partial",
+      "notes": "Declared not done under nvm in refinement; detected by status/doctor, Limitations line"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18117: doctor flags hooks whose recorded Node/CLI is missing",
+      "status": "pass",
+      "notes": "hookRows adds Claude Code row via readClaudeCodeHookCommand; tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18117: docs Limitations say a Node upgrade needs sync install again",
+      "status": "pass",
+      "notes": "ANALYTICS-SYNC.md Limitations updated"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: Claude Code hook row message and hint same as Copilot rows; local doctor only",
+      "status": "pass",
+      "notes": "shared hookRows mapping; test asserts hint"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: row only for an absolute path that does not exist",
+      "status": "pass",
+      "notes": "isAbsolutePath && !existsSync filter; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: doctor reads hook command as one path or a quoted Node and script pair",
+      "status": "pass",
+      "notes": "claude-code-hook-install.ts via parseHookCommandHead"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: sync status has no line for a hook",
+      "status": "pass",
+      "notes": "no status.ts change"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: record types moved to session-records.ts and re-exported; hook readers moved out",
+      "status": "pass",
+      "notes": "re-export in data-loader.ts; client-targets.ts import updated"
+    },
+    {
+      "kind": "spec",
+      "item": "PR#945: ANALYTICS-SYNC.md and ANALYTICS-REPORT.md describe the changes",
+      "status": "pass",
+      "notes": "both docs updated"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in 5086659a..HEAD all use allowed type (fix/refactor) and allowed scope (analytics), imperative mood, headers 89-98 chars so subjects are under the 100-char subject-max-length"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new exports have explicit return types and JSDoc, .js import extensions, no console.log, new files kebab-case and small, data-loader.ts reduced to 423 lines; but code-quality.md Type Annotations says any is allowed but document why, and data-loader.ts:77 and :95 introduce explicit sessionMetadata: any parameters with no stated reason (base file had no explicit any); claude-code-otlp.ts touched by this change is 974 lines against the guide's under-500-lines file rule (pre-existing at 990, this change shrinks it)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no attribution header, Responses user field or JWT claim touched; no new logging of secrets or credentials; hook-command isAbsolutePath only narrows which hook paths local-doctor stat-checks (read-only existsSync, no execution); export-name hashes lowercased email plus installation id into the filename and refuses an empty id with ConfigurationError; no hardcoded secrets in changed sources or tests"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran against a spec; no blocking finding survived verification: 3 advisory findings (an undocumented any in data-loader.ts, two recommended run-sync end-to-end tests not added), 0 deferred, 16 dismissed (13 as declared product decisions or refinement 'Not done' items, 2 false positives, 1 already handled by run-sync.ts:167; see code-review-dismissed.local.md). The code-quality standards row stays partial: its explicit-any item is graded advisory (the rule allows any, documentation only) and the claude-code-otlp.ts size item is pre-existing and shrunk by this change.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}
