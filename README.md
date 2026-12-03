@@ -698,6 +698,8 @@ codemie proxy analytics status
 codemie proxy doctor
 ```
 
+`codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)).
+
 `disconnect` uninstalls the hooks and allowlist entirely; `analytics disable`/`exclude` turn collection off while keeping the hooks installed, so `analytics enable`/`include` turns it back on instantly.
 
 `include`/`enable` undo `exclude`/`disable`; in Project scope `include` also adds the project to each connector's own tracked list. After they run, the command says whether the project is collected right now and, if not, which command to run (for example `connect --claude-otlp --scope project`). These controls cover the hook pipeline: the daily analytics collector and the session sync that `codemie claude` runs through its own plugin hooks are separate and not affected. A "which command do I use?" table is in the Commands Documentation below.

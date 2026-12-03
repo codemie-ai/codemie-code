@@ -32,6 +32,31 @@ describe('evaluateCopilotAnalyticsGate', () => {
     vi.clearAllMocks();
   });
 
+  it('a session-proxy policy tracks whatever the off-switches say; a backend policy stays untracked (CR-008)', async () => {
+    const { evaluateCopilotAnalyticsGate } = await import('../copilot-analytics-gate.js');
+    const { BackendPolicy, SessionProxyPolicy } = await import('../collection-policy.js');
+    // Analytics disabled, the folder excluded, the connector scope absent (never connected).
+    mockReadPrefs.mockResolvedValue({ kind: 'ok', value: { enabled: false, excludedProjects: ['/work/a'] } });
+    mockIsExcluded.mockResolvedValue(true);
+    mockReadScope.mockResolvedValue({ kind: 'ok', value: { enabled: false } });
+    mockIsTracked.mockResolvedValue(false);
+
+    expect(await evaluateCopilotAnalyticsGate('copilot-cli-otlp', '/work/a', new SessionProxyPolicy())).toEqual({ tracked: true });
+    expect(mockReadPrefs).not.toHaveBeenCalled();
+    expect(mockReadScope).not.toHaveBeenCalled();
+
+    expect(await evaluateCopilotAnalyticsGate('copilot-cli-otlp', '/work/a', new BackendPolicy())).toEqual({
+      tracked: false,
+      reason: 'analytics-disabled',
+    });
+    mockReadPrefs.mockResolvedValue({ kind: 'ok', value: { enabled: true, excludedProjects: [] } });
+    mockIsExcluded.mockResolvedValue(false);
+    expect(await evaluateCopilotAnalyticsGate('copilot-cli-otlp', '/work/a', new BackendPolicy())).toEqual({
+      tracked: false,
+      reason: 'scope-disabled',
+    });
+  });
+
   it('returns preferences-corrupt when preferences are corrupt, before checking scope', async () => {
     const { evaluateCopilotAnalyticsGate } = await import('../copilot-analytics-gate.js');
     mockReadPrefs.mockResolvedValue({ kind: 'corrupt' });
