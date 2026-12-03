@@ -11,6 +11,7 @@ import {
   getWorkflow,
   createWorkflow,
   updateWorkflow,
+  validateWorkflow,
   deleteWorkflow,
 } from "./services/workflows.js";
 import {
@@ -32,6 +33,84 @@ import {
   type TableColumn,
   type DetailRow,
 } from "./utils/render.js";
+import {
+  toReport,
+  emitJson,
+  printReport,
+  printSuccessReport,
+  type ReportFormat,
+  type WorkflowReport,
+} from "./utils/workflow-report.js";
+import { ApiError } from "codemie-sdk";
+import type { WorkflowSaveResult } from "codemie-sdk";
+import { ConfigurationError } from "@/utils/errors.js";
+
+function parseFormat(value: unknown): ReportFormat {
+  if (value === undefined) return "text";
+  if (value === "json") return "json";
+  throw new ConfigurationError(
+    `Invalid --format value '${String(value)}'. Only 'json' is supported.`,
+  );
+}
+
+function reportFromResult(result: WorkflowSaveResult): WorkflowReport {
+  return {
+    errors: [],
+    warnings: result.warnings ?? [],
+    coverage: result.coverage ?? null,
+    warnings_truncated: result.warnings_truncated ?? 0,
+  };
+}
+
+/** Shared flow of validate, create and update. */
+async function runWorkflowCommand(
+  rawFormat: unknown,
+  operation: string,
+  spinnerText: string,
+  execute: () => Promise<WorkflowSaveResult>,
+  successLine: (result: WorkflowSaveResult) => string | undefined,
+): Promise<void> {
+  let format: ReportFormat;
+  try {
+    format = parseFormat(rawFormat);
+  } catch (error) {
+    handleSdkError(error, operation);
+    return;
+  }
+  const spinner = format === "json" ? undefined : ora(spinnerText).start();
+
+  try {
+    const result = await execute();
+    spinner?.stop();
+    if (format === "json") {
+      emitJson(result);
+      return;
+    }
+    const line = successLine(result);
+    if (line) printSuccess(line);
+    printSuccessReport(reportFromResult(result));
+  } catch (error) {
+    spinner?.stop();
+    const report = toReport(error);
+    if (report) {
+      printReport(report, { format });
+      process.exitCode = 1;
+      return;
+    }
+    if (
+      operation === "validate workflow" &&
+      error instanceof ApiError &&
+      (error.statusCode === 404 || error.statusCode === 405)
+    ) {
+      process.stderr.write(
+        "The platform does not support validation yet (dry-run endpoint not available). Upgrade the platform or use create/update.\n",
+      );
+      process.exitCode = 1;
+      return;
+    }
+    handleSdkError(error, operation);
+  }
+}
 
 export function createWorkflowsSubcommand(): Command {
   const cmd = new Command("workflows").description("Manage CodeMie workflows");
@@ -41,9 +120,9 @@ export function createWorkflowsSubcommand(): Command {
     .description(
       "List workflows visible to the current user\n" +
         "Examples:\n" +
-        "  $ codemie workflows list\n" +
-        "  $ codemie workflows list --page 2 --per-page 25\n" +
-        "  $ codemie workflows list --search 'My Workflow' --project MyProject --json",
+        "  $ codemie sdk workflows list\n" +
+        "  $ codemie sdk workflows list --page 2 --per-page 25\n" +
+        "  $ codemie sdk workflows list --search 'My Workflow' --project MyProject --json",
     )
     .option("--json", "Output in JSON format")
     .option("--page <n>", "Page number (starts at 0)", "0")
@@ -147,8 +226,8 @@ export function createWorkflowsSubcommand(): Command {
     .description(
       "Create a new workflow with the specified configuration\n" +
         "Examples:\n" +
-        '  $ codemie workflows create --data \'{"name":"My Workflow","description":"Custom workflow"}\' --config workflow.yaml\n' +
-        '  $ codemie workflows create --json path/to/workflow.json --config workflow.yaml\n',
+        '  $ codemie sdk workflows create --data \'{"name":"My Workflow","description":"Custom workflow"}\' --config workflow.yaml\n' +
+        '  $ codemie sdk workflows create --json path/to/workflow.json --config workflow.yaml\n',
     )
     .option(
       "--data <string>",
@@ -162,27 +241,25 @@ export function createWorkflowsSubcommand(): Command {
       "--config <path>",
       "Path to workflow YAML config file",
     )
+    .option(
+      "--format <format>",
+      "Output format: json prints machine-readable results on stdout",
+    )
     .action(async (opts) => {
-      const client = await getSdkClient();
-      const spinner = ora("Creating workflow...").start();
-
-      try {
-        const data = await parseDataOrJsonFile(opts.data, opts.json);
-        const config = opts.config
-          ? await parseConfigInput(opts.config)
-          : undefined;
-        const result = await createWorkflow(
-          client,
-          data as WorkflowCreateParams,
-          config,
-        );
-        spinner.stop();
-
-        printSuccess(getResponseMessage(result));
-      } catch (error) {
-        spinner.stop();
-        handleSdkError(error, "create workflow");
-      }
+      await runWorkflowCommand(
+        opts.format,
+        "create workflow",
+        "Creating workflow...",
+        async () => {
+          const client = await getSdkClient();
+          const data = await parseDataOrJsonFile(opts.data, opts.json);
+          const config = opts.config
+            ? await parseConfigInput(opts.config)
+            : undefined;
+          return createWorkflow(client, data as WorkflowCreateParams, config);
+        },
+        (result) => getResponseMessage(result),
+      );
     });
 
   cmd
@@ -190,43 +267,80 @@ export function createWorkflowsSubcommand(): Command {
     .description(
       "Update an existing workflow's configuration\n" +
         "Examples:\n" +
-        '  $ codemie workflows update wfl_abc123 --data \'{"name":"Updated Name"}\' --config workflow.yaml\n' +
-        '  $ codemie workflows update wfl_abc123 --json path/to/update.json --config workflow.yaml\n',
+        '  $ codemie sdk workflows update wfl_abc123 --data \'{"name":"Updated Name"}\' --config workflow.yaml\n' +
+        '  $ codemie sdk workflows update wfl_abc123 --json path/to/update.json --config workflow.yaml\n',
     )
+    .option("--data <string>", "Fields to update as inline JSON string")
+    .option("--json <path>", "Path to JSON file with fields to update")
+    .option("--config <path>", "Path to workflow YAML config file")
     .option(
-      "--data <string>",
-      "Fields to update as inline JSON string",
-    )
-    .option(
-      "--json <path>",
-      "Path to JSON file with fields to update",
-    )
-    .option(
-      "--config <path>",
-      "Path to workflow YAML config file",
+      "--format <format>",
+      "Output format: json prints machine-readable results on stdout",
     )
     .action(async (id: string, opts) => {
-      const client = await getSdkClient();
-      const spinner = ora("Updating workflow...").start();
+      await runWorkflowCommand(
+        opts.format,
+        "update workflow",
+        "Updating workflow...",
+        async () => {
+          const client = await getSdkClient();
+          const data = await parseDataOrJsonFile(opts.data, opts.json);
+          const config = opts.config
+            ? await parseConfigInput(opts.config)
+            : undefined;
+          return updateWorkflow(client, id, data as WorkflowUpdateParams, config);
+        },
+        (result) => getResponseMessage(result),
+      );
+    });
 
-      try {
-        const data = await parseDataOrJsonFile(opts.data, opts.json);
-        const config = opts.config
-          ? await parseConfigInput(opts.config)
-          : undefined;
-        const result = await updateWorkflow(
-          client,
-          id,
-          data as WorkflowUpdateParams,
-          config,
-        );
-        spinner.stop();
-
-        printSuccess(getResponseMessage(result));
-      } catch (error) {
-        spinner.stop();
-        handleSdkError(error, "update workflow");
-      }
+  cmd
+    .command("validate")
+    .description(
+      "Dry-run a workflow YAML config without saving it. The file is checked as a new workflow, so results can differ from 'update'.\n" +
+        "Examples:\n" +
+        "  $ codemie sdk workflows validate --config workflow.yaml --project MyProject\n" +
+        "  $ codemie sdk workflows validate --config workflow.yaml --json path/to/workflow.json --format json\n",
+    )
+    .requiredOption("--config <path>", "Path to workflow YAML config file")
+    .option("--project <name>", "Project name (overrides a project in --data/--json)")
+    .option("--data <string>", "Workflow metadata as inline JSON string")
+    .option("--json <path>", "Path to JSON file with workflow metadata")
+    .option(
+      "--format <format>",
+      "Output format: json prints machine-readable results on stdout",
+    )
+    .action(async (opts) => {
+      await runWorkflowCommand(
+        opts.format,
+        "validate workflow",
+        "Validating workflow...",
+        async () => {
+          const client = await getSdkClient();
+          const data = (opts.data || opts.json
+            ? await parseDataOrJsonFile(opts.data, opts.json)
+            : {}) as Record<string, unknown>;
+          const project = opts.project ?? data.project;
+          if (typeof project !== "string" || !project) {
+            throw new ConfigurationError(
+              "No project provided. Use --project <name> or a project in --data/--json.",
+            );
+          }
+          const yaml = await parseConfigInput(opts.config);
+          return validateWorkflow(
+            client,
+            {
+              project,
+              ...(typeof data.name === "string" && { name: data.name }),
+              ...(typeof data.description === "string" && {
+                description: data.description,
+              }),
+            },
+            yaml,
+          );
+        },
+        () => "Workflow config is valid.",
+      );
     });
 
   cmd
