@@ -421,9 +421,10 @@ export async function assertSsoCredentials(
 ): Promise<void> {
   let loginUrl: string | null = null;
   try {
-    const { getStoredPlatformCredentials } = await import('../../../providers/core/codemie-auth-helpers.js');
-    const creds = await getStoredPlatformCredentials({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
-    if (!creds) {
+    const { resolveSSOAuth } = await import('../../../providers/plugins/sso/auth/index.js');
+    // Any stored login counts, whichever credential type it holds.
+    const auth = await resolveSSOAuth({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
+    if (!auth) {
       // Bare `profile login` targets the active profile; any other profile needs its own host.
       const activeProfileName = await resolveActiveProfileName();
       loginUrl = activeProfileName === profileName ? '' : ` --url ${resolveLoginUrl(baseUrl, codeMieUrl)}`;

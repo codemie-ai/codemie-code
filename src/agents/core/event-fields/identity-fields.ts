@@ -12,7 +12,7 @@ import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
-import type { SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import {
   resolveCodemieCliEmail,
   resolveEmailFromCredentials,
@@ -48,7 +48,7 @@ export async function resolveIdentityFields(
   record?: EvidenceRecord,
   policy: ProjectPolicy = {},
   /** The login the session was stamped with: used as is, so the events and the record name the same owner. */
-  stampedCredentials?: SSOCredentials
+  stampedCredentials?: SSOAuth
 ): Promise<IdentityFields> {
   const [identityResult, projectName, version] = await Promise.all([
     resolveIdentityTier(cwd, stampedCredentials),
@@ -64,13 +64,13 @@ export async function resolveIdentityFields(
 
 async function resolveIdentityTier(
   cwd: string,
-  stampedCredentials?: SSOCredentials
+  stampedCredentials?: SSOAuth
 ): Promise<Pick<IdentityFields, 'user_email' | 'developer_name' | 'identity_source'>> {
   try {
-    const credentials = stampedCredentials ?? (await resolveHookCredentials());
-    const identity = await resolveIdentity(credentials, cwd);
+    const auth = stampedCredentials ?? (await resolveHookCredentials());
+    const identity = await resolveIdentity(auth, cwd);
     return {
-      user_email: resolveEmailFromCredentials(credentials),
+      user_email: resolveEmailFromCredentials(auth),
       developer_name: identity.developerName,
       identity_source: identity.identitySource,
     };
