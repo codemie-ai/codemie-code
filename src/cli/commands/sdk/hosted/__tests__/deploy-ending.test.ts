@@ -9,6 +9,7 @@ const client = vi.hoisted(() => ({
   hostedApplications: {
     capabilities: vi.fn(),
     createApplication: vi.fn(),
+    getApplication: vi.fn(),
     startVersion: vi.fn(),
     uploadArtifact: vi.fn(),
     completeVersion: vi.fn(),
@@ -62,6 +63,8 @@ describe('deploy ending', () => {
     vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       throw new ExitError(code);
     }) as never);
+    // The start reads the app's etag once, to send it with the start's key.
+    h.getApplication.mockReset().mockResolvedValue({ id: 'app-1', etag: '"app:app-1:1"' });
     h.capabilities.mockReset().mockResolvedValue({
       create: true,
       view: true,

@@ -10,6 +10,7 @@ const client = vi.hoisted(() => ({
   hostedApplications: {
     capabilities: vi.fn(),
     createApplication: vi.fn(),
+    getApplication: vi.fn(),
     startVersion: vi.fn(),
     uploadArtifact: vi.fn(),
     completeVersion: vi.fn(),
@@ -50,6 +51,8 @@ describe('deploy upload', () => {
       throw new ExitError(code);
     }) as never);
     const h = client.hostedApplications;
+    // The start reads the app's etag once, to send it with the start's key.
+    h.getApplication.mockReset().mockResolvedValue({ id: 'app-1', etag: '"app:app-1:1"' });
     h.capabilities.mockReset().mockResolvedValue({
       create: true,
       view: true,

@@ -9,12 +9,16 @@ const { SIGN_IN_MESSAGE } = await import('@/cli/commands/sdk/utils/cli-utils.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-type Fake = Record<'createApplication' | 'startVersion' | 'uploadArtifact' | 'completeVersion' | 'cancelVersion', ReturnType<typeof vi.fn>>;
+type Fake = Record<
+  'createApplication' | 'getApplication' | 'startVersion' | 'uploadArtifact' | 'completeVersion' | 'cancelVersion',
+  ReturnType<typeof vi.fn>
+>;
 
 let timeline: string[];
 let logs: string[];
 let emitted: string[];
 let fake: Fake;
+const APP_ETAG = '"app:app-1:1"';
 
 function noStatusFailure(key?: string): HostedAppError {
   return new HostedAppError('socket hang up', { idempotencyKey: key });
@@ -28,6 +32,8 @@ function makeFake(): Fake {
     });
   return {
     createApplication: record('createApplication', async () => ({ id: 'app-1' })),
+    // Not on the timeline: the start reads the app's etag once, to send it with the start's key.
+    getApplication: vi.fn(async () => ({ id: 'app-1', etag: APP_ETAG })),
     startVersion: record('startVersion', async () => STARTED),
     uploadArtifact: record('uploadArtifact', async (...args: never[]) => {
       const body = (args as unknown[])[2] as Readable;
@@ -119,7 +125,11 @@ describe('runUpload', () => {
   it('sends the SDK start request and completes with the receipt version etag', async () => {
     await runUpload(deps(), request(), new AbortController().signal);
 
-    const [appId, startBody, startOptions] = fake.startVersion.mock.calls[0] as [string, Record<string, unknown>, { idempotency_key: string }];
+    const [appId, startBody, startOptions] = fake.startVersion.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+      { idempotency_key: string; if_match: string },
+    ];
     expect(appId).toBe('app-1');
     expect(startBody).toMatchObject({
       filename: 'page.html',
@@ -129,6 +139,9 @@ describe('runUpload', () => {
       routing_mode: 'static',
     });
     expect(startOptions.idempotency_key).toMatch(UUID);
+    // The platform ties the key to its If-Match, so the start sends the etag read once before it.
+    expect(startOptions.if_match).toBe(APP_ETAG);
+    expect(fake.getApplication).toHaveBeenCalledTimes(1);
 
     const [, versionId, , target] = fake.uploadArtifact.mock.calls[0] as [string, string, Readable, unknown];
     expect(versionId).toBe('v1');
@@ -156,6 +169,16 @@ describe('runUpload', () => {
       site_root_hint: 'dist',
       entrypoint_hint: 'index.html',
     });
+  });
+
+  it('stops before the start when the app has no etag for the caller, who only views it', async () => {
+    fake.getApplication.mockResolvedValueOnce({ id: 'app-9' });
+
+    const outcome = await runUpload(deps(), request({ app: { id: 'app-9' } }), new AbortController().signal);
+
+    expect(outcome).toMatchObject({ status: 'failed', canceled: false });
+    expect(fake.startVersion).not.toHaveBeenCalled();
+    expect(logs.join('\n')).toContain('Only a manager of this app can do this');
   });
 
   it('logs deploy <path> --app <id> when start fails on a new app, and cancels nothing', async () => {
@@ -479,8 +502,11 @@ describe('runUpload', () => {
 
     expect(outcome.status).toBe('queued');
     expect(fake.startVersion).toHaveBeenCalledTimes(2);
-    const [first, second] = fake.startVersion.mock.calls.map((call) => (call[2] as { idempotency_key: string }).idempotency_key);
-    expect(second).toBe(first);
+    const [first, second] = fake.startVersion.mock.calls.map((call) => call[2] as { idempotency_key: string; if_match: string });
+    // Same key and same If-Match: a start that went through is replayed, not refused as a conflict.
+    expect(second).toEqual(first);
+    expect(first.if_match).toBe(APP_ETAG);
+    expect(fake.getApplication).toHaveBeenCalledTimes(1);
     const printed = [...logs, ...emitted].join('\n');
     for (const key of keysSent()) expect(printed).not.toContain(key);
   });

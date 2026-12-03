@@ -393,13 +393,20 @@ interface UploadProgress {
   transferring?: Promise<void>;
 }
 
-/** Start a version of `appId`; a network failure replays it once with the same idempotency key. */
-function startVersion(
+/**
+ * Start a version of `appId`; a network failure replays it once with the same idempotency key and If-Match.
+ * The platform ties a key to the If-Match it came with, so the app's etag is read once here: a replay that
+ * read it again would carry the newer revision of a start that went through, and be refused as a conflict.
+ */
+async function startVersion(
   deps: DeployDeps,
   req: UploadRequest,
   appId: string,
   sha256: string,
 ): Promise<HostedApplicationVersionStart> {
+  const app = await withReplay(() => deps.hosted.getApplication(appId), 'read app');
+  // Only a manager gets the etag, as the SDK's own read would find.
+  if (!app.etag) throw new NotManagerError('Only a manager of the application can change it');
   const startRequest = {
     filename: req.filename,
     artifact_kind: artifactKindOf(req.filename),
@@ -409,7 +416,7 @@ function startVersion(
     site_root_hint: req.siteRootHint,
     entrypoint_hint: req.entryHint,
   };
-  const startOptions = { idempotency_key: randomUUID() };
+  const startOptions = { idempotency_key: randomUUID(), if_match: app.etag };
   return withReplay(() => deps.hosted.startVersion(appId, startRequest, startOptions), 'start');
 }
 
