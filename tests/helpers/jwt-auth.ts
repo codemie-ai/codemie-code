@@ -6,35 +6,46 @@ import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel } from './t
 // Slug used for the test assistant agent file
 const CI_ASSISTANT_SLUG = 'ci-assistant';
 
+/** Per-stand settings for fetchJwtToken; each field falls back to its CI_CODEMIE_* variable. */
+export interface JwtAuthSettings {
+  /** Keycloak base URL ending in /auth (CI_CODEMIE_AUTH_URL). */
+  authUrl?: string;
+  username?: string;
+  password?: string;
+  clientId?: string;
+}
+
 /**
  * Fetch a fresh JWT token via Keycloak password grant.
  *
  * Shortcut: if CI_CODEMIE_JWT_TOKEN is already set, returns it directly
- * (useful for manual runs or when the token is pre-fetched in CI).
+ * (useful for manual runs or when the token is pre-fetched in CI). The shortcut
+ * applies only without `settings`: a pre-fetched token belongs to the default stand.
  *
  * Otherwise, performs a Keycloak password grant using CI_CODEMIE_USERNAME
- * and CI_CODEMIE_PASSWORD. Credentials are trimmed to strip whitespace/CRLF
+ * and CI_CODEMIE_PASSWORD (or the given `settings`). Credentials are trimmed to strip whitespace/CRLF
  * that PowerShell env files sometimes introduce.
  */
-export async function fetchJwtToken(): Promise<string> {
-  const preFetched = process.env.CI_CODEMIE_JWT_TOKEN?.trim();
+export async function fetchJwtToken(settings?: JwtAuthSettings): Promise<string> {
+  const preFetched = settings ? undefined : process.env.CI_CODEMIE_JWT_TOKEN?.trim();
   if (preFetched) return preFetched;
 
-  const username = process.env.CI_CODEMIE_USERNAME?.trim();
-  const password = process.env.CI_CODEMIE_PASSWORD?.trim();
+  const username = (settings?.username ?? process.env.CI_CODEMIE_USERNAME)?.trim();
+  const password = (settings?.password ?? process.env.CI_CODEMIE_PASSWORD)?.trim();
   if (!username || !password)
     throw new Error('CI_CODEMIE_USERNAME and CI_CODEMIE_PASSWORD should be set in .env.test.local or env variables');
 
-  const authUrlRaw = process.env.CI_CODEMIE_AUTH_URL?.trim();
+  const authUrlRaw = (settings?.authUrl ?? process.env.CI_CODEMIE_AUTH_URL)?.trim();
   if (!authUrlRaw) throw new Error('CI_CODEMIE_AUTH_URL must be set in .env.test.local or env variables');
   const authUrl = `${authUrlRaw.replace(/\/$/, '')}/realms/codemie-prod/protocol/openid-connect/token`;
+  const clientId = (settings?.clientId ?? process.env.CI_CODEMIE_AUTH_CLIENT_ID)?.trim() ?? 'codemie-sdk';
 
   const resp = await fetch(authUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'password',
-      client_id: process.env.CI_CODEMIE_AUTH_CLIENT_ID?.trim() ?? 'codemie-sdk',
+      client_id: clientId,
       username,
       password,
     }),

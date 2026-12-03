@@ -28,8 +28,28 @@ vi.mock('../../src/providers/plugins/sso/sso.http-client.js', () => ({
   }
 }));
 
+// The hook path reads the proxy daemon state and verifies the login's owner by email; both are
+// outside the credential resolution under test, so they are stubbed (no state file, no network).
+vi.mock('../../src/cli/commands/proxy/daemon-manager.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/commands/proxy/daemon-manager.js')>()),
+  readState: vi.fn(async () => null),
+}));
+vi.mock('../../src/providers/core/credential-owner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/providers/core/credential-owner.js')>()),
+  withVerifiedOwner: vi.fn(async (auth: unknown) => auth),
+}));
+
 import { CredentialStore } from '../../src/utils/security.js';
-import { resolveSSOAuthForUrl } from '../../src/providers/plugins/sso/auth/index.js';
+import {
+  resolveSSOAuthForUrl,
+  resolveSSOAuth,
+  resolveAnalyticsSSOAuth,
+  storeSSOAuth,
+  clearSSOAuth,
+} from '../../src/providers/plugins/sso/auth/index.js';
+import { resolveHookCredentials } from '../../src/agents/core/hook-credentials.js';
+import { readState } from '../../src/cli/commands/proxy/daemon-manager.js';
+import type { DaemonState } from '../../src/cli/commands/proxy/daemon-manager.js';
 import type { CookieSSOAuth } from '../../src/providers/plugins/sso/auth/index.js';
 import { SSOSetupSteps } from '../../src/providers/plugins/sso/sso.setup-steps.js';
 import { CODEMIE_ENDPOINTS } from '../../src/providers/plugins/sso/sso.http-client.js';
@@ -464,6 +484,46 @@ describe('SSO Per-URL Credential Management', () => {
       const remainingMs = status.expiresAt! - Date.now();
       expect(remainingMs).toBeGreaterThan(59 * 60 * 1000); // At least 59 minutes
       expect(remainingMs).toBeLessThan(61 * 60 * 1000); // At most 61 minutes
+    });
+  });
+
+  describe('Unified resolver - one stored SSO JWT for every consumer', () => {
+    // @case sso-plugin-authenticate-requests-with_TC_003
+    it('resolves the same bearer token through the URL, profile, hook and analytics entry points', async () => {
+      const token = makeJwt(VALID_EXPIRES_AT);
+      try {
+        const stored = await storeSSOAuth({ success: true, apiUrl: TEST_API_URL_1, jwt: token }, TEST_BASE_URL_1);
+        expect(stored?.type).toBe('jwt');
+
+        // The JWT slot for the URL holds the token (jwt-<storage key>)
+        const record = await CredentialStore.getInstance().retrieveJWTCredentials(TEST_BASE_URL_1);
+        expect(record?.token).toBe(token);
+        expect(record?.authType).toBe('jwt');
+
+        vi.mocked(readState).mockResolvedValue({ targetUrl: TEST_BASE_URL_1 } as DaemonState);
+        const profileConfig: CodeMieConfigOptions = {
+          provider: 'ai-run-sso',
+          codeMieUrl: TEST_BASE_URL_1,
+          baseUrl: TEST_API_URL_1,
+          apiKey: 'sso-provided',
+          model: 'test-model'
+        };
+
+        const consumers = {
+          url: await resolveSSOAuthForUrl(TEST_API_URL_1),
+          profile: await resolveSSOAuth(profileConfig),
+          hook: await resolveHookCredentials(),
+          analytics: await resolveAnalyticsSSOAuth(TEST_BASE_URL_1, {}),
+        };
+
+        for (const auth of Object.values(consumers)) {
+          expect(auth?.type).toBe('jwt');
+          expect(auth?.headers).toEqual({ authorization: `Bearer ${token}` });
+        }
+        expect(readState).toHaveBeenCalled();
+      } finally {
+        await clearSSOAuth(TEST_BASE_URL_1);
+      }
     });
   });
 
