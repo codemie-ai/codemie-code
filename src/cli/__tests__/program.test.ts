@@ -32,15 +32,9 @@ vi.mock('../commands/analytics/sync/status.js', () => ({
 }));
 
 const runSyncMock = vi.fn();
-vi.mock('../commands/analytics/sync/run-sync.js', async (importOriginal) => ({
+vi.mock('../commands/analytics/sync/run-sync.js', () => ({
   runSync: (...a: unknown[]) => runSyncMock(...a),
   realSyncDeps: () => ({ fake: 'sync-deps' }),
-  emitRunLine: (await importOriginal<typeof import('../commands/analytics/sync/run-sync.js')>()).emitRunLine,
-}));
-
-// `analytics sync run --scheduled` is parsed with the real HOME: the real one-time switch never runs here.
-vi.mock('../commands/shared/analytics-collection/local-switch.js', () => ({
-  switchToLocalOnce: async () => null,
 }));
 
 const runUninstallMock = vi.fn();

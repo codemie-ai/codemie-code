@@ -16,6 +16,7 @@ import { countUnresolvedStarts } from '@/agents/core/evidence/unresolved-start.j
 import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
+import type { Sections } from './doctor/sections.js';
 
 const canon = (project: string): string => project.trim().toLowerCase();
 
@@ -29,14 +30,13 @@ export interface AnalyticsProjectFinding {
 
 /**
  * The findings for the analytics project of `opts.profile`, else of the proxy's target profile (`coldStartTarget`).
- * Empty for a local-mode daemon (no profile), with no analytics connector connected (no session is attributed, so
+ * Empty with no analytics connector connected (no session is attributed, so
  * nothing to report and no credentials read) or on failure. Never throws.
  */
 export async function analyticsProjectFindings(opts: { profile?: string } = {}): Promise<AnalyticsProjectFinding[]> {
   try {
     if (!(await hasActiveAnalyticsConnector())) return [];
     const target = opts.profile ? undefined : await coldStartTarget();
-    if (!opts.profile && !target) return [];
     const profile = opts.profile ?? target?.profile;
     const lookup = await lookUpProject(profile);
     if (lookup.kind === 'failed') return [{ level: 'warn', message: unresolvedWarning(lookup.reason, await countUnresolvedStarts()) }];
@@ -78,7 +78,20 @@ export async function printAnalyticsProject(opts: { profile?: string; indent?: s
 }
 
 /**
- * Prints the `analytics-project` sections of a doctor composition (or of `DoctorPlan.analyticsProjectSections`) the
+ * The analytics-project line, the no-project warning, the connect hint and consent mismatches, as doctor sections
+ * (id `analytics-project`). Never rejects.
+ */
+export async function analyticsProjectSections(): Promise<Sections> {
+  return (await analyticsProjectFindings()).map(({ level, message, fix }) => ({
+    id: 'analytics-project',
+    status: level === 'ok' ? 'ok' : 'warn',
+    message,
+    ...(fix ? { hint: renderHint(fix) } : {}),
+  }));
+}
+
+/**
+ * Prints the `analytics-project` sections of a doctor composition (or of {@link analyticsProjectSections}) the
  * way {@link printAnalyticsProject} prints its findings: warnings in yellow, a fix hint on the line below.
  */
 export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSection[], indent = ''): void {

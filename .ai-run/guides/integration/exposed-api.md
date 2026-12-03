@@ -108,7 +108,7 @@ Singleton accessor; returns a `PluginRegistry` that manages plugin ordering and 
 |--------|---------|
 | `register(plugin, config?)` | Register at startup; lower `priority` = earlier execution |
 | `initialize(context)` | Called by proxy on `start()`; returns `ProxyInterceptor[]` |
-| `setEnabled(id, enabled)` | Toggle plugin at runtime; the daemon's entry picks its plugin set with it (`--mode local` enables the gateway key, `LocalAnalyticsPlugin` and `NoUpstreamPlugin`; `LocalAnalyticsPlugin` and `NoUpstreamPlugin` are the two registered with `{ enabled: false }`) |
+| `setEnabled(id, enabled)` | Toggle plugin at runtime |
 | `getAll()` / `getConfig(id)` / `updateConfig(id, updates)` | Inspect / mutate |
 | `clear()` | Reset for tests |
 
@@ -198,18 +198,12 @@ interactive startup for it: `<node> <realpath of bin/codemie.js> analytics sync 
 --scheduled`, the command the `codemie analytics sync install` OS job (launchd/systemd
 user timer/Task Scheduler) always runs. Detection (`isScheduledSyncRun`,
 `src/utils/scheduled-run.ts:20`) is a pure `argv` check: the contiguous tokens `analytics`,
-`sync`, `run`, with `--scheduled` anywhere after `run`. The same check tells a sync job from any
-other registered job when the local uninstall looks for its jobs by their command.
+`sync`, `run`, with `--scheduled` anywhere after `run`.
 
 When detected, `bin/codemie.js` runs pending migrations with `silent: true`, and skips the
 CLI update check/prompt and the once-per-upgrade "what's new" notice — the job has no
 terminal and no user to notify. A manual `codemie analytics sync run` (no `--scheduled`)
-keeps today's normal interactive startup. A `--scheduled` run of a machine whose sync settings hold
-neither `local` nor `localSwitchTried` first makes the one-time switch to the local analytics mode
-(`switchToLocalOnce()`, `src/cli/commands/shared/analytics-collection/local-switch.ts`) and logs its
-outcome as one line, `ok` or `warn`; a manual run never does. On a machine in the local analytics mode the same
-run delivers the `.otlp.jsonl.gz` of `~/.codemie/analytics/sessions/`, cut into files no larger
-than 70 MB when one would be larger, beside the JSON report; the invocation and its startup are the same. See
+keeps today's normal interactive startup. See
 [ANALYTICS-REPORT.md](../../../docs/ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync)
 for the full `sync` command surface.
 
