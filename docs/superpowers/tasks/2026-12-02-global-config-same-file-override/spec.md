@@ -45,4 +45,4 @@ With `$HOME` as working directory and the default home, the computed global path
 - Overlap with the incomplete repo-local file work in `loadJsonConfig` and `loadLocalMultiProviderConfig` is unverified; coordinate edits before merge.
 - Realpath calls add filesystem access to each lookup; the result may need caching per call chain.
 
-**Deviation (CR-002):** `switchProfile`, `deleteProfile` and `updateProfile` take no scope, so at the collision they act on the global file as the only scope there is, instead of throwing. Nothing is written through a local path. Covered by a regression test.
+**Deviation (CR-003, by design, no follow-up):** `switchProfile`, `deleteProfile` and `updateProfile` take no scope, so at the collision they act on the global file as the only scope there is, instead of throwing. Nothing is written through a local path. Covered by a regression test.
