@@ -119,12 +119,12 @@ The import has three categories:
 | Category | What it carries |
 |---|---|
 | `mcp` | The MCP servers of the source profile. A server whose name matches an organisation or bundled CodeMie server (compared without regard to case) is not copied; the report names it. |
-| `plugins` | The plugin marketplaces (`allowedPluginMarketplaces`, every field of every entry copied as it is) and the two plugin switches (`userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`), carried together. |
+| `plugins` | Your plugins: the plugin sources you have added and your plugin settings, copied as they are. |
 | `settings` | Every other setting of the source profile that is not part of the gateway connection. Values Desktop sealed for the source profile cannot be copied and are listed as skipped. |
 
 The gateway URL, key, provider and sign-in settings are always CodeMie's and are never taken from the source. Before asking, connect lists what the source holds by category, with counts and names, and says that projects from an earlier gateway profile stay available in gateway mode while projects from your Claude login do not appear there. Projects are not counted and not imported. Everything chosen but not carried over is listed with the reason. If you import none of the categories, the CodeMie profile holds only CodeMie's settings and your profile is untouched. When the source limits the allowed hosts, your list is kept and the host the gateway needs is added and named in the output.
 
-Whenever the source's plugin marketplaces, or plugin settings this tool does not recognise, will not be in the CodeMie profile (you did not import plugins, or the setting is not recognised), connect warns before it writes anything. The same warning appears when no source is picked and the profile Desktop has applied is not CodeMie's. Desktop uninstalls the plugins of a marketplace the applied profile lacks on its next sync. Disconnect restores the marketplace list, but a plugin you installed by hand is not reinstalled unless its entry says `auto_install`.
+Whenever your plugins will not be in the CodeMie profile (you did not import them, or connect could not copy them), connect warns before it writes anything. The same warning appears when no source is picked and the profile Desktop has applied is not CodeMie's. Claude Desktop uninstalls plugins whose source the applied profile does not list, when it next syncs. Disconnect brings your plugin sources back, but plugins that were already uninstalled are not reinstalled automatically.
 
 Options of `proxy connect`:
 
@@ -133,7 +133,7 @@ Options of `proxy connect`:
 
 Non-interactive behaviour: with a terminal, connect asks one question per category (and which profile, when it must choose: when several gateway profiles of yours exist and none of your own profiles is applied, the list ends with "Import nothing", the same as `--import none`), and Ctrl+C stops with nothing changed. With no terminal and no `--import`, nothing is imported: connect prints what it found and the exact `--import` option to use, prints the plugin warning above when it applies, and applies the CodeMie profile. With several gateway profiles of yours, none of them applied, no terminal and no `--from`, connect lists the names, names `--from` and `--import none` as the ways forward, and writes nothing.
 
-When Claude Desktop has no gateway profile of yours, both plugin switches are turned on and connect notes that claude.ai account plugins do not carry over into gateway mode and how to add plugins back.
+When Claude Desktop has no gateway profile of yours, plugin adding is left on and connect notes that claude.ai account plugins do not carry over into gateway mode and how to add plugins back.
 
 Restart Claude Desktop after connect and after disconnect.
 

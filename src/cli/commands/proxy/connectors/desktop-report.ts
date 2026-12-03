@@ -7,7 +7,7 @@ import type { NormalizedProfile } from '@/telemetry/clients/claude-desktop/claud
 import { displayName, listSource, type Category, type ComposeResult } from './desktop-import.js';
 import { CODEMIE_PROFILE_NAME } from './desktop-library.js';
 
-const PLUGIN_SWITCHES_ITEM = 'plugin switches';
+const PLUGIN_SWITCHES_ITEM = 'plugin settings';
 const DEFAULT_PROFILE_LABEL = '(unnamed profile)';
 const MAX_COLLISION_NAMES = 12;
 
@@ -22,7 +22,7 @@ export const RESTART_NOTICE = 'Restart Claude Desktop to apply changes.';
 /** The one warning about plugin content the written profile will not hold. */
 export function pluginLossLine(lost: string[]): string {
   return `Not carried into the CodeMie profile: ${lost.join(', ')}. Desktop uninstalls the plugins of a marketplace the applied profile lacks on its next sync. ` +
-    'Disconnect restores the marketplace list, but a plugin you installed by hand is not reinstalled unless its entry says auto_install.';
+    'Disconnect brings your plugin sources back, but plugins that were already uninstalled are not reinstalled automatically.';
 }
 
 export function labelOf(name: string, id: string): string {

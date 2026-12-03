@@ -54,7 +54,7 @@ describe('desktop import prompt messages', () => {
 
   it.each([
     ['mcp', 'MCP servers'],
-    ['plugins', 'plugin marketplaces'],
+    ['plugins', 'Import plugins'],
     ['settings', 'settings'],
   ] as const)('names the %s category in plain words', (category, words) => {
     expect(buildCategoryMessage(category, ['one'])).toContain(words);

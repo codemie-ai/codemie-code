@@ -452,7 +452,8 @@ describe('connectDesktop', () => {
       expect(result.warnings.join('\n')).toContain('acme/plugins');
       expect(lines[0]).toContain('uninstalls');
       expect(lines[0]).toContain('next sync');
-      expect(lines[0]).toContain('auto_install');
+      expect(lines[0]).toContain('not reinstalled');
+      expect(lines[0]).not.toContain('auto_install');
       expect(result.status).toBe('applied');
     });
 

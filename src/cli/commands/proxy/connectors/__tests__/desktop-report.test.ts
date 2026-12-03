@@ -64,6 +64,7 @@ describe('pluginLossLine', () => {
     expect(line).toContain('acme/plugins, pluginX');
     expect(line).toContain('uninstalls');
     expect(line).toContain('next sync');
-    expect(line).toContain('auto_install');
+    expect(line).toContain('not reinstalled');
+    expect(line).not.toContain('auto_install');
   });
 });

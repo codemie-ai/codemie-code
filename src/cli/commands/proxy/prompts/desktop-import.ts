@@ -14,7 +14,7 @@ const CLOSED_PROMPT_ERRORS = new Set(['ExitPromptError', 'AbortPromptError']);
 
 const CATEGORY_LABELS: Record<Category, string> = {
   mcp: 'MCP servers',
-  plugins: 'plugin marketplaces and plugin switches',
+  plugins: 'plugins',
   settings: 'other settings',
 };
 
