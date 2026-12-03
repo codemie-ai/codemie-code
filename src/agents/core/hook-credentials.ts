@@ -21,8 +21,8 @@ import { logger } from '@/utils/logger.js';
  * With no daemon state (a daemon still starting) and only for a caller that asks (`recordedProfile`: the fresh-session
  * recovery of a start the daemon cannot take yet), the same two URLs come from the profile the hook cold start brings the
  * daemon up on: with no state, `coldStartTarget`'s order is the connection record, then the working directory's profile
- * (`afterState`), so the login stamped here is the one that daemon uses. A local-mode state names no upstream URL, so
- * its credentials are `null`, as before.
+ * (`afterState`), so the login stamped here is the one that daemon uses. A state that names no upstream URL has `null`
+ * credentials.
  *
  * Carries the signed-in email (`withVerifiedOwner`) so oauth2-proxy logins have an owner.
  *

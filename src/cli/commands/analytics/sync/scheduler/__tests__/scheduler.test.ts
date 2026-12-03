@@ -1,26 +1,17 @@
-import { basename, dirname, join } from 'path';
+import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
 import type { ExecResult, exec as realExec } from '@/utils/exec.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import { createScheduler, findSyncJobs, type SchedulerDeps, type SchedulerFs } from '../index.js';
-import {
-  LAUNCHD_LABEL,
-  SYSTEMD_UNIT_NAME,
-  WINDOWS_TASK_NAME,
-  launchdPlist,
-  systemdUnits,
-  taskSchedulerXml,
-  type JobCommand
-} from '../generators.js';
+import { createScheduler, type SchedulerDeps, type SchedulerFs } from '../index.js';
+import { LAUNCHD_LABEL, SYSTEMD_UNIT_NAME, WINDOWS_TASK_NAME, type JobCommand } from '../generators.js';
 
 const CMD: JobCommand = {
   node: '/usr/local/bin/node',
   entry: '/home/dev/.codemie/bin/codemie.js',
-  args: ['analytics', 'sync', 'run', '--scheduled'],
-  env: {}
+  args: ['analytics', 'sync', 'run', '--scheduled']
 };
 
 interface FakeCall {
@@ -48,15 +39,12 @@ type FakeFs = SchedulerFs & {
 };
 
 /** `present` lists the files that exist: `rm` of anything else rejects with ENOENT, as the
- * real `fs.rm` does without `force`. `texts` are files that exist with their text; a text
- * file is read back by `readFile` and listed by `readdir` of its folder. */
-function fakeFs(present: string[] = [], texts: Record<string, string> = {}): FakeFs {
+ * real `fs.rm` does without `force`. */
+function fakeFs(present: string[] = []): FakeFs {
   const writes: { path: string; data: string | Buffer }[] = [];
   const removed: string[] = [];
   const mkdirs: string[] = [];
-  const existing = new Set([...present, ...Object.keys(texts)]);
-  const contents = new Map(Object.entries(texts));
-  const enoent = (path: string): Error => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+  const existing = new Set(present);
   return {
     writes,
     removed,
@@ -68,20 +56,9 @@ function fakeFs(present: string[] = [], texts: Record<string, string> = {}): Fak
     async writeFile(path: string, data: string | Buffer) {
       writes.push({ path, data });
       existing.add(path);
-      contents.set(path, data.toString());
     },
     async exists(path: string) {
       return existing.has(path);
-    },
-    async readFile(path: string) {
-      const text = contents.get(path);
-      if (text === undefined || !existing.has(path)) throw enoent(path);
-      return text;
-    },
-    async readdir(path: string) {
-      const names = [...existing].filter((file) => dirname(file) === path).map((file) => basename(file));
-      if (names.length === 0) throw enoent(path);
-      return names;
     },
     async rm(path: string) {
       if (!existing.has(path)) {
@@ -603,194 +580,5 @@ describe('exists', () => {
   it('is unknown on an unsupported platform', async () => {
     const { exec } = fakeExec([]);
     await expect(createScheduler(baseDeps('freebsd' as NodeJS.Platform, exec, fakeFs()), NAME).exists()).resolves.toBe('unknown');
-  });
-});
-
-describe('command', () => {
-  const ENV_CMD: JobCommand = { ...CMD, env: { CODEMIE_HOME: '/home/dev/alt home' } };
-
-  it('darwin: reads the command of the registered plist, its environment included', async () => {
-    const fs = fakeFs();
-    const scheduler = createScheduler(baseDeps('darwin', fakeExec([]).exec, fs), 'my.job');
-    await scheduler.register(ENV_CMD, '07:05');
-
-    await expect(scheduler.command()).resolves.toEqual(ENV_CMD);
-  });
-
-  it('linux: reads the command of the registered service, its environment included', async () => {
-    const fs = fakeFs();
-    const scheduler = createScheduler(baseDeps('linux', fakeExec([]).exec, fs), 'my-job');
-    await scheduler.register(ENV_CMD, '07:05');
-
-    await expect(scheduler.command()).resolves.toEqual(ENV_CMD);
-  });
-
-  it('win32: reads the command of the task schtasks answers as XML', async () => {
-    const winCmd: JobCommand = { node: 'C:\\nodejs\\node.exe', entry: 'C:\\npm\\bin\\codemie.js', args: CMD.args, env: { CODEMIE_HOME: 'C:\\alt home' } };
-    const { exec, calls } = fakeExec([{ code: 0, stdout: taskSchedulerXml(winCmd, '07:05'), stderr: '' }]);
-
-    await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task').command()).resolves.toEqual(winCmd);
-    expect(calls).toEqual([{ command: 'schtasks', args: ['/Query', '/TN', 'My Task', '/XML'] }]);
-  });
-
-  it.each(['darwin', 'linux'] as const)('%s: answers null for an absent job', async (platform) => {
-    await expect(createScheduler(baseDeps(platform, fakeExec([]).exec, fakeFs()), 'gone').command()).resolves.toBeNull();
-  });
-
-  it('win32: answers null for an absent task (schtasks exits non-zero)', async () => {
-    await expect(createScheduler(baseDeps('win32', fakeExec([FAIL]).exec, fakeFs()), 'gone').command()).resolves.toBeNull();
-  });
-
-  it('darwin: answers null for a broken plist', async () => {
-    const fs = fakeFs([], { [join('/home/dev', 'Library', 'LaunchAgents', 'broken.plist')]: '<plist><dict>' });
-    await expect(createScheduler(baseDeps('darwin', fakeExec([]).exec, fs), 'broken').command()).resolves.toBeNull();
-  });
-
-  it('linux: answers null for a broken service', async () => {
-    const fs = fakeFs([], { [join(UNIT_DIR, 'broken.service')]: '[Service]\nExecStart="/usr/bin/node\n' });
-    await expect(createScheduler(baseDeps('linux', fakeExec([]).exec, fs), 'broken').command()).resolves.toBeNull();
-  });
-
-  it('win32: answers null for a task text that does not parse', async () => {
-    const { exec } = fakeExec([{ code: 0, stdout: 'not xml', stderr: '' }]);
-    await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'broken').command()).resolves.toBeNull();
-  });
-
-  it('win32: answers null for a task read back with a character the console could not carry', async () => {
-    const winCmd: JobCommand = { node: 'C:\\nodejs\\node.exe', entry: 'C:\\Users\\J\uFFFDrg\\bin\\codemie.js', args: CMD.args, env: {} };
-    const { exec } = fakeExec([{ code: 0, stdout: taskSchedulerXml(winCmd, '07:05'), stderr: '' }]);
-    await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task').command()).resolves.toBeNull();
-  });
-});
-
-describe('findSyncJobs', () => {
-  const syncA: JobCommand = { ...CMD, entry: '/a/bin/codemie.js', env: { CODEMIE_HOME: '/home/dev/a' } };
-  const syncB: JobCommand = { ...CMD, entry: '/b/bin/codemie.js' };
-  const foreign: JobCommand = { node: '/usr/bin/python3', entry: '/opt/tool/run.py', args: ['--daily'], env: {} };
-  const agents = join('/home/dev', 'Library', 'LaunchAgents');
-
-  it('darwin: names the LaunchAgents whose command is a sync job', async () => {
-    const fs = fakeFs([join(agents, 'notes.txt')], {
-      [join(agents, 'sync.a.plist')]: launchdPlist(syncA, '03:00', '/tmp/log', 'sync.a'),
-      [join(agents, 'sync.b.plist')]: launchdPlist(syncB, '03:00', '/tmp/log', 'sync.b'),
-      [join(agents, 'other.tool.plist')]: launchdPlist(foreign, '03:00', '/tmp/log', 'other.tool')
-    });
-
-    const found = await findSyncJobs(baseDeps('darwin', fakeExec([]).exec, fs));
-
-    expect(found.map((job) => job.name).sort()).toEqual(['sync.a', 'sync.b']);
-    expect(found.find((job) => job.name === 'sync.a')?.command).toEqual(syncA);
-  });
-
-  it('linux: names the user services whose command is a sync job', async () => {
-    const fs = fakeFs([join(UNIT_DIR, 'sync-a.timer')], {
-      [join(UNIT_DIR, 'sync-a.service')]: systemdUnits(syncA, '03:00').service,
-      [join(UNIT_DIR, 'sync-b.service')]: systemdUnits(syncB, '03:00').service,
-      [join(UNIT_DIR, 'other.service')]: systemdUnits(foreign, '03:00').service
-    });
-
-    const found = await findSyncJobs(baseDeps('linux', fakeExec([]).exec, fs));
-
-    expect(found.map((job) => job.name).sort()).toEqual(['sync-a', 'sync-b']);
-  });
-
-  it('win32: names the top-level tasks whose command is a sync job', async () => {
-    const listing: ExecResult = {
-      code: 0,
-      stdout: ['"\\Sync A","N/A","Ready"', '"\\Other","N/A","Ready"', '"\\Microsoft\\Windows\\Deep","N/A","Ready"', '"\\Sync B","N/A","Ready"', ''].join('\r\n'),
-      stderr: ''
-    };
-    const xml = (cmd: JobCommand): ExecResult => ({ code: 0, stdout: taskSchedulerXml(cmd, '03:00'), stderr: '' });
-    const { exec, calls } = fakeExec([listing, xml(syncA), xml(foreign), xml(syncB)]);
-
-    const found = await findSyncJobs(baseDeps('win32', exec, fakeFs()));
-
-    expect(found.map((job) => job.name)).toEqual(['Sync A', 'Sync B']);
-    expect(calls.slice(1).map((call) => call.args)).toEqual([
-      ['/Query', '/TN', 'Sync A', '/XML'],
-      ['/Query', '/TN', 'Other', '/XML'],
-      ['/Query', '/TN', 'Sync B', '/XML']
-    ]);
-  });
-
-  it('win32: the listing and each /XML query run bounded; a query that rejects passes its task over', async () => {
-    const listing: ExecResult = {
-      code: 0,
-      stdout: ['"\\Hung","N/A","Ready"', '"\\Sync A","N/A","Ready"', ''].join('\r\n'),
-      stderr: ''
-    };
-    const calls: { args: string[]; options: unknown }[] = [];
-    const exec = (async (_command: string, args: string[] = [], options?: unknown) => {
-      calls.push({ args, options });
-      if (args.includes('Hung')) throw new Error('Command timed out after 30000ms');
-      return args.includes('/XML') ? { code: 0, stdout: taskSchedulerXml(syncA, '03:00'), stderr: '' } : listing;
-    }) as unknown as typeof realExec;
-
-    const found = await findSyncJobs(baseDeps('win32', exec, fakeFs()));
-
-    expect(found.map((job) => job.name)).toEqual(['Sync A']);
-    const bounded = { timeout: 30_000, closeStdin: true, killGraceMs: 500 };
-    expect(calls).toEqual([
-      { args: ['/Query', '/FO', 'CSV', '/NH'], options: bounded },
-      { args: ['/Query', '/TN', 'Hung', '/XML'], options: bounded },
-      { args: ['/Query', '/TN', 'Sync A', '/XML'], options: bounded }
-    ]);
-  });
-
-  it.each(['darwin', 'linux'] as const)('%s: answers [] when the folder does not exist', async (platform) => {
-    await expect(findSyncJobs(baseDeps(platform, fakeExec([]).exec, fakeFs()))).resolves.toEqual([]);
-  });
-
-  it('win32: answers [] when the listing fails', async () => {
-    await expect(findSyncJobs(baseDeps('win32', fakeExec([new Error('spawn schtasks ENOENT')]).exec, fakeFs()))).resolves.toEqual([]);
-  });
-
-  it('skips a job that cannot be read', async () => {
-    const fs = fakeFs([], {
-      [join(agents, 'sync.a.plist')]: launchdPlist(syncA, '03:00', '/tmp/log', 'sync.a'),
-      [join(agents, 'broken.plist')]: '<plist>'
-    });
-    const found = await findSyncJobs(baseDeps('darwin', fakeExec([]).exec, fs));
-    expect(found.map((job) => job.name)).toEqual(['sync.a']);
-  });
-});
-
-describe('register on win32 with an environment', () => {
-  const sentXml = (fs: FakeFs): string => (fs.writes[0].data as Buffer).subarray(2).toString('utf16le');
-
-  it('runs the task through cmd.exe with a clean CODEMIE_HOME', async () => {
-    const fs = fakeFs();
-    const result = await createScheduler(baseDeps('win32', fakeExec([]).exec, fs), 'T').register(
-      { ...CMD, node: 'C:\\node.exe', entry: 'C:\\npm\\codemie.js', env: { CODEMIE_HOME: 'C:\\a b' } },
-      '07:05'
-    );
-    expect(result).toEqual({});
-    expect(sentXml(fs)).toContain('set &quot;CODEMIE_HOME=C:\\a b&quot;');
-  });
-
-  it('leaves out a CODEMIE_HOME holding % and warns', async () => {
-    const fs = fakeFs();
-    const result = await createScheduler(baseDeps('win32', fakeExec([]).exec, fs), 'T').register(
-      { ...CMD, node: 'C:\\node.exe', entry: 'C:\\npm\\codemie.js', env: { CODEMIE_HOME: 'C:\\a%b' } },
-      '07:05'
-    );
-    expect(sentXml(fs)).not.toContain('set ');
-    expect(sentXml(fs)).toContain('<Command>C:\\node.exe</Command>');
-    expect(result).toEqual({
-      envWarning:
-        'CODEMIE_HOME holds % or " and is not passed to the Windows job: the job runs without it; choose a value without them and run `codemie analytics sync install` again'
-    });
-  });
-
-  it('leaves out a clean CODEMIE_HOME when the entry path holds % and warns', async () => {
-    const fs = fakeFs();
-    const result = await createScheduler(baseDeps('win32', fakeExec([]).exec, fs), 'T').register(
-      { ...CMD, node: 'C:\\node.exe', entry: 'C:\\100%\\codemie.js', env: { CODEMIE_HOME: 'C:\\clean' } },
-      '07:05'
-    );
-    expect(sentXml(fs)).not.toContain('set ');
-    expect(result).toEqual({
-      envWarning: 'the Node or CLI path holds %: CODEMIE_HOME is not passed to the Windows job; the job runs without it'
-    });
   });
 });

@@ -257,12 +257,6 @@ export class MetricsDataLoader {
         return null;
       }
 
-      // A record whose agentName is present and not a string is left out, as an unparsable one is.
-      const { agentName } = sessionMetadata;
-      if (agentName !== null && agentName !== undefined && typeof agentName !== 'string') {
-        return null;
-      }
-
       // Create synthetic start event from session metadata
       // Note: gitBranch is stored per-delta, not per-session
       const startEvent: SessionStartEvent = {
