@@ -151,8 +151,8 @@ function classifyLibrary(library: Library, record: DesktopState | null, localKey
   for (const [id, profile] of library.profiles) {
     if (kinds.get(id) === 'legacy') {
       warn(
-        `Claude Desktop profile "${labelOf(profile.name, id)}" holds CodeMie's gateway from an earlier connect. It was left unchanged ` +
-        'and is not offered as an import source; re-enter your earlier gateway values in Desktop if you want them back.'
+        `Profile "${labelOf(profile.name, id)}" holds CodeMie's gateway from an earlier connect.\n` +
+        '  It was left unchanged and is not offered for import. To get your old values back, re-enter them in Desktop.'
       );
     }
   }
@@ -160,8 +160,8 @@ function classifyLibrary(library: Library, record: DesktopState | null, localKey
   if (recordedId !== null && library.profiles.has(recordedId) && kinds.get(recordedId) !== 'codemie') {
     const profile = library.profiles.get(recordedId) as LibraryProfile;
     warn(
-      `Claude Desktop profile "${labelOf(profile.name, recordedId)}" is no longer CodeMie's gateway (it was edited); it was left unchanged ` +
-      'and a new CodeMie profile is used.'
+      `Profile "${labelOf(profile.name, recordedId)}" is no longer CodeMie's gateway (it was edited).\n` +
+      '  It was left unchanged and a new CodeMie profile is used.'
     );
   }
   logger.debug('[claude-desktop] Classified Desktop profiles', ...sanitizeLogArgs({ profileCount: library.profiles.size }));
@@ -342,7 +342,7 @@ async function listAndChoose(
   const choice = await chooseCategories(options, seams, items);
   if (!choice.cancelled && !choice.asked && options.import === undefined && items.size > 0) {
     const categories = CATEGORY_ORDER.filter((category) => items.has(category)).join(',');
-    say(`Nothing was imported from "${sourceLabel}". To import it, run: codemie proxy connect --claude-desktop --import ${categories}`);
+    say(`Nothing was imported from "${sourceLabel}".\n  To import it, run: codemie proxy connect --claude-desktop --import ${categories}`);
   }
   return { accepted: choice.accepted, cancelled: choice.cancelled };
 }

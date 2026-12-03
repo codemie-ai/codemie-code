@@ -784,6 +784,11 @@ function printDesktopLine(line: string, level?: 'info' | 'warn'): void {
   console.log(level === 'warn' ? chalk.yellow(`⚠ ${line}`) : line);
 }
 
+/** A report line that holds several lines: each one indented under the two-space report margin. */
+function indentReportLine(line: string): string {
+  return line.split('\n').map((part) => `  ${part}`).join('\n');
+}
+
 interface DesktopImportChoice {
   from?: string;
   import?: Category[] | 'all' | 'none';
@@ -842,7 +847,7 @@ async function runClaudeDesktop(
         `to "${CODEMIE_DESKTOP_CONFIG_NAME}".`
       ));
     }
-    for (const line of result.report) console.log(line.startsWith('Restart ') ? chalk.yellow(`  ${line}`) : `  ${line}`);
+    for (const line of result.report) console.log(line.startsWith('Restart ') ? chalk.yellow(`  ${line}`) : indentReportLine(line));
     if (verbose) {
       console.log(`  Config:  ${result.configPath ?? desktopConfigFile ?? ''}`);
       console.log(`  Gateway: ${state.url}`);

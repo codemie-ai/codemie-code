@@ -603,7 +603,8 @@ describe('disconnectClaudeDesktop — the profile library', () => {
 
     await disconnectClaudeDesktop();
 
-    expect(printed.join('\n')).toContain('MCP servers none; plugin marketplaces acme/plugins');
+    expect(printed.join('\n')).toContain('MCP servers: none');
+    expect(printed.join('\n')).toContain('Plugins (1): acme/plugins');
   });
 
   it('says nothing is restorable when the previous profile is gone, and names no applied profile', async () => {

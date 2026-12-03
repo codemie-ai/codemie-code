@@ -4,15 +4,15 @@
  */
 
 import type { NormalizedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
-import { displayName, listSource, type Category, type ComposeResult } from './desktop-import.js';
+import { displayName, listSource, summarizeNames, type Category, type ComposeResult } from './desktop-import.js';
 import { CODEMIE_PROFILE_NAME } from './desktop-library.js';
 
 const PLUGIN_SWITCHES_ITEM = 'plugin settings';
 const DEFAULT_PROFILE_LABEL = '(unnamed profile)';
-const MAX_COLLISION_NAMES = 12;
+const MAX_COLLISION_NAMES = 3;
 
 export const PROJECTS_STATEMENT =
-  'Projects from an earlier gateway profile stay available in gateway mode. ' +
+  'Projects from an earlier gateway profile stay available in gateway mode.\n' +
   'Projects from the Claude login do not appear in gateway mode.';
 export const ACCOUNT_PLUGINS_NOTE =
   'Note: claude.ai account plugins do not carry over into gateway mode. ' +
@@ -21,8 +21,9 @@ export const RESTART_NOTICE = 'Restart Claude Desktop to apply changes.';
 
 /** The one warning about plugin content the written profile will not hold. */
 export function pluginLossLine(lost: string[]): string {
-  return `Not carried into the CodeMie profile: ${lost.join(', ')}. Desktop uninstalls the plugins of a marketplace the applied profile lacks on its next sync. ` +
-    'Disconnect brings your plugin sources back, but plugins that were already uninstalled are not reinstalled automatically.';
+  return `Not carried into the CodeMie profile: ${lost.join(', ')}.\n` +
+    '  Desktop uninstalls plugins whose source the profile lacks, at its next sync.\n' +
+    '  Disconnect brings your plugin sources back, but uninstalled plugins are not reinstalled.';
 }
 
 export function labelOf(name: string, id: string): string {
@@ -41,24 +42,24 @@ export function categoryItems(shape: NormalizedProfile): Map<Category, string[]>
   return items;
 }
 
-export function describeFound(label: string, shape: NormalizedProfile, items: Map<Category, string[]>): string {
+export function describeFound(label: string, shape: NormalizedProfile, items: Map<Category, string[]>, maxNames = 3): string {
   const listing = listSource(shape);
-  const parts: string[] = [];
-  if (listing.mcp.length > 0) parts.push(`MCP servers (${listing.mcp.length}): ${listing.mcp.join(', ')}`);
+  const rows: string[] = [];
+  if (listing.mcp.length > 0) rows.push(`  - MCP servers (${listing.mcp.length}): ${summarizeNames(listing.mcp, maxNames)}`);
   const plugins = items.get('plugins') ?? [];
-  if (plugins.length > 0) parts.push(`plugins (${plugins.length}): ${plugins.join(', ')}`);
-  if (listing.settings.length > 0) parts.push(`other settings (${listing.settings.length}): ${listing.settings.join(', ')}`);
-  return parts.length > 0 ? `Found in "${label}": ${parts.join('; ')}.` : `Found in "${label}": nothing to import.`;
+  if (plugins.length > 0) rows.push(`  - Plugins (${plugins.length}): ${summarizeNames(plugins, maxNames)}`);
+  if (listing.settings.length > 0) rows.push(`  - Other settings (${listing.settings.length}): ${summarizeNames(listing.settings, maxNames)}`);
+  return rows.length > 0 ? [`Found in "${label}":`, ...rows].join('\n') : `Found in "${label}": nothing to import.`;
 }
 
 function importedLines(label: string, composed: ComposeResult): string[] {
   const { mcp, marketplaces, settings } = composed.imported;
-  const parts: string[] = [];
-  if (mcp.length > 0) parts.push(`MCP servers (${mcp.length}): ${mcp.join(', ')}`);
-  else if (composed.collisions.length > 0) parts.push(`MCP servers: 0 imported, ${composed.collisions.length} already present`);
-  if (marketplaces.length > 0) parts.push(`plugin marketplaces (${marketplaces.length}): ${marketplaces.join(', ')}`);
-  if (settings.length > 0) parts.push(`other settings (${settings.length}): ${settings.join(', ')}`);
-  return [parts.length > 0 ? `Imported from "${label}": ${parts.join('; ')}.` : `Imported nothing from "${label}".`];
+  const rows: string[] = [];
+  if (mcp.length > 0) rows.push(`MCP servers (${mcp.length}): ${summarizeNames(mcp)}`);
+  else if (composed.collisions.length > 0) rows.push(`MCP servers: 0 imported, ${composed.collisions.length} already present`);
+  if (marketplaces.length > 0) rows.push(`Plugins (${marketplaces.length}): ${summarizeNames(marketplaces)}`);
+  if (settings.length > 0) rows.push(`Other settings (${settings.length}): ${summarizeNames(settings)}`);
+  return rows.length > 0 ? [`Imported from "${label}":`, ...rows.map((row) => `  - ${row}`)] : [`Imported nothing from "${label}".`];
 }
 
 /** One line for every collision: the first names, then the rest as a count; the full list goes to the debug log. */
@@ -70,7 +71,7 @@ function collisionLine(collisions: ComposeResult['collisions']): string {
     const owner = collisions[0].with === 'org' ? 'published by your organisation' : 'a CodeMie default';
     return `Name collision: ${names} is also ${owner}; that entry is kept and yours was not added.`;
   }
-  return `Name collision: ${names} are also published by your organisation or a CodeMie default; those entries are kept and yours were not added.`;
+  return `Name collision: ${names} already exist in your organisation or CodeMie; yours were not added.`;
 }
 
 export function reportLines(

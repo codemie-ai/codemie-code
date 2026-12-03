@@ -43,13 +43,13 @@ describe('reportLines', () => {
     expect(lines.filter((line) => line.startsWith('Name collision:'))).toHaveLength(1);
   });
 
-  it('lists at most 12 collided names, then says how many more', () => {
+  it('lists at most 3 collided names, then says how many more', () => {
     const collisions: ComposeResult['collisions'] = Array.from({ length: 15 }, (_, index) => ({ name: `srv${index}`, with: 'bundled' as const }));
     const line = reportLines('cm-1', { label: 'Work' }, composed({ collisions }), collisions).find((entry) => entry.startsWith('Name collision:')) ?? '';
 
-    expect(line).toContain('"srv11"');
-    expect(line).not.toContain('"srv12"');
-    expect(line).toContain('and 3 more');
+    expect(line).toContain('"srv2"');
+    expect(line).not.toContain('"srv3"');
+    expect(line).toContain('and 12 more');
   });
 
   it('keeps the all-empty line when nothing was imported and nothing collided', () => {

@@ -10,6 +10,7 @@ import {
   listSource,
   lostPlugins,
   requiredEgressHosts,
+  summarizeNames,
   type Category,
 } from '../desktop-import.js';
 import { normalizeProfile, type NormalizedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
@@ -508,5 +509,23 @@ describe('listSource', () => {
     expect(result.imported.mcp).toEqual(['Linear']);
     expect(result.imported.marketplaces).toHaveLength(2);
     expect(result.shape.hosts).toEqual(['*.corp.example.com', '127.0.0.1']);
+  });
+});
+
+describe('summarizeNames', () => {
+  it('lists every name up to the cap', () => {
+    expect(summarizeNames(['a', 'b', 'c'])).toBe('a, b, c');
+  });
+
+  it('shows a list one over the cap whole, because "and 1 more" hides a name and saves no space', () => {
+    expect(summarizeNames(['a', 'b', 'c', 'd'])).toBe('a, b, c, d');
+  });
+
+  it('shows the first names and counts the rest beyond that', () => {
+    expect(summarizeNames(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c and 2 more');
+  });
+
+  it('strips control characters from every shown name', () => {
+    expect(summarizeNames(['ev\u001bil'])).toBe('evil');
   });
 });

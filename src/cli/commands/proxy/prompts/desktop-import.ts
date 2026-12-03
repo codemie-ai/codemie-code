@@ -1,6 +1,6 @@
 import inquirer from 'inquirer';
 import { ConfigurationError } from '@/utils/errors.js';
-import { IMPORT_NOTHING, displayName, type Category } from '../connectors/desktop-import.js';
+import { IMPORT_NOTHING, displayName, summarizeNames, type Category } from '../connectors/desktop-import.js';
 
 /** The categories `--import` accepts, in the order they are asked and listed. */
 const CATEGORIES: readonly Category[] = ['mcp', 'plugins', 'settings'];
@@ -8,7 +8,7 @@ const CATEGORIES: readonly Category[] = ['mcp', 'plugins', 'settings'];
 const IMPORT_VALUES = [...CATEGORIES, 'all', 'none'].join(', ');
 
 /** Names listed in one message; the rest is counted, so a source with hundreds of entries does not flood the terminal. */
-const MAX_LISTED_NAMES = 12;
+const MAX_LISTED_NAMES = 3;
 
 const CLOSED_PROMPT_ERRORS = new Set(['ExitPromptError', 'AbortPromptError']);
 
@@ -38,9 +38,7 @@ export function parseImportOption(value: string): Category[] | 'all' | 'none' {
 }
 
 function listNames(names: string[]): string {
-  const shown = names.slice(0, MAX_LISTED_NAMES).map(displayName);
-  const rest = names.length - shown.length;
-  return rest > 0 ? `${shown.join(', ')} and ${rest} more` : shown.join(', ');
+  return summarizeNames(names, MAX_LISTED_NAMES);
 }
 
 /** The question asking which gateway profile to import from (pure). */
@@ -50,7 +48,7 @@ export function buildSourceMessage(names: string[]): string {
 
 /** The question asking whether to import one category (pure); every name goes through `displayName`. */
 export function buildCategoryMessage(category: Category, names: string[]): string {
-  return `Import ${CATEGORY_LABELS[category]} (${listNames(names)}) into the CodeMie Proxy profile?`;
+  return `Import ${CATEGORY_LABELS[category]} (${names.length}: ${listNames(names)}) into CodeMie Proxy?`;
 }
 
 /** An inquirer list; `null` when the prompt was closed (Ctrl+C). */

@@ -48,6 +48,14 @@ export function displayName(raw: string): string {
   return chars.length > MAX_DISPLAY_LENGTH ? `${chars.slice(0, MAX_DISPLAY_LENGTH - 1).join('')}…` : clean;
 }
 
+/** `a, b, c and N more`: the first names and then a count, so a long list stays on one short line. */
+export function summarizeNames(names: string[], max = 3): string {
+  // "and 1 more" would hide one name to save no space, so a list one over the cap is shown whole.
+  const shown = names.slice(0, names.length === max + 1 ? names.length : max).map(displayName);
+  const rest = names.length - shown.length;
+  return rest > 0 ? `${shown.join(', ')} and ${rest} more` : shown.join(', ');
+}
+
 /** The hosts the CodeMie gateway needs in a limited host list. A placeholder until checked against Desktop's Egress page. */
 export function requiredEgressHosts(): string[] {
   return ['127.0.0.1'];
