@@ -2,7 +2,7 @@
  * Which part of the spool a proxy walks: the spool root (destination-less sessions, as every version before) plus the
  * one destination segment that matches the proxy's own environment and owner. Another proxy's segment is never walked.
  */
-import { isJWTCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import type { ProxyConfig } from '../../proxy-types.js';
 import { usableLoginFor } from '@/agents/core/destination-login.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
@@ -10,18 +10,18 @@ import { listSessionIds, withSpoolSegment } from './spool-paths.js';
 
 /**
  * The proxy's own segment: a session proxy's is its configured destination's; a background daemon's is its login's
- * `owner` on its environment (`syncApiUrl`, else the login's `apiUrl`). A JWT login, an empty owner or no environment
+ * `owner` on its environment (`syncApiUrl`, else the login's `apiUrl`). An explicit JWT login, an empty owner or no environment
  * matches no segment.
  */
 export async function ownSpoolSegment(
   config: Pick<ProxyConfig, 'analyticsDestination' | 'syncApiUrl'> | undefined,
-  credentials: SSOCredentials | JWTCredentials | undefined,
+  credentials: SSOAuth | undefined,
   owner: string
 ): Promise<string | undefined> {
   // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
   const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
   if (config?.analyticsDestination) return spoolSegment(config.analyticsDestination);
-  if (!credentials || isJWTCredentials(credentials)) return undefined;
+  if (!credentials || credentials.source === 'explicit') return undefined;
   // The same derivation as a session proxy's environment: the sync API URL, else the login's own API base (an SSO
   // daemon has no sync API URL), so a daemon of the same owner on the same environment walks the same segment.
   const environmentUrl = config?.syncApiUrl?.trim() || credentials.apiUrl?.trim();
@@ -37,13 +37,13 @@ export async function ownSpoolSegment(
  */
 export async function forwardingLogin(
   config: Pick<ProxyConfig, 'analyticsDestination'> | undefined,
-  credentials: SSOCredentials | JWTCredentials | undefined
-): Promise<SSOCredentials | JWTCredentials | undefined> {
+  credentials: SSOAuth | undefined
+): Promise<SSOAuth | undefined> {
   if (!credentials || config?.analyticsDestination) return credentials;
   try {
     const stored = await readStoredDestination();
     if (stored.kind === 'none') return credentials;
-    if (stored.kind === 'unreadable' || isJWTCredentials(credentials)) return undefined;
+    if (stored.kind === 'unreadable' || credentials.source === 'explicit') return undefined;
     return (await usableLoginFor(credentials, stored.value)) ?? undefined;
   } catch {
     return undefined;

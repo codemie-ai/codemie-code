@@ -220,9 +220,6 @@ function stateText(line: SessionLine, doctorDetail: string | undefined): string 
 
 function renderLine(line: SessionLine, report: SessionReport, doctor: boolean): string {
   const id = sanitizeDisplayText(line.id);
-  if (line.mode === 'local') {
-    return `${id} · ${line.movedAt ? `local folder, moved ${sanitizeDisplayText(line.movedAt)}` : 'local folder, not moved yet'}`;
-  }
   const environment = line.environment
     ? `${sanitizeDisplayText(line.environment)}${line.environmentIsCurrent ? ' (current destination)' : ''}`
     : 'unknown';

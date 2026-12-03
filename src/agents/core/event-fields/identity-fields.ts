@@ -13,7 +13,7 @@ import { readStoredDestination, type StoredDestinationRead } from '@/cli/command
 import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
-import type { SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readsDaemonState } from '../destination-source.js';
 import {
@@ -51,7 +51,7 @@ export async function resolveIdentityFields(
   record?: EvidenceRecord,
   policy: ProjectPolicy = {},
   /** The login the session was stamped with: used as is, so the events and the record name the same owner. */
-  stampedCredentials?: SSOCredentials
+  stampedCredentials?: SSOAuth
 ): Promise<IdentityFields> {
   const [identityResult, projectName, version] = await Promise.all([
     resolveIdentityTier(cwd, stampedCredentials, destination),
@@ -67,7 +67,7 @@ export async function resolveIdentityFields(
 
 async function resolveIdentityTier(
   cwd: string,
-  stampedCredentials?: SSOCredentials,
+  stampedCredentials?: SSOAuth,
   destination?: AnalyticsDestination | null
 ): Promise<Pick<IdentityFields, 'user_email' | 'developer_name' | 'identity_source'>> {
   try {
@@ -189,7 +189,7 @@ async function analyticsProjectOr(
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The stored destination's project, else (none stored) the analytics project of the proxy's target profile; `none` for a local-mode daemon or a profile without one; `failed` for an unreadable stored destination.
+ * The stored destination's project, else (none stored) the analytics project of the proxy's target profile; `none` for a profile without one; `failed` for an unreadable stored destination.
  */
 async function proxyAnalyticsProject(stored: StoredDestinationRead): Promise<ProxyAnalyticsProject> {
   try {

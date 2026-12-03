@@ -55,14 +55,12 @@ export function printStoredNoLine(): void {
 }
 
 /**
- * How a live daemon treats a stored "no": `applies` for one of this CLI's version serving a backend (its next tick stops
- * and deletes what the answer refuses); `local` for the local mode's (it has no such step); `older` for one started by
- * an older CLI (it does not know the answer); `none` with no daemon alive.
+ * How a live daemon treats a stored "no": `applies` for one of this CLI's version (its next tick stops and deletes what
+ * the answer refuses); `older` for one started by an older CLI (it does not know the answer); `none` with no daemon alive.
  */
-async function daemonRefusalStep(): Promise<'applies' | 'local' | 'older' | 'none'> {
+async function daemonRefusalStep(): Promise<'applies' | 'older' | 'none'> {
   const state = await readState();
   if (state === null || !(await isDaemonAlive(state))) return 'none';
-  if (state.mode === 'local') return 'local';
   return (await isOlderDaemon(state)) ? 'older' : 'applies';
 }
 
@@ -83,9 +81,8 @@ async function refusalSegment(key: AnswerKey): Promise<string | undefined> {
 
 /**
  * Applies a just-stored "no" for `key` to what is already held. A live daemon that applies the answer itself (this
- * CLI's version, serving a backend) is left to do it on its next tick. Otherwise — no daemon, one started by an older
- * CLI, or the local mode's — the held governed background sessions the answer covers are stopped and deleted here,
- * under the daemon lock (so no daemon starts meanwhile) and each under its session lock. An older daemon keeps running
+ * CLI's version) is left to do it on its next tick. Otherwise — no daemon, or one started by an older CLI — the held
+ * governed background sessions the answer covers are stopped and deleted here, under the daemon lock (so no daemon starts meanwhile) and each under its session lock. An older daemon keeps running
  * without knowing the answer, so the line that says how to replace it is printed. Best effort: a failure is logged,
  * and the next tick of a daemon of this CLI applies the answer.
  */

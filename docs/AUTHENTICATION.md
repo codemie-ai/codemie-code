@@ -156,7 +156,7 @@ codemie-claude --jwt-token "<YOUR_JWT_TOKEN>" "analyze this code"
 
 **Without Any Prior Setup:**
 
-`--jwt-token` works standalone — no `codemie setup` needed, on a machine in the local analytics mode too; a JWT launch's analytics are not reported. Just supply `--base-url` if the URL is not already configured. You can pass either the root CodeMie host or the `/code-assistant-api` path directly — the CLI appends `/code-assistant-api` automatically when it's missing:
+`--jwt-token` works standalone — no `codemie setup` needed. Just supply `--base-url` if the URL is not already configured. You can pass either the root CodeMie host or the `/code-assistant-api` path directly — the CLI appends `/code-assistant-api` automatically when it's missing:
 
 ```bash
 codemie-claude \

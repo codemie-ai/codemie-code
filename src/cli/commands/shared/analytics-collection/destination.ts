@@ -74,7 +74,7 @@ export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination
  * the daemon or the folder say now; an unreadable one is none (never the fallback below). With none stored and a
  * connection record (a home upgraded from before the stored destination), it is built as before from the profile
  * `coldStartTarget` names: its analytics project, the environment of its stored login and that login's owner. `null`
- * with neither (no working-directory fallback), when there is no profile (the local mode) or the lookup fails — a failed
+ * with neither (no working-directory fallback), when there is no profile or the lookup fails — a failed
  * lookup is not an absent destination, so it is only logged.
  */
 export async function backgroundDestination(): Promise<AnalyticsDestination | null> {

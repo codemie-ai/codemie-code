@@ -10,6 +10,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginContext } from '../types.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const m = vi.hoisted(() => ({ userInfo: vi.fn(), tick: vi.fn(), refusals: vi.fn(), storedRefusals: vi.fn(), stored: null as unknown }));
 
@@ -38,7 +39,7 @@ vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), er
 const API = 'https://x-env.example.com/code-assistant-api';
 const OTHER_API = 'https://other.example.com/code-assistant-api';
 const STORED = { project: 'X-proj', environmentUrl: API, owner: 'a@example.com', loginUrl: 'https://x-env.example.com' };
-const login = (cookie: string, apiUrl = API) => ({ cookies: { _oauth2_proxy: cookie }, apiUrl });
+const login = (cookie: string, apiUrl = API) => toSSOAuth({ type: 'cookie', record: { cookies: { _oauth2_proxy: cookie }, apiUrl } }, apiUrl);
 const user = (email: string) => ({ userId: 'u', name: 'n', username: 'x', email, applications: [], applications_admin: [] });
 
 let home = '';
@@ -47,7 +48,7 @@ const priorHome = process.env.CODEMIE_HOME;
 async function daemonWith(creds: unknown) {
   const { OtlpPlugin } = await import('../otlp.plugin.js');
   const interceptor = new OtlpPlugin().createInterceptor({
-    credentials: creds,
+    credentialRefresher: { get: () => creds },
     config: { targetApiUrl: API, syncApiUrl: API, syncCodeMieUrl: STORED.loginUrl },
   } as unknown as PluginContext);
   return { tick: () => (interceptor as unknown as { tick: () => Promise<void> }).tick() };

@@ -31,18 +31,17 @@ export interface SessionVerdict {
 /** One session line of status and doctor, and one element of `sessions` in `proxy analytics status --json`. */
 export interface SessionLine {
   id: string;
-  mode: 'project' | 'local';
+  mode: 'project';
   project: string | null; // null = unknown
   environment: string | null;
   environmentIsCurrent?: true; // root session: the stored destination's
-  lastDeliveryAt: string | null; // ISO time; project mode
-  movedAt?: string | null; // local mode; null = not moved yet
+  lastDeliveryAt: string | null; // ISO time
   state: 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent' | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string;
 }
 
-/** What a plan's `sessionLines()` answers. `olderDaemon`: the running daemon is older than the CLI (always false in local mode). */
+/** What `projectSessionLines()` answers. `olderDaemon`: the running daemon is older than the CLI. */
 export interface SessionReport {
   lines: SessionLine[];
   olderDaemon: boolean;

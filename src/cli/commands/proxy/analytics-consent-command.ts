@@ -27,8 +27,9 @@ import {
   withErrorHandling,
   type ConnectorOptions,
 } from './analytics-targets.js';
-import type { DoctorRemedies } from './doctor/plan.js';
-import { resolveCollection } from '../shared/analytics-collection/resolve.js';
+
+/** The bare connect command a hint names: it saves the background destination. */
+const CONNECT_COMMAND = 'codemie proxy connect';
 
 /** The folder-management actions apply to Claude Code only; the Copilot connectors have no work consent. */
 export function assertClaudeOnly(opts: ConnectorOptions): void {
@@ -66,13 +67,13 @@ interface ConsentTarget {
  * with a connection record and none stored — the recorded profile's), with the signed-in owner and environment. None
  * refuses, naming the command that saves a destination.
  */
-async function consentTarget(remedies: DoctorRemedies): Promise<ConsentTarget> {
+async function consentTarget(): Promise<ConsentTarget> {
   const destination = await backgroundDestination();
   const project = destination?.project.trim();
   if (!destination || !project) {
     throw new ConfigurationError(
       'No background destination is saved, so there is no project to answer for. Nothing was changed.\n' +
-      renderHint({ reason: 'Save one', command: remedies.connect() })
+      renderHint({ reason: 'Save one', command: CONNECT_COMMAND })
     );
   }
   return { key: { ...(await requireIdentity(destination)), project }, project };
@@ -95,17 +96,16 @@ const sameProject = (a: string, b: string): boolean => a.trim().toLowerCase() ==
  * not written.
  */
 async function grantConsent(path: string | undefined, opts: GrantOptions): Promise<void> {
-  const { remedies } = (await resolveCollection()).doctor;
   await withErrorHandling(async () => {
     assertClaudeOnly(opts);
     if (opts.all && (path !== undefined || opts.project !== undefined)) {
       throw new ConfigurationError('--all authorizes every repository: do not combine it with a path or --project.');
     }
-    const { key, project } = await consentTarget(remedies);
+    const { key, project } = await consentTarget();
     if (opts.project !== undefined && !sameProject(opts.project, project)) {
       throw new ConfigurationError(
         `Consent is recorded for the project background sessions are reported to: ${project}. Nothing was recorded for ${opts.project}.\n` +
-        renderHint({ reason: 'To report to another project', command: `${remedies.connect()} --profile <name>` })
+        renderHint({ reason: 'To report to another project', command: `${CONNECT_COMMAND} --profile <name>` })
       );
     }
     if (path !== undefined || opts.all) printPlainNotice(CONSENT_FORM_NOTICE);
@@ -117,7 +117,7 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
     console.log(chalk.green(`✓ Consent recorded for project ${project}. Applies to sessions that start after this.`));
     console.log(chalk.dim(`Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     console.log(chalk.dim('Consenting does not turn collection on and does not change what is collected; it only authorizes sending analytics from personal Claude subscriptions.'));
-    await reportEffectiveState(CLAUDE_CODE_OTLP_AGENT_NAME, resolveProjectRoot(), remedies);
+    await reportEffectiveState(CLAUDE_CODE_OTLP_AGENT_NAME, resolveProjectRoot());
   });
 }
 
@@ -138,7 +138,6 @@ async function refuseConsent(key: AnswerKey): Promise<void> {
  * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice.
  */
 async function revokeConsent(path: string | undefined, opts: ConnectorOptions & { all?: boolean }): Promise<void> {
-  const { remedies } = (await resolveCollection()).doctor;
   await withErrorHandling(async () => {
     assertClaudeOnly(opts);
     if (opts.all && path !== undefined) {
@@ -155,7 +154,7 @@ async function revokeConsent(path: string | undefined, opts: ConnectorOptions & 
     const project = destination?.project.trim();
     if (!project) {
       console.log(chalk.yellow('No background destination is saved, so no "no" was stored for a project.'));
-      console.log(renderHint({ reason: 'Save one, then withdraw the consent for its project', command: remedies.connect() }));
+      console.log(renderHint({ reason: 'Save one, then withdraw the consent for its project', command: CONNECT_COMMAND }));
       return;
     }
     await refuseConsent({ ...scope, project });

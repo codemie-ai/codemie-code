@@ -141,13 +141,6 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
     expect(findings).toContainEqual({ level: 'warn', message: 'Governed sessions waiting for consent could not be counted' });
   });
 
-  it('a local-mode daemon state reports nothing', async () => {
-    mocks.readConnectionRecord.mockResolvedValue(null);
-    mocks.coldStartTarget.mockResolvedValue(undefined);
-    mocks.readState.mockResolvedValue({ mode: 'local' });
-    expect(await analyticsProjectLines()).toEqual([]);
-  });
-
   it('with no analytics connector connected, reports nothing and reads no credentials', async () => {
     mocks.hasActiveAnalyticsConnector.mockResolvedValue(false);
     expect(await analyticsProjectLines()).toEqual([]);
@@ -210,16 +203,6 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
     mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
     mocks.listSsoProfileNames.mockResolvedValue(['work']);
-  });
-
-  it.each([
-    ['stored', { kind: 'stored', value: STORED }],
-    ['unreadable', { kind: 'unreadable' }],
-  ])('S2 CR-046: a local-mode daemon beside a leftover %s destination file reports no destination', async (_n, read) => {
-    mocks.readStoredDestination.mockResolvedValue(read);
-    mocks.readState.mockResolvedValue({ mode: 'local' });
-    expect(await analyticsProjectLines()).toEqual([]);
-    expect(mocks.resolveHookCredentials).not.toHaveBeenCalled();
   });
 
   it('shows the stored project and environment, whatever profile is passed (AC1, AC18)', async () => {

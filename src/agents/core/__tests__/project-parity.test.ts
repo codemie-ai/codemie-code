@@ -27,7 +27,7 @@ vi.mock('../session-project-pin.js', () => ({
   readPinnedProjectName: async (id: string) => (pins.has(id) ? { project: pins.get(id)! } : undefined),
   pinProjectName: async (id: string, project: string) => ({ project: project ? (pins.get(id) ?? pins.set(id, project).get(id)!) : project }),
 }));
-// These cases cover the env → cwd fallback: the proxy has no target profile (local mode), so no analytics project.
+// These cases cover the env → cwd fallback: the proxy has no target profile (no daemon state, no connection record), so no analytics project.
 vi.mock('../../../cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: async () => undefined }));
 // The session-proxy cases prove no daemon state is read: `readState` throws there; elsewhere it is the real one.
 const daemonState = vi.hoisted(() => ({ throwOnRead: false, refusedReads: 0 }));
@@ -435,7 +435,9 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
       launchEnv(intakeA, 'launch-project', 'dev@example.com');
       vi.stubEnv('CLAUDE_PROJECT_DIR', sub);
       const { CodeMieSSO } = await import('@/providers/plugins/sso/sso.auth.js');
-      const stored = vi.spyOn(CodeMieSSO.prototype, 'getStoredCredentials').mockResolvedValue({
+      const { CredentialStore } = await import('@/utils/security.js');
+      vi.spyOn(CredentialStore.prototype, 'retrieveJWTCredentials').mockResolvedValue(null);
+      const stored = vi.spyOn(CredentialStore.prototype, 'retrieveSSOCredentials').mockResolvedValue({
         cookies: { session: 'test-cookie' },
         apiUrl: 'https://launch-project.example.com/code-assistant-api',
         email: 'dev@example.com',
@@ -558,8 +560,8 @@ describe('managed and native Claude pick the same CodeMie project (EPMCDME-16908
     it('a Claude UserPromptSubmit of a JWT launch runs no gate and no SSO auth: no output, no fetch (CR-006)', async () => {
       const { deps, fetchSpy } = await jwtDeps();
       const out = vi.spyOn(console, 'log').mockImplementation(() => {});
-      const { CodeMieSSO } = await import('@/providers/plugins/sso/sso.auth.js');
-      const stored = vi.spyOn(CodeMieSSO.prototype, 'getStoredCredentials');
+      const { CredentialStore } = await import('@/utils/security.js');
+      const stored = vi.spyOn(CredentialStore.prototype, 'retrieveSSOCredentials');
       const plugin = new ClaudeCodeOtlpPlugin();
       const gates = vi.spyOn(plugin as unknown as { isTracked: () => Promise<boolean> }, 'isTracked');
       const raw = JSON.stringify({

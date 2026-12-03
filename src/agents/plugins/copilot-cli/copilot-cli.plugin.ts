@@ -104,7 +104,7 @@ export async function syncLauncherHookFile(copilotHome: string, env: NodeJS.Proc
     const { buildHookFileContent } = await import('../../../cli/commands/proxy/connectors/copilot-cli-otlp.js');
     await writeHookFileIfDifferent(
       join(copilotHome, LAUNCHER_HOOK_FILE),
-      buildHookFileContent(undefined, { source: LAUNCHER_HOOK_SOURCE })
+      buildHookFileContent({ source: LAUNCHER_HOOK_SOURCE })
     );
     env.CODEMIE_SESSION_ANALYTICS_HOOKS = LAUNCHER_HOOK_AGENT;
   } catch (error) {

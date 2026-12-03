@@ -9,18 +9,24 @@ vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readState: readStateM
 vi.mock('@/cli/commands/proxy/otlp-cold-start.js', () => ({ resolveColdStartProfile: coldStartProfileMock }));
 const readStoredMock = vi.fn();
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: readStoredMock }));
-vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: class {
-    getStoredCredentials = getStoredCredentialsMock;
-  },
+vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuthForUrl: getStoredCredentialsMock,
 }));
+// The owner check returns the login as it is: a login with no email stays without a verified owner, with no request.
+vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: async (auth: unknown) => auth }));
 vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 const { resolveHookCredentials } = await import('../hook-credentials.js');
+const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
 
-const creds = (apiUrl: string) => ({ cookies: {}, apiUrl, timestamp: 0 });
+// The record carries an email, so withVerifiedOwner has an owner already and makes no request.
+const creds = (apiUrl: string) =>
+  toSSOAuth({ type: 'cookie', record: { cookies: { s: 'x' }, apiUrl, email: 'dev@example.com' } }, apiUrl);
+/** A stored login whose record names no email: no verified owner. */
+const unverified = (apiUrl: string) => toSSOAuth({ type: 'cookie', record: { cookies: { s: 'x' }, apiUrl } }, apiUrl);
 
 describe('resolveHookCredentials', () => {
   beforeEach(() => {
@@ -151,7 +157,7 @@ describe('resolveHookCredentials', () => {
     it('a login at loginUrl of another owner, or with no verified email, names no login', async () => {
       getStoredCredentialsMock.mockResolvedValue(login(stored.environmentUrl, 'other@example.com'));
       await expect(resolveHookCredentials({ destination: background })).resolves.toBeNull();
-      getStoredCredentialsMock.mockResolvedValue(creds(stored.environmentUrl));
+      getStoredCredentialsMock.mockResolvedValue(unverified(stored.environmentUrl));
       await expect(resolveHookCredentials({ destination: background })).resolves.toBeNull();
     });
 
@@ -204,7 +210,7 @@ describe('resolveHookCredentials', () => {
     });
 
     it('names no login when the stored login has no verified email', async () => {
-      getStoredCredentialsMock.mockImplementation(async (url: string) => creds(url));
+      getStoredCredentialsMock.mockImplementation(async (url: string) => unverified(url));
       await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
     });
   });

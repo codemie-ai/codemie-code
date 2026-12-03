@@ -121,18 +121,6 @@ Profile selection:
   program.addCommand(createWhatsnewCommand());
   program.addCommand(createCompletionCommand());
 
-  // The one-time notice of a scheduled run's local switch, before any command's own output.
-  program.hook('preAction', async (_root, action) => {
-    const names: string[] = [];
-    for (let command: Command | null = action; command?.parent; command = command.parent) names.unshift(command.name());
-    const options = action.opts<{ json?: boolean; scheduled?: boolean }>();
-    const { printSwitchNoticeOnce } = await import('./commands/shared/analytics-collection/switch-notice.js');
-    await printSwitchNoticeOnce({
-      command: `${names.join(' ')}${options.scheduled === true ? ' --scheduled' : ''}`,
-      json: options.json === true,
-    });
-  });
-
   applyRelatedHelp(program);
 
   return program;

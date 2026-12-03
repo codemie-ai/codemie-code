@@ -307,19 +307,4 @@ describe('renderSessionLines', () => {
     expect(unknown).toContain('unknown');
     expect(unknown).toContain('Not sent yet');
   });
-
-  it('prints a local line as not moved yet or moved', async () => {
-    const { renderSessionLines } = await import('../session-lines.js');
-    const text = renderSessionLines(
-      {
-        lines: [
-          line('l1', { mode: 'local', movedAt: null, state: null }),
-          line('l2', { mode: 'local', movedAt: '2026-12-01T10:00:00.000Z', state: null }),
-        ],
-        olderDaemon: false,
-      },
-      { doctor: true }
-    );
-    expect(text).toEqual(['l1 · local folder, not moved yet', 'l2 · local folder, moved 2026-12-01T10:00:00.000Z']);
-  });
 });

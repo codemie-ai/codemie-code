@@ -15,7 +15,7 @@ import {
   type PendingOwnerEntry,
 } from '@/agents/core/evidence/owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
-import { isSSOCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { heldRetentionMs } from './spool-config.js';
 import { appendSpool, recordStampLoss } from './spool-io.js';
 import { withSpoolSegment } from './spool-paths.js';
@@ -204,7 +204,7 @@ async function replayDir(
  * any other session. Entries of any other login, environment or segment are untouched. Never throws.
  */
 export async function processPendingOwner(
-  credentials: SSOCredentials | JWTCredentials | undefined,
+  auth: SSOAuth | undefined,
   now: number = Date.now(),
   lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
   segment?: string,
@@ -212,11 +212,11 @@ export async function processPendingOwner(
 ): Promise<void> {
   try {
     await sweepPending(now);
-    if (!credentials || !isSSOCredentials(credentials)) return;
-    const email = resolveEmailFromCredentials(credentials);
+    if (!auth) return;
+    const email = resolveEmailFromCredentials(auth);
     if (!email) return;
-    const api = apiIdentity(credentials.apiUrl);
-    await replayDir(credentialFingerprint(credentials), api, email, lifecycle, false);
+    const api = apiIdentity(auth.apiUrl);
+    await replayDir(credentialFingerprint(auth), api, email, lifecycle, false);
     if (segment) await withSpoolSegment(segment, () => replayDir(segment, api, email, lifecycle, true));
     if (segment && unbound) await withSpoolSegment(segment, () => replayDir(unbound.fp, api, email, lifecycle, true, unbound.project));
   } catch (error) {

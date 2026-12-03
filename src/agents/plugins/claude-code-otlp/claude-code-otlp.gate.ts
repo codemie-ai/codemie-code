@@ -46,8 +46,7 @@ export async function evaluateClaudeAnalyticsGate(
   }
   const allowlist = await readAllowlistState();
   // A list that cannot be read, or a hook with no folder to match against a non-empty list, is not the developer's
-  // filter: the local mode leaves no exclusion mark for it. On the path to a backend a session already recorded is
-  // still stopped (`onUntrackedHook`).
+  // filter; a session already recorded is still stopped (`onUntrackedHook`).
   if (allowlist.kind === 'invalid' || (allowlist.kind === 'valid' && allowlist.paths.length > 0 && !cwd)) {
     return { tracked: false, reason: 'allowlist-unresolved' };
   }

@@ -142,10 +142,9 @@ vi.mock('../../../providers/plugins/sso/index.js', () => ({
 
 // The launch's analytics owner comes from the stored login: never the real credential store in a unit test.
 const { mockStoredCredentials } = vi.hoisted(() => ({ mockStoredCredentials: vi.fn(async (): Promise<unknown> => null) }));
-vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: vi.fn().mockImplementation(function () {
-    return { getStoredCredentials: mockStoredCredentials };
-  }),
+vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuthForUrl: mockStoredCredentials,
 }));
 vi.mock('@/providers/core/credential-owner.js', () => ({
   withVerifiedOwner: vi.fn(async (credentials: unknown) => credentials),

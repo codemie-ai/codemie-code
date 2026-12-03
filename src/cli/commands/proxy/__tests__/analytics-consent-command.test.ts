@@ -200,21 +200,6 @@ describe('consent grant / revoke / list actions', () => {
       expect(await answers()).toEqual([]);
     });
 
-    it('in the local mode the refusal names the local install, never proxy connect', async () => {
-      await rm(join(tempDir, 'background-destination.json'));
-      await writeFile(join(tempDir, 'analytics-sync.json'), JSON.stringify({
-        webhookUrl: 'https://example.invalid/hook?sig=FAKE',
-        format: 'json',
-        includeExternal: 'never',
-        at: '03:00',
-        local: true,
-        localJob: { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js' },
-      }));
-      await run(['consent', 'grant', '--yes']);
-      expect(process.exitCode).toBe(1);
-      expect(said(err)).toContain('codemie analytics sync install');
-      expect(said(err)).not.toContain('proxy connect');
-    });
   });
 
   describe('revoke', () => {

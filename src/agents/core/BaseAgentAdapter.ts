@@ -1325,14 +1325,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     targetApiUrl: string
   ): Promise<{ owner: string; environmentUrl: string }> {
     try {
-      const [{ CodeMieSSO }, { withVerifiedOwner }] = await Promise.all([
-        import('@/providers/plugins/sso/sso.auth.js'),
+      const [{ resolveSSOAuthForUrl }, { withVerifiedOwner }] = await Promise.all([
+        import('@/providers/plugins/sso/auth/index.js'),
         import('@/providers/core/credential-owner.js'),
       ]);
-      const sso = new CodeMieSSO();
       const credentials =
-        (env.CODEMIE_URL ? await sso.getStoredCredentials(env.CODEMIE_URL) : null) ??
-        (await sso.getStoredCredentials(targetApiUrl));
+        (env.CODEMIE_URL ? await resolveSSOAuthForUrl(env.CODEMIE_URL) : null) ??
+        (await resolveSSOAuthForUrl(targetApiUrl));
       if (!credentials) return { owner: '', environmentUrl: '' };
       return {
         owner: (await withVerifiedOwner(credentials)).email?.trim() ?? '',

@@ -1,7 +1,7 @@
 import { logger } from '@/utils/logger.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
+import type { SSOAuth } from '../../../auth/index.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
@@ -53,7 +53,7 @@ async function stickyPersonalOf(key: string): Promise<boolean> {
  * the session lock is taken, so a slow backend never blocks spool appends. `undefined` = no identity.
  */
 async function tickPolicyState(
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   endpoint: AnalyticsEndpoint,
   reprobe: boolean,
   sessionId: string
@@ -79,7 +79,7 @@ async function applySessionEvidenceLocked(
   sessionId: string,
   status: SessionStatus,
   spool: SpoolState,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   policy: PolicyState | undefined,
   now: number = Date.now()
 ): Promise<{ decision: TickEvidenceDecision; result?: ClassResult }> {
@@ -227,7 +227,7 @@ async function hooksSpoolHasEnd(sessionId: string): Promise<boolean> {
  * held governed sessions they cover (`consent-refusal.ts`). No identity: nothing. Returns how many were deleted.
  */
 export async function applyConsentRefusals(
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   segment: string | undefined
 ): Promise<number> {
   const identity = forwarderIdentity(credentials);
@@ -255,7 +255,7 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
 
 export async function processSessionTick(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   options: SessionTickOptions = {}
 ): Promise<void> {
   // The daemon and wrapper share the spool. Hold the lock across checkpoint recovery and
@@ -272,7 +272,7 @@ export async function processSessionTick(
 
 async function processLockedTick(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   options: SessionTickOptions
 ): Promise<void> {
   let shouldForward = false;

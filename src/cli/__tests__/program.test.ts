@@ -12,7 +12,6 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from 'commander';
-import { setUpHome, tearDownHome } from '../commands/shared/analytics-collection/__tests__/stand.js';
 
 const runBootstrapMock = vi.fn();
 vi.mock('../commands/analytics/sync/bootstrap/run-bootstrap.js', () => ({
@@ -33,31 +32,10 @@ vi.mock('../commands/analytics/sync/status.js', () => ({
 }));
 
 const runSyncMock = vi.fn();
-vi.mock('../commands/analytics/sync/run-sync.js', async (importOriginal) => ({
+vi.mock('../commands/analytics/sync/run-sync.js', () => ({
   runSync: (...a: unknown[]) => runSyncMock(...a),
   realSyncDeps: () => ({ fake: 'sync-deps' }),
-  emitRunLine: (await importOriginal<typeof import('../commands/analytics/sync/run-sync.js')>()).emitRunLine,
 }));
-
-// `analytics sync run --scheduled` is parsed with the real HOME: the real one-time switch never runs here.
-vi.mock('../commands/shared/analytics-collection/local-switch.js', () => ({
-  switchToLocalOnce: async () => null,
-}));
-
-// The root pre-action's one-time notice: no test of this file reads or rewrites a real sync settings file through it.
-const printSwitchNoticeOnceMock = vi.fn(async (_context: { command: string; json: boolean }) => undefined);
-vi.mock('../commands/shared/analytics-collection/switch-notice.js', () => ({
-  printSwitchNoticeOnce: (context: { command: string; json: boolean }) => printSwitchNoticeOnceMock(context),
-}));
-
-// `codemie hook` reads its event from stdin: a stand-in command of the same name and options takes its place.
-vi.mock('../commands/hook.js', async (importOriginal) => {
-  const { Command: Cmd } = await import('commander');
-  return {
-    ...(await importOriginal<typeof import('../commands/hook.js')>()),
-    createHookCommand: () => new Cmd('hook').option('--agent <name>').option('--event <name>').action(() => undefined),
-  };
-});
 
 const runUninstallMock = vi.fn();
 vi.mock('../commands/analytics/sync/uninstall.js', () => ({
@@ -225,54 +203,6 @@ describe('root program', () => {
 
       expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
       expect(process.exitCode).toBe(0);
-    });
-  });
-
-  describe('the one-time switch notice of the root pre-action', () => {
-    it('a scheduled run is named with its --scheduled suffix', async () => {
-      await parse(['analytics', 'sync', 'run', '--scheduled']);
-
-      expect(printSwitchNoticeOnceMock.mock.calls).toEqual([[{ command: 'analytics sync run --scheduled', json: false }]]);
-    });
-
-    it('a run started by hand carries no suffix', async () => {
-      await parse(['analytics', 'sync', 'run']);
-
-      expect(printSwitchNoticeOnceMock.mock.calls).toEqual([[{ command: 'analytics sync run', json: false }]]);
-    });
-
-    it('a hook is named hook, whatever its options', async () => {
-      await parse(['hook', '--agent', 'claude-code-otlp', '--event', 'Stop']);
-
-      expect(printSwitchNoticeOnceMock.mock.calls).toEqual([[{ command: 'hook', json: false }]]);
-    });
-
-    it('completion is named completion and prints the script alone', async () => {
-      const written: string[] = [];
-      const write = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
-        written.push(String(chunk));
-        return true;
-      }) as never);
-      try {
-        await parse(['completion', 'bash']);
-      } finally {
-        write.mockRestore();
-      }
-
-      expect(printSwitchNoticeOnceMock.mock.calls).toEqual([[{ command: 'completion', json: false }]]);
-      expect(written.join('')).not.toContain('Local analytics mode');
-      expect(written.join('')).toContain('codemie');
-    });
-
-    it("a command's own --json reaches the notice as json: true", async () => {
-      const home = setUpHome();
-      try {
-        await parse(['proxy', 'status', '--json']);
-      } finally {
-        await tearDownHome(home);
-      }
-
-      expect(printSwitchNoticeOnceMock.mock.calls).toEqual([[{ command: 'proxy status', json: true }]]);
     });
   });
 

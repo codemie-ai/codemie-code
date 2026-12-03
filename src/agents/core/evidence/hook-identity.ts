@@ -11,11 +11,11 @@ export async function currentEvidenceIdentity(
   destination?: AnalyticsDestination | null
 ): Promise<{ api_identity: string; owner_hash: string } | null> {
   try {
-    const credentials = await (destination ? resolveHookCredentials({ destination }) : resolveHookCredentials());
-    if (!credentials?.apiUrl) return null;
-    const email = resolveEmailFromCredentials(credentials);
+    const auth = await (destination ? resolveHookCredentials({ destination }) : resolveHookCredentials());
+    if (!auth?.apiUrl) return null;
+    const email = resolveEmailFromCredentials(auth);
     if (!email) return null;
-    return { api_identity: apiIdentity(credentials.apiUrl), owner_hash: ownerHash(email) };
+    return { api_identity: apiIdentity(auth.apiUrl), owner_hash: ownerHash(email) };
   } catch {
     return null;
   }

@@ -153,7 +153,7 @@ describe('identity-fields', () => {
       expect(await resolveAnalyticsProject('/repo', 's2')).toEqual({ project: 'epm-cdme' });
     });
 
-    it('in local mode (no target profile), the env → cwd chain applies', async () => {
+    it('with no target profile, the env → cwd chain applies', async () => {
       delete process.env.CODEMIE_PROJECT;
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'epm-cdme' });
       expect(project.analyticsProjectOf).toHaveBeenCalledWith(undefined);

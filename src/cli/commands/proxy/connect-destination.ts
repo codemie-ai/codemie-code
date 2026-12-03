@@ -7,11 +7,11 @@ import chalk from 'chalk';
 import inquirer from 'inquirer';
 import { ConfigLoader } from '@/utils/config.js';
 import { ProviderRegistry } from '@/providers/index.js';
-import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
+import { authMaterial, resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { CodeMieUserInfoError, fetchCodeMieUserInfo, projectMembership } from '@/providers/core/codemie-auth-helpers.js';
-import type { SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { renderHint } from '@/utils/hint.js';
 import { logger } from '@/utils/logger.js';
@@ -271,7 +271,7 @@ export async function resolveConnectProfile(
  */
 export async function destinationOfProfile(
   config: LoadedProfileConfig
-): Promise<{ destination: DestinationValue; credentials: SSOCredentials }> {
+): Promise<{ destination: DestinationValue; credentials: SSOAuth }> {
   const name = sanitizeDisplayText(config.name ?? 'default');
   const project = (await ConfigLoader.analyticsProjectOf(config.name))?.trim();
   if (!project) {
@@ -281,7 +281,7 @@ export async function destinationOfProfile(
     );
   }
   const loginUrl = (config.codeMieUrl || config.baseUrl || '').trim();
-  const stored = loginUrl ? await new CodeMieSSO().getStoredCredentials(loginUrl) : null;
+  const stored = loginUrl ? await resolveSSOAuthForUrl(loginUrl) : null;
   const credentials = stored ? await withVerifiedOwner(stored) : null;
   const owner = credentials ? resolveEmailFromCredentials(credentials) : '';
   if (!credentials?.apiUrl || !owner) {
@@ -310,13 +310,13 @@ function isRefusedLogin(error: unknown): boolean {
  * does not hold, or a refused login (401, 403, a redirect to the sign-in page), stops connect with how to fix it; a
  * network failure or an answer without the project arrays goes on with one stderr line that access was not checked.
  */
-async function checkProjectAccess(destination: DestinationValue, credentials: SSOCredentials): Promise<void> {
+async function checkProjectAccess(destination: DestinationValue, credentials: SSOAuth): Promise<void> {
   const project = sanitizeDisplayText(destination.project);
   const owner = sanitizeDisplayText(destination.owner);
   const loginUrl = sanitizeDisplayText(destination.loginUrl);
   let membership: ReturnType<typeof projectMembership>;
   try {
-    const userInfo = await fetchCodeMieUserInfo(credentials.apiUrl, credentials.cookies, ACCESS_CHECK_OPTIONS);
+    const userInfo = await fetchCodeMieUserInfo(credentials.apiUrl, authMaterial(credentials), ACCESS_CHECK_OPTIONS);
     membership = projectMembership(userInfo, destination.project);
   } catch (error) {
     if (isRefusedLogin(error)) {

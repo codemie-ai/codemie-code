@@ -11,8 +11,8 @@ How the `codemie proxy` and `codemie analytics` commands fit together, which one
 | Clients | `codemie proxy connect --<target>`, `codemie proxy disconnect --<target>\|--all` | Point an application at the proxy (`--claude-desktop`, `--vscode`, `--vscode-claude-code`, `--codex-desktop`, `--omp`) or turn analytics on for every client of a vendor (`--claude-otlp`, `--copilot-otlp`). |
 | Collection controls | `codemie proxy analytics enable`, `disable`, `include`, `exclude`, `status` | Turn collection on or off everywhere (`enable`/`disable`) or for the current project (`include`/`exclude`) while the hooks stay installed. |
 | Consent | `codemie proxy analytics consent grant`, `revoke`, `list`; `codemie proxy analytics resend` | Answer, once per project, whether analytics from personal Claude subscriptions are sent ([Consent per project](#consent-per-project)). `resend` shows and releases what was held before a yes. |
-| Reports | `codemie analytics [--export] [-o] [--open] [--include-external <windows\|always\|never>]` | Read your own usage: sessions, tokens, cost, tools. The JSON export (`--export json`) is deprecated. |
-| Team sync | `codemie analytics sync bootstrap`, `install`, `status`, `run`, `uninstall` | Deliver this machine's reports one way to a team webhook and/or git repository on a daily schedule. On a machine with no client connected to a CodeMie project where it finds Claude Code, Copilot CLI or Copilot Chat, `install` — or, once, the scheduled run of an install made by a CLI that had no local mode on a machine with no CLI profile — turns on the local mode: a local proxy gathers the analytics and the job delivers an OTLP file beside the report, or several no larger than 70 MB each. |
+| Reports | `codemie analytics [--export] [-o] [--open] [--include-external <windows\|always\|never>]` | Read your own usage: sessions, tokens, cost, tools. |
+| Team sync | `codemie analytics sync bootstrap`, `install`, `status`, `run`, `uninstall` | Deliver this machine's reports one way to a team webhook and/or git repository on a daily schedule. |
 
 How they relate: `connect` sets a client or connector up and saves where background sessions are reported ([The background destination](#the-background-destination)), `doctor` and `clients` tell you its state, the `analytics` controls under `proxy` decide whether data is collected, and `codemie analytics` reads what was collected. `disconnect` removes a setup; `disable` and `exclude` only pause collection.
 
@@ -43,8 +43,6 @@ codemie proxy clients                   # each client connected, not connected o
 
 Targets combine in one run (`codemie proxy connect --claude-desktop --vscode`). Run `codemie proxy connect` with no target to list them. Restart the application the command names afterwards.
 
-**On a machine in the local mode** (`codemie analytics sync install` on a machine with no client connected to a CodeMie project, see [Analytics Sync](ANALYTICS-SYNC.md#local-analytics-mode)) there is no setup to run here: `install` wrote the hooks of Claude Code, Copilot CLI and Copilot Chat and started the local proxy, with no sign-in. `proxy connect` asks first and, on a yes, replaces the local folder with the project connection ([Analytics Sync, One mode per machine](ANALYTICS-SYNC.md#limitations)); `proxy disconnect` is refused there and names `codemie analytics sync uninstall`; `proxy start`, `restart` and `stop` act on the local proxy.
-
 ### Analytics are not arriving
 
 ```bash
@@ -54,19 +52,15 @@ codemie proxy doctor --verbose
 
 `doctor` prints one heading per section — Daemon, Authentication and upstream, Clients, Analytics connectors, Analytics delivery, Claude Desktop collection, Environment — each with at least one line (`ok` or `info` when there is nothing to report), the command that fixes each finding, and a closing count such as `2 warnings, 0 errors`. It exits 1 only on an error. `--json` carries every section for scripts. `doctor` and `codemie proxy analytics status` also list every session the queue still holds, with its project, environment, last delivery and state (`Waiting for login`, `Waiting for consent`, `Rejected by backend`, `Not sent yet`) and the command that resolves it: see [per-session lines](COMMANDS.md#per-session-lines).
 
-On a machine in the local mode there is no Authentication and upstream and no Analytics delivery section; a `Local analytics` section shows the analytics folder (its sessions and the newest one), the scheduled job, a warning for each client that is on the machine and not set up for the mode, the last delivery per target, and the sessions not moved yet or moved in the last 24 hours. A stopped proxy is started by `codemie proxy start` or by the next Claude Code or Copilot event. With `--include-external never` the local mode gathers nothing.
-
 ### Exclude and re-include a project
 
 ```bash
 codemie proxy analytics exclude      # stop collecting for the current project
-codemie proxy analytics include      # collect it again (new sessions; see below)
+codemie proxy analytics include      # collect it again
 codemie proxy analytics status       # what is collected right now, and why
 ```
 
 To pause everything, use `codemie proxy analytics disable`; `enable` resumes it.
-
-On a machine in the local mode a session that fired a hook in an excluded folder is not gathered again, `include` and a return to a tracked folder included; `include` applies to the sessions that start after it.
 
 ### Project scope versus user scope
 
@@ -91,11 +85,11 @@ Background sessions are the ones the proxy daemon collects: native Claude Code, 
 
 **Keeping or replacing it.** With a destination saved, connect without `--profile` keeps it and asks nothing. A `--profile` that names another project, environment or login shows both (`Saved:` / `New:`) and asks `Replace the background destination?`; Decline prints `The background destination was not changed.` and changes nothing. When the environment or the login changes it adds `Open sessions' queued data is held up to 24 hours, then dropped.` `--yes` replaces it and says so in one line; without a terminal and without `--yes` connect stops. A saved file that cannot be read, or that holds an empty project, environment, owner or login address, stops connect: `The background destination record is unreadable: <path>. Nothing was changed.` — fix or delete it, then connect again.
 
-**Access check.** Before it saves a new destination, connect asks CodeMie for the projects of the signed-in account (5 seconds, no retry); keeping the saved destination checks nothing. A project the account does not hold stops connect, `--yes` included: `The account <owner> signed in at <URL> does not hold project <project>, so background sessions cannot be reported there. Nothing was saved.`, with `codemie setup` to choose another project. A refused login (401, 403 or a redirect to the sign-in page) stops it too: `The login <owner> at <URL> was refused, so access to project <project> cannot be checked. Nothing was saved.`, with `codemie profile login --url <URL>`. A network failure, or an answer without the project lists, lets connect go on with one line on stderr: `Project access was not checked: the projects of <owner> could not be fetched; project <project> is used as configured.` On a machine in the local mode the check comes after the question that replaces the local folder, and a stop puts the local mode back ([Analytics Sync](ANALYTICS-SYNC.md#limitations)).
+**Access check.** Before it saves a new destination, connect asks CodeMie for the projects of the signed-in account (5 seconds, no retry); keeping the saved destination checks nothing. A project the account does not hold stops connect, `--yes` included: `The account <owner> signed in at <URL> does not hold project <project>, so background sessions cannot be reported there. Nothing was saved.`, with `codemie setup` to choose another project. A refused login (401, 403 or a redirect to the sign-in page) stops it too: `The login <owner> at <URL> was refused, so access to project <project> cannot be checked. Nothing was saved.`, with `codemie profile login --url <URL>`. A network failure, or an answer without the project lists, lets connect go on with one line on stderr: `Project access was not checked: the projects of <owner> could not be fetched; project <project> is used as configured.`
 
 **Before and after.** A home upgraded from an earlier version, with a connection record and nothing saved, reports background sessions to the recorded profile's project until the next connect saves a destination; `proxy status` says `Background destination not saved yet`. With neither, background batches are held, and once connect saves a destination they are sent there within the 24 hours they are kept, subject to that project's consent answer. A session open when the destination moves to another environment or login takes the new destination's project for the rest of the session; across a project change on the same environment and login it keeps the project it started with.
 
-**What the commands print.** `proxy status` reports the destination after its `Project` line (the daemon's own project, which labels model requests). With one saved it prints `Analytics project: <project> (environment <environment URL>)`, whatever the daemon's profile; when no login of that environment is signed in as the destination's owner, `Background sessions are held (<n> session(s) held): no login for environment <URL> is signed in as the destination's owner — run: codemie proxy connect --profile <p>`; then the consent answer for the project (`Consent for project <P>: yes`, `Consent for project <P>: no — its governed sessions are not sent`, the earlier "all folders" agreement, or `not answered`) and `<n> governed session(s) waiting for consent` with the command that releases them. A saved destination that cannot be read prints `Background destination cannot be read (<path>); background sessions are held until it is saved again — run: codemie proxy connect`. A home with a connection record and nothing saved yet (upgraded from an earlier version) prints `Analytics project: <name> (profile <p>)` for the recorded profile and `Background destination not saved yet — run codemie proxy connect to save it`; a home with neither prints `No background destination — run codemie proxy connect to choose one; background sessions are held until then`. While the running daemon was started by an older CLI it adds that the daemon does not know a stored consent "no", with `codemie proxy restart`. Nothing is printed when no analytics connector is connected. `proxy start`, `proxy connect`, `proxy restart` and `codemie proxy doctor` (under `Analytics connectors`) print the same report; the local mode prints none.
+**What the commands print.** `proxy status` reports the destination after its `Project` line (the daemon's own project, which labels model requests). With one saved it prints `Analytics project: <project> (environment <environment URL>)`, whatever the daemon's profile; when no login of that environment is signed in as the destination's owner, `Background sessions are held (<n> session(s) held): no login for environment <URL> is signed in as the destination's owner — run: codemie proxy connect --profile <p>`; then the consent answer for the project (`Consent for project <P>: yes`, `Consent for project <P>: no — its governed sessions are not sent`, the earlier "all folders" agreement, or `not answered`) and `<n> governed session(s) waiting for consent` with the command that releases them. A saved destination that cannot be read prints `Background destination cannot be read (<path>); background sessions are held until it is saved again — run: codemie proxy connect`. A home with a connection record and nothing saved yet (upgraded from an earlier version) prints `Analytics project: <name> (profile <p>)` for the recorded profile and `Background destination not saved yet — run codemie proxy connect to save it`; a home with neither prints `No background destination — run codemie proxy connect to choose one; background sessions are held until then`. While the running daemon was started by an older CLI it adds that the daemon does not know a stored consent "no", with `codemie proxy restart`. Nothing is printed when no analytics connector is connected. `proxy start`, `proxy connect`, `proxy restart` and `codemie proxy doctor` (under `Analytics connectors`) print the same report.
 
 ### Consent per project
 
@@ -112,8 +106,6 @@ Claude Code sessions billed to a personal Claude subscription are sent only with
 
 A consent applies to sessions that start after it. `codemie proxy analytics resend` shows the background destination's environment and owner and each held session it would release, with its project and folder, and asks `Release <n> held sessions?`; Confirm releases only the sessions shown, and the proxy sends their queued data on its next pass. `--yes` asks nothing; an unattended run without `--yes` still releases and prints a deprecation notice (removal on 2026-12-31). Held data is kept for 24 hours (`OTLP_HELD_RETENTION_MINUTES`); after that it is dropped and cannot be resent.
 
-There is no consent on a machine in the local mode: nothing is held there, and `consent` and `resend` need a sign-in.
-
 ### Disconnect everything
 
 ```bash
@@ -121,7 +113,7 @@ codemie proxy disconnect --all             # everything `proxy clients` shows as
 codemie proxy stop                         # and stop the daemon
 ```
 
-`--all` continues past a failing target, reports each, and exits non-zero if any failed. On a machine in the local mode it is refused: `codemie analytics sync uninstall` removes the local mode's hooks and proxy.
+`--all` continues past a failing target, reports each, and exits non-zero if any failed.
 
 ### Set up team report sync
 
@@ -131,11 +123,11 @@ codemie analytics sync status              # check the schedule and last deliver
 codemie analytics sync run                 # send now
 ```
 
-See [Analytics Sync](ANALYTICS-SYNC.md) for the team-lead and developer steps, and for the local mode a machine with no client connected to a CodeMie project gets.
+See [Analytics Sync](ANALYTICS-SYNC.md) for the team-lead and developer steps.
 
 ## Deprecated and removed forms
 
-Deprecated forms still work until the removal date and print one notice line on stderr naming the replacement. The JSON export of `codemie analytics` (`--export json`) is deprecated too, with no replacement and no removal date: its notice names neither, and it is not in the table below. Removed forms fail with a message naming the replacement and exit non-zero.
+Deprecated forms still work until the removal date and print one notice line on stderr naming the replacement. Removed forms fail with a message naming the replacement and exit non-zero.
 
 ### Deprecated
 

@@ -126,7 +126,6 @@ describe('connect consent step', () => {
 
     it.each([
       ['started by an older CLI', {}, true, true],
-      ['of the local mode', { mode: 'local' }, false, false],
     ])('a live daemon %s never applies the no: the held sessions are deleted here', async (_label, extra, older, hint) => {
       daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, ...extra });
       daemon.isDaemonAlive.mockResolvedValue(true);

@@ -6,6 +6,8 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toSSOAuth } from '../../../../auth/selection.js';
+import type { SSOAuth } from '../../../../auth/types.js';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,7 +61,7 @@ async function load() {
 }
 type M = Awaited<ReturnType<typeof load>>;
 
-const credentials = () => h.creds as import('../../../../../../core/types.js').SSOCredentials;
+const credentials = () => h.creds as SSOAuth;
 const identity = (m: M) => m.io.forwarderIdentity(credentials())!;
 const keyOf = (m: M, sid: string) => m.rec.recordKey(identity(m).api_identity, identity(m).owner_hash, sid);
 const connect = (m: M) =>
@@ -109,7 +111,10 @@ beforeEach(() => {
   for (const k of ['CODEMIE_PROJECT', 'CLAUDE_PROJECT_DIR', 'CODEMIE_SESSION_ID']) delete process.env[k];
   process.env.CODEMIE_HOME = home;
   process.env.OTLP_SEND_MAX_ATTEMPTS = '0';
-  h.creds = { cookies: { codemie_access_token: jwt('dev@example.com') }, apiUrl: 'https://analytics.example.com', timestamp: 0 };
+  h.creds = toSSOAuth(
+    { type: 'cookie', record: { cookies: { codemie_access_token: jwt('dev@example.com') }, apiUrl: 'https://analytics.example.com' } } as Parameters<typeof toSSOAuth>[0],
+    'https://analytics.example.com'
+  );
   h.fetch.mockReset();
   h.fetch.mockImplementation(async (url: string, init: RequestInit) =>
     init.method === 'GET' && String(url).endsWith('/classification-policy')

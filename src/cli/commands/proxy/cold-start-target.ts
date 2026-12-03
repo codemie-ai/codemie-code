@@ -20,11 +20,8 @@ export type ColdStartTarget =
 
 /**
  * The target profile: a live daemon's state, else a dead daemon's state a start would relaunch from
- * (`isRestartableState`), else the connection record's profile. `undefined` while a local-mode daemon's state is on
- * disk (live, or left by a daemon that died): the local mode has no profile; and `undefined` with neither a state that
- * decides nor a connection record: the working directory's profile is never a fallback (`proxy connect` names one).
- * `proxy stop` removes the state, and then the record decides, as on any machine (`proxy status` prints no analytics
- * project in the local mode either way: only the backend doctor plan has it).
+ * (`isRestartableState`), else the connection record's profile; `undefined` with neither a state that decides nor a
+ * connection record: the working directory's profile is never a fallback (`proxy connect` names one).
  */
 export async function coldStartTarget(): Promise<ColdStartTarget | undefined> {
   const state = await readState();
@@ -34,12 +31,11 @@ export async function coldStartTarget(): Promise<ColdStartTarget | undefined> {
 
 /**
  * The same order for the profile a start brings the daemon up on, on the state the hook cold start reads under the
- * daemon lock: only a state a start can relaunch from (`isRestartableState`, never the local mode's) decides it, so
- * a live state naming no upstream and a local-mode state fall to the record; with no record there is no target and
- * nothing starts.
+ * daemon lock: only a state a start can relaunch from (`isRestartableState`) decides it, so a live state naming no
+ * upstream falls to the record; with no record there is no target and nothing starts.
  */
 export async function startTargetOf(state: DaemonState | null): Promise<ColdStartTarget | undefined> {
-  if (state && state.mode !== 'local' && isRestartableState(state)) return { kind: 'state', profile: state.profile, state };
+  if (state && isRestartableState(state)) return { kind: 'state', profile: state.profile, state };
   return afterState();
 }
 
@@ -53,13 +49,10 @@ export async function afterState(): Promise<Extract<ColdStartTarget, { kind: 're
 }
 
 /**
- * The state step of {@link coldStartTarget}: the state target, `undefined` for a local-mode state (live, or left by a
- * daemon that died), or `'none'` when the state decides nothing (a dead daemon a start cannot relaunch from).
+ * The state step of {@link coldStartTarget}: the state target, or `'none'` when the state decides nothing (a dead
+ * daemon a start cannot relaunch from).
  */
-async function stateTarget(
-  state: DaemonState
-): Promise<Extract<ColdStartTarget, { kind: 'state' }> | undefined | 'none'> {
-  if (state.mode === 'local') return undefined;
+async function stateTarget(state: DaemonState): Promise<Extract<ColdStartTarget, { kind: 'state' }> | 'none'> {
   if (isRestartableState(state) || (await isDaemonAlive(state))) return { kind: 'state', profile: state.profile, state };
   return 'none';
 }

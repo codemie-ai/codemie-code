@@ -278,7 +278,18 @@ describe('hook-side transitions', () => {
     const token = (email: string) => `h.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.s`;
     const signInAs = async (email: string) => {
       const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
-      credsMock.mockResolvedValue({ cookies: { codemie_access_token: token(email) }, apiUrl: api, timestamp: 0 });
+      const accessToken = token(email);
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: `codemie_access_token=${accessToken}` },
+        authValue: `codemie_access_token=${accessToken}`,
+        fingerprint: 'fp',
+        identityToken: accessToken,
+        source: 'store',
+        cookies: { codemie_access_token: accessToken },
+      });
       const id = { api_identity: apiIdentity(api), owner_hash: ownerHash(email) };
       identityMock.mockResolvedValue(id);
       projectMock.mockResolvedValue(''); // the real stamp records no project for this folder; the live check must agree
@@ -348,7 +359,16 @@ describe('hook-side transitions', () => {
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
 
       // signed in, but /v1/user failed: credentials without an owner
-      credsMock.mockResolvedValue({ cookies: { _oauth2_proxy: 'cookie' }, apiUrl: api, timestamp: 0 });
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: '_oauth2_proxy=cookie' },
+        authValue: '_oauth2_proxy=cookie',
+        fingerprint: 'fp-no-owner',
+        source: 'store',
+        cookies: { _oauth2_proxy: 'cookie' },
+      });
       const held = await runHook();
       expect(forwardedSessions(held)).toEqual([]); // not sent: it waits for its owner
       const pending = await import('@/agents/core/evidence/owner-pending.js');
@@ -372,7 +392,16 @@ describe('hook-side transitions', () => {
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
 
       // signed in, but no owner yet: the first stamp pins the proxy project and holds the events
-      credsMock.mockResolvedValue({ cookies: { _oauth2_proxy: 'cookie' }, apiUrl: api, timestamp: 0 });
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: '_oauth2_proxy=cookie' },
+        authValue: '_oauth2_proxy=cookie',
+        fingerprint: 'fp-no-owner-proxy',
+        source: 'store',
+        cookies: { _oauth2_proxy: 'cookie' },
+      });
       await runHook();
       const pending = await import('@/agents/core/evidence/owner-pending.js');
       expect(await pending.hasPendingOwnerSession('s1')).toBe(true);

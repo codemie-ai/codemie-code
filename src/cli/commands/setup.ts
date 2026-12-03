@@ -49,6 +49,7 @@ export function createSetupCommand(): Command {
           console.log(chalk.dim(`Debug logs: ${logFilePath}\n`));
         }
       }
+
       try {
         await runSetupWizard(options.force);
       } catch (error: unknown) {

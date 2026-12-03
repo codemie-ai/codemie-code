@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const recordStampLossMock = vi.fn().mockResolvedValue(undefined);
 const appendSpoolMock = vi.fn(
@@ -390,7 +391,7 @@ describe('OtlpPlugin — session_id validation', () => {
 
 describe('OtlpPlugin — final delivery on stop', () => {
   const stopContext = {
-    credentials: { cookies: {}, apiUrl: 'https://api' },
+    credentialRefresher: { get: () => toSSOAuth({ type: 'cookie', record: { cookies: {}, apiUrl: 'https://api' } }, 'https://api') },
     config: { targetApiUrl: 'https://api' },
   } as never;
   const interceptorWith = (pendingWork?: () => Promise<void>) =>

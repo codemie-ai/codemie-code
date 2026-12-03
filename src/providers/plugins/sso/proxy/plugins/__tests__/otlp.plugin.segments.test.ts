@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SSOCredentials } from '../../../../../core/types.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const readStateMock = vi.fn();
 const fetchMock = vi.fn();
@@ -28,7 +28,7 @@ vi.mock('../otlp-spool/auth-state.js', async (importOriginal) => ({
 }));
 
 /** No owner claim: no evidence identity, so no policy fetch; delivery is the legacy wire. */
-const credentials = { cookies: { session: 'test-cookie' }, apiUrl: 'https://own.example.com', timestamp: 0 } as unknown as SSOCredentials;
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { session: 'test-cookie' }, apiUrl: 'https://own.example.com' } }, 'https://own.example.com');
 const DEST = { project: 'Proj Seg', environmentUrl: 'https://seg.example.com', owner: 'a@example.com' };
 const OTHER = { project: 'Proj Other', environmentUrl: 'https://other.example.com', owner: 'b@example.com' };
 
@@ -74,7 +74,7 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
     const before = await readFile(join(otherDir, 's-other.status'));
     const { OtlpPlugin } = await import('../otlp.plugin.js');
     const interceptor = new OtlpPlugin().createInterceptor({
-      credentials,
+      credentialRefresher: { get: () => credentials },
       config: { analyticsKey: 'test-launch-key', analyticsDestination: DEST },
     } as never);
 
@@ -96,7 +96,7 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
     const { OtlpPlugin } = await import('../otlp.plugin.js');
     // No login yet: no tick has computed the segment.
     const interceptor = new OtlpPlugin().createInterceptor({
-      credentials: undefined,
+      credentialRefresher: undefined,
       config: { analyticsKey: 'test-launch-key', analyticsDestination: DEST },
     } as never);
 

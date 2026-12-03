@@ -9,7 +9,8 @@ import { mkdir, readFile, writeFile } from 'fs/promises';
 import { dirname } from 'path';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import { launchAgent } from '../dist/cli/launch-agent.js';
+import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
+import { AgentRegistry } from '../dist/agents/registry.js';
 import {
   applySavedCopilotModel,
   loadCopilotLaunchEnv,
@@ -199,4 +200,11 @@ try {
   process.exit(1);
 }
 
-await launchAgent('copilot-cli', process.argv, '✗ GitHub Copilot CLI agent not found in registry');
+const agent = AgentRegistry.getAgent('copilot-cli');
+if (!agent) {
+  console.error('✗ GitHub Copilot CLI agent not found in registry');
+  process.exit(1);
+}
+
+const cli = new AgentCLI(agent);
+await cli.run(process.argv);

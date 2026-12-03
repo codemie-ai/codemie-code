@@ -13,10 +13,10 @@ import { canonicalizePath } from '../project-allowlist.js';
 import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
-import { isSSOCredentials, type SSOCredentials } from '@/providers/core/types.js';
 import { NO_DESTINATION_HOLD, spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { readConnectionRecord } from '@/cli/commands/proxy/daemon-manager.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 
 /** Adapter-supplied facts the base cannot know (Claude organization, settings.json routing). */
 export interface EvidenceInputs {
@@ -39,7 +39,7 @@ export interface EvidenceInputs {
  */
 export type StampResult =
   /** `fp`: fingerprint of the login the record was keyed with, so held events can be bound to it; `credentials`: that login, for the event identity. */
-  | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOCredentials }
+  | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOAuth }
   | { ok: false; reason: string; detail?: string; pending?: { fp: string; fields: PendingFields } };
 
 /** `detail` of a stamp refused because the proxy profile's analytics project could not be looked up (no record is made). */
@@ -93,16 +93,16 @@ async function hookTimeFields(
 
 /** Facts to hold for a login whose owner is not known yet; nothing when there is no login or no usable API URL. */
 async function pendingFor(
-  credentials: SSOCredentials,
+  auth: SSOAuth | null,
   context: OtlpHookContext,
   inputs: EvidenceInputs,
   sessionId: string,
   policy: ProjectPolicy
 ): Promise<{ pending: { fp: string; fields: PendingFields } } | Record<string, never>> {
-  if (!isSSOCredentials(credentials) || Object.keys(credentials.cookies).length === 0) return {};
+  if (!auth) return {};
   try {
-    const api = apiIdentity(credentials.apiUrl);
-    return { pending: { fp: credentialFingerprint(credentials), fields: await hookTimeFields(context, inputs, sessionId, api, policy) } };
+    const api = apiIdentity(auth.apiUrl);
+    return { pending: { fp: credentialFingerprint(auth), fields: await hookTimeFields(context, inputs, sessionId, api, policy) } };
   } catch {
     return {};
   }
@@ -209,24 +209,24 @@ export async function stampEvidence(
   const sessionId = context.sessionId;
   if (!sessionId) return { ok: false, reason: 'session_id_absent' };
   try {
-    const credentials = await resolveHookCredentials({
+    const auth = await resolveHookCredentials({
       recordedProfile: inputs.recoverWithoutDaemon === true,
       ...(context.destination ? { destination: context.destination } : {}),
     });
     const sessionProxy = context.destination?.source === 'session-proxy';
-    if (!credentials?.apiUrl) {
+    if (!auth?.apiUrl) {
       return { ok: false, reason: 'no_credentials', ...(await pendingForDestination(context, inputs, sessionId, policy)) };
     }
-    const email = resolveEmailFromCredentials(credentials);
+    const email = resolveEmailFromCredentials(auth);
     if (!email) {
       const pending = sessionProxy
         ? await pendingForDestination(context, inputs, sessionId, policy)
-        : await pendingFor(credentials, context, inputs, sessionId, policy);
+        : await pendingFor(auth, context, inputs, sessionId, policy);
       return { ok: false, reason: 'no_owner', ...pending };
     }
     let api: string;
     try {
-      api = apiIdentity(credentials.apiUrl);
+      api = apiIdentity(auth.apiUrl);
     } catch {
       return { ok: false, reason: 'api_url_unparsable' };
     }
@@ -236,7 +236,7 @@ export async function stampEvidence(
     if (found) {
       if (found.kind !== 'created' && found.kind !== 'existing') return { ok: false, reason: found.kind };
       await touch(key);
-      return { ok: true, record: found.record, fp: credentialFingerprint(credentials), credentials };
+      return { ok: true, record: found.record, fp: credentialFingerprint(auth), credentials: auth };
     }
 
     const hookFields = await hookTimeFields(context, inputs, sessionId, api, policy);
@@ -251,7 +251,7 @@ export async function stampEvidence(
       const { pendingSpoolSessionIds } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/sweep.js');
       created = await createOrRead(key, fields, { pendingSessionIds: await pendingSpoolSessionIds() });
     }
-    if (created.kind === 'created' || created.kind === 'existing') return { ok: true, record: created.record, fp: credentialFingerprint(credentials), credentials };
+    if (created.kind === 'created' || created.kind === 'existing') return { ok: true, record: created.record, fp: credentialFingerprint(auth), credentials: auth };
     const detail = 'reason' in created && created.reason !== created.kind ? created.reason : undefined;
     return { ok: false, reason: created.kind, ...(detail ? { detail } : {}) };
   } catch (error) {

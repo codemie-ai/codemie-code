@@ -5,7 +5,7 @@
  * to choose one. Then what waits: sessions held because no login is usable for the stored destination, the project's
  * consent answer and the governed sessions waiting for one, and a running daemon from an older CLI (which does not know
  * a stored "no"). The held session counts are the counts of the per-session lines (`projectSessionLines`) by state.
- * Nothing while no analytics connector is connected, or in the local mode. Reporting only.
+ * Nothing while no analytics connector is connected. Reporting only.
  */
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
@@ -25,13 +25,14 @@ import {
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
-import { isOlderDaemon, readConnectionRecord, readDaemonStatus, readState } from './daemon-manager.js';
+import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { listSsoProfileNames } from './connect-destination.js';
 import { projectSessionLines } from './session-lines.js';
 import type { SessionLine, SessionReport, SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
+import type { Sections } from './doctor/sections.js';
 
 const CONNECT_COMMAND = 'codemie proxy connect';
 
@@ -72,15 +73,13 @@ function heldCounter(): HeldCount {
 /**
  * The findings about the background destination. `opts.profile` (the profile `proxy start|restart|connect` just used)
  * names the profile only while no destination is stored; a stored destination is reported whatever profile is passed.
- * Empty for a local-mode daemon, with no analytics connector connected (no session is attributed, so nothing to report
+ * Empty with no analytics connector connected (no session is attributed, so nothing to report
  * and no credentials read) or on failure. Never throws.
  */
 export async function analyticsProjectFindings(opts: { profile?: string } = {}): Promise<AnalyticsProjectFinding[]> {
   try {
     if (!(await hasActiveAnalyticsConnector())) return [];
     const stored = await readStoredDestination();
-    // A stored destination file left from an earlier connect names no destination of a local-mode daemon.
-    if (stored.kind !== 'none' && (await readState())?.mode === 'local') return [];
     const record = await readConnectionRecord();
     const held = heldCounter();
     let findings: AnalyticsProjectFinding[];
@@ -91,7 +90,6 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
     } else if (record || opts.profile) {
       findings = await recordFindings(opts.profile, held);
     } else {
-      if ((await readState())?.mode === 'local') return [];
       findings = [await noDestinationFinding(held)];
     }
     const older = await olderDaemonFinding();
@@ -223,7 +221,20 @@ export async function printAnalyticsProject(opts: { profile?: string; indent?: s
 }
 
 /**
- * Prints the `analytics-project` sections of a doctor composition (or of `DoctorPlan.analyticsProjectSections`) the
+ * The background destination (stored, not saved yet, or none) and what waits for it — sessions held for a login or for
+ * consent, a running older daemon — as doctor sections, each fix as the section's hint.
+ */
+export async function analyticsProjectSections(): Promise<Sections> {
+  return (await analyticsProjectFindings()).map(({ level, message, fix }) => ({
+    id: 'analytics-project' as const,
+    status: level === 'ok' ? ('ok' as const) : ('warn' as const),
+    message,
+    ...(fix ? { hint: renderHint(fix) } : {}),
+  }));
+}
+
+/**
+ * Prints the `analytics-project` sections of a doctor composition (or of {@link analyticsProjectSections}) the
  * way {@link printAnalyticsProject} prints its findings: warnings in yellow, a fix hint on the line below.
  */
 export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSection[], indent = ''): void {

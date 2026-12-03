@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SSOCredentials, JWTCredentials } from '../../../../../../core/types.js';
+import { toSSOAuth } from '../../../../auth/selection.js';
+import type { SSOAuth } from '../../../../auth/types.js';
 
 const readStateMock = vi.fn();
 const fetchMock = vi.fn();
@@ -19,7 +20,10 @@ vi.mock('@/utils/logger.js', () => ({
 }));
 
 /** No owner claim: no evidence identity, so no policy fetch; delivery is the legacy wire. */
-const credentials = { cookies: { session: 'test-cookie' }, apiUrl: 'https://own.example.com', timestamp: 0 } as unknown as SSOCredentials;
+/** A stored cookie login as the SSO resolver hands it out. */
+const cookieLogin = (record: { cookies: Record<string, string>; apiUrl: string; email?: string }): SSOAuth =>
+  toSSOAuth({ type: 'cookie', record } as Parameters<typeof toSSOAuth>[0], record.apiUrl);
+const credentials = cookieLogin({ cookies: { session: 'test-cookie' }, apiUrl: 'https://own.example.com' });
 
 const SEG_DEST = { project: 'Proj Seg', environmentUrl: 'https://seg.example.com', owner: 'a@example.com' };
 const OTHER_DEST = { project: 'Proj Other', environmentUrl: 'https://other.example.com', owner: 'b@example.com' };
@@ -50,7 +54,7 @@ async function seedSession(sessionId: string, segment?: string, dest?: typeof SE
 }
 
 /** One tick of a proxy whose own segment is `segment`: the walk the plugin runs. */
-async function tickAs(segment: string | undefined, creds: SSOCredentials | JWTCredentials = credentials): Promise<void> {
+async function tickAs(segment: string | undefined, creds: SSOAuth = credentials): Promise<void> {
   const { walkSpool } = await import('../spool-walk.js');
   const { processSessionTick } = await import('../tick-processor.js');
   await walkSpool(segment, async (ids) => {
@@ -110,7 +114,8 @@ describe('spool segments', () => {
 
   it('JWT proxy walks no subdirectory', async () => {
     const { ownSpoolSegment } = await import('../spool-walk.js');
-    const jwt = { token: 'test-token', apiUrl: 'https://seg.example.com' } as unknown as JWTCredentials;
+    // A JWT launch (`--jwt-token`): the explicit login.
+    const jwt = toSSOAuth({ type: 'jwt', record: { token: 'test-token', apiUrl: 'https://seg.example.com' } } as Parameters<typeof toSSOAuth>[0], 'https://seg.example.com', 'explicit');
     const segment = await segmentOf(SEG_DEST);
     await seedSession('s-seg', segment, SEG_DEST);
 
@@ -131,12 +136,11 @@ describe('spool segments', () => {
   });
 
   describe('SSO login without a sync API URL (CODEMIE_URL https://codemie.example.com, no CODEMIE_SYNC_API_URL)', () => {
-    const login = {
+    const login = cookieLogin({
       cookies: { session: 'test-cookie' },
       apiUrl: 'https://codemie.example.com/code-assistant-api',
       email: 'owner@example.com',
-      timestamp: 0,
-    } as unknown as SSOCredentials;
+    });
     const SSO_DEST = { project: 'proj-a', environmentUrl: login.apiUrl, owner: 'owner@example.com' };
 
     it('a background daemon without syncApiUrl takes its segment from its login apiUrl, the session proxy\'s segment', async () => {
@@ -167,12 +171,11 @@ describe('spool segments', () => {
   });
 
   describe('recorded environment and login API base differ in base path (CR-026)', () => {
-    const login = {
+    const login = cookieLogin({
       cookies: { session: 'test-cookie' },
       apiUrl: 'https://codemie.example.com/code-assistant-api',
       email: 'owner@example.com',
-      timestamp: 0,
-    } as unknown as SSOCredentials;
+    });
     // The launch kept the profile's CODEMIE_SYNC_API_URL as the environment; the login's own API base has another path.
     const SYNC_DEST = { project: 'proj-a', environmentUrl: 'https://codemie.example.com/api', owner: 'owner@example.com' };
 
@@ -203,12 +206,11 @@ describe('spool segments', () => {
   });
 
   describe('a session held for its destination owner (CR-007, AC7)', () => {
-    const login = {
+    const login = cookieLogin({
       cookies: { session: 'test-cookie' },
       apiUrl: 'https://seg.example.com',
       email: 'a@example.com',
-      timestamp: 0,
-    } as unknown as SSOCredentials;
+    });
     const HELD = 's-held';
 
     async function hold(segment: string): Promise<void> {

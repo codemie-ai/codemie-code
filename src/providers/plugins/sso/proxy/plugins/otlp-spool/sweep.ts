@@ -15,7 +15,7 @@ import {
 import { walkSpool } from './spool-walk.js';
 import { withSessionLock } from './session-lock.js';
 import { repairDestinationIntent } from './destination-intent.js';
-import { createStatus, readStatus, type SessionStatus } from './session-status.js';
+import { createStatus, readStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
 import { abandonedSessionGraceMs, endedSessionGraceMs, evidenceRecordIdleDays } from './spool-config.js';
 
@@ -126,14 +126,6 @@ async function isDeletable(sessionId: string): Promise<boolean> {
   const lossAt = Math.max(status.lastLoss?.at ?? 0, status.stampLoss?.at ?? 0);
   if (activityMs === null) return lossAt > 0 ? Date.now() - lossAt >= abandonedSessionGraceMs() : false;
 
-  return isPastGrace(status, activityMs);
-}
-
-/**
- * Whether a session's grace has passed: the end grace after the later of `endedAt` and the last activity for an
- * ended session, the abandonment grace after the last activity otherwise.
- */
-export function isPastGrace(status: Pick<SessionStatus, 'endedAt'>, activityMs: number): boolean {
   const idleSince =
     status.endedAt !== undefined ? Math.max(status.endedAt, activityMs) : activityMs;
   const timeoutMs =

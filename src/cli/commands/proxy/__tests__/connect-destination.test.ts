@@ -12,7 +12,10 @@ vi.mock('@/utils/config.js', () => ({
   ConfigLoader: { load: vi.fn(), listProfiles: vi.fn(), getActiveProfileName: vi.fn(), analyticsProjectOf: vi.fn() },
 }));
 vi.mock('@/providers/index.js', () => ({ ProviderRegistry: { getProvider: vi.fn() } }));
-vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({ CodeMieSSO: vi.fn() }));
+vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuthForUrl: vi.fn(),
+}));
 vi.mock('../daemon-manager.js', () => ({ readConnectionRecord: vi.fn() }));
 vi.mock('inquirer', () => ({ default: { prompt: vi.fn() } }));
 vi.mock('@/utils/interactive.js', () => ({ isNonInteractiveEnvironment: vi.fn(() => false) }));
@@ -59,7 +62,8 @@ let file: string;
 async function arrange(opts: { profiles?: string[]; active?: string; record?: string; repoLocalProject?: string } = {}) {
   const { ConfigLoader } = await import('@/utils/config.js');
   const { ProviderRegistry } = await import('@/providers/index.js');
-  const { CodeMieSSO } = await import('@/providers/plugins/sso/sso.auth.js');
+  const { resolveSSOAuthForUrl } = await import('@/providers/plugins/sso/auth/index.js');
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
   const { readConnectionRecord } = await import('../daemon-manager.js');
   const names = opts.profiles ?? ['work'];
   vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue(opts.active ?? 'work');
@@ -75,14 +79,10 @@ async function arrange(opts: { profiles?: string[]; active?: string; record?: st
   );
   vi.mocked(ConfigLoader.analyticsProjectOf).mockImplementation(async (name) => (name ? PROFILES[name]?.codeMieProject : undefined));
   vi.mocked(ProviderRegistry.getProvider).mockReturnValue({ name: 'ai-run-sso', authType: 'sso' } as ReturnType<typeof ProviderRegistry.getProvider>);
-  vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-    return {
-      getStoredCredentials: vi.fn(async (url: string) => {
-        const login = LOGINS[new URL(url).host];
-        return login ? { cookies: { session: 'c' }, ...login } : null;
-      }),
-    };
-  } as unknown as typeof CodeMieSSO);
+  vi.mocked(resolveSSOAuthForUrl).mockImplementation(async (url: string) => {
+    const login = LOGINS[new URL(url).host];
+    return login ? toSSOAuth({ type: 'cookie', record: { cookies: { session: 'c' }, ...login } } as Parameters<typeof toSSOAuth>[0], url) : null;
+  });
   vi.mocked(readConnectionRecord).mockResolvedValue(
     opts.record ? { version: 1, profile: opts.record, updatedAt: '2026-12-01T00:00:00Z' } : null
   );

@@ -4,8 +4,8 @@ import { forwarderIdentity } from './spool-io.js';
 import { ORG_ENCODING_V1, organizationSendable } from '@/agents/core/evidence/org-encoding.js';
 import { classify, decide, workConsentNeed, type ClassResult, type Consumer, type Evidence } from '@/agents/core/evidence/classify.js';
 import type { EvidenceRecord } from '@/agents/core/evidence/record-store.js';
-import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
-import { isSSOCredentials, isJWTCredentials } from '../../../../../core/types.js';
+import { authMaterial } from '../../../auth/material.js';
+import type { SSOAuth } from '../../../auth/types.js';
 import { buildAuthHeaders, ensureApiBase } from '../../../../../core/codemie-auth-helpers.js';
 import { LEGACY_REPROBE_MS, getPolicyState, refreshPolicy, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { forwardDecisionWithoutPolicy, readVerdictState, recordVerdict, replaceVerdict } from './verdict-store.js';
@@ -35,17 +35,16 @@ export type SessionClassification =
   | { action: 'hold'; reason: 'classification_unresolved' | 'work_consent_required' | 'personal_not_forwardable' | 'verdict_unavailable' | 'organization_encoding_unsupported' }
   | { action: 'suppress' };
 
-export function authHeadersFor(credentials: SSOCredentials | JWTCredentials): Record<string, string> | null {
-  if (isSSOCredentials(credentials)) return buildAuthHeaders(credentials.cookies);
-  if (isJWTCredentials(credentials)) return buildAuthHeaders(credentials.token);
-  return null;
+/** Request headers (CLI identification plus the Cookie header or bearer token) for an SSO credential. */
+export function authHeadersFor(auth: SSOAuth): Record<string, string> {
+  return buildAuthHeaders(authMaterial(auth));
 }
 
 /** Usable policy from the cache; fetched (bounded by the cache's timeout/backoff) when none is usable. */
 export async function sessionPolicyState(
   ns: NamespaceId,
   baseUrl: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   force?: true,
   reprobe?: boolean,
   needContract?: boolean
@@ -156,7 +155,7 @@ function sameOrigin(a: string | undefined, b: string): boolean {
  * policy cache. `null` = mismatch or stale daemon/credentials: the caller sends and fetches nothing.
  */
 export async function resolveAnalyticsEndpoint(
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   destination?: RecordedDestination
 ): Promise<AnalyticsEndpoint | null> {
   // A recorded destination names its environment: the daemon state is not read for it.
@@ -202,7 +201,7 @@ export async function resolveAnalyticsEndpoint(
  */
 export async function resolveSessionEndpoint(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials
+  credentials: SSOAuth
 ): Promise<AnalyticsEndpoint | null> {
   if (!currentSpoolSegment()) return resolveAnalyticsEndpoint(credentials);
   const destination = await readSessionDestination(sessionId);

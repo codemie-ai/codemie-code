@@ -1,4 +1,4 @@
-import type { SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { logger } from '@/utils/logger.js';
 import { apiIdentity, ownerHash } from './evidence/api-identity.js';
@@ -12,9 +12,9 @@ import { resolveEmailFromCredentials } from './identity-resolver.js';
  * hook (`resolveHookCredentials`) and the daemon's forwarding login. Kept free of the connect machinery. Never throws.
  */
 export async function usableLoginFor(
-  credentials: SSOCredentials | null | undefined,
+  credentials: SSOAuth | null | undefined,
   destination: { environmentUrl: string; owner: string }
-): Promise<SSOCredentials | null> {
+): Promise<SSOAuth | null> {
   try {
     if (!credentials?.apiUrl || !destination.environmentUrl || !destination.owner) return null;
     if (apiIdentity(credentials.apiUrl) !== apiIdentity(destination.environmentUrl)) {

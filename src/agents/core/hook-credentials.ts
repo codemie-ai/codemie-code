@@ -1,8 +1,8 @@
 import { readState } from '@/cli/commands/proxy/daemon-manager.js';
 import { afterState } from '@/cli/commands/proxy/cold-start-target.js';
-import type { SSOCredentials } from '@/providers/core/types.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
-import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
+import { resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { logger } from '@/utils/logger.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
@@ -19,9 +19,10 @@ import { resolveEmailFromCredentials } from './identity-resolver.js';
  * first, then the target API credentials (`syncCredentials || credentials`). Daemon state
  * carries both URLs; `inspect-desktop.ts` uses the same `syncCodeMieUrl || targetUrl` pairing.
  * Keep the three in step. Only SSO is reachable here: the OTLP daemon is spawned without
- * `--auth-method`, so it always runs as `sso`.
+ * `--auth-method`, so it always runs as `sso`. Both stored SSO credential types resolve here:
+ * cookies, and the JWT a reverse proxy in front of the backend issued instead.
  *
- * Side effect: `getStoredCredentials` clears expired SSO credentials, as it does at daemon start.
+ * Side effect: the resolver clears expired SSO credentials, as it does at daemon start.
  *
  * A stored background destination (`proxy connect`) decides the background login by value: the login found at its login
  * address, taken only when it has the stored environment's API identity and the stored owner (`usableLoginFor`); no
@@ -31,7 +32,7 @@ import { resolveEmailFromCredentials } from './identity-resolver.js';
  * With no daemon state (a daemon still starting) and only for a caller that asks (`recordedProfile`: the fresh-session
  * recovery of a start the daemon cannot take yet), the same two URLs come from the profile the hook cold start brings the
  * daemon up on: the connection record's (`afterState`), so the login stamped here is the one that daemon uses; with no
- * record there is none. A local-mode state names no upstream URL, so its credentials are `null`, as before.
+ * record there is none. A state that names no upstream URL has `null` credentials.
  *
  * Carries the signed-in email (`withVerifiedOwner`) so oauth2-proxy logins have an owner.
  *
@@ -43,18 +44,16 @@ import { resolveEmailFromCredentials } from './identity-resolver.js';
  */
 export async function resolveHookCredentials(
   opts: { recordedProfile?: boolean; destination?: AnalyticsDestination | null } = {}
-): Promise<SSOCredentials | null> {
+): Promise<SSOAuth | null> {
   try {
     if (!readsDaemonState(opts.destination)) return await credentialsOfDestination(opts.destination);
     const stored = await readStoredDestination();
     if (stored.kind === 'unreadable') return null;
     if (stored.kind === 'stored') return await credentialsOfStoredDestination(stored.value);
     const state = (await readState()) ?? (opts.recordedProfile ? await urlsOfRecordedProfile() : null);
-    const sso = new CodeMieSSO();
-    const syncCredentials = state?.syncCodeMieUrl ? await sso.getStoredCredentials(state.syncCodeMieUrl) : null;
-    const credentials =
-      syncCredentials ?? (state?.targetUrl ? await sso.getStoredCredentials(state.targetUrl) : null);
-    return credentials ? await withVerifiedOwner(credentials) : null;
+    const syncAuth = state?.syncCodeMieUrl ? await resolveSSOAuthForUrl(state.syncCodeMieUrl) : null;
+    const auth = syncAuth ?? (state?.targetUrl ? await resolveSSOAuthForUrl(state.targetUrl) : null);
+    return auth ? await withVerifiedOwner(auth) : null;
   } catch (error) {
     logger.debug(`[hook-credentials] credential lookup failed: ${error instanceof Error ? error.message : String(error)}`);
     return null;
@@ -62,9 +61,9 @@ export async function resolveHookCredentials(
 }
 
 /** The login at the stored destination's login address, when it is usable for that destination. */
-async function credentialsOfStoredDestination(stored: StoredDestination): Promise<SSOCredentials | null> {
+async function credentialsOfStoredDestination(stored: StoredDestination): Promise<SSOAuth | null> {
   if (!stored.loginUrl) return null;
-  return usableLoginFor(await new CodeMieSSO().getStoredCredentials(stored.loginUrl), stored);
+  return usableLoginFor(await resolveSSOAuthForUrl(stored.loginUrl), stored);
 }
 
 /**
@@ -77,13 +76,12 @@ async function credentialsOfStoredDestination(stored: StoredDestination): Promis
  * up as the launcher looked it up, by the launch's `CODEMIE_URL` (inherited by the hook process), and taken only when
  * its API base is that environment.
  */
-async function credentialsOfDestination(destination: AnalyticsDestination | null | undefined): Promise<SSOCredentials | null> {
+async function credentialsOfDestination(destination: AnalyticsDestination | null | undefined): Promise<SSOAuth | null> {
   if (destination?.source !== 'session-proxy' || !destination.environmentUrl || !destination.owner) return null;
-  const sso = new CodeMieSSO();
   const launchCodeMieUrl = process.env.CODEMIE_URL?.trim();
   const stored =
-    (await sso.getStoredCredentials(destination.environmentUrl)) ??
-    (launchCodeMieUrl ? loginOfEnvironment(await sso.getStoredCredentials(launchCodeMieUrl), destination.environmentUrl) : null);
+    (await resolveSSOAuthForUrl(destination.environmentUrl)) ??
+    (launchCodeMieUrl ? loginOfEnvironment(await resolveSSOAuthForUrl(launchCodeMieUrl), destination.environmentUrl) : null);
   if (!stored) return null;
   const credentials = await withVerifiedOwner(stored);
   const email = resolveEmailFromCredentials(credentials);
@@ -95,7 +93,7 @@ async function credentialsOfDestination(destination: AnalyticsDestination | null
 }
 
 /** `credentials` when its API base is `environmentUrl` (compared as the forwarder does: canonical API identity). */
-function loginOfEnvironment(credentials: SSOCredentials | null, environmentUrl: string): SSOCredentials | null {
+function loginOfEnvironment(credentials: SSOAuth | null, environmentUrl: string): SSOAuth | null {
   if (!credentials?.apiUrl) return null;
   try {
     return apiIdentity(credentials.apiUrl) === apiIdentity(environmentUrl) ? credentials : null;
