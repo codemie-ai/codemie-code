@@ -7,8 +7,8 @@ import {
 
 function makeClient() {
   const workflows = {
-    create: vi.fn().mockResolvedValue({ ok: "create" }),
-    update: vi.fn().mockResolvedValue({ ok: "update" }),
+    create: vi.fn().mockResolvedValue({ message: "created" }),
+    update: vi.fn().mockResolvedValue({ message: "updated" }),
     dryRun: vi.fn().mockResolvedValue({ message: "ok" }),
     get: vi.fn(),
   };

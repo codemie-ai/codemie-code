@@ -36,6 +36,9 @@ import {
 } from "./utils/render.js";
 import {
   toReport,
+  apiErrorText,
+  normalizeIssues,
+  sanitizeText,
   emitJson,
   printReport,
   printSuccessReport,
@@ -45,6 +48,8 @@ import {
 import { ApiError } from "codemie-sdk";
 import type { WorkflowSaveResult } from "codemie-sdk";
 import { ConfigurationError } from "@/utils/errors.js";
+import { logger } from "@/utils/logger.js";
+import { maskSecretsInText } from "@/utils/security.js";
 
 function parseFormat(value: unknown): ReportFormat {
   if (value === undefined) return "text";
@@ -57,10 +62,68 @@ function parseFormat(value: unknown): ReportFormat {
 function reportFromResult(result: WorkflowSaveResult): WorkflowReport {
   return {
     errors: [],
-    warnings: result.warnings ?? [],
+    warnings: normalizeIssues(result.warnings),
     coverage: result.coverage ?? null,
     warnings_truncated: result.warnings_truncated ?? 0,
   };
+}
+
+function validateSuccessLine(report: WorkflowReport): string {
+  const warnings = report.warnings.length + report.warnings_truncated;
+  const outcome =
+    warnings > 0
+      ? `No errors found; ${warnings} warning(s)`
+      : "Workflow config is valid";
+  if (!report.coverage) {
+    return `${outcome}, but workflow contracts were not checked (the platform reported no coverage).`;
+  }
+  return report.coverage.analysed === false
+    ? `${outcome}, but workflow contracts were not checked (the contract analysis did not complete).`
+    : `${outcome}.`;
+}
+
+/** A missing validate endpoint: an old platform answers 405, or 404 if the route is unknown. */
+function reportMissingEndpoint(error: ApiError): void {
+  logger.error(
+    "Workflow validation failed",
+    maskSecretsInText(
+      `HTTP ${error.statusCode}: ${sanitizeText(apiErrorText(error))}`,
+    ),
+  );
+  process.stderr.write(
+    error.statusCode === 405
+      ? "The platform does not support validation yet (dry-run endpoint not available). Upgrade the platform or use create/update.\n"
+      : `The validation endpoint or a resource was not found: the base URL may be wrong, or the platform may be too old to support validation. Details: ${sanitizeText(error.message)}\n`,
+  );
+}
+
+/**
+ * Print the result of a command that already succeeded. A rendering failure must not
+ * look like a command failure: a script would retry and save the workflow twice.
+ */
+function renderSuccess(
+  result: WorkflowSaveResult,
+  format: ReportFormat,
+  successLine: (
+    result: WorkflowSaveResult,
+    report: WorkflowReport,
+  ) => string | undefined,
+): void {
+  try {
+    if (format === "json") {
+      emitJson(result);
+      return;
+    }
+    const report = reportFromResult(result);
+    const line = successLine(result, report);
+    if (line) printSuccess(line);
+    printSuccessReport(report);
+  } catch (error) {
+    logger.error("Failed to render workflow result", error);
+    process.stderr.write(
+      "The command succeeded, but its full result could not be displayed.\n",
+    );
+  }
 }
 
 /** Shared flow of validate, create and update. */
@@ -69,7 +132,10 @@ async function runWorkflowCommand(
   operation: string,
   spinnerText: string,
   execute: (client: CodeMieClient) => Promise<WorkflowSaveResult>,
-  successLine: (result: WorkflowSaveResult) => string | undefined,
+  successLine: (
+    result: WorkflowSaveResult,
+    report: WorkflowReport,
+  ) => string | undefined,
 ): Promise<void> {
   let format: ReportFormat;
   try {
@@ -79,21 +145,15 @@ async function runWorkflowCommand(
     return;
   }
   let spinner: ReturnType<typeof ora> | undefined;
+  let result: WorkflowSaveResult;
 
   try {
     // Acquire the client before the spinner: ora swallows keystrokes, and the
     // re-login prompt must be answerable. JSON mode must never prompt.
     const client = await getSdkClient({ nonInteractive: format === "json" });
     spinner = format === "json" ? undefined : ora(spinnerText).start();
-    const result = await execute(client);
+    result = await execute(client);
     spinner?.stop();
-    if (format === "json") {
-      emitJson(result);
-      return;
-    }
-    const line = successLine(result);
-    if (line) printSuccess(line);
-    printSuccessReport(reportFromResult(result));
   } catch (error) {
     spinner?.stop();
     const report = toReport(error);
@@ -107,14 +167,15 @@ async function runWorkflowCommand(
       error instanceof ApiError &&
       (error.statusCode === 404 || error.statusCode === 405)
     ) {
-      process.stderr.write(
-        "The platform does not support validation yet (dry-run endpoint not available). Upgrade the platform or use create/update.\n",
-      );
+      reportMissingEndpoint(error);
       process.exitCode = 1;
       return;
     }
     handleSdkError(error, operation);
+    return;
   }
+
+  renderSuccess(result, format, successLine);
 }
 
 export function createWorkflowsSubcommand(): Command {
@@ -341,10 +402,7 @@ export function createWorkflowsSubcommand(): Command {
             yaml,
           );
         },
-        (result) =>
-          result.coverage
-            ? "Workflow config is valid."
-            : "Workflow config is valid, but integration contracts were not checked (the platform reported no coverage).",
+        (_result, report) => validateSuccessLine(report),
       );
     });
 

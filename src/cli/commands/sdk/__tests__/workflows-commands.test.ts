@@ -172,7 +172,8 @@ describe("workflows validate", () => {
     svc.validateWorkflow.mockRejectedValue(new ApiError("nf", 404));
     const cfg = file("f.yaml", "a");
     await run("validate", "--config", cfg, "--project", "P");
-    expect(err).toContain("does not support validation yet");
+    expect(err).toContain("too old to support validation");
+    expect(err).toContain("nf");
     expect(process.exitCode).toBe(1);
   });
 });

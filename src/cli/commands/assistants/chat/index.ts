@@ -8,7 +8,7 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
 import inquirer from 'inquirer';
-import { type CodeMieClient, type FileToUpload } from 'codemie-sdk';
+import { ApiError, type CodeMieClient, type FileToUpload } from 'codemie-sdk';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { StorageScope } from '@/env/types.js';
@@ -413,13 +413,23 @@ async function sendMessageWithHistory(
 }
 
 /**
+ * The message of an API error is server text, so only its status is reliable.
+ */
+function isAuthError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.statusCode === 401 || error.statusCode === 403;
+  }
+  return error instanceof Error && (error.message.includes('401') || error.message.includes('403'));
+}
+
+/**
  * Handle chat errors with proper context
  */
 async function handleChatError(error: unknown, config: CodeMieConfigOptions): Promise<void> {
   const context = createErrorContext(error);
   logger.error('Assistant chat API call failed', context);
 
-  if (error instanceof Error && (error.message.includes('401') || error.message.includes('403'))) {
+  if (isAuthError(error)) {
     await promptReauthentication(config);
   }
 }
