@@ -11,11 +11,13 @@ export interface WorkflowReport {
 export type ReportFormat = 'text' | 'json';
 
 // eslint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
 
-/** Strip C0 control characters, ESC and DEL from server-supplied text. */
+const LINE_BREAKS = /[\t\n\r\v\f\u2028\u2029]+/g;
+
+/** Replace line breaks and tabs with a space, then strip C0 and C1 control characters, ESC and DEL from server-supplied text. */
 export function sanitizeText(value: unknown): string {
-  return String(value ?? '').replace(CONTROL_CHARS, '');
+  return String(value ?? '').replace(LINE_BREAKS, ' ').replace(CONTROL_CHARS, '');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

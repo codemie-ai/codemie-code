@@ -85,6 +85,8 @@ describe("renderReport", () => {
     expect([...text].some((c) => c.charCodeAt(0) < 32 && c !== "\n")).toBe(false);
     expect(text).toContain("bad[31m redx");
     expect(sanitizeText("a\u001bb")).toBe("ab");
+    expect(sanitizeText("line1\n  line2\r\n\tline3")).toBe("line1   line2 line3");
+    expect(sanitizeText("a\u009b31mb\u0085")).toBe("a31mb");
   });
 });
 
