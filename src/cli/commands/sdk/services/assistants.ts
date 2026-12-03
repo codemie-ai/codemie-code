@@ -59,6 +59,20 @@ export async function createAssistant(
   return client.assistants.create(mergedParams as AssistantCreateParams);
 }
 
+const NULL_REJECTED_KEYS = [
+  "description",
+  "system_prompt",
+  "headroom_config",
+  "skill_ids",
+  "context",
+  "conversation_starters",
+  "assistant_ids",
+  "disabled_context_tools",
+  "shared",
+  "is_react",
+  "hide_tool_outputs",
+] as const satisfies readonly (keyof AssistantUpdateParams)[];
+
 export async function updateAssistant(
   client: CodeMieClient,
   assistantId: string,
@@ -91,6 +105,12 @@ export async function updateAssistant(
       params.mcp_servers ??
       ((existing.mcp_servers ?? []) as unknown as AssistantUpdateParams["mcp_servers"]),
   } as Writeable<Partial<AssistantUpdateParams>>;
+
+  // The read model returns null for unset fields (headroom_config by default), but the update
+  // schema accepts only a value or undefined for these keys; sending null fails validation.
+  for (const key of NULL_REJECTED_KEYS) {
+    if ((mergedParams[key] as unknown) === null) delete mergedParams[key];
+  }
 
   if (params.temperature !== undefined) mergedParams.temperature = params.temperature;
   else if (existing.temperature === null) delete mergedParams.temperature;
