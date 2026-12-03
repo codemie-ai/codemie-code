@@ -211,6 +211,16 @@ async function recentFolderSessions(now: Date): Promise<Map<string, number>> {
   return new Map([...newest].filter(([, time]) => time >= since));
 }
 
+/** {@link recentFolderSessions}, an unreadable folder giving none, so the local spool's sessions are still listed. */
+async function recentFolderSessionsOrNone(now: Date): Promise<Map<string, number>> {
+  try {
+    return await recentFolderSessions(now);
+  } catch (error) {
+    logger.debug('[local] folder sessions not read', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
+    return new Map();
+  }
+}
+
 function localLine(id: string, movedAt: string | null): SessionLine {
   return { id, mode: 'local', project: null, environment: null, lastDeliveryAt: null, movedAt, state: null };
 }
@@ -218,13 +228,13 @@ function localLine(id: string, movedAt: string | null): SessionLine {
 /**
  * The local mode's session lines: the sessions of the local spool (not moved yet), then the folder sessions written
  * in the last 24 hours (moved, at the newest mtime of their files, an ISO time); a session in both is one line, not
- * moved yet. Order: not moved yet by id, then moved by newest first (id on a tie). Never rejects: a failure gives no
- * lines and a debug entry.
+ * moved yet. Order: not moved yet by id, then moved by newest first (id on a tie). Never rejects: an unreadable folder
+ * gives no moved lines, any other failure no lines, each with a debug entry.
  */
 export async function localSessionReport(now: Date): Promise<SessionReport> {
   try {
     const waiting = [...new Set(await localSpoolSessionIds())].sort();
-    const moved = [...(await recentFolderSessions(now))]
+    const moved = [...(await recentFolderSessionsOrNone(now))]
       .filter(([id]) => !waiting.includes(id))
       .sort(([idA, a], [idB, b]) => b - a || idA.localeCompare(idB));
     return {

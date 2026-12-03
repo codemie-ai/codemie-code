@@ -271,4 +271,19 @@ describe('proxy analytics resend', () => {
     expect(said(err)).toContain('only available for Claude Code');
     expect(releaseMock).not.toHaveBeenCalled();
   });
+
+  it('S3b CR-028: a session held in two places is counted once', async () => {
+    // The same id in the spool root and in the signed-in segment: the releaser answers it once per place.
+    holding(() => [
+      { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-a', folder: '/work/repo' },
+      { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-a', folder: '/work/repo' },
+    ]);
+    await run();
+    const text = said(out);
+    expect(text.match(/s1: project proj-a/g)).toHaveLength(1);
+    expect(text).toContain('This held session is');
+    expect(promptMock.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({ message: 'Release 1 held session?' })]));
+    expect(realRuns()).toEqual([[id, { sessionIds: ['s1'] }]]);
+    expect(text).toContain('Released 1 held session.');
+  });
 });

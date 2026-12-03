@@ -110,3 +110,47 @@ Line format: `slice | id | disposition | reason`. The 19 critical, major and dec
 - S3a | CR-033 | needs a new mechanism | The notice clear and a scheduled run, install or connect writing the same file are two processes with no lock both take; decided in the spec.
 - S3a | CR-034 | unfixed (hypothetical) | The notice prints on stderr only when stdout and stderr are terminals; a failed clearing write leaves the field set, so the notice waits for the next command. Printing first would repeat it on every command while the write fails, against slice 3a's "once".
 - S3a | CR-035 | unfixed (hypothetical) | Unguarded dynamic import of a module of the same build; no input makes it fail.
+
+## Slice 3b (S3b) findings — `2026-12-02-session-status-connect-rules/code-review-final.json`, 39 findings
+
+Line format: `slice | id | disposition | reason`. The 20 critical, major and decision findings (CR-001 to CR-020) were resolved or decided in slice 3b and are not part of the 113.
+
+- S3b | CR-021 | keep released behaviour | Question: whether the deprecation rows land in slice 3b or 3c; Task 7 moves the four rows under `[Unreleased]`.
+- S3b | CR-022 | keep released behaviour | Question: the notice period; `DEPRECATION_REMOVE_ON` stays `2026-12-31` (slice 3b spec states the 29 days).
+- S3b | CR-023 | fixed in Task 7 | The `--claude-code-otlp` row of the deprecation table is reworded so it no longer recommends `--claude-otlp` for routing the apps.
+- S3b | CR-024 | unfixed (performance) | The pending queue is parsed whole; capped by `OWNER_PENDING_MAX_BYTES`, a malformed entry is listed with an unknown project.
+- S3b | CR-025 | fixed in Task 1 | `countPendingOwnerSessions` and its test mocks are removed.
+- S3b | CR-026 | unfixed (test-only) | Process-wide test state (spool root, stderr spy); no product behaviour.
+- S3b | CR-027 | unfixed (test-only) | Unreadable-destination held count untested; no product behaviour.
+- S3b | CR-028 | fixed | `proxy analytics resend` lists, asks about, releases and counts a session held in both the spool root and the signed-in segment once. Test: `analytics-resend-command.test.ts` "S3b CR-028: a session held in two places is counted once".
+- S3b | CR-029 | needs a product decision | Reproduces: a Decline prints only "Nothing was released."; slice 3b states that Decline releases nothing, not what else it prints, so listing the kept sessions there is a new output.
+- S3b | CR-030 | needs a product decision | Reproduces when a proxy pass clears a hold between the list and the Confirm; the summary's count is then true, and a "no longer held" line is new text no spec states.
+- S3b | CR-031 | unfixed (style) | `confirmReplace` imported from `connect-destination.ts`; import graph only, no behaviour.
+- S3b | CR-032 | not reproducible | `isNonInteractiveEnvironment()` is `!process.stdin.isTTY` (`src/utils/interactive.ts:15`), so a piped stdin always takes the unattended branch and never opens the prompt.
+- S3b | CR-033 | unfixed (style) | Return shape of an exported helper; the type checker covers every caller.
+- S3b | CR-034 | needs a product decision | Slice 3b stops connect on a 401, a 403 or a redirect and lets "an answer without the project arrays" go on as not checked; a 200 HTML page is such an answer, and treating it as a refused login is a rule no spec states. No deployment answering 200 with a sign-in page was found.
+- S3b | CR-035 | unfixed (style) | Order of the access check and the replace question; nothing is saved either way.
+- S3b | CR-036 | unfixed (hypothetical) | No path routes the apps without the aggregate; reachability unconfirmed.
+- S3b | CR-037 | needs a product decision | Reproduces on a dispatch failure after the plan; the notice is about the form the user typed, and whether a failed run should stay silent about it is not stated (slice 3b: a run in which it routes the apps prints it).
+- S3b | CR-038 | not reproducible | The unlisted, unconfigured Claude Desktop run removes nothing and prints "Claude Desktop: nothing to disconnect." (`disconnectClaudeDesktop`), the same line the plan prints for a member with nothing to remove.
+- S3b | CR-039 | unfixed (hypothetical) | Routing the extension while the prompt is open; a rare interleaving, workaround: run again.
+- S3b | CR-040 | needs a product decision | Slice 3b item 9 asks before removing the apps' routes with no exception for an app also named by its own flag; leaving them out of the question is a new rule.
+- S3b | CR-041 | needs a product decision | Adding the question to other removal paths changes released paths; decided in the spec.
+- S3b | CR-042 | keep released behaviour | Question: a Decline leaves the whole run unchanged, as slice 3b AC15 states.
+- S3b | CR-043 | keep released behaviour | Question: session lines stay informational in the doctor's result.
+- S3b | CR-044 | unfixed (performance) | Session lines read up to three times per doctor run.
+- S3b | CR-045 | not reproducible | The only group holding `sessions` is "Analytics delivery", whose first id `delivery` always has an empty-group line (`emptyGroupSection`), so the group always gets its own line.
+- S3b | CR-046 | unfixed (style) | Import placement of `sessionCountsByState`; no behaviour.
+- S3b | CR-047 | needs a product decision | Reproduces: an id in two spool places reports the first place's facts; which facts or state win when they are merged is not stated (slice 3b AC1 states one line per session).
+- S3b | CR-048 | unfixed (hypothetical) | No stream that stays queued unsent was found; reachability unconfirmed.
+- S3b | CR-049 | needs a product decision | Signed out, the stop marker cannot be read, and slice 3b's table maps "an unreadable marker" to "Not sent yet"; a separate "could not be read" text is new.
+- S3b | CR-050 | unfixed (style) | Duplicated command literals and state union; no behaviour.
+- S3b | CR-051 | unfixed (hypothetical) | The stored login URL is written by connect from the profile; no URL with shell characters was found, and every released login hint prints the URL unquoted.
+- S3b | CR-052 | unfixed (test-only) | EACCES branch of the folder read untested (CR-053's test now covers it).
+- S3b | CR-053 | fixed | On a local-folder machine, an analytics folder that cannot be read (for example EACCES) no longer empties the session list: the local spool's sessions are still listed as `local folder, not moved yet`. Test: `local-doctor.test.ts` "S3b CR-053: an analytics folder that cannot be read still lists the local spool sessions".
+- S3b | CR-054 | unfixed (hypothetical) | No handler compares `error.name` with `ConfigurationError`; reachability unconfirmed.
+- S3b | CR-055 | needs a product decision | Slice 3b's assumptions accept that an admin-only grant outside both arrays stops connect; whether `isAdmin` counts as a member is not known.
+- S3b | CR-056 | needs a product decision | Slice 3b's assumptions accept that a letter-case mismatch stops connect; whether the backend treats project names case-insensitively is not known.
+- S3b | CR-057 | needs a product decision | Reproduces: a session whose consent is already attached is answered "released" again until the proxy's next pass; an "already released" outcome text is new wording no spec states.
+- S3b | CR-058 | unfixed (performance) | Per-session `includes` scan and dry run before the status pre-filter.
+- S3b | CR-059 | unfixed (hypothetical) | Acknowledgements of one session are written in order under its forward lock; only a clock stepping back moves the time backwards.

@@ -11,6 +11,8 @@ import type { JobCommand, Scheduler } from '../../../analytics/sync/scheduler/in
 import { setUpHome, tearDownHome } from './stand.js';
 
 const gone = vi.hoisted(() => new Set<string>());
+/** Directories whose listing is refused (EACCES). */
+const denied = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const stat = async (path: string, ...rest: unknown[]) => {
@@ -19,7 +21,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
     return (actual.stat as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
   };
-  return { ...actual, stat };
+  const readdir = async (path: string, ...rest: unknown[]) => {
+    if (denied.has(String(path))) {
+      throw Object.assign(new Error(`EACCES: permission denied, scandir '${path}'`), { code: 'EACCES' });
+    }
+    return (actual.readdir as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+  };
+  return { ...actual, stat, readdir };
 });
 
 const JOB = 'CodeMieLocalDoctorTestJob';
@@ -38,6 +46,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   gone.clear();
+  denied.clear();
   await tearDownHome(home);
 });
 
@@ -334,6 +343,16 @@ describe('localDoctorPlan — the session lines', () => {
     rmSync(folder, { recursive: true, force: true });
 
     expect(await report()).toEqual({ lines: [], olderDaemon: false });
+  });
+
+  it('S3b CR-053: an analytics folder that cannot be read still lists the local spool sessions', async () => {
+    spoolFile('sp1.hooks.ndjson');
+    folderFile('recent.hooks.jsonl', HOUR);
+    denied.add(folder);
+
+    expect((await report()).lines).toEqual([
+      { id: 'sp1', mode: 'local', project: null, environment: null, lastDeliveryAt: null, movedAt: null, state: null },
+    ]);
   });
 
   it('the doctor prints them under their own section id, `sessions`', async () => {

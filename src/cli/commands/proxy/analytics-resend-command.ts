@@ -95,6 +95,19 @@ async function destinationHeader(): Promise<string[]> {
   return [chalk.yellow(what), renderHint({ reason: 'choose one', command: 'codemie proxy connect' })];
 }
 
+/**
+ * One verdict per session id: a session held in the spool root and in the signed-in segment is answered once per
+ * place, but it is one session (one evidence record). A `released` verdict wins, else the first one is kept.
+ */
+function onePerSession(results: HoldReleaseResult[]): HoldReleaseResult[] {
+  const byId = new Map<string, HoldReleaseResult>();
+  for (const r of results) {
+    const seen = byId.get(r.sessionId);
+    if (!seen || (seen.outcome !== 'released' && r.outcome === 'released')) byId.set(r.sessionId, r);
+  }
+  return [...byId.values()];
+}
+
 const sessionLine = (r: HoldReleaseResult): string =>
   `  ${sanitizeDisplayText(r.sessionId)}: project ${r.project ? sanitizeDisplayText(r.project) : 'unknown'}, ${r.folder ? sanitizeDisplayText(r.folder) : 'unknown folder'}`;
 
@@ -104,7 +117,7 @@ async function resendHeld(opts: ResendOptions): Promise<void> {
     const identity = await requireIdentity();
     const segment = await signedInSegment();
     const scope = segment ? { segment } : {};
-    const checked = await releaseHeldSessions(identity, { ...scope, dryRun: true });
+    const checked = onePerSession(await releaseHeldSessions(identity, { ...scope, dryRun: true }));
     if (checked.length === 0) {
       console.log(chalk.dim('Nothing to resend: no session is held for a reason this command can resolve.'));
       return;
@@ -123,7 +136,7 @@ async function resendHeld(opts: ResendOptions): Promise<void> {
       console.log(chalk.yellow('Nothing was released.'));
       return;
     }
-    const results = await releaseHeldSessions(identity, { ...scope, sessionIds: releasable.map((r) => r.sessionId) });
+    const results = onePerSession(await releaseHeldSessions(identity, { ...scope, sessionIds: releasable.map((r) => r.sessionId) }));
     const shown = new Set(releasable.map((r) => r.sessionId));
     const notShown = checked.filter((r) => !shown.has(r.sessionId));
     if (printResults([...results, ...notShown]) > 0 && !(await proxyRunning())) {
