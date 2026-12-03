@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import chalk from "chalk";
+import type { CodeMieClient } from "codemie-sdk";
 import ora from "ora";
 import type {
   Workflow,
@@ -67,7 +68,7 @@ async function runWorkflowCommand(
   rawFormat: unknown,
   operation: string,
   spinnerText: string,
-  execute: () => Promise<WorkflowSaveResult>,
+  execute: (client: CodeMieClient) => Promise<WorkflowSaveResult>,
   successLine: (result: WorkflowSaveResult) => string | undefined,
 ): Promise<void> {
   let format: ReportFormat;
@@ -77,10 +78,14 @@ async function runWorkflowCommand(
     handleSdkError(error, operation);
     return;
   }
-  const spinner = format === "json" ? undefined : ora(spinnerText).start();
+  let spinner: ReturnType<typeof ora> | undefined;
 
   try {
-    const result = await execute();
+    // Acquire the client before the spinner: ora swallows keystrokes, and the
+    // re-login prompt must be answerable. JSON mode must never prompt.
+    const client = await getSdkClient({ nonInteractive: format === "json" });
+    spinner = format === "json" ? undefined : ora(spinnerText).start();
+    const result = await execute(client);
     spinner?.stop();
     if (format === "json") {
       emitJson(result);
@@ -250,8 +255,7 @@ export function createWorkflowsSubcommand(): Command {
         opts.format,
         "create workflow",
         "Creating workflow...",
-        async () => {
-          const client = await getSdkClient();
+        async (client) => {
           const data = await parseDataOrJsonFile(opts.data, opts.json);
           const config = opts.config
             ? await parseConfigInput(opts.config)
@@ -282,8 +286,7 @@ export function createWorkflowsSubcommand(): Command {
         opts.format,
         "update workflow",
         "Updating workflow...",
-        async () => {
-          const client = await getSdkClient();
+        async (client) => {
           const data = await parseDataOrJsonFile(opts.data, opts.json);
           const config = opts.config
             ? await parseConfigInput(opts.config)
@@ -315,8 +318,7 @@ export function createWorkflowsSubcommand(): Command {
         opts.format,
         "validate workflow",
         "Validating workflow...",
-        async () => {
-          const client = await getSdkClient();
+        async (client) => {
           const data = (opts.data || opts.json
             ? await parseDataOrJsonFile(opts.data, opts.json)
             : {}) as Record<string, unknown>;
