@@ -115,6 +115,24 @@ describe("workflows validate", () => {
     expect(oraMock).not.toHaveBeenCalled();
   });
 
+  it("--format json acquires the client non-interactively and before any spinner", async () => {
+    const utils = await import("../utils/cli-utils.js");
+    svc.validateWorkflow.mockResolvedValue({});
+    const cfg = file("f.yaml", "a");
+    await run("validate", "--config", cfg, "--project", "P", "--format", "json");
+    expect(utils.getSdkClient).toHaveBeenLastCalledWith({ nonInteractive: true });
+  });
+
+  it("text mode creates the client before the spinner starts", async () => {
+    const utils = await import("../utils/cli-utils.js");
+    svc.validateWorkflow.mockResolvedValue({});
+    const cfg = file("f.yaml", "a");
+    await run("validate", "--config", cfg, "--project", "P");
+    expect(utils.getSdkClient).toHaveBeenLastCalledWith({ nonInteractive: false });
+    const clientOrder = vi.mocked(utils.getSdkClient).mock.invocationCallOrder.at(-1) ?? 0;
+    expect(clientOrder).toBeLessThan(oraMock.mock.invocationCallOrder[0]);
+  });
+
   it("--format json on a 401 leaves stdout empty and exits 1", async () => {
     svc.validateWorkflow.mockRejectedValue(new ApiError("nope", 401));
     const cfg = file("f.yaml", "a");
@@ -190,6 +208,24 @@ describe("workflows create/update", () => {
   it("update --format xml is a usage error", async () => {
     await run("update", "w1", "--data", "{}", "--format", "xml");
     expect(svc.updateWorkflow).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("workflows --format json rejection", () => {
+  const reject = (): ContractValidationError =>
+    new ContractValidationError("bad", { errors: [{ message: "boom" }] });
+
+  it.each([
+    ["validate", "validateWorkflow", ["--config", "CFG", "--project", "P"]],
+    ["create", "createWorkflow", ["--data", '{"name":"n"}']],
+    ["update", "updateWorkflow", ["w1", "--data", '{"name":"n"}']],
+  ] as const)("%s rejection prints JSON report on stdout, empty stderr, exit 1", async (cmd, fn, args) => {
+    svc[fn].mockRejectedValue(reject());
+    const cfg = file("f.yaml", "a");
+    await run(cmd, ...args.map((a) => (a === "CFG" ? cfg : a)), "--format", "json");
+    expect(JSON.parse(out).errors[0].message).toBe("boom");
+    expect(err).toBe("");
     expect(process.exitCode).toBe(1);
   });
 });
