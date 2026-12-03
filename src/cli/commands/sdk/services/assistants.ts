@@ -88,10 +88,16 @@ export async function updateAssistant(
   const defaultLlmModel =
     llmModels.find((m) => m.default)?.base_name ?? llmModels[0].base_name;
 
-  // The read model allows null where the update schema allows only undefined; nulls
-  // from `existing` round-trip to the platform unchanged, so the literal is cast.
-  const mergedParams = {
-    ...existing,
+  // The read model returns null for unset fields (headroom_config by default), but the update
+  // schema accepts only a value or undefined for these keys; sending null fails validation.
+  // Strip nulls from the stored record only, so a null the user passed still reaches validation.
+  const existingParams = { ...(existing as unknown as Record<string, unknown>) };
+  for (const key of NULL_REJECTED_KEYS) {
+    if (existingParams[key] === null) delete existingParams[key];
+  }
+
+  const mergedParams: Writeable<Partial<AssistantUpdateParams>> = {
+    ...(existingParams as Partial<AssistantUpdateParams>),
     ...params,
     icon_url: existing.icon_url ?? "",
     slug: existing.slug ?? "",
@@ -105,12 +111,6 @@ export async function updateAssistant(
       params.mcp_servers ??
       ((existing.mcp_servers ?? []) as unknown as AssistantUpdateParams["mcp_servers"]),
   } as Writeable<Partial<AssistantUpdateParams>>;
-
-  // The read model returns null for unset fields (headroom_config by default), but the update
-  // schema accepts only a value or undefined for these keys; sending null fails validation.
-  for (const key of NULL_REJECTED_KEYS) {
-    if ((mergedParams[key] as unknown) === null) delete mergedParams[key];
-  }
 
   if (params.temperature !== undefined) mergedParams.temperature = params.temperature;
   else if (existing.temperature === null) delete mergedParams.temperature;

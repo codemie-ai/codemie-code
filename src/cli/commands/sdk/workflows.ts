@@ -257,7 +257,7 @@ export function createWorkflowsSubcommand(): Command {
         "Creating workflow...",
         async (client) => {
           const data = await parseDataOrJsonFile(opts.data, opts.json);
-          const config = opts.config
+          const config = opts.config !== undefined
             ? await parseConfigInput(opts.config)
             : undefined;
           return createWorkflow(client, data as WorkflowCreateParams, config);
@@ -288,7 +288,7 @@ export function createWorkflowsSubcommand(): Command {
         "Updating workflow...",
         async (client) => {
           const data = await parseDataOrJsonFile(opts.data, opts.json);
-          const config = opts.config
+          const config = opts.config !== undefined
             ? await parseConfigInput(opts.config)
             : undefined;
           return updateWorkflow(client, id, data as WorkflowUpdateParams, config);
@@ -341,7 +341,10 @@ export function createWorkflowsSubcommand(): Command {
             yaml,
           );
         },
-        () => "Workflow config is valid.",
+        (result) =>
+          result.coverage
+            ? "Workflow config is valid."
+            : "Workflow config is valid, but integration contracts were not checked (the platform reported no coverage).",
       );
     });
 
