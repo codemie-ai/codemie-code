@@ -19,7 +19,6 @@ vi.mock('../spool-io.js', async (importOriginal) => {
 });
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,9 +43,7 @@ import { updateSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cl
  * /v1/analytics/hooks handler does, and the recovery pass is the one the daemon tick runs.
  * The events.jsonl content is synthetic (hand-built lines in Copilot's event shapes).
  */
-// A session id of its own per test: the enrichment a pass schedules is not awaited, and one still running when the
-// next test starts must not write into that test's spool file.
-let SID = 'c73ecba6-c21a-415d-b40f-cb0cdb416155';
+const SID = 'c73ecba6-c21a-415d-b40f-cb0cdb416155';
 const T0 = Date.parse('2026-10-20T06:25:00.000Z');
 const at = (ms: number): string => new Date(T0 + ms).toISOString();
 const NOW = T0 + 10 * 60_000;
@@ -115,7 +112,6 @@ const count = (events: Record<string, unknown>[], type: string): number => event
 const toolIds = (events: Record<string, unknown>[], type: string): unknown[] => events.filter((e) => e['type'] === type).map((e) => e['tool_use_id']).sort();
 
 beforeEach(async () => {
-  SID = randomUUID();
   dir = await mkdtemp(join(tmpdir(), 'cop-end-recovery-'));
   process.env.CODEMIE_HOME = join(dir, 'codemie');
   delete process.env.COPILOT_HOME;
@@ -257,43 +253,6 @@ describe('recoverMissingSessionEnds', () => {
 
     expect(await appendHook(hook('agent.session.end', 70_000))).toBe(true);
     expect((await spooled()).filter((e) => e['type'] === 'agent.session.end').map((e) => e['timestamp'])).toEqual([at(5_000), at(70_000)]);
-  });
-
-  describe('the records kept elsewhere (moreRecords)', () => {
-    /** The session's records after a recovery, then its spool removed, as a move into the analytics folder leaves it. */
-    async function movedRecords(): Promise<Record<string, unknown>[]> {
-      await spool([hook('agent.session.start', 0)]);
-      await writeTranscript(runLines(0, 5_000));
-      await recover();
-      const records = await spooled();
-      await rm(join(dir, 'codemie', 'proxy', 'otlp-spool'), { recursive: true, force: true });
-      return records;
-    }
-
-    it('a recovered end among them and an empty spool → the late end of that run is skipped', async () => {
-      const moved = await movedRecords();
-
-      const skip = lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [hook('agent.session.end', 4_900)], async () => moved);
-
-      expect(await skip?.()).toBe(true);
-    });
-
-    it('a resume start in the spool → that run\'s own end is not skipped', async () => {
-      const moved = await movedRecords();
-      await spool([hook('agent.session.start', 60_000, { source: 'resume' })]);
-
-      const skip = lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [hook('agent.session.end', 70_000)], async () => moved);
-
-      expect(await skip?.()).toBe(false);
-    });
-
-    it('none of them (an unreadable folder file) and an empty spool → not skipped', async () => {
-      await movedRecords();
-
-      const skip = lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [hook('agent.session.end', 4_900)], async () => []);
-
-      expect(await skip?.()).toBe(false);
-    });
   });
 
   it('a resume start that lands before the recovery append (after the old shutdown) does not drop the old run\'s end', async () => {

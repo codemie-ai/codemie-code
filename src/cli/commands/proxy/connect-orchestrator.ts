@@ -28,11 +28,11 @@ import {
   isOlderDaemon,
   readConnectionRecord,
   readState,
+  spawnDaemon,
   stopDaemon,
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
-import { spawnDaemon } from './daemon-spawn.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, DaemonLockError, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { describeProjectBinding, sanitizeDisplayText, type ProjectBindingState } from '../../../utils/project-binding.js';
@@ -421,9 +421,10 @@ export async function assertSsoCredentials(
 ): Promise<void> {
   let loginUrl: string | null = null;
   try {
-    const { getStoredPlatformCredentials } = await import('../../../providers/core/codemie-auth-helpers.js');
-    const creds = await getStoredPlatformCredentials({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
-    if (!creds) {
+    const { resolveSSOAuth } = await import('../../../providers/plugins/sso/auth/index.js');
+    // Any stored login counts, whichever credential type it holds.
+    const auth = await resolveSSOAuth({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
+    if (!auth) {
       // Bare `profile login` targets the active profile; any other profile needs its own host.
       const activeProfileName = await resolveActiveProfileName();
       loginUrl = activeProfileName === profileName ? '' : ` --url ${resolveLoginUrl(baseUrl, codeMieUrl)}`;

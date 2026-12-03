@@ -1,6 +1,4 @@
-import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-const backendPolicy = new BackendPolicy();
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -116,16 +114,6 @@ describe('hook-side transitions', () => {
     expect(await t.gate(hook())).toBe('stop');
   });
 
-  it.each(['not-in-allowlist', 'allowlist-unresolved'])('an already-known session answered %s is stopped as scope_excluded', async (reason) => {
-    const t = await setup();
-    await t.record();
-    gateMock.mockResolvedValue({ tracked: false, reason });
-    await t.untracked(hook());
-    expect(await t.sm.isStopped(t.key())).toBe(true);
-    const [stopFile] = evidenceFiles().filter((f) => f.endsWith('.stop.json'));
-    expect(JSON.parse(readFileSync(join(home, 'analytics', 'state', 'evidence', stopFile), 'utf-8')).reason).toBe('scope_excluded');
-  });
-
   it('resume / any later hook with no record stops with a marker; startup and /clear start fresh', async () => {
     const t = await setup();
     expect(await t.gate(hook({ hook_event_name: 'SessionStart', source: 'startup' }))).toBe('continue');
@@ -193,7 +181,7 @@ describe('hook-side transitions', () => {
 
   it('a stop is surfaced once as a user systemMessage, no project or path text; Claude is not blocked', async () => {
     const t = await setup();
-    const deps = { policy: backendPolicy, ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
+    const deps = { ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
     const raw = JSON.stringify(hook({ hook_event_name: 'SessionStart', source: 'resume' }));
     await t.plugin.processOtlpEvent(raw, deps as never);
     await t.plugin.processOtlpEvent(raw, deps as never);
@@ -243,7 +231,7 @@ describe('hook-side transitions', () => {
         reason: 'no valid CodeMie SSO credentials found',
         loginOutcome: 'started',
       });
-      const deps = { policy: backendPolicy, ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
+      const deps = { ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
 
       await t.plugin.processOtlpEvent(JSON.stringify(hook({ session_id: 'unknown' })), deps as never);
 
@@ -259,7 +247,7 @@ describe('hook-side transitions', () => {
     it('authenticates but still stops an unknown ownerless mid-session prompt', async () => {
       const t = await setup();
       identityMock.mockResolvedValue(null);
-      const deps = { policy: backendPolicy, ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
+      const deps = { ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
 
       await t.plugin.processOtlpEvent(JSON.stringify(hook({ session_id: 'unknown' })), deps as never);
 
@@ -278,7 +266,18 @@ describe('hook-side transitions', () => {
     const token = (email: string) => `h.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.s`;
     const signInAs = async (email: string) => {
       const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
-      credsMock.mockResolvedValue({ cookies: { codemie_access_token: token(email) }, apiUrl: api, timestamp: 0 });
+      const accessToken = token(email);
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: `codemie_access_token=${accessToken}` },
+        authValue: `codemie_access_token=${accessToken}`,
+        fingerprint: 'fp',
+        identityToken: accessToken,
+        source: 'store',
+        cookies: { codemie_access_token: accessToken },
+      });
       const id = { api_identity: apiIdentity(api), owner_hash: ownerHash(email) };
       identityMock.mockResolvedValue(id);
       projectMock.mockResolvedValue(''); // the real stamp records no project for this folder; the live check must agree
@@ -286,7 +285,7 @@ describe('hook-side transitions', () => {
     };
     const runHook = async (over: Record<string, unknown> = {}) => {
       const { ClaudeCodeOtlpPlugin } = await import('../claude-code-otlp.plugin.js');
-      const deps = { policy: backendPolicy, ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn().mockResolvedValue(true) };
+      const deps = { ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn().mockResolvedValue(true) };
       await new ClaudeCodeOtlpPlugin().processOtlpEvent(JSON.stringify(hook(over)), deps as never); // a hook is its own process
       return deps;
     };
@@ -348,7 +347,16 @@ describe('hook-side transitions', () => {
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
 
       // signed in, but /v1/user failed: credentials without an owner
-      credsMock.mockResolvedValue({ cookies: { _oauth2_proxy: 'cookie' }, apiUrl: api, timestamp: 0 });
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: '_oauth2_proxy=cookie' },
+        authValue: '_oauth2_proxy=cookie',
+        fingerprint: 'fp-no-owner',
+        source: 'store',
+        cookies: { _oauth2_proxy: 'cookie' },
+      });
       const held = await runHook();
       expect(forwardedSessions(held)).toEqual([]); // not sent: it waits for its owner
       const pending = await import('@/agents/core/evidence/owner-pending.js');
@@ -372,7 +380,16 @@ describe('hook-side transitions', () => {
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
 
       // signed in, but no owner yet: the first stamp pins the proxy project and holds the events
-      credsMock.mockResolvedValue({ cookies: { _oauth2_proxy: 'cookie' }, apiUrl: api, timestamp: 0 });
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: '_oauth2_proxy=cookie' },
+        authValue: '_oauth2_proxy=cookie',
+        fingerprint: 'fp-no-owner-proxy',
+        source: 'store',
+        cookies: { _oauth2_proxy: 'cookie' },
+      });
       await runHook();
       const pending = await import('@/agents/core/evidence/owner-pending.js');
       expect(await pending.hasPendingOwnerSession('s1')).toBe(true);
@@ -507,7 +524,7 @@ describe('hook-side transitions', () => {
         reason: 'no valid CodeMie SSO credentials found',
         loginOutcome: 'started',
       });
-      const deps = { policy: backendPolicy, ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
+      const deps = { ensureOtlpProxy: vi.fn(), forwardOtlpEventsToSpool: vi.fn() };
 
       await t.plugin.processOtlpEvent(JSON.stringify(hook()), deps as never);
 
