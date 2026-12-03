@@ -112,6 +112,7 @@ vi.mock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
 vi.mock('../claude-client-config-state.js', () => ({
   decideVsCodeRoute: vi.fn(async () => 'route'),
   decideDesktopRoute: vi.fn(async () => 'route'),
+  unreadableDesktopConfigPath: vi.fn(async () => null),
 }));
 vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
@@ -2035,7 +2036,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         '✓ VS Code Claude Code extension: analytics on (uses your Claude login; model routing unchanged)';
       const BILLING = '  Its model requests now go through the gateway, not your Claude login.';
 
-      async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p') {
+      async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-unreadable' | 'skip-1p') {
         const state = await import('../claude-client-config-state.js');
         vi.mocked(state.decideVsCodeRoute).mockResolvedValue(vscode);
         vi.mocked(state.decideDesktopRoute).mockResolvedValue(desktop);
@@ -2154,6 +2155,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       it.each([
         ['skip-1p', '– Claude Desktop: skipped — uses your own Claude account.'],
         ['skip-other-gateway', '– Claude Desktop: skipped — it uses another gateway.'],
+        ['skip-unreadable', '– Claude Desktop: skipped — its applied profile cannot be read; fix or remove it and run this again.'],
       ] as const)('Desktop %s: not written, skip line without a switch command, no billing line', async (decision, line) => {
         await withFreshDaemon();
         await onMachine('desktop', 'vscode', 'claude');
@@ -2166,6 +2168,19 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         expect(w.writeDesktopConfig).not.toHaveBeenCalled();
         expect(printed()).toContain(line);
         expect(printed().some((line) => line.includes('Its model requests now'))).toBe(false);
+      });
+
+      it('Desktop skip-unreadable: the skip line names the file that cannot be read', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        const state = await decisions('skip', 'skip-unreadable');
+        vi.mocked(state.unreadableDesktopConfigPath).mockResolvedValue('/mock/Claude-3p/configLibrary/cfg-1.json');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(printed()).toContain('– Claude Desktop: skipped — /mock/Claude-3p/configLibrary/cfg-1.json cannot be read; fix or remove it and run this again.');
       });
 
       it('a skipped Desktop under a profile with no CodeMie URL is not a failure', async () => {

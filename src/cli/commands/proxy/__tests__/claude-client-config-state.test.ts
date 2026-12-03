@@ -14,7 +14,7 @@ vi.mock('../connectors/vscode-claude-code.js', async (importOriginal) => ({
 }));
 
 const { readVsCodeClaudeCodeRouteState } = await import('../connectors/vscode-claude-code.js');
-const { detectClaudeLogin, decideVsCodeRoute, decideDesktopRoute } = await import('../claude-client-config-state.js');
+const { detectClaudeLogin, decideVsCodeRoute, decideDesktopRoute, unreadableDesktopConfigPath } = await import('../claude-client-config-state.js');
 
 type ExecFn = NonNullable<NonNullable<Parameters<typeof detectClaudeLogin>[0]>['exec']>;
 
@@ -185,10 +185,20 @@ describe('claude-client-config-state', () => {
       expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
     });
 
-    it('decideDesktopRoute gives skip-other-gateway for a corrupt applied entry', async () => {
+    it('decideDesktopRoute gives skip-unreadable for a corrupt applied entry, and names that file', async () => {
       await applyConfig(null);
-      await writeFile(join(desktop3pDir, 'configLibrary', 'cfg-1.json'), '{nope');
-      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
+      const entry = join(desktop3pDir, 'configLibrary', 'cfg-1.json');
+      await writeFile(entry, '{nope');
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-unreadable');
+      expect(await unreadableDesktopConfigPath({ desktop3pDir })).toBe(entry);
+    });
+
+    it('names the index when the index is what cannot be read', async () => {
+      await applyConfig({ inferenceProvider: 'gateway' });
+      const meta = join(desktop3pDir, 'configLibrary', '_meta.json');
+      await writeFile(meta, '{nope');
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-unreadable');
+      expect(await unreadableDesktopConfigPath({ desktop3pDir })).toBe(meta);
     });
 
     it('skips a Desktop that uses its own Claude account', async () => {
@@ -237,7 +247,7 @@ describe('claude-client-config-state', () => {
       await mkdir(desktop1pDir, { recursive: true });
       expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
       await writeFile(join(desktop3pDir, 'configLibrary', 'cfg-1.json'), '[]');
-      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-other-gateway');
+      expect(await decideDesktopRoute({ desktop3pDir, desktop1pDir })).toBe('skip-unreadable');
     });
 
     it('skips a Desktop back on its own account after gateway use (a stale 3p deployment mode, no applied config)', async () => {

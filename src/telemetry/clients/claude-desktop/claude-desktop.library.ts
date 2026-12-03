@@ -113,7 +113,7 @@ async function fileExists(path: string): Promise<boolean> {
 
 /** What one read of Desktop's applied entry found; never throws. */
 export type AppliedProfile =
-  | { kind: 'no-meta' | 'meta-unreadable' | 'no-applied' | 'unsafe-id' | 'entry-missing' | 'entry-unreadable' }
+  | { kind: 'no-meta' | 'meta-unreadable' | 'no-applied' | 'unsafe-id' | 'entry-missing' | 'entry-unreadable'; path: string }
   | { kind: 'entry'; id: string; path: string; raw: Record<string, unknown>; shape: NormalizedProfile };
 
 /**
@@ -123,24 +123,25 @@ export type AppliedProfile =
  */
 export async function readAppliedProfile(baseDir: string, localKey?: string): Promise<AppliedProfile> {
   const libDir = join(baseDir, 'configLibrary');
+  const metaPath = join(libDir, META_FILE);
   let meta: unknown;
   try {
-    meta = JSON.parse(await readFile(join(libDir, META_FILE), 'utf-8'));
+    meta = JSON.parse(await readFile(metaPath, 'utf-8'));
   } catch (error) {
     logger.debug('[claude-desktop] Claude Desktop config index not readable', ...sanitizeLogArgs(error));
-    return { kind: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'no-meta' : 'meta-unreadable' };
+    return { kind: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'no-meta' : 'meta-unreadable', path: metaPath };
   }
-  if (!isRecord(meta) || meta.appliedId === undefined) return { kind: 'no-applied' };
+  if (!isRecord(meta) || meta.appliedId === undefined) return { kind: 'no-applied', path: metaPath };
   const id = appliedConfigId(meta);
-  if (!id) return { kind: 'unsafe-id' };
+  if (!id) return { kind: 'unsafe-id', path: metaPath };
   const path = join(libDir, `${id}.json`);
   let raw: unknown;
   try {
     raw = JSON.parse(await readFile(path, 'utf-8'));
   } catch (error) {
     logger.debug('[claude-desktop] Claude Desktop applied entry not readable', ...sanitizeLogArgs(error));
-    return { kind: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'entry-missing' : 'entry-unreadable' };
+    return { kind: (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'entry-missing' : 'entry-unreadable', path };
   }
-  if (!isRecord(raw)) return { kind: 'entry-unreadable' };
+  if (!isRecord(raw)) return { kind: 'entry-unreadable', path };
   return { kind: 'entry', id, path, raw, shape: normalizeProfile(raw, localKey) };
 }

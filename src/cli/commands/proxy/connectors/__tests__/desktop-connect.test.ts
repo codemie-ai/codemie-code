@@ -474,12 +474,38 @@ describe('connectDesktop', () => {
       expect(result.status).toBe('applied');
     });
 
-    it('a reconnect whose applied profile is CodeMie\'s own stays silent about plugins', async () => {
-      await seed(ONE_USER_META, { 'user-1': userProfile() });
-      await connectDesktop(options({ import: ['plugins'] }), seams());
+    it('a reconnect whose applied profile is CodeMie\'s own, with no source to remember, stays silent about plugins', async () => {
+      // Two user profiles and nothing applied: the first connect imports nothing, so no source is recorded and the
+      // reconnect (CodeMie's profile applied) has none to pick - the no-source branch.
+      await seed(
+        { entries: [{ id: 'user-a', name: 'Alpha' }, { id: 'user-b', name: 'Beta' }] },
+        { 'user-a': userProfile({ allowedPluginMarketplaces: MARKETPLACES }), 'user-b': userProfile({ allowedPluginMarketplaces: MARKETPLACES }) }
+      );
+      await connectDesktop(options({ from: 'user-b', import: 'none' }), seams());
       printed.length = 0;
+      pickSource.mockClear();
+
       const result = await connectDesktop(options({ import: 'none' }), seams());
+
+      expect(pickSource).not.toHaveBeenCalled();
+      expect(result.listing.join('\n')).not.toContain('Found in');
       expect(result.warnings).toEqual([]);
+    });
+
+    it('also names the plugin sources of the applied profile when another profile is the source', async () => {
+      await seed(
+        { appliedId: 'user-a', entries: [{ id: 'user-a', name: 'Alpha' }, { id: 'user-b', name: 'Beta' }] },
+        {
+          'user-a': userProfile({ allowedPluginMarketplaces: [{ source: 'github', repo: 'alpha/plugins' }] }),
+          'user-b': userProfile({ allowedPluginMarketplaces: MARKETPLACES }),
+        }
+      );
+
+      const { lines } = await connectWatching({ from: 'user-b', import: ['plugins'] }, 'alpha/plugins');
+
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('alpha/plugins');
+      expect(lines[0]).not.toContain('acme/plugins');
     });
 
     it('an unrecognised plugin setting is named in exactly one warning, also when plugins are accepted', async () => {

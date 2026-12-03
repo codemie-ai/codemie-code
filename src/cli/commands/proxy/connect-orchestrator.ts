@@ -50,7 +50,7 @@ import { fetchManagedMcpServers } from './connectors/managed-mcp-remote.js';
 import { getVsCodeClaudeCodeSettingsPath, writeVsCodeClaudeCodeConfig } from './connectors/vscode-claude-code.js';
 import { writeVsCodeLanguageModelsConfig, type ConnectorGateway } from './connectors/vscode.js';
 import { checkProxyHealth } from './health-check.js';
-import { decideDesktopRoute, decideVsCodeRoute } from './claude-client-config-state.js';
+import { decideDesktopRoute, decideVsCodeRoute, unreadableDesktopConfigPath } from './claude-client-config-state.js';
 import { readConfiguredOtlpPort } from './connectors/claude-code-otlp-endpoint.js';
 import {
   discoverCodexModels,
@@ -233,9 +233,11 @@ async function resolveClaudeRoutes(
       // An unsupported platform: the writer reports it as it always did.
       logger.debug('[proxy] Claude Desktop route decision failed', ...sanitizeLogArgs({ error: String(error) }));
     }
-    if (decision === 'skip-1p' || decision === 'skip-other-gateway') {
+    if (decision === 'skip-1p' || decision === 'skip-other-gateway' || decision === 'skip-unreadable') {
       activeTargets.claudeDesktop = false;
-      const why = decision === 'skip-1p' ? 'uses your own Claude account' : 'it uses another gateway';
+      const why = decision === 'skip-1p' ? 'uses your own Claude account'
+        : decision === 'skip-other-gateway' ? 'it uses another gateway'
+          : `${await unreadableFileText()} cannot be read; fix or remove it and run this again`;
       plan.skipped.push({ member: 'claudeDesktop', line: `– Claude Desktop: skipped — ${why}.` });
     } else {
       plan.routed.push('claudeDesktop');
@@ -243,6 +245,11 @@ async function resolveClaudeRoutes(
     }
   }
   return plan;
+}
+
+async function unreadableFileText(): Promise<string> {
+  const path = await unreadableDesktopConfigPath().catch(() => null);
+  return path === null ? 'its applied profile' : path;
 }
 
 /**

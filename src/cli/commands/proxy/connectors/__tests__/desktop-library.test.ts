@@ -481,6 +481,19 @@ describe('desktop library', () => {
       expect(await readFile(metaPath, 'utf-8')).toBe(metaBefore);
     });
 
+    it('restoreUserProfile still disconnects when the previously applied profile file is corrupt: nothing is restorable, the index is cleared', async () => {
+      await seedConnected();
+      await writeFile(join(libDir, 'user-1.json'), '{nope', 'utf-8');
+      await writeRecord();
+
+      const result = await restoreUserProfile(baseDir, LOCAL_KEY);
+
+      expect(result).toMatchObject({ applied: null, restored: false, outcome: 'cleared' });
+      expect('appliedId' in (await readJson(metaPath))).toBe(false);
+      expect(await readFile(join(libDir, 'user-1.json'), 'utf-8')).toBe('{nope');
+      expect(await readDesktopState()).toMatchObject({ codemieProfileId: 'codemie-1', applied: false });
+    });
+
     it('clears appliedId and says nothing is restorable when the previous profile is not in the index', async () => {
       await seedConnected();
       await writeRecord({ previousAppliedId: 'vanished' });

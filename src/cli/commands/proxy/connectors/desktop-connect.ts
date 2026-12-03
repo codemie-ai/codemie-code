@@ -404,7 +404,8 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
 
   // 6. Warn, then apply
   const { managed, composed: first, orgFetchSucceeded, displacedDefaults } = composeProfile(source, choice.accepted, org, existing?.shape);
-  const lost = lostPlugins(source === null ? appliedProfileShape(library, kinds) : source.profile.shape, first.shape.marketplaces ?? []);
+  const written = first.shape.marketplaces ?? [];
+  const lost = unique([...lostPlugins(appliedProfileShape(library, kinds), written), ...lostPlugins(source?.profile.shape ?? null, written)]);
   if (lost.length > 0) warn(pluginLossLine(lost));
   const marker = getManagedMcpStatePath();
   // The history is the marker's record of this CodeMie profile; an untied record applies only to a profile CodeMie wrote.

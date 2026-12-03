@@ -27,7 +27,7 @@ import { readVsCodeClaudeCodeRouteState } from './connectors/vscode-claude-code.
 
 export type ClaudeLoginState = 'logged-out' | 'configured';
 export type VsCodeRouteDecision = 'route' | 'refresh' | 'skip' | 'skip-other-gateway';
-export type DesktopRouteDecision = 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p';
+export type DesktopRouteDecision = 'route' | 'refresh' | 'skip-other-gateway' | 'skip-unreadable' | 'skip-1p';
 
 export interface ClaudeClientConfigSeams {
   exec?: typeof exec;
@@ -175,11 +175,17 @@ async function hasAppliedProviderConfig(desktop3pDir: string): Promise<boolean> 
   }
 }
 
+/** The file behind a `skip-unreadable` decision, so the skip line can name it; null when it reads fine now. */
+export async function unreadableDesktopConfigPath(seams: ClaudeClientConfigSeams = {}): Promise<string | null> {
+  const applied = await readAppliedProfile(seams.desktop3pDir ?? getClaudeDesktopBaseDir());
+  return applied.kind === 'meta-unreadable' || applied.kind === 'unsafe-id' || applied.kind === 'entry-unreadable' ? applied.path : null;
+}
+
 /**
  * What `--claude-otlp` does to Claude Desktop's model route: a config that points at the local proxy with the daemon's
  * key is refreshed; a gateway profile of the user's own, or one an earlier connect left (a loopback gateway with another
  * key), is routed through the same detect-and-import flow as `--claude-desktop`; another applied config of a model
- * provider (and an applied entry that cannot be read) is left alone. With none applied (an applied entry with no
+ * provider is left alone, and so is an applied entry that cannot be read (`skip-unreadable`, so the skip line can name the file). With none applied (an applied entry with no
  * provider included) Desktop is routed only when it has no first-party data directory. With no applied provider config
  * Desktop cannot run on a gateway, so a first-party directory means its own Claude account. `deploymentMode` in
  * `Claude-3p/claude_desktop_config.json` is not read: Desktop writes it while it runs on a gateway and keeps it after
@@ -193,6 +199,7 @@ export async function decideDesktopRoute(seams: ClaudeClientConfigSeams = {}): P
     return isDesktopPointedAtLocalProxy(state.gateway, key) ? 'refresh' : 'route';
   }
   if (state.applied === 'loopback-gateway' || state.applied === 'foreign-gateway') return 'route';
+  if (state.applied === 'unreadable') return 'skip-unreadable';
   if (state.namesGateway || (await hasAppliedProviderConfig(desktop3pDir))) return 'skip-other-gateway';
 
   const desktop1pDir = seams.desktop1pDir ?? getClaudeDesktopFirstPartyDir();
