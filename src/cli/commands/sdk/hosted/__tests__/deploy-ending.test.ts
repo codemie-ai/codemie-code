@@ -44,9 +44,18 @@ describe('deploy ending', () => {
   let err: string[];
   const h = client.hostedApplications;
 
-  /** Let real I/O finish: poll with setImmediate, which the fake timers leave alone. */
+  /**
+   * Let real I/O finish: poll with setImmediate and bound the wait by performance.now, both of which the
+   * fake timers leave alone. A slow machine needs more polls than a fast one, so the bound is real time,
+   * and a condition still false at it fails the test: moving the fake clock before the deploy reaches the
+   * awaited step would strand the deploy on a timer that never fires.
+   */
   async function until(condition: () => boolean): Promise<void> {
-    for (let i = 0; i < 2000 && !condition(); i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    const stopAt = performance.now() + 10_000;
+    while (!condition()) {
+      if (performance.now() > stopAt) throw new Error('The condition did not hold within 10 s');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
 
   function run(...args: string[]): Promise<DeployRun> {
