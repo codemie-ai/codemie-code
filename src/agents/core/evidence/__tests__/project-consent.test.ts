@@ -49,7 +49,7 @@ describe('project consent answers', () => {
     expect(Object.keys(answers[0]).sort()).toEqual(['answer', 'answered_at', 'api_identity', 'id', 'owner_hash', 'project']);
     expect(a).toMatchObject({ ...key, answer: 'yes', id: expect.stringMatching(/^[0-9a-f]{16}$/) });
     expect(a.answered_at).toBeGreaterThanOrEqual(before);
-    expect(statSync(projectConsentPath()).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(projectConsentPath()).mode & 0o777).toBe(0o600);
     expect(await readAnswer(key)).toEqual(a);
   });
 

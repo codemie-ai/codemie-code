@@ -218,6 +218,8 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     console_.restore();
     process.exitCode = 0;
     vi.unstubAllEnvs();
+    // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+    await (await import('../../../../utils/logger.js')).logger.close();
     await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 

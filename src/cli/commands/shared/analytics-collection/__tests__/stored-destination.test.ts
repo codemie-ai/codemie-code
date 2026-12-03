@@ -47,7 +47,7 @@ describe('stored destination', () => {
       ['environmentUrl', 'loginUrl', 'owner', 'project', 'savedAt', 'version']
     );
     expect(JSON.parse(readFileSync(file, 'utf-8')).version).toBe(1);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it.skipIf(process.platform === 'win32')('creates a missing CodeMie home with mode 0700', async () => {

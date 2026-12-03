@@ -139,7 +139,7 @@ describe('releaseHeldSessions: dry run', () => {
 
     const results = await m.release.releaseHeldSessions(identity(m), { dryRun: true });
 
-    const folder = realpathSync(work);
+    const folder = realpathSync.native(work);
     expect(results).toEqual([
       { sessionId: 's1', reason: HELD, outcome: 'released', project: 'proj-orig', folder },
       { sessionId: 's2', reason: HELD, outcome: 'released', project: 'proj-orig', folder },
@@ -152,7 +152,7 @@ describe('releaseHeldSessions: dry run', () => {
     const m = await load();
     await heldPersonal(m, 's1');
     expect(await m.release.releaseHeldSessions(identity(m), { dryRun: true })).toEqual([
-      { sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent', project: 'proj-orig', folder: realpathSync(work) },
+      { sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent', project: 'proj-orig', folder: realpathSync.native(work) },
     ]);
   });
 

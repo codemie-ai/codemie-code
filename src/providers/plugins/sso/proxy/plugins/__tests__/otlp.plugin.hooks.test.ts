@@ -106,8 +106,10 @@ describe('OtlpPlugin — a session proxy config wires the launch key and the des
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+    await (await import('@/utils/logger.js')).logger.close();
     const { rm } = await import('node:fs/promises');
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   async function post(headers: Record<string, string>): Promise<number> {
