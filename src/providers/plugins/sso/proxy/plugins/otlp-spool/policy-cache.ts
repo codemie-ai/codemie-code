@@ -205,5 +205,6 @@ export async function refreshPolicy(id: NamespaceId, input: RefreshInput): Promi
   } catch (err) {
     logger.debug(`[policy-cache] refresh failed: ${(err as NodeJS.ErrnoException).code ?? 'error'}`);
   }
-  return getPolicyState(id, { now, needContract: input.needContract });
+  // Re-read the clock: a concurrent refresh may have saved a later fetchedAt than the early `now`.
+  return getPolicyState(id, { now: input.now ?? Date.now(), needContract: input.needContract });
 }

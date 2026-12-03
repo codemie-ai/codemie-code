@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,24 @@ import {
   type NamespaceId,
 } from '../policy-cache.js';
 import { evidenceDir } from '@/agents/core/evidence/record-store.js';
+
+// Lets one test land a concurrent save between a refresh's own save and its readback; inert otherwise.
+const concurrentSave = vi.hoisted(() => ({ laterBy: 0 }));
+vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/agents/core/evidence/record-store.js')>();
+  return {
+    ...actual,
+    atomicReplace: async (path: string, data: string): Promise<void> => {
+      await actual.atomicReplace(path, data);
+      if (concurrentSave.laterBy > 0) {
+        const later = Date.now() + concurrentSave.laterBy;
+        concurrentSave.laterBy = 0;
+        vi.setSystemTime(later);
+        await actual.atomicReplace(path, JSON.stringify({ ...JSON.parse(data), fetchedAt: later }));
+      }
+    },
+  };
+});
 
 const ns: NamespaceId = { api_identity: 'https://a.example.com/api', owner_hash: 'b'.repeat(64) };
 const auth = { Cookie: 'x=fabricated' };
@@ -122,6 +140,25 @@ describe('policy-cache', () => {
     const f = readdirSync(evidenceDir()).find((n) => n.endsWith('.policy.json'))!;
     expect(readFileSync(join(evidenceDir(), f), 'utf-8')).not.toContain('fabricated');
   });
+
+  it.each([[false], [true]])(
+    'a concurrent refresh saving a later fetchedAt is still usable (needContract=%s)',
+    async (needContract) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(T0);
+      try {
+        concurrentSave.laterBy = 1000;
+        const f = json(200, { organizations: [], version: 'v1', publication_contracts: ['1'] });
+        const s = await refreshPolicy(ns, { baseUrl: 'https://a.example.com/api/', headers: auth, fetchImpl: f, needContract });
+        expect(s).toMatchObject({ usable: true, capability: 'evidence', policy: { version: 'v1' } });
+        // a file stamped later than the caller's clock stays unusable for an injected earlier now
+        expect((await getPolicyState(ns, { now: T0 })).usable).toBe(false);
+      } finally {
+        concurrentSave.laterBy = 0;
+        vi.useRealTimers();
+      }
+    }
+  );
 
   describe('organization_encodings advertisement (CR-011)', () => {
     it('is cached with the usable policy of the same namespace and dies with it at expiry', async () => {
