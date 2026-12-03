@@ -3,7 +3,7 @@ import { logger } from '@/utils/logger.js';
 import { AgentRegistry } from '@/agents/registry.js';
 import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSION_ORIGIN_ENV_KEY, type Session } from '@/agents/core/session/types.js';
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
-import { resolveCollection } from './shared/analytics-collection/resolve.js';
+import { ensureOtlpProxy } from './proxy/otlp-cold-start.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -21,7 +21,8 @@ import { applySessionEndOptions, sessionEndOptions, type SessionEndOptions } fro
 import type { PidLock } from '@/utils/pid-lock.js';
 import { isSessionFileLockTimeout } from '@/utils/errors.js';
 import { buildProcessingContext } from './hook/processing-context.js';
-import { loadAnalyticsCookies } from './hook/analytics-cookies.js';
+import { loadAnalyticsAuth } from './hook/analytics-auth.js';
+import { analyticsAuthFields, hasAnalyticsAuth } from '@/providers/plugins/sso/session/analytics-auth.js';
 import { deliverSessionRecord, liveWrapperDelivering, nativeSessionId } from './hook/delivery.js';
 import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, moveUnclosedGeneration, runCloseAttempt, sendsThroughThisLaunch, setGenerationAside } from './hook/generation-close.js';
 import { ensureOwnGeneration, generationStartEvent, isOtherGeneration } from './hook/own-generation.js';
@@ -1289,10 +1290,10 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
       logger.debug('[hook:SessionStart] Setup scan failed, continuing without scan data', error);
     }
 
-    // Load SSO credentials if not provided in config
-    const { cookies: cookieHeader, credentialsSuperseded } = await loadAnalyticsCookies('[hook:SessionStart]', ssoUrl, config);
+    // Load the stored SSO credential (cookies or JWT) if not provided in config
+    const auth = await loadAnalyticsAuth('[hook:SessionStart]', ssoUrl, config);
 
-    if (!cookieHeader) {
+    if (!hasAnalyticsAuth(auth)) {
       if (syncApiUrl) {
         logger.info(
           `[hook:SessionStart] CodeMie analytics sync is configured for ${syncApiUrl}, but no stored credentials were found. Run: codemie profile login --url ${ssoUrl}`
@@ -1312,8 +1313,7 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
 
     const sender = new MetricsSender({
       baseUrl: apiUrl,
-      cookies: cookieHeader,
-      credentialsSuperseded,
+      ...analyticsAuthFields(auth),
       timeout: 10000,
       retryAttempts: 2,
       version: cliVersion,
@@ -1689,12 +1689,7 @@ export function createHookCommand(): Command {
         const analyticsAgent = AgentRegistry.getAnalyticsAgent(opts.agent!);
         if (analyticsAgent) {
           const otlpInput = opts.event ? injectEventName(input, opts.event) : input;
-          const collection = await resolveCollection();
-          await analyticsAgent.processOtlpEvent(otlpInput, {
-            ensureOtlpProxy: collection.launcher,
-            policy: collection.hookPolicy(),
-            forwardOtlpEventsToSpool,
-          });
+          await analyticsAgent.processOtlpEvent(otlpInput, { ensureOtlpProxy, forwardOtlpEventsToSpool });
           await logger.close();
           process.exitCode = 0;
           return;

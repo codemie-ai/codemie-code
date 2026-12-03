@@ -11,8 +11,7 @@ import { EndpointBlockerPlugin } from './endpoint-blocker.plugin.js';
 import { GatewayKeyPlugin } from './gateway-key.plugin.js';
 import { ClientAttributionPlugin } from './client-attribution.plugin.js';
 import { DesktopModelsPlugin } from './desktop-models.plugin.js';
-import { SSOAuthPlugin } from './sso-auth.plugin.js';
-import { JWTAuthPlugin } from './jwt-auth.plugin.js';
+import { AuthInjectionPlugin } from './auth-injection.plugin.js';
 import { SSOSessionExpiryPlugin } from './sso-session-expiry.plugin.js';
 import { HeaderInjectionPlugin } from './header-injection.plugin.js';
 import { RequestSanitizerPlugin } from './request-sanitizer.plugin.js';
@@ -28,8 +27,6 @@ import { LoggingPlugin } from './logging.plugin.js';
 import { RoutingHeaderInjectorPlugin } from './routing-header-injector.plugin.js';
 import { SSOSessionSyncPlugin } from './sso.session-sync.plugin.js';
 import { OtlpPlugin } from './otlp.plugin.js';
-import { LocalAnalyticsPlugin } from './local-analytics.plugin.js';
-import { NoUpstreamPlugin } from './no-upstream.plugin.js';
 import { copilotHookLifecycle } from './otlp-spool/copilot-usage-enrichment.js';
 
 /**
@@ -45,8 +42,7 @@ export function registerCorePlugins(): void {
   registry.register(new GatewayKeyPlugin()); // Priority 7 - validates local gateway auth, strips header before upstream
   registry.register(new ClientAttributionPlugin()); // Priority 8, after the gateway key's 7 - settles the request's client (a shared-key Cowork request is claude-desktop) and its Desktop repository
   registry.register(new DesktopModelsPlugin()); // Priority 9, after the client attribution - answers Claude Desktop's /v1/models from the project's catalog
-  registry.register(new SSOAuthPlugin());
-  registry.register(new JWTAuthPlugin());
+  registry.register(new AuthInjectionPlugin()); // Priority 10 - injects the resolved credential's headers (cookies or a JWT)
   registry.register(new SSOSessionExpiryPlugin()); // Priority 11 - relabels a rejected session (an oauth2-proxy redirect to /oauth2/start, or the backend's "Authentication failed" 401; acted on alone — see the plugin's own header comment for why) as a parseable 401 and triggers re-auth before any other onUpstreamResponse plugin sees it
   registry.register(new ClaudeRequestNormalizerPlugin()); // Priority 14 - normalizes thinking params for claude models
   registry.register(new BackgroundRequestNormalizerPlugin()); // Priority 14 - forces cheap background calls (e.g. title-gen) onto haiku
@@ -62,9 +58,6 @@ export function registerCorePlugins(): void {
   registry.register(new RoutingHeaderInjectorPlugin()); // Priority 55 - copies router decision headers onto the response body so agents persist them
   registry.register(new SSOSessionSyncPlugin()); // Priority 100 - syncs sessions via multiple processors
   registry.register(new OtlpPlugin(copilotHookLifecycle)); // Priority 10 - OTLP ingestion
-  // The local daemon's set: off unless the daemon enables them.
-  registry.register(new LocalAnalyticsPlugin(), { enabled: false }); // Priority 10 - OTLP ingestion into the local spool
-  registry.register(new NoUpstreamPlugin(), { enabled: false }); // Priority 1000 - 404 for every request nothing else took
 }
 
 // Auto-register on import
@@ -77,8 +70,7 @@ export {
   GatewayKeyPlugin,
   ClientAttributionPlugin,
   DesktopModelsPlugin,
-  SSOAuthPlugin,
-  JWTAuthPlugin,
+  AuthInjectionPlugin,
   SSOSessionExpiryPlugin,
   HeaderInjectionPlugin,
   RequestSanitizerPlugin,
@@ -92,8 +84,6 @@ export {
   VsCodeRequestNormalizerPlugin,
   LoggingPlugin,
   RoutingHeaderInjectorPlugin,
-  LocalAnalyticsPlugin,
-  NoUpstreamPlugin,
 };
 export { SSOSessionSyncPlugin } from './sso.session-sync.plugin.js';
 export { getPluginRegistry, resetPluginRegistry } from './registry.js';

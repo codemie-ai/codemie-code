@@ -21,7 +21,10 @@ vi.mock('../logger.js', () => ({ logger: { debug: vi.fn(), error: vi.fn(), info:
 vi.mock('../system-proxy.js', () => ({ applySystemProxyEnvironment: vi.fn() }));
 vi.mock('../../providers/core/codemie-auth-helpers.js', () => ({
   getPlatformUrl: () => 'https://x.example',
-  getStoredPlatformCredentials: async () => ({ credentials: { cookies: { a: 'b' }, apiUrl: 'https://x.example' } }),
+}));
+vi.mock('../../providers/plugins/sso/auth/index.js', () => ({
+  resolveSSOAuth: async () => ({ type: 'cookie', apiUrl: 'https://x.example', cookies: { a: 'b' } }),
+  toSdkAuthOptions: () => ({ cookies: { a: 'b' } }),
 }));
 
 import { getCodemieClient } from '../sdk-client.js';

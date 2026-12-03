@@ -105,11 +105,9 @@ describe('analyticsProjectLines', () => {
     expect(mocks.listConsents).toHaveBeenCalledWith(own);
   });
 
-  it('signed out or local mode: no consent lines, and a local-mode daemon reports nothing', async () => {
+  it('signed out: no consent lines', async () => {
     mocks.currentEvidenceIdentity.mockResolvedValue(null);
     expect(await analyticsProjectLines()).toEqual(['Analytics project: P (profile work)']);
-    mocks.coldStartTarget.mockResolvedValue(undefined);
-    expect(await analyticsProjectLines()).toEqual([]);
   });
 
   it('never throws', async () => {
