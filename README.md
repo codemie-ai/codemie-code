@@ -698,7 +698,7 @@ codemie proxy analytics status
 codemie proxy doctor
 ```
 
-On a machine in the local analytics mode of `codemie analytics sync` (no CLI profile; see [docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#local-analytics-mode)), `codemie proxy doctor` shows a `Local analytics` group in place of the sign-in and delivery ones: the analytics folder, the scheduled job and the last delivery per target.
+On a machine in the local analytics mode of `codemie analytics sync` (no client connected to a CodeMie project; see [docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#local-analytics-mode)), `codemie proxy doctor` shows a `Local analytics` group in place of the sign-in and delivery ones: the analytics folder, the scheduled job, the last delivery per target and the sessions not moved or moved in the last 24 hours. Elsewhere `codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)).
 
 `disconnect` uninstalls the hooks and allowlist entirely; `analytics disable`/`exclude` turn collection off while keeping the hooks installed, so `analytics enable`/`include` turns it back on instantly.
 
@@ -830,7 +830,7 @@ codemie proxy restart [--profile <name>]   # restart, keeping port and key
 codemie proxy stop
 ```
 
-In the local analytics mode `codemie proxy doctor` reports the local proxy, the analytics folder and the scheduled job; `proxy start` / `restart` act on the local proxy and refuse `--profile`; `codemie setup`, the `codemie-<agent>` launchers and `codemie --task` are refused there until `codemie analytics sync uninstall`.
+In the local analytics mode `codemie proxy doctor` reports the local proxy, the analytics folder and the scheduled job; `proxy start` / `restart` act on the local proxy and refuse `--profile`; `codemie setup`, the `codemie-<agent>` launchers and `codemie --task` run there, and `codemie proxy connect` asks before a project replaces the local folder ([docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#limitations)).
 
 `codemie proxy status` prints facts only: state, URL, port, profile, project, the CLI version the daemon was started by and uptime, with the gateway key masked (`--show-key` shows it). When anything is wrong it adds one line, `Issues found — run: codemie proxy doctor`. `codemie proxy clients` lists every client and analytics connector; Claude Code, the VS Code Claude Code extension, Claude Desktop, Copilot Chat and Copilot CLI read `connected`, `not connected` with the command that connects them (`--claude-otlp` / `--copilot-otlp`), or `not found`. `codemie proxy doctor` names what is wrong — a client that points at another port or still holds the shared key, Claude Desktop not collecting, analytics data that was not stored — with the command that fixes it; `--verbose` adds Claude Desktop's directories and recent sessions. Cowork sessions need a CodeMie project for their folder (`no_project` otherwise) and follow `codemie proxy analytics disable` and `codemie proxy analytics exclude`; a session that ran while the proxy was stopped is sent once it runs again, up to 7 days back. Details: [docs/COMMANDS.md](docs/COMMANDS.md#claude-desktop-3p).
 

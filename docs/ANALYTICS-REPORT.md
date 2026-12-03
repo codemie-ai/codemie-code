@@ -475,7 +475,7 @@ the only source of configuration.
 For team leads setting up the Power Automate flow for the first time, see `codemie analytics
 sync bootstrap` in [COMMANDS.md](COMMANDS.md#team-lead-setup-analytics-sync-bootstrap).
 
-On a machine whose CodeMie CLI config holds no profile, `install` turns on the local analytics
+On a machine with no client connected to a CodeMie project (a CLI profile does not matter), `install` turns on the local analytics
 mode ([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) when it sets up a supported client: a local proxy gathers Claude
 Code, Copilot CLI and Copilot Chat, and the job delivers an OTLP file,
 `codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (`application/gzip`), built from
@@ -483,8 +483,8 @@ Code, Copilot CLI and Copilot Chat, and the job delivers an OTLP file,
 larger — beside the JSON report, which it goes on delivering as on any other machine, the Codex,
 Gemini and Pi sessions in it. An install made by a CLI that had no local mode is switched to it
 once, at its first scheduled run after the update — never at a run started by hand, and not on a
-machine with a profile, a `userEmail` in the CLI config, the trace of a CodeMie proxy with an
-upstream, or a policy that gathers nothing there.
+machine with a profile, a connected client, a `userEmail` in the CLI config, the trace of a CodeMie proxy with an
+upstream, or a policy that gathers nothing there. The next command the developer runs in a terminal prints once, on stderr, that the switch happened. Launchers, `codemie setup` and `codemie proxy connect` keep working on a local machine ([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#limitations)).
 
 ### Commands
 
@@ -658,8 +658,7 @@ delivered. Running `uninstall` again (or on a machine where nothing is installed
 "nothing to remove" and exits 0. In the local mode it first removes the clients' hooks, then,
 under the daemon lock, stops the local proxy and removes `~/.codemie/analytics/spool/`, then removes
 the job and the settings, and `~/.codemie/analytics/excluded/` last; a step that fails
-keeps the settings and exits 1. It removes the same on a machine with no CodeMie CLI profile and no
-CodeMie proxy running with an upstream whose settings no longer say `local`, when something of the
+keeps the settings and exits 1. It removes the same on a machine with no client connected to a CodeMie project whose settings no longer say `local`, when something of the
 local mode is still there (its proxy's state, the local spool or the exclusion marks). The analytics
 folder stays.
 
