@@ -858,14 +858,28 @@ describe('localCollection.beforeConnect', () => {
     expect(printed()).toContain('The local analytics folder was not replaced.');
   });
 
-  it('--yes asks nothing and prints one line', async () => {
+  it('S3a CR-028: --yes line is printed after the replacement, not before', async () => {
     await localMachine();
 
-    await (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
+    const leave = await (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
 
     expect(asked.prompt).not.toHaveBeenCalled();
+    expect(printed()).not.toContain('Local analytics folder replaced by the project connection.');
+
+    await leave?.finish(new Set(['vscode']));
+
     expect(log).toHaveBeenCalledOnce();
     expect(printed()).toContain('Local analytics folder replaced by the project connection.');
+  });
+
+  it('S3a CR-028: a --yes connect that wires nothing never says the folder was replaced', async () => {
+    await localMachine();
+
+    const leave = await (await collection()).beforeConnect({ targets: ['vscode'], yes: true });
+    await leave?.restore();
+
+    expect(printed()).not.toContain('Local analytics folder replaced by the project connection.');
+    expect(printed()).toContain('Nothing was connected: this machine stays in the local analytics mode.');
   });
 
   it('non-interactive without --yes stops with a ConfigurationError and changes nothing', async () => {

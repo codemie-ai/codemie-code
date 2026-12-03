@@ -3581,7 +3581,7 @@ describe('the proxy commands in the local mode', () => {
     }
   }
 
-  it('connect --yes leaves the local mode with one line; a connect that then fails puts the settings back before it exits 1', async () => {
+  it('connect --yes leaves the local mode; a connect that then fails puts the settings back, says so and does not claim the replacement, before it exits 1', async () => {
     const stored = await readFile(join(clientHome, 'analytics-sync.json'), 'utf-8');
     const { ConfigLoader } = await import('../../../../utils/config.js');
     vi.mocked(ConfigLoader.load).mockResolvedValue({ name: 'custom', provider: 'ai-run-sso' } as Awaited<ReturnType<typeof ConfigLoader.load>>);
@@ -3590,7 +3590,9 @@ describe('the proxy commands in the local mode', () => {
 
     await runExiting(['connect', '--vscode', '--profile', 'custom', '--yes']);
 
-    expect(printed().join('\n')).toContain('Local analytics folder replaced by the project connection.');
+    // S3a CR-028: the `--yes` line comes only once a client is wired.
+    expect(printed().join('\n')).not.toContain('Local analytics folder replaced by the project connection.');
+    expect(printed().join('\n')).toContain('Nothing was connected: this machine stays in the local analytics mode.');
     expect(printedErrors()).toContain('No API URL configured');
     expect(printedErrors()).not.toContain(REFUSAL);
     expect(await readFile(join(clientHome, 'analytics-sync.json'), 'utf-8')).toBe(stored);

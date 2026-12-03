@@ -217,15 +217,13 @@ async function holdsEntries(client: LocalClient): Promise<boolean> {
 }
 
 /**
- * The question of a connect: with `--yes` one line and no question; with no interactive terminal a stop; else what
- * the project connection changes — it replaces the local folder, the sessions already gathered are still delivered by
- * the daily job, the clients whose local entries go (`removed`) — and a Confirm / Decline list. Answers whether to go on.
+ * The question of a connect: with `--yes` no question (its one line is printed by `finish`, once the replacement is
+ * done); with no interactive terminal a stop; else what the project connection changes — it replaces the local folder,
+ * the sessions already gathered are still delivered by the daily job, the clients whose local entries go (`removed`) —
+ * and a Confirm / Decline list. Answers whether to go on.
  */
 async function confirmLeave(removed: readonly LocalClient[], yes: boolean): Promise<boolean> {
-  if (yes) {
-    console.log(chalk.yellow('Local analytics folder replaced by the project connection.'));
-    return true;
-  }
+  if (yes) return true;
   if (isNonInteractiveEnvironment()) {
     throw new ConfigurationError(
       'Replacing the local analytics folder with a project connection needs confirmation, but no interactive ' +
@@ -308,7 +306,7 @@ async function removeLocalEntries(clients: readonly LocalClient[]): Promise<void
  * after, and until a client is wired the leave is undone by `restore` (the settings text written back; the spool, the
  * exclusion marks and the clients' entries are still in place). `finish` removes the spool and the exclusion marks,
  * and the local entries of every local client the connect did not wire — one its form named and then declined, skipped
- * or failed to write included.
+ * or failed to write included — and, with `--yes`, prints its one line.
  */
 async function beforeConnect({ targets, yes }: { targets: readonly string[]; yes: boolean }): Promise<ConnectLeave | null> {
   if (targets.length === 0) return NO_CONNECT_LEAVE;
@@ -328,6 +326,8 @@ async function beforeConnect({ targets, yes }: { targets: readonly string[]; yes
     finish: async (wired) => {
       await removeLocalLeftovers();
       await removeLocalEntries(LOCAL_CLIENTS.filter((client) => !wired.has(client.member)));
+      // `--yes`'s one line, said once the connect wired a client: a connect that wires nothing is undone by `restore`.
+      if (yes) console.log(chalk.yellow('Local analytics folder replaced by the project connection.'));
     },
     restore: () => restoreSettings(before),
   };
