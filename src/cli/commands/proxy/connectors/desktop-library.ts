@@ -29,6 +29,7 @@ import {
   resolveCodeMieDesktopConfig,
   withDesktopConfigLock,
 } from './desktop.js';
+import { surveyLibrary } from './desktop-survey.js';
 
 export const CODEMIE_PROFILE_NAME = 'CodeMie Proxy';
 
@@ -367,6 +368,10 @@ export interface RestoreResult {
   outcome: RestoreOutcome;
   imported: DesktopState['imported'];
   source: DesktopState['sourceProfile'];
+  /** Profile files in the library that cannot be read (set by `restoreUserProfile`, never for `no-record`). */
+  unreadable?: string[];
+  /** The user's own readable profiles, for the hint when none is applied. */
+  userProfiles?: string[];
 }
 
 const NOTHING_IMPORTED: DesktopState['imported'] = { mcp: [], marketplaces: [], settings: [] };
@@ -476,7 +481,9 @@ export async function restoreUserProfile(baseDir: string, localKey?: string): Pr
     if (library === null) return NO_RECORD;
 
     const kinds = classifyAll(library, record, key);
-    if (record === null || record.codemieProfileId === null) return restoreByName(library, kinds);
-    return restoreByRecord(library, kinds, { ...record, codemieProfileId: record.codemieProfileId });
+    const result = record === null || record.codemieProfileId === null
+      ? await restoreByName(library, kinds)
+      : await restoreByRecord(library, kinds, { ...record, codemieProfileId: record.codemieProfileId });
+    return result.outcome === 'no-record' ? result : { ...result, ...(await surveyLibrary(baseDir, key, record)) };
   });
 }

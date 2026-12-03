@@ -623,6 +623,58 @@ describe('disconnectClaudeDesktop — the profile library', () => {
     expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBeUndefined();
   });
 
+  it('names the user\'s own profiles to apply when nothing is restorable', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      { previousAppliedId: null }
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain('No profile is applied');
+    expect(out).toContain('apply one of yours (Mine)');
+    expect(out).toContain('codemie proxy connect --claude-desktop');
+    expect(out).not.toContain('will not load its configuration');
+  });
+
+  it('names an unreadable profile file and says Desktop will not load its configuration, even when the previous profile is restored', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'stray', name: 'Stray' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      {}
+    );
+    await writeFile(join(libDir, 'stray.json'), '{nope', 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain('will not load its configuration');
+    expect(out).toContain(join(libDir, 'stray.json'));
+    expect(out).not.toContain('No profile is applied');
+    expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBe('user-1');
+  });
+
+  it('with the previous profile unreadable, names that file and the user\'s other profiles', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'user-2', name: 'Other mine' }] },
+      { 'codemie-1': CODEMIE_PROFILE, 'user-2': USER_PROFILE },
+      {}
+    );
+    await writeFile(join(libDir, 'user-1.json'), '{nope', 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain(join(libDir, 'user-1.json'));
+    expect(out).toContain('apply one of yours (Other mine)');
+    expect(out).not.toContain('(Mine');
+  });
+
   it('leaves a different applied profile applied and says so', async () => {
     await seed(
       { appliedId: 'other', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'other', name: 'Other' }] },

@@ -100,7 +100,30 @@ function reportRestore(result: RestoreResult): void {
   else if (result.outcome === 'cleared') console.log(chalk.dim('  Applied profile: none (nothing to restore)'));
   else console.log(`  Applied profile: ${applied ?? 'none'}`);
   for (const line of describeImported(result)) console.log(chalk.dim(line));
+  for (const line of describeLibraryAdvice(result, applied)) console.log(chalk.yellow(line));
   console.log(chalk.yellow('⚠ Quit and reopen Claude Desktop to apply the change.'));
+}
+
+/** What the user needs to know about the rest of the library: files Desktop cannot load, and what to apply when nothing is. */
+function describeLibraryAdvice(result: RestoreResult, applied: string | null): string[] {
+  const lines: string[] = [];
+  const broken = result.unreadable ?? [];
+  if (broken.length > 0) {
+    lines.push(
+      '⚠ Claude Desktop will not load its configuration while these profile files cannot be read. Fix or remove them:',
+      ...broken.slice(0, 3).map((path) => `    ${displayName(path)}`),
+      ...(broken.length > 3 ? [`    and ${broken.length - 3} more`] : [])
+    );
+  }
+  if (applied === null && result.outcome !== 'record-dropped') {
+    const own = result.userProfiles ?? [];
+    lines.push(
+      own.length > 0
+        ? `  No profile is applied. In Claude Desktop's settings apply one of yours (${summarizeNames(own)}), or run: codemie proxy connect --claude-desktop`
+        : "  No profile is applied. Apply one in Claude Desktop's settings, or run: codemie proxy connect --claude-desktop"
+    );
+  }
+  return lines;
 }
 
 export async function disconnectClaudeDesktop(): Promise<void> {
