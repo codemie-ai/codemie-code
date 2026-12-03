@@ -61,6 +61,7 @@ const {
   membersNotFound,
   ANALYTICS_AGGREGATES,
   analyticsClientHint,
+  EXTENSION_ANALYTICS_ON,
   ANALYTICS_CLIENT_TARGET_IDS,
   isMemberConfigured,
   isMemberFound,
@@ -133,6 +134,7 @@ describe('collectAnalyticsClients', () => {
   it('reads every client found and connected, the aggregate flags, in order', async () => {
     binaries(true, true);
     await stableDir();
+    await insidersDir();
     await route('Code', 4001);
     await desktopApp();
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
@@ -144,6 +146,7 @@ describe('collectAnalyticsClients', () => {
     expect(rows.map(({ client, found, connected, flag }) => ({ client, found, connected, flag }))).toEqual([
       { client: 'claude-code', found: true, connected: true, flag: '--claude-otlp' },
       { client: 'vscode-claude-code', found: true, connected: true, flag: '--claude-otlp' },
+      { client: 'vscode-claude-code-insiders', found: true, connected: true, flag: '--claude-otlp --insiders' },
       { client: 'claude-desktop', found: true, connected: true, flag: '--claude-otlp' },
       { client: 'copilot-chat', found: true, connected: true, flag: '--copilot-otlp' },
       { client: 'copilot-cli', found: true, connected: true, flag: '--copilot-otlp' },
@@ -156,6 +159,7 @@ describe('collectAnalyticsClients', () => {
     expect(rows.map(({ client, found, connected, flag, otherGateway }) => ({ client, found, connected, flag, otherGateway }))).toEqual([
       { client: 'claude-code', found: false, connected: false, flag: '--claude-otlp', otherGateway: false },
       { client: 'vscode-claude-code', found: false, connected: false, flag: '--claude-otlp', otherGateway: false },
+      { client: 'vscode-claude-code-insiders', found: false, connected: false, flag: '--claude-otlp --insiders', otherGateway: false },
       { client: 'claude-desktop', found: false, connected: false, flag: '--claude-otlp', otherGateway: false },
       { client: 'copilot-chat', found: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
       { client: 'copilot-cli', found: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
@@ -172,6 +176,7 @@ describe('collectAnalyticsClients', () => {
     expect(rows.map((r) => [r.found, r.connected, r.flag])).toEqual([
       [true, false, '--claude-otlp'],
       [true, false, '--claude-otlp'],
+      [false, false, '--claude-otlp --insiders'],
       [true, false, '--claude-otlp'],
       [true, false, '--copilot-otlp'],
       [true, false, '--copilot-otlp'],
@@ -183,7 +188,8 @@ describe('collectAnalyticsClients', () => {
 
     const rows = await collectAnalyticsClients(state);
 
-    expect(pick(rows, 'vscode-claude-code')).toMatchObject({ found: true, flag: '--claude-otlp --insiders' });
+    expect(pick(rows, 'vscode-claude-code')).toMatchObject({ found: false, routed: false, flag: '--claude-otlp' });
+    expect(pick(rows, 'vscode-claude-code-insiders')).toMatchObject({ found: true, flag: '--claude-otlp --insiders' });
     expect(pick(rows, 'copilot-chat')).toMatchObject({ found: false, flag: '--copilot-otlp' });
   });
 
@@ -232,7 +238,7 @@ describe('collectAnalyticsClients', () => {
     await insidersDir();
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
 
-    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code-insiders'))
       .toMatchObject({ found: true, connected: true, routed: false, flag: '--claude-otlp --insiders' });
   });
 
@@ -241,8 +247,33 @@ describe('collectAnalyticsClients', () => {
     await route('Code - Insiders', 4001);
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
 
-    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code-insiders'))
       .toMatchObject({ found: true, connected: true, routed: true, flag: '--claude-otlp --insiders' });
+  });
+
+  it('judges each edition on its own route: both installed, only Insiders routed leaves the stable row not routed', async () => {
+    await stableDir();
+    await insidersDir();
+    await route('Code - Insiders', 4001);
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+
+    const rows = await collectAnalyticsClients(state);
+
+    expect(pick(rows, 'vscode-claude-code')).toMatchObject({ found: true, routed: false });
+    expect(pick(rows, 'vscode-claude-code-insiders')).toMatchObject({ found: true, routed: true });
+    expect(analyticsClientHint(pick(rows, 'vscode-claude-code'), true, BACKEND_REMEDIES)).toBe(EXTENSION_ANALYTICS_ON);
+    expect(analyticsClientHint(pick(rows, 'vscode-claude-code-insiders'), true, BACKEND_REMEDIES))
+      .toContain('codemie proxy disconnect --vscode-claude-code --insiders');
+  });
+
+  it('with only Insiders installed and routed, the stable row is not found with the connect command', async () => {
+    await insidersDir();
+    await route('Code - Insiders', 4001);
+
+    const stable = pick(await collectAnalyticsClients(state), 'vscode-claude-code');
+
+    expect(stable).toMatchObject({ found: false, connected: false, routed: false });
+    expect(analyticsClientHint(stable, true, BACKEND_REMEDIES)).toBe('not found — run: codemie proxy connect --claude-otlp');
   });
 
   it('reads a route at another port than the running daemon as connected by the hooks, not routed', async () => {
@@ -250,7 +281,7 @@ describe('collectAnalyticsClients', () => {
     await route('Code - Insiders', 4999);
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
 
-    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code-insiders'))
       .toMatchObject({ connected: true, routed: false });
   });
 
@@ -259,7 +290,7 @@ describe('collectAnalyticsClients', () => {
     await route('Code - Insiders', 4001, 'someone-else');
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
 
-    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code-insiders'))
       .toMatchObject({ connected: true, routed: false });
   });
 
@@ -280,11 +311,39 @@ describe('collectAnalyticsClients', () => {
       .toMatchObject({ connected: false, routed: true });
   });
 
-  it('reads the extension connected by the hooks with no VS Code directory, and not routed', async () => {
+  it('reads both extension rows not found and not connected with the hooks on and no VS Code directory', async () => {
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
 
-    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
-      .toMatchObject({ found: true, connected: true, routed: false });
+    const rows = await collectAnalyticsClients(state);
+
+    for (const client of ['vscode-claude-code', 'vscode-claude-code-insiders']) {
+      expect(pick(rows, client)).toMatchObject({ found: false, connected: false, routed: false });
+    }
+  });
+
+  it('with the hooks on and only stable installed, the Insiders row is not found, not connected, with the connect hint', async () => {
+    await stableDir();
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+
+    const rows = await collectAnalyticsClients(state);
+
+    expect(pick(rows, 'vscode-claude-code')).toMatchObject({ found: true, connected: true });
+    const insiders = pick(rows, 'vscode-claude-code-insiders');
+    expect(insiders).toMatchObject({ found: false, connected: false });
+    expect(analyticsClientHint(insiders, true, BACKEND_REMEDIES))
+      .toBe('not found — run: codemie proxy connect --claude-otlp --insiders');
+  });
+
+  it('with the hooks on and only Insiders installed, the stable row is not found and not connected', async () => {
+    await insidersDir();
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+
+    const rows = await collectAnalyticsClients(state);
+
+    const stable = pick(rows, 'vscode-claude-code');
+    expect(stable).toMatchObject({ found: false, connected: false });
+    expect(analyticsClientHint(stable, true, BACKEND_REMEDIES)).toBe('not found — run: codemie proxy connect --claude-otlp');
+    expect(pick(rows, 'vscode-claude-code-insiders')).toMatchObject({ found: true, connected: true });
   });
 
   it('reads Desktop as routed when connected, and no other client as routed', async () => {
@@ -296,6 +355,7 @@ describe('collectAnalyticsClients', () => {
     expect(rows.map((r) => [r.client, r.routed])).toEqual([
       ['claude-code', false],
       ['vscode-claude-code', false],
+      ['vscode-claude-code-insiders', false],
       ['claude-desktop', true],
       ['copilot-chat', false],
       ['copilot-cli', false],
@@ -472,6 +532,7 @@ describe('analyticsClientHint', () => {
   const rows = [
     row('claude-code', 'Claude Code', true, true, '--claude-otlp'),
     row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp'),
+    row('vscode-claude-code-insiders', 'VS Code Insiders Claude Code extension', true, true, '--claude-otlp --insiders'),
     row('claude-desktop', 'Claude Desktop', true, false, '--claude-otlp'),
     row('copilot-chat', 'Copilot Chat', true, false, '--copilot-otlp'),
     row('copilot-cli', 'Copilot CLI', false, false, '--copilot-otlp'),
@@ -481,6 +542,7 @@ describe('analyticsClientHint', () => {
     expect(rows.map((r) => analyticsClientHint(r, true, BACKEND_REMEDIES))).toEqual([
       undefined,
       'analytics on (uses your Claude login; model routing unchanged)',
+      'analytics on (uses your Claude login; model routing unchanged)',
       'not connected — run: codemie proxy connect --claude-otlp',
       'not connected — run: codemie proxy connect --copilot-otlp',
       'not found — run: codemie proxy connect --copilot-otlp',
@@ -488,7 +550,7 @@ describe('analyticsClientHint', () => {
   });
 
   it('names no command for a found client without commands', () => {
-    expect(rows.slice(2).map((r) => analyticsClientHint(r, false, BACKEND_REMEDIES))).toEqual([
+    expect(rows.slice(3).map((r) => analyticsClientHint(r, false, BACKEND_REMEDIES))).toEqual([
       'not connected',
       'not connected',
       'not found — run: codemie proxy connect --copilot-otlp',
@@ -509,7 +571,7 @@ describe('analyticsClientHint', () => {
 
   it('names --insiders in the disconnect command of an Insiders-only extension', () => {
     const hint = analyticsClientHint(
-      row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp --insiders', false, true), true, BACKEND_REMEDIES);
+      row('vscode-claude-code-insiders', 'VS Code Insiders Claude Code extension', true, true, '--claude-otlp --insiders', false, true), true, BACKEND_REMEDIES);
     expect(hint).toContain('codemie proxy disconnect --vscode-claude-code --insiders');
   });
 
@@ -533,7 +595,7 @@ describe('analyticsClientHint', () => {
     const hints = [...rows, row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp', false, true)]
       .map((r) => analyticsClientHint(r, true, LOCAL_REMEDIES));
 
-    expect(hints[2]).toBe('not connected — run: codemie analytics sync install');
+    expect(hints[3]).toBe('not connected — run: codemie analytics sync install');
     expect(hints.filter((hint) => /proxy (connect|disconnect)/.test(hint ?? ''))).toEqual([]);
   });
 
