@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
@@ -299,11 +299,12 @@ describe('saveDownload', () => {
     const target = path.join(realWork, 'page.html');
     await writeFile(target, 'first');
     const { dev, ino } = await lstat(target);
-    await rm(target);
-    await writeFile(target, 'someone else');
-
-    const replaced = await lstat(target);
-    expect(replaced.ino).not.toBe(ino);
+    // Written while the first file still exists, so it has another inode on any file system, then
+    // renamed over it: the path now names a file this run did not create.
+    const other = path.join(realWork, 'other.html');
+    await writeFile(other, 'someone else');
+    await rename(other, target);
+    expect((await lstat(target)).ino).not.toBe(ino);
 
     removeCreatedSync({ path: target, dev, ino });
 
