@@ -257,6 +257,18 @@ describe('proxy analytics resend', () => {
     expect(said(out)).toContain('codemie proxy start');
   });
 
+  it('a proxy stopped by proxy stop (no daemon state) on a home without a stored destination: the recorded profile\'s login is asked for, and the release names the start command (EPMCDME-17925)', async () => {
+    readStateMock.mockResolvedValue(null);
+    storedMock.mockResolvedValue({ kind: 'none' });
+    holding(() => [{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
+    await run(['--yes']);
+    expect(identityMock).toHaveBeenCalledWith(undefined, { recordedProfile: true });
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(said(out)).toContain('Released 1 held session');
+    expect(said(out)).toContain('codemie proxy start');
+    expect(said(err)).not.toContain('Sign in');
+  });
+
   it('signed out: exits 1 and releases nothing', async () => {
     identityMock.mockResolvedValue(null);
     await run();
