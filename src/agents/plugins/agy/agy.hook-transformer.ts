@@ -7,7 +7,7 @@
  */
 
 import type { BaseHookEvent, HookTransformer } from '../../core/types.js';
-import { getAgyTranscriptPath, isAgyConversationId } from './agy.paths.js';
+import { getAgyTranscriptPath, isAgyConversationId, isAgyTranscriptPath } from './agy.paths.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -35,10 +35,24 @@ function eventNameOf(payload: Record<string, unknown>, conversationId: string | 
 
 /**
  * agy has no SessionEnd hook, so CodeMie ends its sessions itself with a synthetic
- * SessionEnd that already has the internal shape; it must pass through unchanged.
+ * SessionEnd that already has the internal shape; it must pass through.
  */
 function isInternalEvent(payload: Record<string, unknown>): boolean {
   return typeof payload.session_id === 'string' && typeof payload.hook_event_name === 'string';
+}
+
+/**
+ * A payload on stdin can take the internal shape too, so only agy transcripts are kept as its
+ * transcript paths. CodeMie's own events name the transcript it located, which always is one.
+ */
+function withAgyTranscriptsOnly(event: Record<string, unknown>): BaseHookEvent {
+  const transcriptPath = typeof event.transcript_path === 'string' && isAgyTranscriptPath(event.transcript_path)
+    ? event.transcript_path
+    : '';
+  const transcriptPaths = Array.isArray(event.transcript_paths)
+    ? { transcript_paths: event.transcript_paths.filter((path) => typeof path === 'string' && isAgyTranscriptPath(path)) }
+    : {};
+  return { ...event, transcript_path: transcriptPath, ...transcriptPaths } as unknown as BaseHookEvent;
 }
 
 /**
@@ -52,7 +66,7 @@ export class AgyHookTransformer implements HookTransformer {
   transform(event: unknown): BaseHookEvent {
     const payload = isRecord(event) ? event : {};
     if (isInternalEvent(payload)) {
-      return payload as unknown as BaseHookEvent;
+      return withAgyTranscriptsOnly(payload);
     }
 
     const conversationId = readString(payload, 'conversationId');

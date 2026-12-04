@@ -107,11 +107,11 @@ describe('a skill registered for Claude Code and another agent', () => {
     vi.mocked(registerAgySkill).mockResolvedValue('code-review');
   });
 
-  it("records the folder name each agent wrote, keeping the last writer's as the slug", async () => {
+  it("records the folder name each agent wrote, keeping Claude Code's as the slug", async () => {
     const result = await registerSkill(skill, StorageScope.GLOBAL, undefined, ['claude', 'agy']);
 
     expect(result).toEqual(expect.objectContaining({
-      slug: 'code-review',
+      slug: 'code-review-proj-global',
       targetSlugs: { claude: 'code-review-proj-global', agy: 'code-review' },
     }));
   });

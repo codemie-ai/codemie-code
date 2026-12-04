@@ -5,6 +5,8 @@
  * tools it called, how they ended, the files they touched, its model, and the user prompt that
  * started its turn. agy re-writes the whole transcript, so every pass offers every delta again;
  * the shared MetricsWriter keeps each `recordId` once and only the ones inside the run window.
+ * Because a delta is written once, a call waits until its tool results are written (agy marks
+ * the call DONE before its tools run), or until the session's final pass.
  *
  * It also stores the run's active time, read from the transcript, on the session record.
  */
@@ -19,6 +21,7 @@ import {
   stepTime,
   summarizeToolUse,
   toolInvocationsAt,
+  toolResultsSettled,
   userPromptText,
   type AgyParsedSession,
 } from '../agy-transcript.js';
@@ -38,7 +41,7 @@ export class AgyMetricsProcessor implements SessionProcessor {
   async process(session: ParsedSession, context: ProcessingContext): Promise<ProcessingResult> {
     try {
       const agySession = session as AgyParsedSession;
-      const deltas = buildDeltas(agySession, context.gitBranch);
+      const deltas = buildDeltas(agySession, context.gitBranch, context.finalPass === true);
       if (deltas.length === 0) {
         return { success: true, message: 'No deltas generated', metadata: { recordsProcessed: 0 } };
       }
@@ -67,9 +70,10 @@ export class AgyMetricsProcessor implements SessionProcessor {
 
 /**
  * The deltas of every finished model call; the latest user prompt rides on the first one after it.
- * A step with no readable time is skipped: it cannot be placed in the run window.
+ * A step with no readable time is skipped: it cannot be placed in the run window. Only the last
+ * call can still wait for tool results, so the walk stops there and its prompt waits with it.
  */
-function buildDeltas(session: AgyParsedSession, gitBranch: string | undefined): NewDelta[] {
+function buildDeltas(session: AgyParsedSession, gitBranch: string | undefined, finalPass: boolean): NewDelta[] {
   const deltas: NewDelta[] = [];
   let pendingPrompt: string | null = null;
 
@@ -80,6 +84,7 @@ function buildDeltas(session: AgyParsedSession, gitBranch: string | undefined): 
     }
     const timestamp = stepTime(step);
     if (step.type !== 'PLANNER_RESPONSE' || step.status !== 'DONE' || timestamp === undefined) continue;
+    if (!finalPass && !toolResultsSettled(session.messages, position)) break;
 
     deltas.push({
       ...deltaOf(session, position, timestamp),

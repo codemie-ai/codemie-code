@@ -7,7 +7,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { StorageScope, type CodemieAssistant, type CodemieSkill } from '@/env/types.js';
-import { isAssistantInstalled, isSkillInstalled, skillSlugFor } from '../skill-registrations.js';
+import { skillSlugFor, withInstalledAssistantTargets, withInstalledSkillTargets } from '../skill-registrations.js';
+
+async function isSkillInstalled(skill: CodemieSkill, scope: StorageScope, workingDir: string): Promise<boolean> {
+  return (await withInstalledSkillTargets(skill, scope, workingDir)) !== null;
+}
+
+async function isAssistantInstalled(assistant: CodemieAssistant, scope: StorageScope, workingDir: string): Promise<boolean> {
+  return (await withInstalledAssistantTargets(assistant, scope, workingDir)) !== null;
+}
 import { redirectHomeDir } from '../../../tests/helpers/home-redirect.js';
 
 function touch(file: string): void {
@@ -40,7 +48,7 @@ describe('skill-registrations', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  describe('isSkillInstalled', () => {
+  describe('withInstalledSkillTargets', () => {
     it.each([
       ['codex', join('.codex', 'skills')],
       ['gemini', join('.gemini', 'skills')],
@@ -69,11 +77,26 @@ describe('skill-registrations', () => {
       await expect(isSkillInstalled(skill, StorageScope.GLOBAL, project)).resolves.toBe(true);
     });
 
-    it("keeps a mixed registration saved before targetSlugs while the last writer's folder is there", async () => {
+    it("keeps a mixed registration saved before targetSlugs for the agents whose folders are there", async () => {
       const skill = skillRecord({ agentTargets: ['claude', 'agy'] });
       touch(join(home, '.agents', 'skills', 'code-review', 'SKILL.md'));
 
-      await expect(isSkillInstalled(skill, StorageScope.GLOBAL, project)).resolves.toBe(true);
+      await expect(withInstalledSkillTargets(skill, StorageScope.GLOBAL, project)).resolves.toEqual({ ...skill, agentTargets: ['agy'] });
+    });
+
+    it('returns a registration whose agents all have their files as it is', async () => {
+      const skill = skillRecord({ slug: 'code-review-global' });
+      touch(join(home, '.claude', 'skills', 'code-review-global', 'SKILL.md'));
+
+      await expect(withInstalledSkillTargets(skill, StorageScope.GLOBAL, project)).resolves.toBe(skill);
+    });
+
+    it('never looks outside the skills folder for a saved slug that is not one folder name', async () => {
+      touch(join(project, '.agents', 'SKILL.md'));
+      touch(join(project, '.claude', 'agents', 'outside.md'));
+
+      await expect(isSkillInstalled(skillRecord({ agentTargets: ['agy'], slug: '..' }), StorageScope.LOCAL, project)).resolves.toBe(false);
+      await expect(isAssistantInstalled(assistantRecord({ slug: '../agents/outside' }), StorageScope.LOCAL, project)).resolves.toBe(false);
     });
 
     it('reports a skill whose files are gone for every agent', async () => {
@@ -93,7 +116,7 @@ describe('skill-registrations', () => {
     });
   });
 
-  describe('isAssistantInstalled', () => {
+  describe('withInstalledAssistantTargets', () => {
     it('finds an agy assistant in .agents/skills, whatever its registration mode', async () => {
       const assistant = assistantRecord({ agentTargets: ['agy'], registrationMode: 'agent' });
       touch(join(project, '.agents', 'skills', 'release-helper', 'SKILL.md'));
@@ -109,6 +132,13 @@ describe('skill-registrations', () => {
       await expect(
         isAssistantInstalled(assistantRecord({ slug: 'other-helper', registrationMode: 'skill' }), StorageScope.LOCAL, project),
       ).resolves.toBe(true);
+    });
+
+    it('drops the agents whose files are gone', async () => {
+      const assistant = assistantRecord({ agentTargets: ['claude', 'codex'] });
+      touch(join(project, '.codex', 'skills', 'release-helper', 'SKILL.md'));
+
+      await expect(withInstalledAssistantTargets(assistant, StorageScope.LOCAL, project)).resolves.toEqual({ ...assistant, agentTargets: ['codex'] });
     });
 
     it('reports an assistant whose files are gone', async () => {

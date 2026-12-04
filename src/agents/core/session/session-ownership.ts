@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCodemiePath } from '../../../utils/paths.js';
 import { logger } from '../../../utils/logger.js';
+import { SESSION_ORIGIN } from './types.js';
 
 /** Agent names whose session records hold Claude Code native ids. */
 const CLAUDE_AGENT_NAMES = new Set(['claude', 'claude-acp']);
@@ -12,11 +13,15 @@ const COMPLETED_PREFIX = 'completed_';
 interface SessionRecordFile {
   sessionId?: string;
   agentName?: string;
+  origin?: string;
   correlation?: { agentSessionId?: string };
 }
 
 export interface ResumeSessionMatch {
-  /** False when no session record matches the id. */
+  /**
+   * False when no session record matches the id, or when only records of confirmed external
+   * resumes do: those still give the native id, but never make the session CodeMie's.
+   */
   owned: boolean;
   /** Native Claude id to pass to `claude -r`; absent when the record has no usable native id. */
   nativeId?: string;
@@ -37,6 +42,11 @@ function isClaudeAgentName(agentName: string | undefined): boolean {
 }
 
 /** A native id is usable unless it is missing, 'unknown', or the placeholder equal to the CodeMie id. */
+/** A record of a resume the user confirmed although CodeMie had not started the session. */
+function isExternalResume(record: SessionRecordFile): boolean {
+  return record.origin === SESSION_ORIGIN.EXTERNAL_RESUME;
+}
+
 function usableNativeId(record: SessionRecordFile): string | undefined {
   const native = record.correlation?.agentSessionId;
   if (!native || native === 'unknown' || native === record.sessionId) {
@@ -130,14 +140,15 @@ export function resolveResumeSession(
 
   const agentRecords = records.filter(({ record }) => isAgentName(record.agentName));
 
-  const nativeMatch = agentRecords.find(
+  const nativeMatches = agentRecords.filter(
     ({ record }) => usableNativeId(record) === resumeId,
   );
-  if (nativeMatch) {
+  if (nativeMatches.length > 0) {
+    const ownMatch = nativeMatches.find(({ record }) => !isExternalResume(record));
     return {
-      owned: true,
+      owned: ownMatch !== undefined,
       nativeId: resumeId,
-      codemieSessionId: nativeMatch.record.sessionId,
+      codemieSessionId: (ownMatch ?? nativeMatches[0]).record.sessionId,
     };
   }
 
@@ -153,7 +164,7 @@ export function resolveResumeSession(
     isBetterMatch(candidate, top, resumeId) ? candidate : top,
   );
   return {
-    owned: true,
+    owned: !isExternalResume(best.record),
     nativeId: usableNativeId(best.record),
     codemieSessionId: best.record.sessionId,
   };

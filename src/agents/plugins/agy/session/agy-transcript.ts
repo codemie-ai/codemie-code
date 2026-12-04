@@ -178,6 +178,16 @@ export function toolInvocationsAt(steps: AgyStep[], position: number): AgyToolIn
   return (steps[position].tool_calls ?? []).map((call, i) => ({ call, result: results[i] }));
 }
 
+/**
+ * Whether the tool results of the model call at `steps[position]` are all written: each of its
+ * calls has a result that ended, or a later step opened the next model call, after which agy
+ * writes no result of this one.
+ */
+export function toolResultsSettled(steps: AgyStep[], position: number): boolean {
+  if (steps.slice(position + 1).some(opensModelCall)) return true;
+  return toolInvocationsAt(steps, position).every(({ result }) => toolOutcome(result) !== undefined);
+}
+
 /** `success` for a result step that is DONE, `failure` for one in ERROR; undefined while running or unwritten. */
 export function toolOutcome(result?: AgyStep): AgyToolOutcome | undefined {
   if (result?.status === 'DONE') return 'success';

@@ -260,6 +260,27 @@ describe('setupAssistantsHeadless', () => {
     );
   });
 
+  it("adds an agent to a registered assistant and keeps the agents it already had, with Claude Code's mode", async () => {
+    const claudeSubagent = {
+      id: 'id-1',
+      name: 'Assistant One',
+      slug: 'assistant-one',
+      registeredAt: '2025-01-01T00:00:00.000Z',
+      registrationMode: 'agent',
+      agentTargets: ['claude'],
+    };
+    vi.mocked(ConfigLoader.loadAssistantsByScope).mockResolvedValue([claudeSubagent] as any);
+
+    const { setupAssistantsHeadless } = await import('../index.js');
+
+    await setupAssistantsHeadless({ ...fullOptions, assistant: 'id-1', agent: 'agy', mode: 'skill' });
+
+    expect(unregisterAssistant).not.toHaveBeenCalled();
+    expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, [
+      expect.objectContaining({ id: 'id-1', agentTargets: ['claude', 'agy'], registrationMode: 'agent' }),
+    ]);
+  });
+
   it('reads only the scope it writes, so a globally-registered assistant is never copied into the project config', async () => {
     // Arrange: the cross-scope merged view would hand the global entry to the local
     // save, which overwrites that scope's list wholesale.
