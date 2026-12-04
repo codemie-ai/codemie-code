@@ -17,7 +17,7 @@ import { listAnswers, projectConsentPath, writeAnswer, type AnswerKey } from '@/
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { backgroundDestination, type AnalyticsDestination } from '../shared/analytics-collection/destination.js';
 import { printPlainNotice } from './session-analytics-notice.js';
-import { CONSENT_GRANT_COMMAND, applyRefusalWithoutDaemon } from './connect-consent.js';
+import { CONSENT_GRANT_COMMAND, refuseConsent } from './connect-consent.js';
 import { DEPRECATION_REMOVE_ON, deprecatedCommand } from '../../deprecation.js';
 import {
   RESEND_COMMAND,
@@ -122,20 +122,12 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
 }
 
 /**
- * Stores the "no" for `key`: from now on governed sessions of that project, environment and owner are not sent, and
- * the held ones are stopped and deleted (here when no daemon runs, else by the daemon's next tick). The single place a
- * withdrawal is recorded.
- */
-async function refuseConsent(key: AnswerKey): Promise<void> {
-  await writeAnswer(key, 'no');
-  await applyRefusalWithoutDaemon(key);
-}
-
-/**
  * `consent revoke [path] [--all]`: removes the `work-consent.json` entries it removed before (the folder's, or the
  * all-folders one for `--all`), then stores a "no" for the whole chosen project. The removal runs first and on its own:
  * it needs only the signed-in account, so it also happens with no background destination (then no "no" is stored, and
- * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice.
+ * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice. The "no" is
+ * applied before the command returns (`refuseConsent`); a held session that could not be stopped fails the command,
+ * which then prints no closing line.
  */
 async function revokeConsent(path: string | undefined, opts: ConnectorOptions & { all?: boolean }): Promise<void> {
   await withErrorHandling(async () => {
@@ -157,7 +149,10 @@ async function revokeConsent(path: string | undefined, opts: ConnectorOptions & 
       console.log(renderHint({ reason: 'Save one, then withdraw the consent for its project', command: CONNECT_COMMAND }));
       return;
     }
-    await refuseConsent({ ...scope, project });
+    if ((await refuseConsent({ ...scope, project })) === 'not_stopped') {
+      process.exitCode = 1;
+      return;
+    }
     console.log(chalk.green(`✓ Consent withdrawn for project ${project}: analytics from personal Claude subscriptions are not reported for it. Sessions that rely on the consent stop publishing, including queued data.`));
     console.log(chalk.dim(`To send them again: ${CONSENT_GRANT_COMMAND}`));
   });

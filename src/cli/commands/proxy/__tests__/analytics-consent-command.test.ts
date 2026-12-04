@@ -29,8 +29,19 @@ vi.mock('../daemon-manager.js', async (importOriginal) => ({
   isOlderDaemon: daemon.isOlderDaemon,
 }));
 
+type WalkResult = Array<{ sessionId: string; outcome: 'deleted' | 'files_left' | 'not_stopped' }> | undefined;
+/** `walk` set: what the command's refusal walk answers instead of walking the spool. */
+const refusal = vi.hoisted(() => ({ walk: undefined as (() => Promise<WalkResult>) | undefined }));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js')>();
+  return {
+    ...actual,
+    refuseProject: (...args: Parameters<typeof actual.refuseProject>) => (refusal.walk ? refusal.walk() : actual.refuseProject(...args)),
+  };
+});
 
 const destination = { project: 'Proj-A', environmentUrl: 'https://api.example.com', owner: 'u@example.com', loginUrl: 'https://api.example.com' };
+const NOT_STOPPED = 'not stopped yet: run `codemie proxy analytics consent revoke` again before granting consent';
 
 describe('consent grant / revoke / list actions', () => {
   let out: ReturnType<typeof vi.spyOn>;
@@ -52,6 +63,7 @@ describe('consent grant / revoke / list actions', () => {
     daemon.readState.mockReset().mockResolvedValue(null);
     daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
     daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
+    refusal.walk = undefined;
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});
     stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -104,6 +116,7 @@ describe('consent grant / revoke / list actions', () => {
     const status = statusMod.createStatus();
     status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
     await statusMod.writeStatus(sessionId, status);
+    await (await import('@/agents/core/evidence/stop-marker.js')).writeNotice(key, 'work_consent_required', sessionId);
     return async () => (await readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
   };
   const seedAllFolders = async () => {
@@ -249,14 +262,63 @@ describe('consent grant / revoke / list actions', () => {
       expect(await other()).toBe(true);
     });
 
-    it('with a daemon alive it only records the no; the daemon\'s next tick deletes', async () => {
+    it('with a daemon alive it stops and deletes the held sessions before it returns', async () => {
       daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
       daemon.isDaemonAlive.mockResolvedValue(true);
       const held = await seedHeld('held-1', 'Proj-A', id);
       await run(['consent', 'revoke', '--all']);
       expect(process.exitCode).toBe(0);
       expect(await answerOf()).toBe('no');
-      expect(await held()).toBe(true);
+      expect(await held()).toBe(false);
+    });
+
+    it('with a daemon alive a revoke, a grant and a resend in a row release nothing of the held session', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      const held = await seedHeld('held-1', 'Proj-A', id);
+
+      await run(['consent', 'revoke']);
+      await run(['consent', 'grant', '--yes']);
+      await run(['resend', '--yes']);
+
+      expect(process.exitCode).toBe(0);
+      expect(await answerOf()).toBe('yes');
+      expect(said(out)).toContain('Nothing to resend');
+      expect(await held()).toBe(false);
+      const rs = await import('@/agents/core/evidence/record-store.js');
+      const { isStopped } = await import('@/agents/core/evidence/stop-marker.js');
+      expect(await isStopped(rs.recordKey(id.api_identity, id.owner_hash, 'held-1'))).toBe(true);
+    });
+
+    it('a session stopped with its files left is named with what removes them, and the revoke succeeds', async () => {
+      refusal.walk = async () => [{ sessionId: 'held-1', outcome: 'files_left' }];
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(0);
+      expect(await answerOf()).toBe('no');
+      expect(said(out)).toContain("held-1: stopped; its held data is removed on the proxy's next pass or expires within 24 hours");
+      expect(said(out)).toContain('Consent withdrawn');
+    });
+
+    it.each([
+      ['a session that is not stopped', async (): Promise<WalkResult> => [{ sessionId: 'held-1', outcome: 'not_stopped' }], 'held-1'],
+      ['a walk that did not run to its end', async (): Promise<WalkResult> => undefined, 'Held sessions of this project'],
+    ])('%s fails the revoke and asks for a second run before a grant; the no stays recorded', async (_label, walk, subject) => {
+      refusal.walk = walk;
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(1);
+      expect(await answerOf()).toBe('no');
+      expect(said(out)).toContain(`${subject}: ${NOT_STOPPED}`);
+      expect(said(out)).not.toContain('Consent withdrawn');
+    });
+
+    it('a daemon state that cannot be read changes nothing of the revoke', async () => {
+      daemon.readState.mockRejectedValue(new Error('state unreadable'));
+      const held = await seedHeld('held-1', 'Proj-A', id);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(0);
+      expect(await answerOf()).toBe('no');
+      expect(await held()).toBe(false);
+      expect(said(out)).toContain('Consent withdrawn');
     });
 
     it('with a daemon of an older CLI alive it deletes here and says the daemon must be restarted', async () => {

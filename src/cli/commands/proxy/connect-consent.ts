@@ -9,13 +9,14 @@ import chalk from 'chalk';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { renderHint } from '@/utils/hint.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { readAnswer, writeAnswer, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
+import type { RefusalResult } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js';
 import { backgroundDestination, spoolSegment } from '../shared/analytics-collection/destination.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { isDaemonAlive, isOlderDaemon, readState } from './daemon-manager.js';
-import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
 /** The label of the consent step in the connect summary. */
@@ -54,14 +55,21 @@ export function printStoredNoLine(): void {
   console.log(`  ${renderHint({ reason: 'Analytics from personal Claude subscriptions are not reported for this project', command: CONSENT_GRANT_COMMAND })}`);
 }
 
+/** What a stored "no" did to a session it stopped but could not delete, and to one it could not stop. */
+const FILES_LEFT_TEXT = "stopped; its held data is removed on the proxy's next pass or expires within 24 hours";
+const NOT_STOPPED_TEXT = `not stopped yet: run \`${REVOKE_COMMAND}\` again before granting consent`;
+
 /**
- * How a live daemon treats a stored "no": `applies` for one of this CLI's version (its next tick stops and deletes what
- * the answer refuses); `older` for one started by an older CLI (it does not know the answer); `none` with no daemon alive.
+ * A live daemon started by an older CLI: it does not know a stored "no" and may still send. False with no daemon
+ * alive, one of this CLI's version, or a state that cannot be read.
  */
-async function daemonRefusalStep(): Promise<'applies' | 'older' | 'none'> {
-  const state = await readState();
-  if (state === null || !(await isDaemonAlive(state))) return 'none';
-  return (await isOlderDaemon(state)) ? 'older' : 'applies';
+async function olderDaemonAlive(): Promise<boolean> {
+  try {
+    const state = await readState();
+    return state !== null && (await isDaemonAlive(state)) && (await isOlderDaemon(state));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -80,48 +88,64 @@ async function refusalSegment(key: AnswerKey): Promise<string | undefined> {
 }
 
 /**
- * Applies a just-stored "no" for `key` to what is already held. A live daemon that applies the answer itself (this
- * CLI's version) is left to do it on its next tick. Otherwise — no daemon, or one started by an older CLI — the held
- * governed background sessions the answer covers are stopped and deleted here, under the daemon lock (so no daemon starts meanwhile) and each under its session lock. An older daemon keeps running
- * without knowing the answer, so the line that says how to replace it is printed. Best effort: a failure is logged,
- * and the next tick of a daemon of this CLI applies the answer.
+ * `stopped`: every held session the "no" covers is stopped and its held data deleted; `files_left`: all are stopped,
+ * the data of some is still there; `not_stopped`: some session may still be released by a later yes.
  */
-export async function applyRefusalWithoutDaemon(key: AnswerKey): Promise<void> {
+export type RefusalReport = 'stopped' | 'files_left' | 'not_stopped';
+
+/**
+ * Applies a just-stored "no" for `key` to what is already held, before it returns and whatever daemon runs: the held
+ * governed background sessions the answer covers are stopped, then deleted (`refuseProject`). It prints one line per
+ * session that is not both, and one for a walk that did not run to its end. An older daemon keeps running without
+ * knowing the answer, so the line that says how to replace it is printed. Never throws.
+ */
+async function applyRefusal(key: AnswerKey): Promise<RefusalReport> {
+  let results: RefusalResult[] | undefined;
   try {
-    if ((await daemonRefusalStep()) === 'applies') return;
     const segment = await refusalSegment(key);
-    await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
-      const step = await daemonRefusalStep();
-      if (step === 'applies') return;
-      const { applyRefusals } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js');
-      await applyRefusals({ owner_hash: key.owner_hash, api_identity: key.api_identity }, segment ? { segment } : {});
-      if (step === 'older') {
-        console.log(chalk.yellow(`  ${renderHint({
-          reason: 'The running proxy daemon was started by an older CLI and does not know this answer: it may still send until it is replaced',
-          command: 'codemie proxy restart',
-        })}`));
-      }
-    });
+    const { refuseProject } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js');
+    results = await refuseProject({ owner_hash: key.owner_hash, api_identity: key.api_identity }, key.project, segment ? { segment } : {});
   } catch (error) {
-    logger.debug('[proxy] Held sessions of the refused project were not deleted now; the daemon does it on its next tick',
+    logger.debug('[proxy] The held sessions of the refused project were not walked',
       ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
   }
+  const left = (results ?? []).filter((r) => r.outcome !== 'deleted');
+  for (const r of left) {
+    console.log(chalk.yellow(`  ${sanitizeDisplayText(r.sessionId)}: ${r.outcome === 'files_left' ? FILES_LEFT_TEXT : NOT_STOPPED_TEXT}`));
+  }
+  if (!results) console.log(chalk.yellow(`  Held sessions of this project: ${NOT_STOPPED_TEXT}`));
+  if (await olderDaemonAlive()) {
+    console.log(chalk.yellow(`  ${renderHint({
+      reason: 'The running proxy daemon was started by an older CLI and does not know this answer: it may still send until it is replaced',
+      command: 'codemie proxy restart',
+    })}`));
+  }
+  if (!results || left.some((r) => r.outcome === 'not_stopped')) return 'not_stopped';
+  return left.length > 0 ? 'files_left' : 'stopped';
+}
+
+/** Stores the "no" for `key`, then stops and deletes what it refuses. Throws only when the answer cannot be written. */
+export async function refuseConsent(key: AnswerKey): Promise<RefusalReport> {
+  await writeAnswer(key, 'no');
+  return applyRefusal(key);
 }
 
 /**
  * Records `answer` for `key` (the destination connect saved). Runs once Claude Code settings are written. A "no" is the
- * decline of the consent question: what it refuses is stopped and deleted (`applyRefusalWithoutDaemon`).
- * A failure is reported in the returned result rather than thrown, with the command that records the answer afterwards.
+ * decline of the consent question: the step itself stops and deletes what it refuses before it returns
+ * (`refuseConsent`), and fails when a held session could not be stopped. A failure is reported in the returned result
+ * rather than thrown; one to write the answer names the command that records it afterwards.
  */
 export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no'): Promise<TargetResult> {
   try {
-    await writeAnswer(key, answer);
     if (answer === 'yes') {
+      await writeAnswer(key, 'yes');
       console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder (applies to new sessions only).'));
       console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     } else {
+      const report = await refuseConsent(key);
       printStoredNoLine();
-      await applyRefusalWithoutDaemon(key);
+      if (report === 'not_stopped') return { label: WORK_CONSENT_LABEL, ok: false, error: 'held sessions were not stopped' };
     }
     return { label: WORK_CONSENT_LABEL, ok: true };
   } catch (error) {
