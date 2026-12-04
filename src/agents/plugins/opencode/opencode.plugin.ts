@@ -8,7 +8,7 @@ import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
 import { flagValue, hasFlagBeforeSeparator } from '../../core/flag-transform.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
 import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionInstaller.js';
-import { commandExists, wrapperOwnerFromEnv } from '../../../utils/processes.js';
+import { commandExists, uninstallGlobal, wrapperOwnerFromEnv } from '../../../utils/processes.js';
 import { OpenCodeSessionAdapter } from './opencode.session.js';
 import type { LocatedRun } from './opencode.run-session.js';
 import { getOpenCodeConfigDir, getOpenCodeDbPath, getOpenCodeDataDir } from './opencode.paths.js';
@@ -30,6 +30,8 @@ import { ensureSessionFile } from '../../core/session/ensure-session.js';
  * **UPDATE THIS WHEN BUMPING OPENCODE VERSION**
  */
 const OPENCODE_SUPPORTED_VERSION = '2.4.4';
+
+const LEGACY_NPM_PACKAGE = 'opencode-ai';
 
 const OPENCODE_SUBCOMMANDS = ['run', 'chat', 'config', 'init', 'help', 'version'];
 
@@ -594,6 +596,28 @@ export class OpenCodePlugin extends BaseAgentAdapter {
     super(OpenCodePluginMetadata);
     // Initialize session adapter with metadata for unified session sync
     this.sessionAdapter = new OpenCodeSessionAdapter(OpenCodePluginMetadata);
+  }
+
+  /**
+   * The legacy `opencode-ai` package ships the same `opencode` binary as `@opencode/cli`,
+   * so npm fails with EEXIST while it is still installed globally.
+   */
+  private async removeLegacyPackage(): Promise<void> {
+    try {
+      await uninstallGlobal(LEGACY_NPM_PACKAGE);
+    } catch (error) {
+      logger.debug(`[opencode-plugin] Could not remove legacy ${LEGACY_NPM_PACKAGE}`, { error });
+    }
+  }
+
+  async install(): Promise<void> {
+    await this.removeLegacyPackage();
+    return super.install();
+  }
+
+  async installVersion(version?: string): Promise<string | null> {
+    await this.removeLegacyPackage();
+    return super.installVersion(version);
   }
 
   /**
