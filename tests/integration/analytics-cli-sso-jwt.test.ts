@@ -118,7 +118,7 @@ describe('Claude analytics skill script with a JWT-only SSO login', () => {
   let clearSSOAuth: ((url: string) => Promise<void>) | undefined;
   let token: string;
 
-  // Setup runs outside the tests, so a broken setup fails the suite instead of satisfying `it.fails`.
+  // Setup runs outside the tests, so a broken setup fails the suite rather than a single test.
   beforeAll(async () => {
     // Captured before any change, so afterAll restores it even when a later step throws.
     previousHome = process.env.CODEMIE_HOME;
@@ -163,25 +163,7 @@ describe('Claude analytics skill script with a JWT-only SSO login', () => {
   }
 
   // @case sso-plugin-authenticate-requests-with_TC_014
-  // Documents the known JWT-only analytics-skill defect as it behaves today: analytics-cli.js
-  // resolveAuth() reads only the cookie record (credentials/<storage key>.enc or the global
-  // sso-credentials.enc), requires `cookies` and never reads credentials/jwt-<storage key>.enc, so
-  // it stops with "No CodeMie credentials found" before any API call. When the product is fixed this
-  // test fails and must be removed together with the `.fails` marker below.
-  it('currently exits 1 with "No CodeMie credentials found" and calls no API (known defect)', async () => {
-    const result = await runSummaries();
-
-    expect(result.code, `stderr: ${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain('No CodeMie credentials found');
-    expect(summariesRequests()).toEqual([]);
-  });
-
-  // @case sso-plugin-authenticate-requests-with_TC_014
-  // Target behaviour. Known product defect (the JWT-only analytics-skill defect): a JWT-only SSO
-  // login is not supported by the analytics skill script, so this is an expected failure. Setup is
-  // asserted in beforeAll, so it can only "pass" as `.fails` because the script does not
-  // authenticate with the JWT. Remove `.fails` (and the known-defect test above) once fixed.
-  it.fails('sends the stored SSO JWT as a bearer token to the CodeMie API and exits 0', async () => {
+  it('sends the stored SSO JWT as a bearer token to the CodeMie API and exits 0', async () => {
     const result = await runSummaries();
 
     expect(result.code, `stderr: ${result.stderr}`).toBe(0);
