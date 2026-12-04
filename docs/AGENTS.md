@@ -223,7 +223,7 @@ Google's Antigravity CLI (`agy`), the successor of Gemini CLI.
 - No Google sign-in is needed for CodeMie runs
 
 **How CodeMie connects agy:**
-CodeMie starts agy in its enterprise model gateway mode with the OpenAI-compatible wire protocol and points it at the CodeMie proxy, so any model in the CodeMie catalog works (Gemini, Claude, GPT), not only Gemini. The profile model is the default; the other catalog models are listed in `/model`. An organisation's MDM-managed agy admin settings override these environment variables.
+CodeMie starts agy in its enterprise model gateway mode with the OpenAI-compatible wire protocol and points it at the CodeMie proxy, so any model in the CodeMie catalog works (Gemini, Claude, GPT), not only Gemini. The profile model is the default; the other catalog models are listed in `/model`. agy changes thinking effort only between model variants, so CodeMie lists each Gemini 4 model three times (`gemini-4-carbon-low`, `-medium`, `-high`) and `/effort` works for them; agy sends the backend the catalog id with that effort. For other models `/effort` reports that effort isn't adjustable: set it at launch with `--effort` instead. An organisation's MDM-managed agy admin settings override these environment variables.
 
 **Session Analytics:**
 CodeMie installs a small agy plugin in `~/.gemini/config/plugins/codemie`. Its SessionStart and Stop hooks call `codemie hook`. CodeMie reads agy transcripts from `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` for session metrics, conversation sync and `codemie analytics` cost.
