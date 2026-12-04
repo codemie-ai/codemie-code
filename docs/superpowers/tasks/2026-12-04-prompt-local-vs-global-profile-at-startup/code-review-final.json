@@ -1,0 +1,159 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Approved; CR-002 fix-later, CR-001 accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Approved; CR-002 fix-later, CR-001 accepted"
+    }
+  ],
+  "reviewed_head": "e92fae3a7f77bb96be74fcdfb55bb76159dc0f10",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All applicable lenses and the standards audit ran with every candidate checked against source; no blocking defects. 2 advisory findings kept (one stamp.ts project_source edge, one --silent question); 3 candidates dismissed as unreachable or already handled; 0 deferred.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/AgentCLI.ts",
+      "title": "Profile prompt shown under --silent",
+      "problem": "The offer's canPrompt gate is canPromptForProject({task}) && !CODEMIE_AGENT; unlike the sibling provider-settings check it does not exclude options.silent, so a silent launch in an interactive terminal still shows the stderr warning and a blocking list.",
+      "impact": "Only affects interactive terminals that pass --silent with a local profile in effect; the user can answer the prompt. Whether silent should suppress it is an intent question.",
+      "recommendation": "Confirm intent; if silent should suppress the prompt, add `&& !options.silent` to canPrompt.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/evidence/stamp.ts",
+      "line": 164,
+      "title": "project_source ignores local-config flag",
+      "problem": "projectSource calls ConfigLoader.resolveProfileIdentity(configDir, name) without the ignoreLocalConfig argument, while loadHookConfig loads the hook config with it. Same root cause class as the hook identity path.",
+      "impact": "Narrow trigger: a launch that picked a global profile sharing a name with the local one; the project_source evidence field may then name a local origin although the global project was used. Analytics metadata only.",
+      "recommendation": "Pass isLocalConfigIgnored() as the third argument to resolveProfileIdentity in projectSource.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: local current profile + interactive launch shows a warning and offers keep or switch to global",
+      "status": "pass",
+      "notes": "global-profile-offer.ts warns and prompts; AgentCLI calls it only without --profile"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: prompt lists current local profile then global profiles; no global profile means warning only",
+      "status": "pass",
+      "notes": "Keep first, then global entries; warning-only branch present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: run uses exactly the selected profile and scope",
+      "status": "pass",
+      "notes": "CODEMIE_PROFILE_NAME and CODEMIE_IGNORE_LOCAL_CONFIG exported"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: global choice yields config with no local-file values; hooks report global profile",
+      "status": "pass",
+      "notes": "resolveLayered, identity and loadHookConfig honor ignore flag"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: non-interactive launch prints one stderr warning and resolves unchanged",
+      "status": "pass",
+      "notes": "single warning, returns undefined"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: --profile skips the prompt",
+      "status": "pass",
+      "notes": "AgentCLI skips offer when options.profile set"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: current profile not local means startup unchanged",
+      "status": "pass",
+      "notes": "early return when getLocalProfileInUse is undefined"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: choice is not persisted",
+      "status": "pass",
+      "notes": "no config writes in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "ConfigLoader.load scope option and scope env value",
+      "status": "pass",
+      "notes": "implemented as boolean ignoreLocalConfig and CODEMIE_IGNORE_LOCAL_CONFIG; behaviorally equivalent"
+    },
+    {
+      "kind": "spec",
+      "item": "Docs: Profile Resolution updated in project-config.md",
+      "status": "pass",
+      "notes": "new subsection added"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "7 subjects use allowed types (feat, docs) and allowed scopes (config, agents), all under 100 chars and imperative"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new files global-profile-offer.ts and launch-identity.ts use kebab-case names, .js import extensions, explicit export return types, interfaces for shapes, JSDoc on exports and no console.log debug output; the flag is read through one helper"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no attribution header injection or derivation change; profile names are passed through sanitizeDisplayText before display; the env flag is exactly-1 parsed; no secrets or credential logging; no path built from user input"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All applicable lenses and the standards audit ran with every candidate checked against source; no blocking defects. 2 advisory findings kept (one stamp.ts project_source edge, one --silent question); 3 candidates dismissed as unreachable or already handled; 0 deferred.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

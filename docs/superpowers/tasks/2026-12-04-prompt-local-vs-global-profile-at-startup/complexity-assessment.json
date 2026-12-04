@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Prompt the user at CodeMie CLI startup to choose between local profiles and the global profile, and use the chosen profile for that run (EPMCDME-18028).",
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the managed-agent launcher (AgentCLI.handleRun), ConfigLoader profile resolution and the interactive/prompt helpers. Local and global profiles are merged as layers, so 'remain on global' may need merge-rule changes that reach about 25 other ConfigLoader.load callers." },
+    { "dimension": "requirements_clarity", "reason": "The acceptance criteria are clear, but 'startup' is ambiguous (managed-agent launch or any command). 'Global profile' is not an exclusive state because same-named local overlays exist. Behavior for non-interactive runs (--task, non-TTY, CODEMIE_NO_PROMPTS) is unspecified, so several design decisions are open." }
+  ],
+  "red_flags_applied": [
+    "Component Scope kept at L: shared config utility (ConfigLoader) with many consumers is potentially touched",
+    "Requirements Clarity set at L: 'startup' scope and the meaning of 'global profile' are ambiguous"
+  ],
+  "split_recommendation": null
+}

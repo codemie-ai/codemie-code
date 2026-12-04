@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 15,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the config loader (ConfigLoader local-profile lookup and partial-local merge), launch identity policy, identity event fields, project-binding utilities, the AgentCLI launch path, and a new global-profile-offer module." },
+    { "dimension": "requirements_clarity", "reason": "Spec needed about six clarification rounds with the requester (trigger condition, meaning of global vs local, merge semantics, loader scope vs boolean flag) and the plan was reworked once; this is the main cost driver." },
+    { "dimension": "technical_risk", "reason": "Changes the launch-critical path and config merge semantics, and adds an interactive prompt with SIGINT/exit-code-130 handling and non-TTY fallback. The nearest precedent is the existing unowned-profile prompt in launch-identity, which does not cover the local-vs-global choice. CI also surfaced 3 failing tests in an unrelated adapter test (OtlpAgentAdapter) that needed expectation updates." },
+    { "dimension": "file_change_estimate", "reason": "15 files changed (555 insertions, 29 deletions): 6 source/doc files and 8 test files across src/agents/core, src/utils and the guides, with 2 new source modules." }
+  ],
+  "red_flags_applied": [
+    "Requirements Clarity bumped: multiple clarification rounds on trigger condition, global vs local semantics and merge semantics",
+    "Technical Risk weighed for launch-path and config-loader changes (touches core shared utilities) and regressions in an unrelated adapter test"
+  ],
+  "split_recommendation": null
+}
