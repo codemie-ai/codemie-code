@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four components across two layers, with shared utilities involved: the two CLI entry points that store a consent \"no\" (the consent revoke command and the consent step of proxy connect, now joined by one refuseConsent path), the consent-refusal module of the OTLP spool plugin (a new command-side walk, refuseProject, beside the daemon's applyRefusals, both over one shared walker), and the plugin's shared helpers — the forward lock pulled into its own module for the tick processor, the hold release and the refusal, and the session delete of the sweep, which now answers whether every file is gone. Not bumped for core shared utilities: the helpers are shared inside one plugin, and that sharing is already what places the score at L."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base M: the closest existing patterns are the daemon's own refusal pass and the hold release's wait for a forward lock, and both are adapted rather than invented; what is new is the ordering across processes — the stop marker is written without any lock so a proxy pass holding the session cannot keep it releasable, the files go only under the forward lock, and one deadline bounds the whole walk. Bumped to L by the security/compliance red flag: the change enforces a withdrawn consent over conversation content and deletes held data irreversibly, so every doubtful case (unreadable record, status, verdict or held batch, a stop that cannot be recorded) has to leave data in place and be reported. No bump for uncovered edge cases: the suites already carry parameterized and error-path tests for this module. Calibration: consistent with the project L example profile-provider-decoupling, which also lands technical risk at L from a base of M; the total stays at 20 on the 20/21 boundary because neither technical risk nor component scope is at XL."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "12 files in the diffstat (735 insertions, 124 deletions), which is the 11-15 band: 7 source files, 3 test files and 2 docs, in three directories (the proxy CLI commands, the OTLP spool plugin, docs). By path and content the forward-lock module reads as the one new file; this was not checked against git history. No data migration, so no further bump."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M (3) to L (4): security/compliance requirement — the change enforces a withdrawn consent and irreversibly deletes held conversation data."
+  ],
+  "split_recommendation": null
+}
