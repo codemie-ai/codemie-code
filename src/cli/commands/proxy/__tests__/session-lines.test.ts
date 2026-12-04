@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   records: new Map<string, string>(),
   stops: new Map<string, string>(),
   storedThrows: false,
+  identityCalls: [] as unknown[][],
 }));
 
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', async (orig) => {
@@ -35,7 +36,12 @@ vi.mock('../daemon-manager.js', () => ({
   readDaemonStatus: vi.fn(async () => m.daemon),
   isOlderDaemon: vi.fn(async () => m.older),
 }));
-vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: async () => m.identity }));
+vi.mock('@/agents/core/evidence/hook-identity.js', () => ({
+  currentEvidenceIdentity: async (...args: unknown[]) => {
+    m.identityCalls.push(args);
+    return m.identity;
+  },
+}));
 vi.mock('@/agents/core/evidence/record-store.js', async (orig) => ({
   ...(await orig<typeof import('@/agents/core/evidence/record-store.js')>()),
   readRecord: async (key: string) => {
@@ -101,6 +107,7 @@ describe('projectSessionLines', () => {
     m.records.clear();
     m.stops.clear();
     m.storedThrows = false;
+    m.identityCalls = [];
     const { useSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
     useSpoolRoot(base);
   });
@@ -125,6 +132,12 @@ describe('projectSessionLines', () => {
     expect(lines['root-1']).toMatchObject({ environment: STORED.environmentUrl, environmentIsCurrent: true, state: 'not_sent' });
     expect(lines['seg-1']).toMatchObject({ project: OTHER.project, environment: OTHER.environmentUrl, state: 'not_sent' });
     expect(lines['seg-1'].environmentIsCurrent).toBeUndefined();
+  });
+
+  it('looks up the recorded profile\'s login, so a stopped proxy reads the account consent grant wrote for (EPMCDME-17925)', async () => {
+    const { projectSessionLines } = await mod();
+    await projectSessionLines();
+    expect(m.identityCalls).toEqual([[null, { recordedProfile: true }]]);
   });
 
   it('answers one line with the queue state for a session in both the queue and the spool', async () => {

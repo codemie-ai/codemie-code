@@ -157,6 +157,11 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
     expect(findings.some((f) => /covers the analytics project/.test(f.message))).toBe(false);
   });
 
+  it('with the proxy stopped, consent is read for the recorded profile\'s login, as consent grant writes it (EPMCDME-17925)', async () => {
+    await analyticsProjectFindings();
+    expect(mocks.currentEvidenceIdentity).toHaveBeenCalledWith(null, { recordedProfile: true });
+  });
+
   it('an old all-folders agreement counts only while the project has no answer', async () => {
     mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('*', '*', { all_folders: true })] });
     let consent = (await analyticsProjectFindings()).find((f) => f.message.startsWith('Consent for project P'));
