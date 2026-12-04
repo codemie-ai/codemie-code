@@ -8,12 +8,15 @@ import { Readable } from 'node:stream';
 
 vi.mock('../proxy/otlp-cold-start.js', () => ({ ensureOtlpProxy: vi.fn() }));
 
-const readAnalyticsCookieAuth = vi.hoisted(() => vi.fn());
+const readAnalyticsAuth = vi.hoisted(() => vi.fn());
 const metricsSenderOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 const sendSessionStart = vi.hoisted(() => vi.fn());
 const sendSessionEnd = vi.hoisted(() => vi.fn());
 
-vi.mock('@/providers/plugins/sso/session/cookie-auth.js', () => ({ readAnalyticsCookieAuth }));
+vi.mock('@/providers/plugins/sso/session/analytics-auth.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/providers/plugins/sso/session/analytics-auth.js')>()),
+  readAnalyticsAuth,
+}));
 vi.mock('@/providers/plugins/sso/index.js', () => ({
   MetricsSender: vi.fn(function (this: Record<string, unknown>, options: Record<string, unknown>) {
     metricsSenderOptions.push(options);
@@ -32,6 +35,7 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { logger } from '@/utils/logger.js';
 import type { BaseHookEvent } from '@/agents/core/types.js';
 import { ensureOtlpProxy } from '../proxy/otlp-cold-start.js';
+import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { AgentRegistry } from '../../../agents/registry.js';
 import { OtlpAgentAdapter } from '@/agents/core/OtlpAgentAdapter.js';
@@ -76,7 +80,7 @@ describe('hook command analytics wiring', () => {
     vi.restoreAllMocks();
   });
 
-  it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, forwardOtlpEventsToSpool }', async () => {
+  it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, policy, destination, forwardOtlpEventsToSpool }', async () => {
     const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
 
@@ -86,8 +90,198 @@ describe('hook command analytics wiring', () => {
     expect(processOtlpEvent).toHaveBeenCalledTimes(1);
     const [input, deps] = processOtlpEvent.mock.calls[0];
     expect(JSON.parse(input as string)).toMatchObject({ hook_event_name: 'UserPromptSubmit' });
-    expect(deps).toEqual({ ensureOtlpProxy, forwardOtlpEventsToSpool });
+    const { resolveDestination, ...rest } = deps as { resolveDestination?: () => Promise<{ source: string } | null>; destination?: unknown };
+    expect(rest).toEqual({ ensureOtlpProxy, policy: expect.any(BackendPolicy), forwardOtlpEventsToSpool });
+    // The background destination is not resolved here: the adapter resolves it only after its tracked gate (CR-017).
+    expect(rest).not.toHaveProperty('destination');
+    expect(typeof resolveDestination).toBe('function');
     expect((deps as { ensureOtlpProxy: unknown }).ensureOtlpProxy).toBe(ensureOtlpProxy);
+  });
+
+  it('the background destination is resolved once after the tracked gate, and never for an untracked project (CR-017)', async () => {
+    class UntrackedAdapter extends TrackedNoopAdapter {
+      protected override async isTracked(): Promise<boolean> {
+        return false;
+      }
+    }
+    const raw = JSON.stringify({ cwd: '/w/a' });
+    const depsOf = (resolveDestination: () => Promise<null>) =>
+      ({ ensureOtlpProxy: vi.fn(), policy: new BackendPolicy(), resolveDestination, forwardOtlpEventsToSpool: vi.fn() }) as never;
+
+    const untracked = vi.fn(async () => null);
+    await new UntrackedAdapter().processOtlpEvent(raw, depsOf(untracked));
+    expect(untracked).not.toHaveBeenCalled();
+
+    const tracked = vi.fn(async () => null);
+    await new TrackedNoopAdapter().processOtlpEvent(raw, depsOf(tracked));
+    expect(tracked).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands a session-proxy launch its own destination and the policy that always tracks it', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', 'claude-code-otlp');
+    vi.stubEnv('CODEMIE_PROJECT', 'launch-project');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
+
+      const deps = processOtlpEvent.mock.calls[0][1] as { destination: unknown; policy: { alwaysTracked?: () => boolean } };
+      expect(deps.destination).toMatchObject({ source: 'session-proxy', project: 'launch-project' });
+      // The launch key is a credential: it stays out of the destination and of everything the adapter is handed (CR-020).
+      expect(JSON.stringify(deps)).not.toContain('test-key');
+      expect(deps.policy.alwaysTracked?.()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('without the launch marker the connector entry sends and the marked entry stands down: one sender either way (CR-016)', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', '');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      // The launch did not confirm its marked entry (hook file not written, plugin not loaded): the connector's sends.
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+      expect((processOtlpEvent.mock.calls[0][1] as { destination: { source: string } }).destination.source).toBe('session-proxy');
+
+      Object.defineProperty(process, 'stdin', {
+        value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+        configurable: true,
+      });
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('connector hook stands down when the session-proxy env is present', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', 'claude-code-otlp');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      // The connector's user-settings entry carries no --source marker.
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
+
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('connector hook stands down under the session-proxy env (copilot-cli-otlp)', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', 'copilot-cli-otlp');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      // The connector's Copilot hook file entry carries no --source marker.
+      await createHookCommand().parseAsync(['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted'], { from: 'user' });
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+
+      // The launcher's marked entry is the one that sends (fresh stdin: the first invocation consumed it).
+      Object.defineProperty(process, 'stdin', {
+        value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+        configurable: true,
+      });
+      await createHookCommand().parseAsync(
+        ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
+      );
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the launcher\'s marked Copilot entry sends nothing and starts no daemon without the session-proxy env', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(
+        ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
+      );
+
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('copilot-chat-otlp connector entries do not stand down under the session-proxy env', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'copilot-chat-otlp'], { from: 'user' });
+
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('shipped OTLP hook sends nothing and starts no daemon when the session-proxy env is absent', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
+
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the shipped Claude plugin carries a marked OTLP entry for every connector event, with the connector timeouts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { HOOK_EVENTS, CODEMIE_HOOK_TIMEOUT_SECONDS, CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS, CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS } =
+      await import('../proxy/connectors/claude-code-otlp.js');
+    const shipped = JSON.parse(
+      readFileSync(join(process.cwd(), 'src/agents/plugins/claude/plugin/hooks/hooks.json'), 'utf-8')
+    ) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; timeout?: number; async?: boolean }> }>> };
+
+    for (const eventName of HOOK_EVENTS) {
+      const entries = (shipped.hooks[eventName] ?? []).flatMap((group) => group.hooks)
+        .filter((hook) => hook.command === 'codemie hook --agent claude-code-otlp --source plugin');
+      expect(entries, eventName).toHaveLength(1);
+      const expectedTimeout = eventName === 'PostCompact'
+        ? CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS
+        : eventName === 'UserPromptSubmit' ? CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS : CODEMIE_HOOK_TIMEOUT_SECONDS;
+      expect(entries[0].timeout, eventName).toBe(expectedTimeout);
+      expect(entries[0].async === true, eventName).toBe(eventName === 'PostCompact');
+    }
   });
 
   it('keeps process.exitCode at 0 when ensureOtlpProxy rejects (daemon start failure)', async () => {
@@ -122,7 +316,7 @@ describe('hook command stored-credentials wiring', () => {
     process.env.CODEMIE_HOME = codemieHome;
     mkdirSync(TMP, { recursive: true });
     mkdirSync(getCodemiePath('sessions'), { recursive: true });
-    readAnalyticsCookieAuth.mockResolvedValue({ cookies: 'a=1; b=2', credentialsSuperseded: superseded });
+    readAnalyticsAuth.mockResolvedValue({ kind: 'cookies', cookies: 'a=1; b=2', credentialsSuperseded: superseded });
   });
 
   afterEach(async () => {
@@ -214,7 +408,7 @@ describe('hook command stored-credentials wiring', () => {
   it('sync context takes cookies and the superseded callback from the helper', async () => {
     const context = await runStop('wiring-sync');
 
-    expect(readAnalyticsCookieAuth).toHaveBeenCalledWith(baseConfig.ssoUrl, baseConfig.env, providerArgs);
+    expect(readAnalyticsAuth).toHaveBeenCalledWith(baseConfig.ssoUrl, baseConfig.env, providerArgs);
     expect(context.cookies).toBe('a=1; b=2');
     expect(context.credentialsSuperseded).toBe(superseded);
   });
@@ -222,7 +416,7 @@ describe('hook command stored-credentials wiring', () => {
   it('sync context with preset cookies reads nothing and carries no callback', async () => {
     const context = await runStop('wiring-sync-preset', { cookies: 'preset=1' });
 
-    expect(readAnalyticsCookieAuth).not.toHaveBeenCalled();
+    expect(readAnalyticsAuth).not.toHaveBeenCalled();
     expect(context.cookies).toBe('preset=1');
     expect(context.credentialsSuperseded).toBeUndefined();
   });
@@ -234,8 +428,27 @@ describe('hook command stored-credentials wiring', () => {
     expect(context.credentialsSuperseded).toBeUndefined();
   });
 
+  it('sync context takes the JWT, with no cookies and no callback, when the helper finds bearer auth', async () => {
+    readAnalyticsAuth.mockResolvedValue({ kind: 'bearer', jwtToken: 'jwt-1', readTimedOut: false });
+
+    const context = await runStop('wiring-sync-jwt');
+
+    expect(context.cookies).toBe('');
+    expect(context.jwtToken).toBe('jwt-1');
+    expect(context.credentialsSuperseded).toBeUndefined();
+  });
+
+  it('sync context with an API key carries no JWT', async () => {
+    readAnalyticsAuth.mockResolvedValue({ kind: 'bearer', jwtToken: 'jwt-1', readTimedOut: false });
+
+    const context = await runStop('wiring-sync-apikey-jwt', { apiKey: 'local-key' });
+
+    expect(context.apiKey).toBe('local-key');
+    expect(context.jwtToken).toBeUndefined();
+  });
+
   it('sync context stays empty when the helper finds nothing', async () => {
-    readAnalyticsCookieAuth.mockResolvedValue({ cookies: '', credentialsSuperseded: superseded });
+    readAnalyticsAuth.mockResolvedValue({ kind: 'none', readTimedOut: false });
 
     const context = await runStop('wiring-sync-empty');
 
@@ -245,7 +458,7 @@ describe('hook command stored-credentials wiring', () => {
   it('SessionStart sender takes cookies and the callback from the helper', async () => {
     await runSessionStart('wiring-start');
 
-    expect(readAnalyticsCookieAuth).toHaveBeenCalledWith(baseConfig.ssoUrl, baseConfig.env, providerArgs);
+    expect(readAnalyticsAuth).toHaveBeenCalledWith(baseConfig.ssoUrl, baseConfig.env, providerArgs);
     expect(metricsSenderOptions).toHaveLength(1);
     expect(metricsSenderOptions[0]).toMatchObject({ cookies: 'a=1; b=2', credentialsSuperseded: superseded });
     expect(sendSessionStart).toHaveBeenCalledTimes(1);
@@ -254,13 +467,24 @@ describe('hook command stored-credentials wiring', () => {
   it('SessionStart with preset cookies uses them and carries no callback', async () => {
     await runSessionStart('wiring-start-preset', { cookies: 'preset=1' });
 
-    expect(readAnalyticsCookieAuth).not.toHaveBeenCalled();
+    expect(readAnalyticsAuth).not.toHaveBeenCalled();
     expect(metricsSenderOptions[0]).toMatchObject({ cookies: 'preset=1' });
     expect(metricsSenderOptions[0].credentialsSuperseded).toBeUndefined();
   });
 
+  it('SessionStart sender takes the JWT with empty cookies when the helper finds bearer auth', async () => {
+    readAnalyticsAuth.mockResolvedValue({ kind: 'bearer', jwtToken: 'jwt-1', readTimedOut: false });
+
+    await runSessionStart('wiring-start-jwt');
+
+    expect(metricsSenderOptions).toHaveLength(1);
+    expect(metricsSenderOptions[0]).toMatchObject({ cookies: '', jwtToken: 'jwt-1' });
+    expect(metricsSenderOptions[0].credentialsSuperseded).toBeUndefined();
+    expect(sendSessionStart).toHaveBeenCalledTimes(1);
+  });
+
   it('SessionStart sends nothing when the helper finds no cookies', async () => {
-    readAnalyticsCookieAuth.mockResolvedValue({ cookies: '', credentialsSuperseded: superseded });
+    readAnalyticsAuth.mockResolvedValue({ kind: 'none', readTimedOut: false });
 
     await runSessionStart('wiring-start-empty');
 
@@ -271,7 +495,7 @@ describe('hook command stored-credentials wiring', () => {
   it('SessionEnd sender takes cookies and the callback from the helper', async () => {
     await runSessionEnd('wiring-end');
 
-    expect(readAnalyticsCookieAuth).toHaveBeenCalledWith(baseConfig.ssoUrl, baseConfig.env, providerArgs);
+    expect(readAnalyticsAuth).toHaveBeenCalledWith(baseConfig.ssoUrl, baseConfig.env, providerArgs);
     expect(metricsSenderOptions).toHaveLength(1);
     expect(metricsSenderOptions[0]).toMatchObject({ cookies: 'a=1; b=2', credentialsSuperseded: superseded });
     expect(sendSessionEnd).toHaveBeenCalledTimes(1);
@@ -285,8 +509,19 @@ describe('hook command stored-credentials wiring', () => {
     expect(metricsSenderOptions[0].credentialsSuperseded).toBeUndefined();
   });
 
+  it('SessionEnd sender takes the JWT with empty cookies when the helper finds bearer auth', async () => {
+    readAnalyticsAuth.mockResolvedValue({ kind: 'bearer', jwtToken: 'jwt-1', readTimedOut: false });
+
+    await runSessionEnd('wiring-end-jwt');
+
+    expect(metricsSenderOptions).toHaveLength(1);
+    expect(metricsSenderOptions[0]).toMatchObject({ cookies: '', jwtToken: 'jwt-1' });
+    expect(metricsSenderOptions[0].credentialsSuperseded).toBeUndefined();
+    expect(sendSessionEnd).toHaveBeenCalledTimes(1);
+  });
+
   it('SessionEnd sends nothing when the helper finds no cookies', async () => {
-    readAnalyticsCookieAuth.mockResolvedValue({ cookies: '', credentialsSuperseded: superseded });
+    readAnalyticsAuth.mockResolvedValue({ kind: 'none', readTimedOut: false });
 
     await runSessionEnd('wiring-end-empty');
 

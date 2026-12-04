@@ -2,16 +2,19 @@
  * EPMCDME-16776 R2 / AC9: hook events of a login whose owner cannot be resolved yet are held durably (bound to that exact
  * login) and replayed by the daemon tick once the owner resolves, with NO new hook. Real: OtlpAgentAdapter hook flow,
  * resolveHookCredentials, withVerifiedOwner, stampEvidence, owner-pending store, OtlpInterceptor tick, spool append,
- * record-store, forwarderIdentity. Mocked: stored-credential read, daemon state, `/v1/user`, processSessionTick (no HTTP).
+ * record-store, forwarderIdentity. Mocked: stored-login resolution, daemon state, `/v1/user`, processSessionTick (no HTTP).
  * @group unit
  */
+import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const backendPolicy = new BackendPolicy();
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const m = vi.hoisted(() => ({
-  stored: undefined as unknown,
+  stored: undefined as unknown as import('@/providers/plugins/sso/auth/types.js').SSOAuth | null | undefined,
+  record: undefined as unknown,
   userInfo: vi.fn(),
   tick: vi.fn(),
 }));
@@ -25,6 +28,7 @@ vi.mock('@/utils/processes.js', async (orig) => ({
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: {
     getActiveProfileName: async () => 'work',
+    analyticsProjectOf: async () => undefined,
     load: async () => ({ codeMieProject: 'proj-at-hook-time' }),
     hasLocalConfig: async () => false,
     resolveProjectOrigin: async () => 'none',
@@ -34,7 +38,7 @@ vi.mock('@/utils/config.js', () => ({
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: async () => '1.0.0' }));
 vi.mock('../../session-project-pin.js', () => ({
   readPinnedProjectName: async () => undefined,
-  pinProjectName: async (_s: string, p: string) => p,
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('../../identity-resolver.js', async (orig) => ({
   ...(await orig<typeof import('../../identity-resolver.js')>()),
@@ -44,11 +48,12 @@ vi.mock('../../identity-resolver.js', async (orig) => ({
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({
   readState: async () => ({ syncCodeMieUrl: 'https://sync.example.com' }),
+  isDaemonAlive: async () => true,
+  readConnectionRecord: async () => m.record,
 }));
-vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: class {
-    getStoredCredentials = async () => m.stored ?? null;
-  },
+vi.mock('@/providers/plugins/sso/auth/index.js', async (orig) => ({
+  ...(await orig<typeof import('@/providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuthForUrl: async () => m.stored ?? null,
 }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (orig) => ({
   ...(await orig<object>()),
@@ -60,22 +65,23 @@ vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/auth-state.js', () => 
   markCredentialsStale: vi.fn(),
   resolveFreshCredentials: async () => m.stored,
 }));
-vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick }));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.js', () => ({ processSessionTick: m.tick, applyConsentRefusals: async () => 0, applyStoredDestinationRefusals: async () => 0 }));
 
 const { OtlpAgentAdapter } = await import('../../OtlpAgentAdapter.js');
 const { OtlpPlugin } = await import('@/providers/plugins/sso/proxy/plugins/otlp.plugin.js');
 const { OWNER_LOOKUP_COOLDOWN_MS } = await import('@/providers/core/credential-owner.js');
-const { pendingOwnerDir, OWNER_PENDING_MAX_BYTES } = await import('../owner-pending.js');
+const { pendingOwnerDir, OWNER_PENDING_MAX_BYTES, enqueuePendingOwner, listPendingOwnerEntries, fpDirName } = await import('../owner-pending.js');
 const { heldRetentionMs } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js');
 const { streamFile } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
 const { forwarderIdentity } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js');
 const { readStatus } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
 const { readRecord, recordKey } = await import('../record-store.js');
 const { apiIdentity, ownerHash } = await import('../api-identity.js');
+const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
 
 const API = 'https://codemie.example.com/code-assistant-api';
 const SESSION = 'sess-r2';
-const login = (cookie: string) => ({ cookies: { _oauth2_proxy: cookie }, apiUrl: API });
+const login = (cookie: string, apiUrl = API) => toSSOAuth({ type: 'cookie', record: { cookies: { _oauth2_proxy: cookie }, apiUrl } }, apiUrl);
 const user = (email: string) => ({ userId: 'u', name: 'n', username: 'x', email, applications: [], applications_admin: [] });
 
 class HookAdapter extends OtlpAgentAdapter<{ cwd: string; payload: Record<string, unknown>[] }> {
@@ -101,11 +107,17 @@ class HookAdapter extends OtlpAgentAdapter<{ cwd: string; payload: Record<string
 let home = '';
 const priorHome = process.env.CODEMIE_HOME;
 const sent = vi.fn();
-const deps = { ensureOtlpProxy: async () => undefined, forwardOtlpEventsToSpool: async (...a: unknown[]) => { sent(...a); return true; } };
+const deps = { policy: backendPolicy, ensureOtlpProxy: async () => undefined, forwardOtlpEventsToSpool: async (...a: unknown[]) => { sent(...a); return true; } };
 const hook = (a: HookAdapter, n = 1) =>
   a.processOtlpEvent(JSON.stringify({ cwd: home, payload: [{ session_id: SESSION, n, timestamp: '2026-11-03T10:00:00.000Z' }] }), deps as never);
 const pendingFiles = () => (existsSync(pendingOwnerDir()) ? readdirSync(pendingOwnerDir()).flatMap((d) => readdirSync(join(pendingOwnerDir(), d)).map((f) => join(pendingOwnerDir(), d, f))) : []);
-const daemon = () => new OtlpPlugin().createInterceptor({ credentials: m.stored, config: { targetApiUrl: API } } as never) as unknown as { tick: () => Promise<void> };
+const daemon = () => {
+  const snapshot = m.stored; // the interceptor's refresher snapshot at daemon start
+  return new OtlpPlugin().createInterceptor({
+    credentialRefresher: { get: () => snapshot },
+    config: { targetApiUrl: API },
+  } as never) as unknown as { tick: () => Promise<void> };
+};
 const spooled = () => (existsSync(streamFile(SESSION, 'hooks')) ? readFileSync(streamFile(SESSION, 'hooks'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
@@ -243,7 +255,7 @@ describe('isolation', () => {
     m.userInfo.mockRejectedValueOnce(new Error('down'));
     await hook(new HookAdapter());
 
-    m.stored = { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: 'https://other.example.com/code-assistant-api' };
+    m.stored = login('cookie-A', 'https://other.example.com/code-assistant-api');
     m.userInfo.mockResolvedValue(user('a@example.com'));
     later(OWNER_LOOKUP_COOLDOWN_MS + 1);
     await daemon().tick();
@@ -347,10 +359,45 @@ describe('unchanged paths', () => {
     expect(pendingFiles()).toHaveLength(0);
   });
 
-  it('no credentials at all: no hold, previous loss report', async () => {
+  it('no credentials at all, with a connection record and no stored destination: no hold, previous loss report', async () => {
     m.stored = null;
-    await hook(new HookAdapter());
+    m.record = { version: 1, profile: 'work', updatedAt: 'x' };
+    try {
+      await hook(new HookAdapter());
+    } finally {
+      m.record = undefined;
+    }
     expect(pendingFiles()).toHaveLength(0);
     expect(sent).not.toHaveBeenCalled(); // fail-closed as before: nothing delivered, nothing held without a login
+  });
+
+  it('no credentials, with neither a connection record nor a stored destination: nothing delivered, the batch is held', async () => {
+    m.stored = null;
+    await hook(new HookAdapter());
+    expect(pendingFiles()).toHaveLength(1);
+    expect(sent).not.toHaveBeenCalled();
+  });
+});
+
+describe('listPendingOwnerEntries', () => {
+  const entry = (fp: string, session_id: string) => ({
+    fp, agentName: 'claude-code-otlp', api_identity: 'api', session_id,
+    fields: { project: 'P', project_source: 'profile' } as never, events: [{ n: 1 }],
+  });
+
+  it('answers nothing without a queue', async () => {
+    expect(await listPendingOwnerEntries()).toEqual([]);
+  });
+
+  it('answers every readable entry with the folder it is held under, skipping unreadable files', async () => {
+    const fpA = 'a'.repeat(40);
+    const fpB = 'dest-' + 'b'.repeat(32);
+    expect(await enqueuePendingOwner(entry(fpA, 's1'))).toBe(true);
+    expect(await enqueuePendingOwner(entry(fpB, 's2'))).toBe(true);
+    mkdirSync(join(pendingOwnerDir(), fpDirName(fpB)), { recursive: true });
+    writeFileSync(join(pendingOwnerDir(), fpDirName(fpB), '1800000000000-0123456789abcdef.json'), '{not json');
+    const listed = await listPendingOwnerEntries();
+    expect(listed.map((e) => [e.session_id, e.binding]).sort()).toEqual([['s1', fpDirName(fpA)], ['s2', fpDirName(fpB)]]);
+    expect(listed.find((e) => e.session_id === 's1')?.fields.project).toBe('P');
   });
 });

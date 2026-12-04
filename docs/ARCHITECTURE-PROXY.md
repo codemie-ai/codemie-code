@@ -45,7 +45,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 
 - ✅ **KISS (Keep It Simple)**: Core does ONE thing - forwards HTTP with streaming
 - ✅ **SOLID**: Single Responsibility, Open/Closed via plugins, Dependency Injection
-- ✅ **Zero Buffering**: True HTTP streaming with no body buffering (buffering is an opt-in exception for a few auth/reasoning-state hooks, see §6.5 and §6.9)
+- ✅ **Zero Buffering**: True HTTP streaming with no body buffering (buffering is an opt-in exception for a few auth/reasoning-state hooks, see §6.1 and §6.8)
 - ✅ **Plugin-Based**: Core is stable, features added via plugins
 - ✅ **Fail-Safe**: Plugin failures don't break proxy flow
 
@@ -71,7 +71,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 │  │  [3]   MCP Auth               → MCP OAuth proxy & URL rewrite│
 │  │  [5]   Endpoint Blocker       → block unwanted endpoints early│
 │  │  [7]   Gateway Key            → validate local daemon bearer key│
-│  │  [10]  SSO Auth / JWT Auth    → Inject cookies / bearer token│
+│  │  [10]  Auth Injection         → Inject cookies / bearer token│
 │  │  [14]  Claude/Kimi/Codex Normalizers → per-agent body fixes │
 │  │  [15]  Request Sanitizer      → strip unsupported reasoning params│
 │  │  [16]  Codex/Copilot Encrypted-Content Sanitizers → reasoning replay retry│
@@ -198,7 +198,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 **Plugin Priority Levels** (current, see §6 for the full plugin list):
 
 - **0-3**: MCP protocol handling (MCP Auth: 3)
-- **4-10**: Endpoint blocking, gateway/local auth, and upstream authentication (Endpoint Blocker: 5, Gateway Key: 7, SSO Auth: 10, JWT Auth: 10)
+- **4-10**: Endpoint blocking, gateway/local auth, and upstream authentication (Endpoint Blocker: 5, Gateway Key: 7, Auth Injection: 10)
 - **11-19**: Per-agent request normalization and sanitization (Claude/Kimi/Codex Normalizers: 14, Request Sanitizer: 15, Codex/Copilot Encrypted-Content Sanitizers: 16, VS Code Request Normalizer: 17)
 - **20-50**: Header manipulation and observability (Header Injection: 20, Logging: 50)
 - **100**: Session sync (SSO Session Sync: 100)
@@ -366,7 +366,7 @@ Detailed Flow:
    │   (GatewayKeyPlugin returning a 401 before auth injection runs); any
    │   plugin returning false here falls through to onRequest() below
    ├─ Run onRequest() hooks (priority order), e.g.:
-   │   ├─ SSOAuthPlugin / JWTAuthPlugin: inject cookies / bearer token
+   │   ├─ AuthInjectionPlugin: inject the resolved SSO credential (cookies / bearer token)
    │   ├─ Claude/Kimi/Codex request normalizers: fix up model-specific body fields
    │   ├─ RequestSanitizerPlugin: strip unsupported reasoning params
    │   ├─ Codex/Copilot encrypted-content sanitizers: forward reasoning state as-is
@@ -445,9 +445,9 @@ Benefits:
 - Real-time data delivery
 
 Exceptions (deliberate, narrow buffering):
-- MCP Auth buffers small JSON auth-metadata responses to rewrite embedded URLs (§6.5)
+- MCP Auth buffers small JSON auth-metadata responses to rewrite embedded URLs (§6.1)
 - Codex/Copilot encrypted-content sanitizers buffer a response only after detecting a
-  reasoning-state replay rejection, to retry with state stripped (§6.9)
+  reasoning-state replay rejection, to retry with state stripped (§6.8)
 ```
 
 ---
@@ -559,32 +559,25 @@ It implements `handleRequest`, not `onRequest`: clients send these requests with
 
 **Hook used**: `handleRequest`, not `onRequest` — this plugin runs in the earlier full-bypass phase (§4.1) so an invalid key is rejected (401) before any auth-injection or normalization plugin sees the request. On a valid key it returns `false` and the request falls through to the normal `onRequest` pipeline.
 
-### 6.4 SSO Auth Plugin
+### 6.4 Auth Injection Plugin
 
-**Priority**: 10 (must run early, alongside JWT Auth)
-**File**: `sso-auth.plugin.ts`
+**Priority**: 10 (must run early)
+**File**: `auth-injection.plugin.ts` (id `@codemie/proxy-auth`)
 
-**Purpose**: Inject SSO cookies into requests for enterprise authentication
+**Purpose**: One interceptor for every upstream credential type. It replaces the former separate SSO-cookie and JWT-bearer plugins; the SSO auth module (`src/providers/plugins/sso/auth/`) is the only place that decides whether the credential is cookies or a JWT.
 
 **Behavior**:
 
-- Reads cookies from PluginContext credentials
-- Builds Cookie header from key-value pairs
-- Only runs when SSO credentials present
-- Executes in onRequest() hook
+- Calls the shared `CredentialRefresher.refresh()` on every request, which returns the current `SSOAuth` (throttled re-read of the credential store, so a re-login that changed the credential type reaches live requests without a proxy restart)
+- Applies `SSOAuth.headers` (a `cookie` header for cookies, an `authorization: Bearer ...` header for a JWT) to the request and records the credential on `context.sentAuth`, so later hooks can tell which credential a rejected request carried
+- Rejects an expired credential locally only when `source: 'explicit'` (`--jwt-token`, `CODEMIE_JWT_TOKEN`, the bearer-auth profile's token; nothing can rotate those). A store-sourced login is sent upstream even when expired, so the server's rejection drives `SSOSessionExpiryPlugin`'s re-login
+- Registers a no-op interceptor when no credential refresher exists (non-SSO providers)
+- Executes in the `onRequest()` hook
 
 **Architecture**:
 
-- Single responsibility: Cookie injection
-- No state maintained between requests
-- Fails if credentials missing
-
-### 6.5 JWT Auth Plugin
-
-**Priority**: 10 (alternative to SSO Auth — mutually exclusive per `ProxyConfig.authMethod`)
-**File**: `jwt-auth.plugin.ts`
-
-**Purpose**: Injects a Bearer `Authorization` header from a JWT token (CLI arg, `CODEMIE_JWT_TOKEN` env var, or credential store) instead of SSO cookies, for the `authMethod: 'jwt'` path.
+- Single responsibility: header injection; no branching on credential type outside the SSO auth module's own output (`SSOAuth.headers`) apart from logging
+- No per-request state beyond the refresher's cache
 
 ### 6.6 Per-Agent Request Normalizers
 
@@ -698,7 +691,7 @@ On `/v1/metrics` the proxy does not inject `X-CodeMie-Client`, `X-CodeMie-Reposi
 - ✅ **Unified Orchestration**: Sessions are discovered and read once, then handed to multiple pluggable processors (metrics, conversations) — zero duplicated I/O
 - ✅ **Agent-Agnostic**: Adapters support Claude, Gemini, and others behind a common interface
 - ✅ **Session-Level Sync**: Plugin is session-scoped (syncs only current session); other sessions' stranded / undelivered records are delivered by the wrapper's start pass through this launch's own send path, same CodeMie host only
-- ✅ **SSO-Only Operation**: Only runs when credentials are SSO cookies (guards against JWT-only sessions)
+- ✅ **Credential-Agnostic**: Runs for any resolved SSO credential (cookies or JWT); the refresher supplies whichever type the store holds now
 - ✅ **Opt-Out via createInterceptor()**: Throws `ConfigurationError` (not a separate flag) when session ID, SSO credentials, client type, or sync-enabled config is missing — the plugin simply isn't registered for that session
 
 #### 6.12.2 Architecture
@@ -963,6 +956,17 @@ The OTLP plugin (`otlp.plugin.ts`) receives Claude Code OTel data and hook event
 
 The decision is per hook event: a session that starts outside and later enters a tracked project becomes sendable from then on, but a tracked session whose first hook arrives after the wait limit loses the OTEL bytes received before that.
 
+
+### 6.15 Session Proxy Analytics
+
+Two kinds of proxy carry analytics, and each session is reported by exactly one of them.
+
+**The session proxy (one per SSO launch).** A `codemie-<agent>` launch on CodeMie inference (an SSO profile) starts its own `CodeMieProxy` inside the launching process (`BaseAgentAdapter.setupProxy`, §9.1 step 3a). Its config carries the launch's **analytics destination** — the launch profile's project, the environment address (the profile's sync API URL, else the login's API base) and the login owner, no credentials — and a random per-launch **analytics key** (`ProxyConfig.analyticsDestination`, `analyticsKey`). The launcher hands them to the agent and its hooks through the environment (`CODEMIE_SESSION_ANALYTICS_URL`, `_KEY`, `_OWNER`, `_ENV_URL`); `destinationFromEnv()` (`src/cli/commands/shared/analytics-collection/destination.ts`) turns them back into the destination, and `resolveCollection()` then answers it under `SessionProxyPolicy`, reading no daemon state. The key guards only the session proxy's `/v1/analytics/*` routes (model routes stay open); it is never part of the destination and never logged. Claude Code's OTel and hooks and Copilot CLI's hooks go to that proxy: Claude's OTel through the per-launch `--settings` file (never `~/.claude/settings.json`, whose `env` would win over the process environment), its hooks from the plugin the launcher ships, Copilot's from the hook file the launcher writes into its managed `$COPILOT_HOME`. A connector's hooks installed by `proxy connect` stand down in such a process (`codemie hook --source`), so each event is sent once. The folder exclusions, `--scope project` and `proxy analytics disable` do not apply to these sessions. A launch whose login has no owner carries no destination and stays on the background path; a JWT launch sets `CODEMIE_SESSION_ANALYTICS_OFF=jwt`, prints one notice and reports no analytics (session sync is unchanged).
+
+**The background proxy (the daemon).** Every other session — native Claude Code, the VS Code extension, Claude Desktop, Copilot CLI and Copilot Chat, and launches with no session proxy (LiteLLM, Bedrock, API key, a personal subscription) — is reported by the daemon to the **background destination**, which `proxy connect` saves by value in `~/.codemie/background-destination.json` (`stored-destination.ts`; the user-facing rules are in [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#the-background-destination)). That file is the analytics attribution source of background sessions: the hook's stamp and project (`backgroundDestination()`), the daemon's sync API URL and the login it forwards with (`daemonAnalyticsOf()`, `usableLoginFor`), the Cowork producer and the held-batch replay all read it. The daemon's own project, sent on proxied model requests by the header-injection plugin (§6.10), stays the profile's and never follows it. Only a home upgraded from an earlier version, with a connection record (`proxy-connection.json`) and no stored destination, still builds the background destination from the recorded profile (`coldStartTarget`); the hook's daemon cold start keeps reading that record for its start target either way.
+
+**Spool segments.** A session with a destination is spooled in a segment of the spool root named by its environment and owner (`spoolSegment()`: `dest-<32 hex>` of a hash of the pair), and its destination record (`<sessionId>.destination.json` at the spool root) is written once, atomically, by the proxy from its own config, never from a request body. A proxy walks the spool root and its own segment only: a session proxy the segment of its destination, the background daemon the segment of its owner on its environment, recomputed when its login changes owner. A segment no proxy matches is kept until its evidence record's idle limit (90 days by default), and a proxy never applies that idle removal to its own segment. A session proxy sends an ended hooks-only session without the completeness wait on stop; whatever it leaves is sent by the next proxy of the same environment and owner, session or background. Records written before segments existed stay in the spool root and are sent as before. The per-session lines of `proxy analytics status` and `proxy doctor` read the root, every segment and the owner-pending queue ([COMMANDS.md](COMMANDS.md#per-session-lines)).
+
 ---
 
 ## 7. Quality Attributes
@@ -1035,8 +1039,7 @@ src/providers/plugins/sso/proxy/
     ├── mcp-auth.plugin.ts                             # priority 3
     ├── endpoint-blocker.plugin.ts                     # priority 5
     ├── gateway-key.plugin.ts                          # priority 7
-    ├── sso-auth.plugin.ts                             # priority 10
-    ├── jwt-auth.plugin.ts                             # priority 10
+    ├── auth-injection.plugin.ts                       # priority 10
     ├── claude-request-normalizer.plugin.ts            # priority 14
     ├── kimi-request-normalizer.plugin.ts               # priority 14
     ├── codex-request-normalizer.plugin.ts              # priority 14
@@ -1308,7 +1311,7 @@ src/providers/plugins/sso/session/
 **Solution**: Re-authenticate with auth command
 
 **Problem**: Session sync not working
-**Diagnosis**: Check plugin enabled in config/env; confirm credentials are SSO (not JWT)
+**Diagnosis**: Check plugin enabled in config/env; confirm an SSO login exists (cookies or JWT) for the session's CodeMie URL
 **Solution**: Enable via `CODEMIE_SESSION_SYNC_ENABLED` or `profiles[name].session.sync.enabled`
 
 **Problem**: Daemon restarts repeatedly / marked unhealthy

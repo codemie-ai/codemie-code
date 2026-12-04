@@ -27,6 +27,10 @@ import { exec } from '@/utils/exec.js';
 import { parseRoutingHeaders } from '@/utils/routing-headers.mjs';
 import { parseBackendModelName, applyBedrockRegionalPremium } from '@/utils/bedrock-pricing.mjs';
 import { deriveMachineEncryptionKey, decryptWithKey, deriveUrlStorageKey, deriveLegacyUrlStorageKey } from '@/utils/credential-crypto.js';
+// Cookie-vs-JWT selection is the SSO plugin's own pure module (keytar-free, so it bundles), shared
+// with every other request path instead of a statusline-local copy of the rules.
+import { selectRecord, toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
+import type { RecordCandidate } from '@/providers/plugins/sso/auth/selection.js';
 // Model-id → rate-card-key resolution is the same module src/utils/pricing.ts's resolvePrice() uses,
 // so the live statusline cost and the analytics report cannot price one id differently.
 import { priceTableKey, resolvePriceKey } from '@/utils/price-resolution.js';
@@ -64,18 +68,28 @@ async function readStoredCredsFile(jwtPrefix, codeMieUrl) {
   return readCredsFile(path.join(CREDS_DIR, `${jwtPrefix}${deriveLegacyUrlStorageKey(codeMieUrl)}.enc`));
 }
 
+/**
+ * Auth headers for the budget request. Reads both credential files (no keychain here) and lets the
+ * SSO plugin's selection rules (`selectRecord`) pick between them, the same rules every other
+ * CodeMie request path uses. A record that is not an object of the expected shape is skipped, so
+ * a corrupt file never throws.
+ */
 export async function getAuthHeaders(codeMieUrl) {
-  const sso = await readStoredCredsFile('', codeMieUrl);
-  if (sso?.cookies) {
-    return { cookie: Object.entries(sso.cookies).map(([k, v]) => `${k}=${v}`).join(';') };
+  const [sso, jwt] = await Promise.all([
+    readStoredCredsFile('', codeMieUrl),
+    readStoredCredsFile('jwt-', codeMieUrl),
+  ]);
+
+  const candidates: RecordCandidate[] = [];
+  if (sso && typeof sso === 'object' && sso.cookies && typeof sso.cookies === 'object') {
+    candidates.push({ type: 'cookie', record: sso });
+  }
+  if (jwt && typeof jwt === 'object' && typeof jwt.token === 'string') {
+    candidates.push({ type: 'jwt', record: jwt });
   }
 
-  const jwt = await readStoredCredsFile('jwt-', codeMieUrl);
-  if (jwt?.token) {
-    return { authorization: `Bearer ${jwt.token}` };
-  }
-
-  return null;
+  const selected = selectRecord(candidates);
+  return selected ? toSSOAuth(selected, codeMieUrl).headers : null;
 }
 
 // --- Pure functions (unit-testable, no filesystem/network access) ---
@@ -591,7 +605,9 @@ export function fmt(n) {
 const C = {
   reset:  '\x1b[0m',
   purple: '\x1b[38;2;177;185;249m',
+  boldPurple: '\x1b[1;38;2;177;185;249m',
   green:  '\x1b[0;32m',
+  brightGreen: '\x1b[1;92m',
   yellow: '\x1b[0;33m',
   red:    '\x1b[0;31m',
   cyan:   '\x1b[0;36m',
@@ -623,8 +639,16 @@ export function truncate(text, max) {
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('')}…`;
 }
 
-export function buildStatusLine({ projectName, branch, model, actualModel, ctxPct, tokIn, tokOut, cost, costExact, durationMs, budget = null as { pct: number; text: string } | null, budgetError = null as string | null }) {
+// A CodeMie-managed session is launched with CODEMIE_SESSION_ID (same discriminator as launchMode()
+// in src/agents/core/evidence/routing.ts). An empty or whitespace-only value counts as not managed.
+export function isManagedSession(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.CODEMIE_SESSION_ID?.trim());
+}
+
+export function buildStatusLine({ projectName, branch, model, actualModel, ctxPct, tokIn, tokOut, cost, costExact, durationMs, budget = null as { pct: number; text: string } | null, budgetError = null as string | null, managed = false }) {
   const parts: string[] = [];
+
+  if (managed) parts.push(`${c(C.boldPurple, '[')}${c(C.brightGreen, '⏺')}${c(C.boldPurple, ' CodeMie]')}`);
 
   if (projectName) parts.push(c(C.purple, `[${truncate(projectName, MAX_PROJECT_CHARS)}]`));
   if (budget)            parts.push(c(budgetColor(budget.pct), budget.text));
@@ -863,7 +887,7 @@ export async function main() {
   // unreachable API, no such endpoint) is not worth a permanent warning slot — the segment simply
   // disappears until a lookup succeeds.
   const budgetError = budgetResult.budgetError === 'reauthenticate' ? budgetResult.budgetError : null;
-  process.stdout.write(buildStatusLine({ ...basic, budget: budgetResult.budget, budgetError, branch, actualModel, cost, costExact }));
+  process.stdout.write(buildStatusLine({ ...basic, budget: budgetResult.budget, budgetError, branch, actualModel, cost, costExact, managed: isManagedSession() }));
 }
 
 // Compares decoded paths (not raw strings) so this correctly matches even when the

@@ -16,7 +16,7 @@ import {
  * cursors only and never touches this directory. Only `sweepRecords` evicts, and never a record a
  * pending spool range still relies on. The backend session binding outlives this local retention.
  * Records are user-local and never sent as such: only named fields become request headers (`evidenceHeaders`), so a
- * local-only fact such as `session_folder` or `projectBinding` never leaves the machine.
+ * local-only fact such as `session_folder`, `projectBinding` or `po` never leaves the machine.
  */
 
 const DAY_MS = 86_400_000;
@@ -41,6 +41,8 @@ export interface EvidenceFields {
   negotiate_publication?: true;
   /** Frozen `collection_generation` at the first stamp; absent = 0. */
   collection_generation?: number;
+  /** Agent whose own collection controls govern this record; absent = the Claude controls (generation). */
+  agent?: 'copilot-cli-otlp';
   /** Frozen reference of the explicit work-consent entry that applied at the first stamp (no path); absent = no consent. */
   consent_ref?: string;
   /**
@@ -51,6 +53,19 @@ export interface EvidenceFields {
   session_folder?: string;
   /** Local-only: how the launcher bound `project` (CODEMIE_PROJECT_BINDING); never sent to the backend. */
   projectBinding?: ProjectBindingState;
+  /**
+   * Local-only project origin: `'p'` when `project` is the proxy profile's analytics project
+   * (`resolveAnalyticsProject`), so the folder-change check does not compare it with the cwd project. Absent = config
+   * or env. Kept to 9 serialized characters so `session_folder` still fits at the maximum field lengths. Never sent;
+   * a distinct backend source would be mapped from it at send time (`evidenceHeaders`), never stored as a new
+   * `project_source` value. Read it through {@link isProxyOrigin}.
+   */
+  po?: 'p';
+}
+
+/** Whether a record's (or owner-pending entry's) project is the proxy profile's analytics project. */
+export function isProxyOrigin(fields: Pick<EvidenceFields, 'po'>): boolean {
+  return fields.po === 'p';
 }
 
 export interface EvidenceRecord extends EvidenceFields {
@@ -163,10 +178,12 @@ function validate(key: string, raw: string): EvidenceRecord | undefined {
   if (r.funding_route !== undefined && !['api_based', 'subscription', 'unknown'].includes(r.funding_route as string)) return undefined;
   if (r.negotiate_publication !== undefined && (r.negotiate_publication !== true || r.funding_route === undefined)) return undefined;
   if (r.collection_generation !== undefined && !(Number.isSafeInteger(r.collection_generation) && (r.collection_generation as number) >= 0)) return undefined;
+  if (r.agent !== undefined && r.agent !== 'copilot-cli-otlp') return undefined;
   if (r.consent_ref !== undefined && !(typeof r.consent_ref === 'string' && /^[0-9a-f]{16}$/.test(r.consent_ref))) return undefined;
   if (r.consent_ref !== undefined && r.funding_route === undefined) return undefined; // consent exists only on the new contract
   if (r.session_folder !== undefined && (typeof r.session_folder !== 'string' || r.session_folder.length === 0)) return undefined;
   if (r.projectBinding !== undefined && !parseProjectBinding(r.projectBinding)) return undefined;
+  if (r.po !== undefined && r.po !== 'p') return undefined;
   if (typeof r.created !== 'number' || typeof r.last_used !== 'number') return undefined;
   if (limitViolation(r, raw)) return undefined;
   return r as unknown as EvidenceRecord;

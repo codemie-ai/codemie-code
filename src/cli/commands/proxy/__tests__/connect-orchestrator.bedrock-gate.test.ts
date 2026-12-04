@@ -5,6 +5,9 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
@@ -13,6 +16,8 @@ vi.mock('../../../../utils/config.js', () => ({
     getActiveProfileName: vi.fn(),
     loadLocalConfigProfile: vi.fn(),
     loadGlobalConfigProfile: vi.fn(),
+    // The global analytics project of the one profile these tests load (`p`): the project connect saves.
+    analyticsProjectOf: vi.fn(async () => 'proj'),
   },
 }));
 vi.mock('../../../../providers/index.js', () => ({
@@ -40,9 +45,11 @@ vi.mock('../health-check.js', () => ({
   fetchProxyHealth: vi.fn(async () => { throw new TypeError('fetch failed'); }),
 }));
 vi.mock('../connectors/desktop.js', () => ({
+  CODEMIE_DESKTOP_CONFIG_NAME: 'CodeMie Proxy',
   writeDesktopConfig: vi.fn(),
   getDesktopBaseDir: vi.fn().mockReturnValue('/mock/desktop/base'),
   getDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/applied.json'),
+  getCodeMieDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/codemie.json'),
   mapCanonicalToDesktop: vi.fn().mockReturnValue([]),
   summarizeManagedOauthShapes: vi.fn().mockReturnValue({ oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 }),
   describeManagedSettingsOverride: vi.fn().mockReturnValue(null),
@@ -82,7 +89,11 @@ vi.mock('../connectors/managed-mcp-remote.js', () => ({
   fetchManagedMcpServers: vi.fn().mockResolvedValue([]),
 }));
 vi.mock('../../../../providers/integration/setup-ui.js', () => ({ displaySetupInstructions: vi.fn() }));
-vi.mock('../../../../providers/plugins/sso/sso.auth.js', () => ({ CodeMieSSO: vi.fn() }));
+vi.mock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuth: vi.fn(),
+  resolveSSOAuthForUrl: vi.fn(),
+}));
 vi.mock('../../../../cli/commands/skills/setup/sync.js', () => ({
   syncRegisteredSkills: vi.fn().mockResolvedValue(undefined),
 }));
@@ -117,7 +128,7 @@ function emptyResult(backupDir: string | null = null): { backupDir: string | nul
 async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
   const { ConfigLoader } = await import('../../../../utils/config.js');
   const { ProviderRegistry } = await import('../../../../providers/index.js');
-  const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
+  const { resolveSSOAuth, resolveSSOAuthForUrl } = await import('../../../../providers/plugins/sso/auth/index.js');
   const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
   const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
   vi.mocked(ConfigLoader.load).mockResolvedValue({
@@ -131,9 +142,23 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
     name: 'ai-run-sso',
     authType: 'sso',
   } as ReturnType<typeof ProviderRegistry.getProvider>);
-  vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-    return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 't' }) };
-  } as unknown as typeof CodeMieSSO);
+  // One SSO-backed profile and a login with its environment and owner: the background destination connect saves.
+  vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+    [{ name: 'p', profile: { provider } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+  );
+  const login = {
+    type: 'cookie' as const,
+    apiUrl: 'https://x.example.com/code-assistant-api',
+    url: 'https://x.example.com',
+    headers: { cookie: 'session=c' },
+    authValue: 'session=c',
+    fingerprint: 'fp',
+    cookies: { session: 'c' },
+    email: 'u@example.com',
+    source: 'store' as const,
+  };
+  vi.mocked(resolveSSOAuth).mockResolvedValue(login);
+  vi.mocked(resolveSSOAuthForUrl).mockResolvedValue(login);
   vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
   vi.mocked(spawnDaemon).mockResolvedValue({
     pid: process.pid,
@@ -151,7 +176,7 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
   const { writeDesktopConfig } = await import('../connectors/desktop.js');
   const { getVsCodeClaudeCodeSettingsPath } = await import('../connectors/vscode-claude-code.js');
   const { canPromptForProject } = await import('@/utils/interactive.js');
-  vi.mocked(writeDesktopConfig).mockReset().mockResolvedValue('/desktop/config.json');
+  vi.mocked(writeDesktopConfig).mockReset().mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
   vi.mocked(getVsCodeClaudeCodeSettingsPath).mockReset().mockImplementation((insiders?: boolean) =>
     insiders ? '/mock/vscode-insiders/User/settings.json' : '/mock/vscode/User/settings.json'
   );
@@ -177,16 +202,25 @@ function spyConsole(): { restore: () => void; err: () => string } {
 describe('connectTargets: Bedrock settings conflict gate', () => {
   let console_: ReturnType<typeof spyConsole>;
 
-  beforeEach(() => {
+  let home: string;
+
+  beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     process.exitCode = 0;
     console_ = spyConsole();
+    // The background destination a connect saves stays in this test's own home.
+    home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
+    vi.stubEnv('CODEMIE_HOME', home);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     console_.restore();
     process.exitCode = 0;
+    vi.unstubAllEnvs();
+    // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+    await (await import('../../../../utils/logger.js')).logger.close();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('warns only for Claude Code analytics alone: no prompt, no paths, flow connect-otlp-only', async () => {
@@ -243,7 +277,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     expect(vi.mocked(detectAndAsk).mock.calls[0][0]).toMatchObject({ canPrompt: false });
   });
 
-  it('resolves the Desktop applied and managed files and hands the profile to the gate; project layers are never supplied', async () => {
+  it('resolves the CodeMie Desktop config and managed files and hands the profile to the gate; project layers are never supplied', async () => {
     await setupHappyMocks();
     const { detectAndAsk } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
@@ -254,7 +288,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     expect(input.flow).toBe('connect-desktop');
     expect(input.profile).toMatchObject({ provider: 'ai-run-sso' });
     expect(input.paths).toEqual({
-      desktopApplied: '/mock/desktop/base/configLibrary/applied.json',
+      desktopApplied: '/mock/desktop/base/configLibrary/codemie.json',
       desktopManaged: '/mock/desktop/managed-settings.json',
     });
     expect(input.paths).not.toHaveProperty('projectSettings');
@@ -407,7 +441,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
   it('does not change a no-conflict connect: inert apply, targets written, exit code 0', async () => {
     await setupHappyMocks();
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: { claudeDesktop: true } });

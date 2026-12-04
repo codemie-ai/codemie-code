@@ -1,14 +1,21 @@
 import { logger } from '@/utils/logger.js';
 import { extractRepository } from '@/utils/paths.js';
-import { AnalyticsSourceError } from '@/utils/errors.js';
+import { AnalyticsSourceError, CodeMieError } from '@/utils/errors.js';
 import { boundedText, maskAndBoundFields, MAX_PROMPT_CHARS } from './otlp-field-limits.js';
-import { AgentAdapterType, type OtlpAdapterDeps } from './types.js';
+import { AgentAdapterType, type CollectionPolicy, type OtlpAdapterDeps } from './types.js';
 import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.js';
 import { resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
-import { stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
-import { frozenProfileOf, type EvidenceRecord } from './evidence/record-store.js';
-import { enqueuePendingOwner } from './evidence/owner-pending.js';
+import { PROJECT_UNRESOLVED, stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
+import { frozenProfileOf, isProxyOrigin, type EvidenceRecord } from './evidence/record-store.js';
+import { enqueuePendingOwner, type PendingFields } from './evidence/owner-pending.js';
+import { markOwnerlessSessionStart } from './evidence/ownerless-session.js';
+import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from './evidence/unresolved-start.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readSessionDestination } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.js';
+import { isSafeSessionId } from './session-id.js';
+import { readsDaemonState } from './destination-source.js';
 
 export type ForwardDecision<TBlockOutput = Record<string, unknown>> =
   | {
@@ -25,10 +32,15 @@ export interface OtlpHookContext {
   cwd: string;
   /** Only for prompt-submit style events; enables the marker/mention story tiers. */
   prompt?: string;
-  /** Pins the resolved project per session (see `resolveProjectName`); omitted adapters get the unpinned, per-hook-cwd behavior. */
+  /** Pins the analytics project per session (see `resolveAnalyticsProject`); omitted adapters get the unpinned, per-hook behavior. */
   sessionId?: string;
   /** Optional tool evidence, resolved with the context before the shared persistence step. */
   evidenceInputs?: EvidenceInputs;
+  /**
+   * Where this hook's analytics go (set by the base class): for a session-proxy hook the session's recorded destination
+   * (no intake, no key: those stay with the sender). Absent, `null` or background: the sites read daemon state as before.
+   */
+  destination?: AnalyticsDestination | null;
 }
 
 /** Agent-independent fields resolved by the base class at hook time. */
@@ -41,6 +53,12 @@ interface PreparedForward {
   failure?: string;
   /** The events are durably held for their login (owner not resolved yet): the hook batch counts as accepted. */
   pendingStored?: true;
+  /** The stamped record and its login, from which an undelivered batch can be held (see `holdsUntilDelivered`). */
+  stamped?: { record: EvidenceRecord; fp: string };
+  /** The batch carries this session's held start (`unresolved-start.ts`): released once the batch is accepted. */
+  releasesHeldStart?: string;
+  /** A session-proxy batch with no usable login: the session proxy holds `events` for the destination's owner. */
+  ownerPending?: NonNullable<NonNullable<Parameters<OtlpAdapterDeps['forwardOtlpEventsToSpool']>[2]>['ownerPending']>;
 }
 
 /** Common fields an event may bring itself: its own non-empty value wins. All others are stamped. */
@@ -77,7 +95,53 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   }
   readonly type = AgentAdapterType.OTLP;
 
+  /** The policy of the `processOtlpEvent` call in progress. */
+  private activePolicy?: CollectionPolicy;
+
+  /** The collection policy of the hook being processed; only set inside `processOtlpEvent`. */
+  protected get policy(): CollectionPolicy {
+    if (!this.activePolicy) throw new CodeMieError(`[${this.name}] no collection policy outside processOtlpEvent`);
+    return this.activePolicy;
+  }
+
+  /** The policy an `isTracked` gate asks whether every session is tracked; none outside `processOtlpEvent`. */
+  protected get trackingPolicy(): Pick<CollectionPolicy, 'alwaysTracked'> | undefined {
+    return this.activePolicy;
+  }
+
+  /** The destination of the `processOtlpEvent` call in progress. */
+  private activeDestination: AnalyticsDestination | null = null;
+
+  /** The destination of the hook being processed (`null`: none resolved, the background daemon's sites as before). */
+  protected get destination(): AnalyticsDestination | null {
+    return this.activeDestination;
+  }
+
   public async processOtlpEvent(rawHookInput: string, deps: OtlpAdapterDeps): Promise<void> {
+    this.activePolicy = deps.policy;
+    this.activeDestination = deps.destination ?? null;
+    try {
+      await this.processWithPolicy(rawHookInput, deps);
+    } finally {
+      this.activePolicy = undefined;
+      this.activeDestination = null;
+    }
+  }
+
+  /**
+   * The destination this hook's session goes to: a session-proxy session keeps the destination its session proxy
+   * recorded when it first spooled the session (project, environment, owner); until that record exists, the current
+   * launch's own. The hook only reads the record: the session proxy alone creates it, from its launch configuration.
+   * Any other destination as resolved.
+   */
+  private async sessionDestination(sessionId: string | undefined): Promise<AnalyticsDestination | null> {
+    const current = this.activeDestination;
+    if (current?.source !== 'session-proxy' || !sessionId || !isSafeSessionId(sessionId)) return current;
+    const recorded = await readSessionDestination(sessionId);
+    return recorded ? { ...current, project: recorded.project, environmentUrl: recorded.environmentUrl, owner: recorded.owner } : current;
+  }
+
+  private async processWithPolicy(rawHookInput: string, deps: OtlpAdapterDeps): Promise<void> {
     const { ensureOtlpProxy, forwardOtlpEventsToSpool } = deps;
     // JSON.parse failures intentionally propagate to the caller.
     const hookInput = this.parseHookInput(rawHookInput);
@@ -85,6 +149,13 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       logger.debug(`[${this.name}] hook payload has an unknown shape, ignoring`);
       return;
     }
+    // A do-not-send destination (a JWT launch) has nothing to collect: no gate, no transition check, no evaluation and
+    // so no block, wait or output of theirs.
+    if (this.activeDestination?.source === 'none') {
+      logger.debug(`[${this.name}] analytics are not reported for this launch, ignoring hook event`);
+      return;
+    }
+    this.activeDestination = await this.sessionDestination(this.sessionIdOf(hookInput));
 
     // INVARIANT - do not weaken. An untracked project must produce NO hooks data
     // in the daemon spool, must not start the daemon, and must not run the SSO
@@ -95,21 +166,30 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     // data to the backend.
     if (!(await this.isTracked(hookInput))) {
       logger.debug(`[${this.name}] project not in analytics allowlist, ignoring hook event`);
-      await this.onUntrackedHook(hookInput);
+      await this.policy.onUntracked(this.sessionIdOf(hookInput), await this.untrackedByFilter(hookInput), () => this.onUntrackedHook(hookInput));
       return;
     }
 
-    // Per-hook session transition check (stop markers, folder / consent / generation changes). Adapters without one continue.
-    if ((await this.transitionGate(hookInput)) === 'stop') return;
+    // The background destination's lookup reads daemon state and stored credentials: only a tracked hook pays for it.
+    if (!this.activeDestination && deps.resolveDestination) this.activeDestination = await deps.resolveDestination();
+
+    // The policy decides whether the adapter's per-hook session transition check (stop markers, folder / consent /
+    // generation changes) runs: the backend policy runs it and answers what it answered, a deferred decision included;
+    // adapters without one continue.
+    const transition = await this.policy.admit(this.sessionIdOf(hookInput), () => this.transitionGate(hookInput));
+    if (transition === 'stop') return;
 
     try {
       try {
         const event = (hookInput as { hook_event_name?: unknown }).hook_event_name;
-        await ensureOtlpProxy(this.name, typeof event === 'string' ? event : undefined);
+        // Only a hook bound for the background daemon starts it: a session proxy's intake is the launch's own.
+        if (readsDaemonState(this.destination)) await ensureOtlpProxy(this.name, typeof event === 'string' ? event : undefined);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logger.warn(`[${this.name}] ensureOtlpProxy failed (non-blocking): ${message}`);
       }
+
+      if (transition === 'retry-after-proxy-start' && (await this.transitionGate(hookInput)) !== 'continue') return;
 
       const decision = await this.evaluate(hookInput);
       if (decision.decision === 'block') {
@@ -119,9 +199,10 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       }
 
       // Commit-after-send: a handler with a cursor to protect (parse-state offsets) hands
-      // back `finalize`, which persists its state only when `accepted` is true. This keeps
-      // the whole invocation's events a single all-or-nothing unit: on failure nothing is
-      // committed, so the next hook re-derives and re-sends the same events.
+      // back `finalize`, which persists its state only when `accepted` is true: the spool
+      // took the batch, or it is durably in the owner-pending queue. This keeps the whole
+      // invocation's events a single all-or-nothing unit: on failure nothing is committed,
+      // so the next hook re-derives and re-sends the same events.
       let accepted = false;
       try {
         if (decision.payload.length === 0) {
@@ -129,21 +210,25 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
           return;
         }
 
-        const context = await this.extractHookContext(hookInput);
+        const context: OtlpHookContext = { ...(await this.extractHookContext(hookInput)), destination: this.destination };
         const batch = await this.prepareForward(context, decision, hookInput);
-        const args: Parameters<OtlpAdapterDeps['forwardOtlpEventsToSpool']> = batch.options
-          ? [batch.events, this.name, batch.options]
-          : [batch.events, this.name];
-        // One transport call site; retries reuse the same prepared bytes and event IDs.
-        const send = (): Promise<boolean> => forwardOtlpEventsToSpool(...args);
+        // Every send carries the destination: a session-proxy batch goes to its intake, never to the daemon.
+        const destination = this.destination;
+        const forward: OtlpAdapterDeps['forwardOtlpEventsToSpool'] = destination
+          ? (events, agentName, opts) => forwardOtlpEventsToSpool(events, agentName, { ...opts, destination })
+          : forwardOtlpEventsToSpool;
         if (batch.pendingStored) {
           accepted = true; // durable: finalize commits any source cursor, a retry would only duplicate
+        } else if (batch.ownerPending) {
+          // Held by the session proxy for the destination's owner: accepted only when the proxy took it.
+          accepted = await forward(batch.events, this.name, { ownerPending: batch.ownerPending });
+          if (accepted) logger.warn(`[${this.name}] no login for this session's destination; ${batch.events.length} event(s) held by the session proxy for its owner`);
         } else if (batch.failure) {
           // Loss reporting is best-effort and never acknowledges source data.
-          if (batch.options?.evidenceLoss) await send().catch(() => false);
+          if (batch.options?.evidenceLoss) await forward(batch.events, this.name, batch.options).catch(() => false);
         } else {
-          accepted = await send();
-          if (!accepted && decision.retryOnce) accepted = await send();
+          accepted = await this.deliver(forward, context, batch, decision.retryOnce === true, hookInput);
+          if (accepted && batch.releasesHeldStart) await clearUnresolvedStart(batch.releasesHeldStart);
         }
         if (!accepted && this.requiresSpoolAcceptance(hookInput)) {
           throw new AnalyticsSourceError(batch.failure ?? 'Local analytics spool did not accept the hook event batch');
@@ -160,6 +245,35 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     }
   }
 
+  /**
+   * The transport step: one send, one retry when the handler asks for it (same prepared bytes and event IDs). A batch whose
+   * loss would lose the whole session is held for the daemon only when every attempt was certainly not taken (no daemon state,
+   * refused connection, or a 401 answered before any spool): one attempt that may have reached it (timeout, reset, other error
+   * status) means it may already be spooled, so it is neither held nor replayed. A held batch counts as accepted.
+   */
+  private async deliver(
+    forward: OtlpAdapterDeps['forwardOtlpEventsToSpool'],
+    context: OtlpHookContext,
+    batch: PreparedForward,
+    retryOnce: boolean,
+    hookInput: TInput
+  ): Promise<boolean> {
+    const hold = batch.stamped && this.holdsUntilDelivered(hookInput) ? batch.stamped : undefined;
+    const undelivered = { value: false };
+    const options = hold ? { ...batch.options, undelivered } : batch.options;
+    let maybeReceived = false;
+    const send = async (): Promise<boolean> => {
+      undelivered.value = false;
+      const ok = await (options ? forward(batch.events, this.name, options) : forward(batch.events, this.name));
+      if (!ok && !undelivered.value) maybeReceived = true;
+      return ok;
+    };
+    let accepted = await send();
+    if (!accepted && retryOnce) accepted = await send();
+    if (!accepted && hold && !maybeReceived) accepted = await this.holdUndelivered(context, batch.events, hold);
+    return accepted;
+  }
+
   /** Prepare data or a loss report before the single transport step; no source cursor is committed here. */
   private async prepareForward(
     context: OtlpHookContext,
@@ -167,12 +281,28 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     hookInput: TInput
   ): Promise<PreparedForward> {
     let record: EvidenceRecord | undefined;
+    let stamped: PreparedForward['stamped'];
+    let stampedCredentials: SSOAuth | undefined;
     if (context.evidenceInputs) {
       const stamp = await stampEvidence(context, context.evidenceInputs, this.projectPolicy);
       if (!stamp.ok) {
-        if (stamp.pending && (await this.holdForOwner(context, decision.payload, stamp.pending, hookInput))) {
+        if (stamp.pending && !readsDaemonState(context.destination)) {
+          // A session-proxy batch is held by its session proxy, which binds it to the destination it recorded: the hook
+          // posts the built events there (never to the queue itself) and the proxy of that owner stamps them later.
+          const held = await this.ownerPendingBatch(context, decision.payload, stamp.pending, hookInput);
+          if (held) return held;
+        } else if (stamp.pending && (await this.holdForOwner(context, decision.payload, stamp.pending, hookInput))) {
           logger.warn(`[${this.name}] owner not resolved yet; ${decision.payload.length} event(s) held for this login`);
           return { events: [], pendingStored: true };
+        }
+        if (stamp.detail === PROJECT_UNRESOLVED && context.sessionId && this.holdsUntilDelivered(hookInput)) {
+          // A fresh start with no record would leave every later hook a session of unknown scope: let the session make its
+          // first record once the lookup works, and keep the start's events for that hook.
+          await markOwnerlessSessionStart(context.sessionId);
+          if (await this.holdUnresolvedStart(context, decision.payload, hookInput)) {
+            logger.warn(`[${this.name}] analytics project not resolved yet; ${decision.payload.length} session-start event(s) held until it is`);
+            return { events: [], pendingStored: true };
+          }
         }
         logger.warn(`[${this.name}] evidence record unavailable (${stamp.reason}${stamp.detail ? `: ${stamp.detail}` : ''}); event not enqueued`);
         return {
@@ -184,17 +314,59 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         };
       }
       record = stamp.record;
+      stamped = { record: stamp.record, fp: stamp.fp };
+      // Only the fresh-start recovery names its events from the stamping login: it resolved that login without daemon state, which the
+      // event identity lookup (daemon state only) would not find. Every other hook keeps resolving identity as before.
+      if (context.evidenceInputs.recoverWithoutDaemon === true) stampedCredentials = stamp.credentials;
       if ((await this.recordGate(context, record)) === 'stop') return { events: [], failure: 'Session scope check stopped publication; hook event not enqueued' };
     }
     const [commonFields, agentFields] = await Promise.all([
-      this.resolveCommonFields(context, record),
+      this.resolveCommonFields(context, record, stampedCredentials),
       this.resolveAgentFields(hookInput),
     ]);
     const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(), commonFields, agentFields };
+    const events = decision.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
+    const heldStart = record ? await this.heldStartEvents(context, record, stampedCredentials) : [];
     return {
-      events: decision.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),
+      events: [...heldStart, ...events],
       options: record ? { evidenceV: 1 } : undefined,
+      stamped,
+      ...(heldStart.length > 0 && record ? { releasesHeldStart: record.session_id } : {}),
     };
+  }
+
+  /** Keeps a fresh start's events, masked and bounded, until the session's analytics project resolves. `true` when on disk. */
+  private async holdUnresolvedStart(context: OtlpHookContext, payload: Record<string, unknown>[], hookInput: TInput): Promise<boolean> {
+    try {
+      return await holdUnresolvedStart(context.sessionId ?? '', {
+        agent: this.name,
+        cwd: context.cwd,
+        hookTime: new Date().toISOString(),
+        agentFields: await this.resolveAgentFields(hookInput),
+        payload: payload.map((hookEvent) => this.limitPayload(hookEvent)),
+      });
+    } catch (error) {
+      logger.debug(`[${this.name}] holding the session start failed: ${error instanceof Error ? error.name : 'error'}`);
+      return false;
+    }
+  }
+
+  /**
+   * The held start of the session that just got its record, built as at its own hook (folder, hook time, agent fields) with
+   * the record's identity: sent ahead of this hook's events. None when nothing is held.
+   */
+  private async heldStartEvents(context: OtlpHookContext, record: EvidenceRecord, stampedCredentials?: SSOAuth): Promise<Record<string, unknown>[]> {
+    const held = await readUnresolvedStart(record.session_id, this.name);
+    if (!held) return [];
+    const hookTime = new Date(held.hookTime);
+    const commonFields = await this.resolveCommonFields({ cwd: held.cwd, sessionId: context.sessionId, destination: context.destination }, record, stampedCredentials);
+    const invocation: InvocationContext = {
+      cwd: held.cwd,
+      hookTime: Number.isNaN(hookTime.getTime()) ? new Date() : hookTime,
+      commonFields,
+      agentFields: held.agentFields,
+    };
+    return held.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
   }
 
   /**
@@ -204,6 +376,45 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   private async scopeProfile(fields: { session_id: string; api_identity: string; profile?: string }): Promise<string | undefined> {
     const frozen = await frozenProfileOf(fields.session_id, fields.api_identity);
     return frozen === 'not-recorded' ? fields.profile : frozen.profile;
+  }
+
+  /**
+   * `project_at_cwd` of an owner-pending entry: a proxy-origin session's own project (its folder is never compared,
+   * so replay passes on every daemon version), else the project the hook's folder resolves to.
+   */
+  private async projectAtCwdFor(fields: PendingFields, cwd: string, profile: string | undefined): Promise<string> {
+    return isProxyOrigin(fields)
+      ? (fields.project ?? '')
+      : resolveProjectAtCwd(cwd, profile, this.projectPolicy);
+  }
+
+  /**
+   * The batch of a session-proxy hook with no usable login: the events built as a stamped hook would build them
+   * (hook-time facts, provisional identity) with the facts their later stamp needs. Undefined when they cannot be built.
+   */
+  private async ownerPendingBatch(
+    context: OtlpHookContext,
+    payload: Record<string, unknown>[],
+    pending: NonNullable<Extract<Awaited<ReturnType<typeof stampEvidence>>, { ok: false }>['pending']>,
+    hookInput: TInput
+  ): Promise<PreparedForward | undefined> {
+    try {
+      const now = Date.now();
+      const provisional: EvidenceRecord = { schema: 1, ...pending.fields, owner_hash: '', created: now, last_used: now };
+      const [commonFields, agentFields] = await Promise.all([this.resolveCommonFields(context, provisional), this.resolveAgentFields(hookInput)]);
+      const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(now), commonFields, agentFields };
+      return {
+        events: payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),
+        ownerPending: {
+          fields: pending.fields,
+          cwd: context.cwd,
+          project_at_cwd: await this.projectAtCwdFor(pending.fields, context.cwd, await this.scopeProfile(pending.fields)),
+        },
+      };
+    } catch (error) {
+      logger.debug(`[${this.name}] building events to hold for the destination owner failed: ${error instanceof Error ? error.name : 'error'}`);
+      return undefined;
+    }
   }
 
   /**
@@ -228,13 +439,54 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         session_id: pending.fields.session_id,
         fields: pending.fields,
         cwd: context.cwd,
-        project_at_cwd: await resolveProjectAtCwd(context.cwd, await this.scopeProfile(pending.fields), this.projectPolicy),
+        project_at_cwd: await this.projectAtCwdFor(pending.fields, context.cwd, await this.scopeProfile(pending.fields)),
         events: payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),
       }, now);
     } catch (error) {
       logger.debug(`[${this.name}] holding events for owner failed: ${error instanceof Error ? error.name : 'error'}`);
       return false;
     }
+  }
+
+  /**
+   * Parks the already-built events (same ids, hook-time facts) in the owner-pending queue, bound to the login that
+   * stamped them; the daemon appends them to the spool once it runs and checks the session's scope again at that point.
+   * `true` only when they are durably on disk.
+   */
+  private async holdUndelivered(
+    context: OtlpHookContext,
+    events: Record<string, unknown>[],
+    { record, fp }: NonNullable<PreparedForward['stamped']>
+  ): Promise<boolean> {
+    try {
+      const { schema: _schema, owner_hash: _owner, created: _created, last_used: _lastUsed, ...fields }: EvidenceRecord = record;
+      const held: PendingFields = fields;
+      const ok = await enqueuePendingOwner({
+        fp,
+        agentName: this.name,
+        api_identity: held.api_identity,
+        session_id: held.session_id,
+        fields: held,
+        cwd: context.cwd,
+        project_at_cwd: await this.projectAtCwdFor(held, context.cwd, held.profile),
+        undelivered: true,
+        events,
+      });
+      if (ok) logger.warn(`[${this.name}] daemon did not take the batch (not reachable or not signed in); ${events.length} event(s) held until it is ready`);
+      else logger.warn(`[${this.name}] daemon did not take the batch and the ${events.length} event(s) could not be held (queue unavailable or full)`);
+      return ok;
+    } catch (error) {
+      logger.debug(`[${this.name}] holding undelivered events failed: ${error instanceof Error ? error.name : 'error'}`);
+      return false;
+    }
+  }
+
+  /**
+   * Events of this hook whose loss would lose the whole session (its start): when the daemon is certainly unreachable
+   * they are held for it instead of dropped. Other events keep commit-after-send. Default: none.
+   */
+  protected holdsUntilDelivered(_input: TInput): boolean {
+    return false;
   }
 
   /**
@@ -260,8 +512,8 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     throw err;
   }
 
-  /** Runs after the allowlist gate and before the daemon or any spool write. `stop`: nothing is spooled for this hook. */
-  protected async transitionGate(_input: TInput): Promise<'continue' | 'stop'> {
+  /** A deferred decision is checked once after the proxy start attempt and must allow the hook before any spool write. */
+  protected async transitionGate(_input: TInput): Promise<'continue' | 'stop' | 'retry-after-proxy-start'> {
     return 'continue';
   }
 
@@ -272,6 +524,19 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
 
   /** Optional host-specific response when a recognized hook cannot be tracked. */
   protected async onUntrackedHook(_input: TInput): Promise<void> {}
+
+  /**
+   * Called after `isTracked` answered false: whether the developer's own filters (off, excluded, out of scope) left the
+   * hook out. An adapter without such filters answers false.
+   */
+  protected async untrackedByFilter(_input: TInput): Promise<boolean> {
+    return false;
+  }
+
+  /** The session id this adapter's events carry for the hook; none for an adapter that does not name one. */
+  protected sessionIdOf(_input: TInput): string | undefined {
+    return undefined;
+  }
 
   /** Enforcement adapters opt in; other adapters retain commit-after-send retry behavior. */
   protected requiresSpoolAcceptance(_input: TInput): boolean {
@@ -355,10 +620,10 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     return hookTime.toISOString();
   }
 
-  private async resolveCommonFields(context: OtlpHookContext, record?: EvidenceRecord): Promise<CommonFields> {
+  private async resolveCommonFields(context: OtlpHookContext, record?: EvidenceRecord, stampedCredentials?: SSOAuth): Promise<CommonFields> {
     const [repoFields, identityFields] = await Promise.all([
       resolveRepoFields(context),
-      resolveIdentityFields(context, record, this.projectPolicy),
+      resolveIdentityFields(context, record, this.projectPolicy, stampedCredentials),
     ]);
     return { ...repoFields, ...identityFields };
   }

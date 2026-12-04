@@ -145,15 +145,16 @@ function printCsvValidation(users: CsvImportRowResult[]): void {
 async function run(
   text: string,
   operation: string,
+  json: boolean,
   fn: (client: CodeMieClient, spinner: Ora) => Promise<void>,
 ): Promise<void> {
-  const client = await getSdkClient();
+  const client = await getSdkClient({ json });
   const spinner = ora(text).start();
   try {
     await fn(client, spinner);
   } catch (error) {
     spinner.stop();
-    handleSdkError(error, operation);
+    handleSdkError(error, operation, { json });
   }
 }
 
@@ -173,7 +174,7 @@ function registerListCommand(cmd: Command): void {
     .option("--sort-by <field>", "Sort by 'name' or 'created_at'")
     .option("--sort-order <order>", "Sort order 'asc' or 'desc'")
     .action(async (opts) =>
-      run("Fetching projects...", "list projects", async (client, spinner) => {
+      run("Fetching projects...", "list projects", Boolean(opts.json), async (client, spinner) => {
         const result = await listProjects(client, {
           page: parseNonNegativeInt(opts.page, "--page"),
           per_page: parseNonNegativeInt(opts.perPage, "--per-page"),
@@ -216,7 +217,7 @@ function registerGetCommand(cmd: Command): void {
     )
     .option("--json", "Output in JSON format")
     .action(async (name: string, opts) =>
-      run("Fetching project...", "get project", async (client, spinner) => {
+      run("Fetching project...", "get project", Boolean(opts.json), async (client, spinner) => {
         const p = await readProjectDetail(client, name, spinner, Boolean(opts.json));
         spinner.stop();
 
@@ -251,7 +252,7 @@ function registerMembersCommand(cmd: Command): void {
     )
     .option("--json", "Output in JSON format")
     .action(async (name: string, opts) =>
-      run("Fetching members...", "list project members", async (client, spinner) => {
+      run("Fetching members...", "list project members", Boolean(opts.json), async (client, spinner) => {
         const p = await readProjectDetail(client, name, spinner, Boolean(opts.json));
         spinner.stop();
         if (opts.json) {
@@ -273,7 +274,7 @@ function registerExistsCommand(cmd: Command): void {
     )
     .option("--json", 'Output {"name", "exists"} as JSON')
     .action(async (name: string, opts) =>
-      run("Checking project...", "check project", async (client, spinner) => {
+      run("Checking project...", "check project", Boolean(opts.json), async (client, spinner) => {
         await readProjectDetail(client, name, spinner, Boolean(opts.json));
         spinner.stop();
         if (opts.json) {
@@ -299,7 +300,7 @@ function registerCreateCommand(cmd: Command): void {
     .option("--json <path>", "Path to JSON file with project configuration")
     .option("--output <format>", "Output format: 'json' prints the raw response")
     .action(async (opts) =>
-      run("Creating project...", "create project", async (client, spinner) => {
+      run("Creating project...", "create project", opts.output === "json", async (client, spinner) => {
         const data = await parseDataOrJsonFile(opts.data, opts.json);
         const result = await createProject(client, data as ProjectCreateRequest);
         spinner.stop();
@@ -323,7 +324,7 @@ function registerUpdateCommand(cmd: Command): void {
     .option("--json <path>", "Path to JSON file with fields to update")
     .option("--output <format>", "Output format: 'json' prints the raw response")
     .action(async (name: string, opts) =>
-      run("Updating project...", "update project", async (client, spinner) => {
+      run("Updating project...", "update project", opts.output === "json", async (client, spinner) => {
         const data = await parseDataOrJsonFile(opts.data, opts.json);
         const result = await updateProject(client, name, data as ProjectUpdateRequest);
         spinner.stop();
@@ -340,7 +341,7 @@ function registerDeleteCommand(cmd: Command): void {
     .description("Permanently delete a project")
     .option("--json", "Output in JSON format")
     .action(async (name: string, opts) =>
-      run("Deleting project...", "delete project", async (client, spinner) => {
+      run("Deleting project...", "delete project", Boolean(opts.json), async (client, spinner) => {
         const result = await deleteProject(client, name);
         spinner.stop();
         if (opts.json) return outputJson(result);
@@ -356,7 +357,7 @@ function registerTransferOwnershipCommand(cmd: Command): void {
     .description("Transfer project ownership to another user")
     .option("--json", "Output in JSON format")
     .action(async (name: string, userId: string, opts) =>
-      run("Transferring ownership...", "transfer project ownership", async (client, spinner) => {
+      run("Transferring ownership...", "transfer project ownership", Boolean(opts.json), async (client, spinner) => {
         const result = await transferOwnership(client, name, userId);
         spinner.stop();
         if (opts.json) return outputJson(result);
@@ -373,7 +374,7 @@ function registerAssignCommand(cmd: Command): void {
     .option("--admin", "Assign as project admin")
     .option("--json", "Output in JSON format")
     .action(async (name: string, userId: string, opts) =>
-      run("Assigning user...", "assign user to project", async (client, spinner) => {
+      run("Assigning user...", "assign user to project", Boolean(opts.json), async (client, spinner) => {
         const result = await assignUserToProject(client, name, userId, Boolean(opts.admin));
         spinner.stop();
         if (opts.json) return outputJson(result);
@@ -391,7 +392,7 @@ function registerUpdateMemberCommand(cmd: Command): void {
     .option("--no-admin", "Remove project admin role")
     .option("--json", "Output in JSON format")
     .action(async (name: string, userId: string, opts) =>
-      run("Updating member...", "update project member", async (client, spinner) => {
+      run("Updating member...", "update project member", Boolean(opts.json), async (client, spinner) => {
         if (typeof opts.admin !== "boolean") {
           throw new Error("Specify --admin or --no-admin.");
         }
@@ -410,7 +411,7 @@ function registerRemoveMemberCommand(cmd: Command): void {
     .description(`Remove a user from a project. ${MEMBER_404_NOTE}`)
     .option("--json", "Output in JSON format")
     .action(async (name: string, userId: string, opts) =>
-      run("Removing member...", "remove project member", async (client, spinner) => {
+      run("Removing member...", "remove project member", Boolean(opts.json), async (client, spinner) => {
         const result = await removeUserFromProject(client, name, userId);
         spinner.stop();
         if (opts.json) return outputJson(result);
@@ -432,7 +433,7 @@ function registerBulkAssignCommand(cmd: Command): void {
     .requiredOption("--file <path>", "JSON file with an array of {user_id, is_project_admin}")
     .option("--json", "Output in JSON format")
     .action(async (name: string, opts) =>
-      run("Assigning users...", "bulk assign users", async (client, spinner) => {
+      run("Assigning users...", "bulk assign users", Boolean(opts.json), async (client, spinner) => {
         const users: unknown = JSON.parse(await readFile(opts.file, "utf-8"));
         if (!Array.isArray(users)) {
           throw new Error(`${opts.file} must contain a JSON array of {user_id, is_project_admin}`);
@@ -452,7 +453,7 @@ function registerBulkRemoveCommand(cmd: Command): void {
     .description("Remove many users (1-100) from a project")
     .option("--json", "Output in JSON format")
     .action(async (name: string, userIds: string[], opts) =>
-      run("Removing users...", "bulk remove users", async (client, spinner) => {
+      run("Removing users...", "bulk remove users", Boolean(opts.json), async (client, spinner) => {
         const result = await bulkRemoveUsersFromProject(client, name, userIds);
         spinner.stop();
         if (opts.json) return outputJson(result);
@@ -468,7 +469,7 @@ function registerCsvValidateCommand(cmd: Command): void {
     .description("Validate a users CSV for import without applying it")
     .option("--json", "Output in JSON format")
     .action(async (name: string, csvPath: string, opts) =>
-      run("Validating CSV...", "validate users CSV", async (client, spinner) => {
+      run("Validating CSV...", "validate users CSV", Boolean(opts.json), async (client, spinner) => {
         const csv = await readFile(csvPath);
         const result = await validateUsersFromCsv(client, name, csv, basename(csvPath));
         spinner.stop();
@@ -485,7 +486,7 @@ function registerCsvImportCommand(cmd: Command): void {
     .description(`Import users into a project from a CSV. ${MEMBER_404_NOTE}`)
     .option("--json", "Output in JSON format")
     .action(async (name: string, csvPath: string, opts) =>
-      run("Importing users...", "import users from CSV", async (client, spinner) => {
+      run("Importing users...", "import users from CSV", Boolean(opts.json), async (client, spinner) => {
         const csv = await readFile(csvPath);
         const result = await importUsersFromCsv(client, name, csv, basename(csvPath));
         spinner.stop();

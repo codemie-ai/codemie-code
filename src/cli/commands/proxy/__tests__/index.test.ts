@@ -10,16 +10,39 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NPM_WIN32_SHIMS } from '../../../../../tests/helpers/npm-shims.js';
+import { logger as fileGraphLogger } from '@/utils/logger.js';
 
-vi.mock('../../../../utils/config.js', () => ({
+vi.mock('../../../../utils/config.js', () => {
+  const load = vi.fn();
+  return {
   ConfigLoader: {
-    load: vi.fn(),
+    load,
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
     resolveProfileIdentity: vi.fn(),
     loadGlobalConfigProfile: vi.fn().mockResolvedValue({}),
+    // The profile's global analytics project: unless a test says otherwise, the project of the config `load` answers
+    // for that name (read from the mock's implementation, so no `load` call is recorded for it).
+    analyticsProjectOf: vi.fn(async (name?: string) => {
+      const config = await load.getMockImplementation()?.(process.cwd(), name ? { name } : undefined);
+      return (config as { codeMieProject?: string } | undefined)?.codeMieProject;
+    }),
   },
+  };
+});
+// No target profile (a local-mode daemon) unless a test names one: the analytics-project report stays silent.
+vi.mock('../cold-start-target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cold-start-target.js')>()),
+  coldStartTarget: vi.fn(async () => undefined),
 }));
+vi.mock('@/agents/core/evidence/hook-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/agents/core/evidence/hook-identity.js')>();
+  return { currentEvidenceIdentity: vi.fn(actual.currentEvidenceIdentity) };
+});
+vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/agents/core/evidence/consent-store.js')>();
+  return { ...actual, listConsents: vi.fn(actual.listConsents) };
+});
 
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: {
@@ -45,6 +68,8 @@ vi.mock('../daemon-manager.js', async (importOriginal) => {
     clearLegacyClientIdentity: vi.fn(),
     hasLegacyClientIdentity: vi.fn(),
     seedConnectionRecord: vi.fn(),
+    isDaemonAlive: vi.fn(),
+    DEFAULT_GATEWAY_KEY: actual.DEFAULT_GATEWAY_KEY,
   };
 });
 // The CLI's own version is read from its package.json: every test pins it.
@@ -84,6 +109,7 @@ vi.mock('../connectors/desktop.js', async (importOriginal) => ({
   describeManagedSettingsOverride: vi.fn().mockReturnValue(null),
   getDesktopBaseDir: vi.fn().mockReturnValue('/mock/desktop/base'),
   getDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/applied.json'),
+  getCodeMieDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/codemie.json'),
   mapCanonicalToDesktop: vi.fn().mockReturnValue([]),
   summarizeManagedOauthShapes: vi.fn().mockReturnValue({ oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 }),
   readDesktopGateway: vi.fn().mockResolvedValue(null),
@@ -114,8 +140,18 @@ vi.mock('../inspect-desktop.js', () => ({
   printDesktopInspection: vi.fn(),
 }));
 
-vi.mock('../../../../providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: vi.fn(),
+// The SSO cookie record stored for each URL the resolver looks up; no JWT and no global record are stored.
+const storedCookies = vi.hoisted(() => vi.fn());
+vi.mock('../../../../utils/security.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../utils/security.js')>()),
+  CredentialStore: {
+    getInstance: () => ({
+      retrieveSSOCredentials: async (url?: string) => (url === undefined ? null : storedCookies(url)),
+      retrieveJWTCredentials: async () => null,
+      clearSSOCredentials: async () => undefined,
+      clearJWTCredentials: async () => undefined,
+    }),
+  },
 }));
 
 vi.mock('../../../../cli/commands/skills/setup/sync.js', () => ({
@@ -140,10 +176,11 @@ vi.mock('@/agents/plugins/claude/cloud-provider-conflict/gate.js', () => ({
 
 /**
  * Every logger instance this file's module graphs wrote with: each vi.resetModules gives a graph its own, and code
- * of an earlier graph still writes with that graph's instance. Each is closed before a temporary CODEMIE_HOME is
+ * of an earlier graph still writes with that graph's instance — the graph of this file's own imports included: a
+ * mocked module first loaded there survives every reset. Each is closed before a temporary CODEMIE_HOME is
  * removed — Windows does not remove a directory that holds an open log file.
  */
-const loggers = new Set<(typeof import('@/utils/logger.js'))['logger']>();
+const loggers = new Set<typeof fileGraphLogger>([fileGraphLogger]);
 async function closeLoggers(): Promise<void> {
   loggers.add((await import('@/utils/logger.js')).logger);
   await Promise.all([...loggers].map((instance) => instance.close()));
@@ -182,6 +219,9 @@ async function withHeldLock<T>(fn: (lockPath: string) => Promise<T>, releaseAtRe
  * a restart or a status reads, and a connect, a start or a restart moves to its named key; the record's identity
  * removal is pointed back at the module's mock once the test ends.
  */
+/** A stored SSO login with its environment and verified owner: the background destination a connect saves is built from it. */
+const SSO_LOGIN = { cookies: { session: 'c' }, apiUrl: 'https://example.com/code-assistant-api', email: 'u@example.com' };
+
 let clientHome: string;
 beforeEach(async () => {
   clientHome = await mkdtemp(join(tmpdir(), 'proxy-client-home-'));
@@ -324,8 +364,8 @@ describe('proxy connect --claude-desktop', () => {
   it('does not spawn the daemon when selected SSO profile has no stored credentials', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -339,11 +379,7 @@ describe('proxy connect --claude-desktop', () => {
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return {
-        getStoredCredentials: vi.fn().mockResolvedValue(null),
-      };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(null);
 
     const command = createProxyCommand();
     await expect(
@@ -362,8 +398,8 @@ describe('proxy connect --claude-desktop', () => {
   it('prints the bare login command when the selected profile is the active profile', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -378,11 +414,7 @@ describe('proxy connect --claude-desktop', () => {
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return {
-        getStoredCredentials: vi.fn().mockResolvedValue(null),
-      };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(null);
 
     const command = createProxyCommand();
     await expect(
@@ -398,8 +430,8 @@ describe('proxy connect --claude-desktop', () => {
   it('checks both credential URLs and suggests the selected profile URL when workspace URL differs', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -413,10 +445,8 @@ describe('proxy connect --claude-desktop', () => {
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    const getStoredCredentials = vi.fn().mockResolvedValue(null);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials };
-    } as unknown as typeof CodeMieSSO);
+    const retrieveCookies = vi.fn().mockResolvedValue(null);
+    storedCookies.mockImplementation(retrieveCookies);
 
     const command = createProxyCommand();
     await expect(
@@ -427,18 +457,18 @@ describe('proxy connect --claude-desktop', () => {
     expect(consoleErrorSpy).toHaveBeenCalledWith(
       '  Sign in first — run: codemie profile login --url https://codemie-preview.lab.epam.com'
     );
-    expect(getStoredCredentials).toHaveBeenNthCalledWith(
+    expect(retrieveCookies).toHaveBeenNthCalledWith(
       1,
       'https://codemie-preview.lab.epam.com/code-assistant-api'
     );
-    expect(getStoredCredentials).toHaveBeenNthCalledWith(2, 'https://codemie.lab.epam.com');
+    expect(retrieveCookies).toHaveBeenNthCalledWith(2, 'https://codemie.lab.epam.com');
   });
 
   it('suggests an explicit profile URL when CodeMie URL is unavailable', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -451,9 +481,7 @@ describe('proxy connect --claude-desktop', () => {
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue(null) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(null);
 
     const command = createProxyCommand();
     await expect(
@@ -469,8 +497,8 @@ describe('proxy connect --claude-desktop', () => {
   it('prints Failed to verify credentials and exits 1 when the credential lookup throws', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -484,9 +512,7 @@ describe('proxy connect --claude-desktop', () => {
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockRejectedValue(new Error('keychain locked')) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockRejectedValue(new Error('keychain locked'));
 
     const command = createProxyCommand();
     await expect(
@@ -505,8 +531,8 @@ describe('proxy connect --claude-desktop', () => {
   it('calls syncRegisteredSkills and syncPluginSkills when starting the daemon', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
     const { syncPluginSkills } = await import('../../../../cli/commands/skills/setup/sync-plugin.js');
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
@@ -518,14 +544,13 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
       profile: 'test-profile',
@@ -534,7 +559,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/path/to/config', activated: false });
 
     const command = createProxyCommand();
     await command.parseAsync(['connect', '--claude-desktop', '--profile', 'test-profile'], { from: 'user' });
@@ -546,8 +571,8 @@ describe('proxy connect --claude-desktop', () => {
   it('warns that a managed settings source overrides the config it just wrote', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeDesktopConfig, describeManagedSettingsOverride } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
@@ -557,14 +582,13 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
       profile: 'test-profile',
@@ -573,7 +597,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/path/to/config', activated: false });
     vi.mocked(describeManagedSettingsOverride).mockReturnValue(
       '/etc/claude-desktop/managed-settings.json exists. Claude Desktop applies managed settings instead of local configuration, so this write may have no effect.'
     );
@@ -590,8 +614,8 @@ describe('proxy connect --claude-desktop', () => {
   it('stays silent about managed settings when no managed source is present', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeDesktopConfig, describeManagedSettingsOverride } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
@@ -601,14 +625,13 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
       profile: 'test-profile',
@@ -617,7 +640,7 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/path/to/config', activated: false });
     vi.mocked(describeManagedSettingsOverride).mockReturnValue(null);
 
     await createProxyCommand().parseAsync(['connect', '--claude-desktop', '--profile', 'test-profile'], {
@@ -627,11 +650,11 @@ describe('proxy connect --claude-desktop', () => {
     expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('managed settings'));
   });
 
-  it('uses the effective active profile when --profile is omitted', async () => {
+  it('--profile omitted, nothing stored, one SSO-backed profile: uses it without asking', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
@@ -640,15 +663,14 @@ describe('proxy connect --claude-desktop', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
       codeMieUrl: 'https://example.com',
+      codeMieProject: 'proj',
       model: 'selected-model',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://localhost:4001',
@@ -658,11 +680,15 @@ describe('proxy connect --claude-desktop', () => {
       startedAt: new Date().toISOString(),
       telemetryMode: 'claude-desktop',
     } as Awaited<ReturnType<typeof spawnDaemon>>);
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/path/to/config');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/path/to/config', activated: false });
+
+    vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+      [{ name: 'selected-profile', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+    );
 
     await createProxyCommand().parseAsync(['connect', '--claude-desktop'], { from: 'user' });
 
-    expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), undefined);
+    expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'selected-profile' });
     expect(spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({
       profile: 'selected-profile',
     }));
@@ -707,8 +733,8 @@ describe('proxy start', () => {
     ['model m1', 'm1', 'm1'],
   ])('starts a daemon with the profile\'s model, given a config with %s', async (_label, configModel, expectedModel) => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValueOnce(null);
@@ -720,9 +746,7 @@ describe('proxy start', () => {
       codeMieProject: 'team-project',
       model: configModel,
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
       profile: 'default',
@@ -749,8 +773,8 @@ describe('proxy start', () => {
 
   it('loads the config by the active profile\'s name when no --profile is given', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValueOnce('work');
@@ -760,9 +784,7 @@ describe('proxy start', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
       profile: 'work',
@@ -778,8 +800,8 @@ describe('proxy start', () => {
 
   it('starts a daemon a later connect of the same profile reuses', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { buildRequestedConfig, daemonMatchesRequest } = await import('../connect-orchestrator.js');
     const { createProxyCommand } = await import('../index.js');
 
@@ -792,9 +814,7 @@ describe('proxy start', () => {
     } as Awaited<ReturnType<typeof ConfigLoader.load>>;
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(ConfigLoader.load).mockResolvedValue(config);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
       profile: 'p',
@@ -807,13 +827,13 @@ describe('proxy start', () => {
 
     const spawned = vi.mocked(spawnDaemon).mock.calls[0][0];
     const state = { ...spawned, url: 'http://127.0.0.1:4001', gatewayKey: 'local-key', startedAt: '' };
-    expect(daemonMatchesRequest(state, buildRequestedConfig('p', config, undefined, 4001))).toBe(true);
+    expect(daemonMatchesRequest(state, await buildRequestedConfig('p', config, undefined, 4001))).toBe(true);
   });
 
   it('keeps explicit profile selection', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -822,9 +842,7 @@ describe('proxy start', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://custom.example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4001',
       profile: 'custom',
@@ -839,10 +857,49 @@ describe('proxy start', () => {
     expect(ConfigLoader.getActiveProfileName).not.toHaveBeenCalled();
   });
 
+  it('--profile other chooses the upstream only: the stored destination is unchanged and gives the analytics values (AC1)', async () => {
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { createProxyCommand } = await import('../index.js');
+
+    await writeStoredDestination({
+      project: 'X-proj', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://x.example.com',
+    });
+    const storedFile = join(clientHome, 'background-destination.json');
+    const before = await readFile(storedFile, 'utf-8');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(ConfigLoader.load).mockResolvedValue({
+      name: 'other',
+      provider: 'ai-run-sso',
+      baseUrl: 'https://other.example.com/api',
+      codeMieUrl: 'https://other.example.com',
+      codeMieProject: 'other-proj',
+      ssoConfig: { apiUrl: 'https://other.example.com/code-assistant-api' },
+    } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
+    vi.mocked(spawnDaemon).mockResolvedValue({
+      url: 'http://127.0.0.1:4001', profile: 'other', port: 4001, gatewayKey: 'local-key', startedAt: new Date().toISOString(),
+    });
+
+    await createProxyCommand().parseAsync(['start', '--profile', 'other'], { from: 'user' });
+
+    expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toMatchObject({
+      profile: 'other',
+      targetUrl: 'https://other.example.com/api',
+      // The request project (the attribution header of model requests) stays the launch profile's.
+      project: 'other-proj',
+      syncApiUrl: 'https://x.example.com/code-assistant-api',
+      syncCodeMieUrl: 'https://x.example.com',
+    });
+    expect(await readFile(storedFile, 'utf-8')).toBe(before);
+  });
+
   it('starts with no identity on Desktop\'s gateway port while Claude Desktop is connected and nothing else names a port', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { readDesktopGateway } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
@@ -853,9 +910,7 @@ describe('proxy start', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(spawnDaemon).mockResolvedValue({
       url: 'http://127.0.0.1:4005',
       profile: 'default',
@@ -875,8 +930,8 @@ describe('proxy start', () => {
 
   it('names a running daemon of another profile as a conflict without its client, and stops or spawns nothing', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { readDesktopGateway } = await import('../connectors/desktop.js');
     const { createProxyCommand } = await import('../index.js');
 
@@ -901,9 +956,7 @@ describe('proxy start', () => {
       provider: 'ai-run-sso',
       baseUrl: 'https://example.com/api',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
 
     await expect(createProxyCommand().parseAsync(['start'], { from: 'user' })).rejects.toThrow('process.exit:1');
 
@@ -921,8 +974,8 @@ describe('proxy start', () => {
 
   it('names a running daemon of the same settings on another port than the record\'s as a conflict, and stops or spawns nothing', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, readConnectionRecord, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readConnectionRecord, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'default', port: 4001, updatedAt: '' });
@@ -947,9 +1000,7 @@ describe('proxy start', () => {
       baseUrl: 'https://example.com/api',
       codeMieProject: 'proj',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
 
     await expect(createProxyCommand().parseAsync(['start'], { from: 'user' })).rejects.toThrow('process.exit:1');
 
@@ -972,10 +1023,10 @@ describe('proxy start', () => {
     ['no CodeMie URL', undefined],
   ])('suggests explicit login for proxy start with %s', async (_description, codeMieUrl) => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
-    const getStoredCredentials = vi.fn().mockResolvedValue(null);
+    const retrieveCookies = vi.fn().mockResolvedValue(null);
 
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(ConfigLoader.load).mockResolvedValue({
@@ -984,9 +1035,7 @@ describe('proxy start', () => {
       baseUrl: 'https://custom.example.com/code-assistant-api',
       codeMieUrl,
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockImplementation(retrieveCookies);
 
     await expect(
       createProxyCommand().parseAsync(['start', '--profile', 'custom'], { from: 'user' })
@@ -1001,7 +1050,6 @@ describe('proxy start', () => {
   /** The SSO-backed profile `p` of the start-path table: project A, model m1, its URLs. */
   async function arrangeProfileP(overrides: Record<string, unknown> = {}) {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'p', provider: 'ai-run-sso', baseUrl: 'https://t', codeMieProject: 'A', model: 'm1',
       ssoConfig: { apiUrl: 'https://s' }, codeMieUrl: 'https://c', ...overrides,
@@ -1009,15 +1057,14 @@ describe('proxy start', () => {
     vi.mocked(ConfigLoader.resolveProfileIdentity).mockResolvedValue(
       { state: 'own', profileName: 'p', shared: {}, identity: {} } as unknown as Awaited<ReturnType<typeof ConfigLoader.resolveProfileIdentity>>
     );
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     return ConfigLoader;
   }
 
   it('spawns the loaded config\'s values with its model when no daemon runs', async () => {
     const ConfigLoader = await arrangeProfileP();
-    const { checkStatus, readConnectionRecord, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(readConnectionRecord).mockResolvedValue(null);
@@ -1044,7 +1091,8 @@ describe('proxy start', () => {
   ])('replaces a matching daemon of an older CLI from its own state on its port, with %s', async (_label, extra, args) => {
     // The command's config matches the daemon (a conflict otherwise) and names its own model and project.
     const ConfigLoader = await arrangeProfileP({ baseUrl: 'https://t2', provider: 'x', codeMieProject: extra.project, model: 'm-dir' });
-    const { checkStatus, seedConnectionRecord, spawnDaemon, stopDaemon, writeConnectionRecord, writeState } = await import('../daemon-manager.js');
+    const { checkStatus, seedConnectionRecord, stopDaemon, writeConnectionRecord, writeState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
     const older = {
       pid: 4242, port: 52311, url: 'http://127.0.0.1:52311', profile: 'p', targetUrl: 'https://t2', provider: 'x',
@@ -1077,7 +1125,8 @@ describe('proxy start', () => {
 
   it('--profile p --port 4100 over a matching older daemon on 4100 records the profile, then the port', async () => {
     const ConfigLoader = await arrangeProfileP({ baseUrl: 'https://t2', provider: 'x', codeMieProject: undefined, model: 'm-dir' });
-    const { checkStatus, readState, spawnDaemon, writeConnectionPort, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { checkStatus, readState, writeConnectionPort, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
     const older = {
       pid: 4242, port: 4100, url: 'http://127.0.0.1:4100', profile: 'p', targetUrl: 'https://t2', provider: 'x',
@@ -1103,7 +1152,8 @@ describe('proxy start', () => {
 
   it('writes no record when the replacement of an older daemon fails to spawn', async () => {
     const ConfigLoader = await arrangeProfileP({ baseUrl: 'https://t2', provider: 'x', codeMieProject: undefined, model: 'm-dir' });
-    const { checkStatus, readState, seedConnectionRecord, spawnDaemon, writeConnectionPort, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { checkStatus, readState, seedConnectionRecord, writeConnectionPort, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
     const older = {
       pid: 4242, port: 52311, url: 'http://127.0.0.1:52311', profile: 'p', targetUrl: 'https://t2', provider: 'x',
@@ -1134,7 +1184,8 @@ describe('proxy start', () => {
     ['records nothing when the daemon fell back to another port', 60122, false],
   ])('--port 4100 over a record of 52311 asks for 4100 and %s', async (_label, upOn, recorded) => {
     await arrangeProfileP();
-    const { checkStatus, readConnectionRecord, spawnDaemon, writeConnectionPort } = await import('../daemon-manager.js');
+    const { checkStatus, readConnectionRecord, writeConnectionPort } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', port: 52311 });
@@ -1153,7 +1204,8 @@ describe('proxy start', () => {
 
   it('asks for the port recorded with the clients', async () => {
     await arrangeProfileP();
-    const { checkStatus, readConnectionRecord, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', port: 52311 });
@@ -1173,8 +1225,8 @@ describe('proxy start', () => {
 
     const setupStart = async (record: typeof validRecord | null) => {
       const { ConfigLoader } = await import('../../../../utils/config.js');
-      const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
       const daemon = await import('../daemon-manager.js');
+      const spawner = await import('../daemon-manager.js');
       const { createProxyCommand } = await import('../index.js');
 
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: false, state: null });
@@ -1184,10 +1236,8 @@ describe('proxy start', () => {
         provider: 'ai-run-sso',
         baseUrl: 'https://example.com/api',
       }) as Awaited<ReturnType<typeof ConfigLoader.load>>);
-      vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-        return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-      } as unknown as typeof CodeMieSSO);
-      vi.mocked(daemon.spawnDaemon).mockImplementation(async opts => ({
+      storedCookies.mockResolvedValue(SSO_LOGIN);
+      vi.mocked(spawner.spawnDaemon).mockImplementation(async opts => ({
         url: 'http://127.0.0.1:4001',
         profile: opts.profile,
         port: 4001,
@@ -1195,31 +1245,31 @@ describe('proxy start', () => {
         startedAt: new Date().toISOString(),
       }));
 
-      return { daemon, command: createProxyCommand() };
+      return { daemon, spawner, command: createProxyCommand() };
     };
 
     it('writes the record when --profile is given, even if a valid record exists', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { spawner, command } = await setupStart(validRecord);
 
       await command.parseAsync(['start', '--profile', 'custom'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: true });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: true });
     });
 
     it('writes the record when there is no --profile and no valid record', async () => {
-      const { daemon, command } = await setupStart(null);
+      const { spawner, command } = await setupStart(null);
 
       await command.parseAsync(['start'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: true });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: true });
     });
 
     it('leaves the record alone when there is no --profile and a valid record exists', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { spawner, command } = await setupStart(validRecord);
 
       await command.parseAsync(['start'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: false });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: false });
     });
 
     const printedLines = (): string[] => consoleLogSpy.mock.calls.map((call: unknown[]) => String(call[0]));
@@ -1238,24 +1288,30 @@ describe('proxy start', () => {
     });
 
     it('start --profile moves Codex, the VS Code Claude Code extension and Desktop off the shared key and drops the record\'s older identity', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { spawner, command } = await setupStart(validRecord);
       const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'local-key');
 
       await command.parseAsync(['start', '--profile', 'custom'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'custom', writeRecord: true });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'custom', writeRecord: true });
       await expectMovedToNamedKeys(files, 'local-key', printedLines());
     });
 
-    it('start over a matching daemon already running moves the clients off the shared key', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+    it('start over a matching daemon already running moves the clients off the shared key and reports its analytics project', async () => {
+      const { daemon, spawner, command } = await setupStart(validRecord);
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: runningDefault() });
       const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'local-key');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
       await command.parseAsync(['start'], { from: 'user' });
 
-      expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       await expectMovedToNamedKeys(files, 'local-key', printedLines());
+      expect(printedLines()).toContain('Analytics project: P (profile default)');
+      expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('default');
     });
 
     it.each([
@@ -1263,7 +1319,7 @@ describe('proxy start', () => {
       ['an older version', '0.16.0'],
       ['no version', undefined],
     ])('start over a daemon of another profile with %s ends in the conflict, stops or spawns nothing and leaves every client config and the record byte for byte', async (_case, version) => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { daemon, spawner, command } = await setupStart(validRecord);
       const { version: _version, ...state } = runningDefault('other');
       vi.mocked(daemon.checkStatus).mockResolvedValue({
         running: true,
@@ -1283,12 +1339,12 @@ describe('proxy start', () => {
         '  codemie proxy stop',
       ].join('\n')));
       expect(daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(await Promise.all(Object.values(files).map((path) => readFile(path, 'utf-8')))).toEqual(before);
     });
 
     it('start over a daemon whose state holds no version replaces it and moves the clients with the replacement\'s key and port', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { daemon, spawner, command } = await setupStart(validRecord);
       // The replaced daemon holds a key of its own: only a move made with the replacement's state finds the configs.
       const { version: _version, ...older } = { ...runningDefault(), gatewayKey: 'old-key' };
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: older });
@@ -1297,12 +1353,12 @@ describe('proxy start', () => {
       await command.parseAsync(['start'], { from: 'user' });
 
       expect(daemon.stopDaemon).toHaveBeenCalled();
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ port: 4001, gatewayKey: 'old-key' });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ port: 4001, gatewayKey: 'old-key' });
       await expectMovedToNamedKeys(files, 'local-key', printedLines());
     });
 
     it('start that finds no daemon at the first read and the matching one under the lock moves the clients', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { daemon, spawner, command } = await setupStart(validRecord);
       vi.mocked(daemon.readDaemonStatus).mockResolvedValueOnce({ running: false, state: null });
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: runningDefault() });
       const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'local-key');
@@ -1310,7 +1366,7 @@ describe('proxy start', () => {
       await command.parseAsync(['start'], { from: 'user' });
 
       expect(daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(printedLines()).toContain(chalk.green('✓ Proxy already running at http://127.0.0.1:4001  (profile: default)'));
       await expectMovedToNamedKeys(files, 'local-key', printedLines());
     });
@@ -1341,22 +1397,30 @@ describe('proxy start', () => {
       expect(process.exitCode).toBe(exitCode);
     });
 
-    it('start with no client config and a record without the older identity prints its own lines alone', async () => {
+    it('start with no client config and a record without the older identity prints its own lines and the analytics project alone', async () => {
       const { command } = await setupStart(validRecord);
       const files = await arrangeClientFiles(clientHome, { version: 1, profile: 'work', updatedAt: '' });
       const record = await readFile(files.record, 'utf-8');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
       await command.parseAsync(['start', '--profile', 'custom'], { from: 'user' });
 
       expect(printedLines()).toEqual([
         'Starting proxy daemon...',
         chalk.green('✓ Proxy running at http://127.0.0.1:4001  (profile: custom)'),
+        'Analytics project: P (profile custom)',
+        // A record and no stored destination (AC18): `proxy start` says the destination is not saved
+        chalk.yellow('Background destination not saved yet — run codemie proxy connect to save it'),
       ]);
+      expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('custom');
       expect(await readFile(files.record, 'utf-8')).toBe(record);
     });
 
     it('seeds the record from the daemon already running and spawns nothing', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { daemon, spawner, command } = await setupStart(validRecord);
       const running = {
         pid: process.pid,
         port: 4001,
@@ -1375,13 +1439,13 @@ describe('proxy start', () => {
       await withHeldLock(() => command.parseAsync(['start'], { from: 'user' }));
 
       expect(daemon.seedConnectionRecord).toHaveBeenCalledWith(running);
-      expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       // A matching current daemon ends the command before the preparation and the lock.
       expect(syncRegisteredSkills).not.toHaveBeenCalled();
     });
 
     it('rewrites the record for the running daemon when --profile is given, even if a valid record exists', async () => {
-      const { daemon, command } = await setupStart(validRecord);
+      const { daemon, spawner, command } = await setupStart(validRecord);
       const running = {
         pid: process.pid,
         port: 4001,
@@ -1400,7 +1464,7 @@ describe('proxy start', () => {
 
       expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'custom');
       expect(daemon.seedConnectionRecord).not.toHaveBeenCalled();
-      expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(spawner.spawnDaemon).not.toHaveBeenCalled();
     });
   });
 });
@@ -1510,15 +1574,12 @@ describe('proxy connect --vscode', () => {
     });
 
     const { ProviderRegistry } = await import('../../../../providers/index.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
     vi.mocked(ProviderRegistry.getProvider).mockReturnValue({
       name: 'ai-run-sso',
       authType: 'sso',
     } as ReturnType<typeof ProviderRegistry.getProvider>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
+    storedCookies.mockResolvedValue(SSO_LOGIN);
     vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({
       configPath: '/mock/chatLanguageModels.json',
       requiresSecretConfiguration: false,
@@ -1534,7 +1595,8 @@ describe('proxy connect --vscode', () => {
 
   it('uses an explicit profile without requiring its model for VS Code', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
     const { createProxyCommand } = await import('../index.js');
     vi.mocked(ConfigLoader.load).mockResolvedValue({
@@ -1581,7 +1643,8 @@ describe('proxy connect --vscode', () => {
 
   it('reuses a matching daemon when the profile model is unchanged', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
     const { createProxyCommand } = await import('../index.js');
@@ -1626,7 +1689,8 @@ describe('proxy connect --vscode', () => {
 
   it('restarts a matching daemon when the profile model changed', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     const { createProxyCommand } = await import('../index.js');
     vi.mocked(ConfigLoader.load).mockResolvedValue({
@@ -1747,6 +1811,78 @@ describe('proxy status', () => {
     ]);
     expect(lines[8]).toMatch(/^ {2}Uptime: {2}\d+s$/);
     expect(lines.join('\n')).not.toContain('local-key');
+  });
+
+  describe('analytics project', () => {
+    // eslint-disable-next-line no-control-regex -- strips chalk colours
+    const plain = (line: string): string => line.replace(/\u001b\[[0-9;]*m/g, '');
+    async function arrangeTarget(target: unknown, project: string | undefined): Promise<void> {
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
+      const { coldStartTarget } = await import('../cold-start-target.js');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(coldStartTarget).mockResolvedValue(target as Awaited<ReturnType<typeof coldStartTarget>>);
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValue(project);
+    }
+
+    afterEach(async () => {
+      const { coldStartTarget } = await import('../cold-start-target.js');
+      vi.mocked(coldStartTarget).mockResolvedValue(undefined);
+    });
+
+    /** A running daemon: the composition (mocked) carries the analytics-project sections the real plan builds. */
+    async function arrangeRunning(target: unknown, project: string | undefined): Promise<void> {
+      await arrangeTarget(target, project);
+      const { analyticsProjectSections } = await import('../analytics-project-report.js');
+      await arrangeStatus(runningState, [...OK_SECTIONS, ...(await analyticsProjectSections())]);
+    }
+
+    it("prints the proxy profile's analytics project after the unchanged Project line", async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const lines = (await runStatus(['status'])).map(plain);
+      const at = lines.indexOf('  Project: team-project');
+      expect(at).toBeGreaterThan(0);
+      expect(lines[at + 1]).toBe('  Analytics project: P (profile work)');
+    });
+
+    it('a running daemon prints the sections of the composition and does not compute the findings again', async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      vi.mocked(ConfigLoader.analyticsProjectOf).mockClear();
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines).toContain('  Analytics project: P (profile work)');
+      expect(ConfigLoader.analyticsProjectOf).not.toHaveBeenCalled();
+    });
+
+    it("warns when the proxy profile has no analytics project", async () => {
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, undefined);
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines.some((line) => line.includes("Analytics project: none") && line.includes("fall back to the folder's project"))).toBe(true);
+    });
+
+    it("stopped, with no state and no connection record: the folder's profile is not reported, connect is named (AC18)", async () => {
+      await arrangeStatus(null);
+      await arrangeTarget(undefined, 'P');
+      const daemon = await import('../daemon-manager.js');
+      vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines[0]).toBe('Status: stopped');
+      expect(lines.some((line) => line.includes('Analytics project'))).toBe(false);
+      expect(lines.some((line) => line.includes('run codemie proxy connect'))).toBe(true);
+    });
+
+    it('folder consents for another project no longer cover the analytics project: governed sessions wait, with the grant command', async () => {
+      const { currentEvidenceIdentity } = await import('@/agents/core/evidence/hook-identity.js');
+      const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
+      vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
+      vi.mocked(listConsents).mockResolvedValueOnce({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
+      const daemon = await import('../daemon-manager.js');
+      vi.mocked(daemon.readConnectionRecord).mockResolvedValue({ version: 1, profile: 'work', updatedAt: '', port: 4001 });
+      await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
+      const lines = (await runStatus(['status'])).map(plain);
+      expect(lines.some((line) => line.includes('Consent for project P: not answered') && line.includes('folder consents no longer cover it'))).toBe(true);
+      expect(lines.some((line) => line.includes('codemie proxy analytics consent grant'))).toBe(true);
+    });
   });
 
   it('omits the Project line when the daemon has no project', async () => {
@@ -1870,8 +2006,11 @@ describe('proxy status', () => {
   it('emits { status: "stopped" } JSON and "Status: stopped" text when the daemon is not running, composing nothing', async () => {
     await arrangeStatus(null);
     const { composeProxyDoctor } = await import('../doctor/compose.js');
+    const daemon = await import('../daemon-manager.js');
+    vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
 
-    expect(await runStatus(['status'])).toEqual(['Status: stopped']);
+    // With neither a record nor a stored destination the only other line says to run connect (AC18)
+    expect((await runStatus(['status'])).filter((line) => !line.includes('No background destination — run codemie proxy connect'))).toEqual(['Status: stopped']);
     expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
     expect(composeProxyDoctor).not.toHaveBeenCalled();
   });
@@ -2582,8 +2721,8 @@ describe('proxy restart', () => {
     resolvedBinding = 'own'
   ) => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
     const daemon = await import('../daemon-manager.js');
+    const spawner = await import('../daemon-manager.js');
     const { createProxyCommand } = await import('../index.js');
 
     // The read before the preparation and the first read under the lock: the daemon being restarted.
@@ -2606,10 +2745,8 @@ describe('proxy restart', () => {
       profileName: name ?? configName,
       shared: {},
     }) as unknown as Awaited<ReturnType<typeof ConfigLoader.resolveProfileIdentity>>);
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 'tok' }) };
-    } as unknown as typeof CodeMieSSO);
-    vi.mocked(daemon.spawnDaemon).mockImplementation(async opts => ({
+    storedCookies.mockResolvedValue(SSO_LOGIN);
+    vi.mocked(spawner.spawnDaemon).mockImplementation(async opts => ({
       pid: 5151,
       url: `http://127.0.0.1:${spawnedPort}`,
       profile: opts.profile,
@@ -2618,7 +2755,7 @@ describe('proxy restart', () => {
       startedAt: new Date().toISOString(),
     }));
 
-    return { ConfigLoader, daemon, command: createProxyCommand() };
+    return { ConfigLoader, daemon, spawner, command: createProxyCommand() };
   };
 
   const loggedOutput = (): string =>
@@ -2642,18 +2779,42 @@ describe('proxy restart', () => {
     exitSpy.mockRestore();
   });
 
+  describe('--profile other with a stored destination (AC1)', () => {
+    const STORED = {
+      project: 'X-proj', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://x.example.com',
+    };
+    const FROM_X = { syncApiUrl: 'https://x.example.com/code-assistant-api', syncCodeMieUrl: 'https://x.example.com' };
+
+    it.each([
+      ['a running daemon', true],
+      ['no daemon running', false],
+    ])('%s: spawns on the other profile with the stored analytics values and writes no destination', async (_label, running) => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+      const storedFile = join(clientHome, 'background-destination.json');
+      const before = await readFile(storedFile, 'utf-8');
+      const { spawner, command } = await setup(running ? { running: true, state: runningState } : { running: false, state: null }, 4001, 'other');
+
+      await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
+
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'other', ...FROM_X });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].project).not.toBe('X-proj');
+      expect(await readFile(storedFile, 'utf-8')).toBe(before);
+    });
+  });
+
   it('re-spawns a running daemon with its port, key and model, no identity, and the profile\'s current project (AC12)', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: runningState });
+    const { ConfigLoader, daemon, spawner, command } = await setup({ running: true, state: runningState });
 
     await command.parseAsync(['restart'], { from: 'user' });
 
     expect(daemon.stopDaemon).toHaveBeenCalledTimes(1);
     expect(vi.mocked(daemon.stopDaemon).mock.invocationCallOrder[0])
-      .toBeLessThan(vi.mocked(daemon.spawnDaemon).mock.invocationCallOrder[0]);
+      .toBeLessThan(vi.mocked(spawner.spawnDaemon).mock.invocationCallOrder[0]);
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'work' });
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('clientType');
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('telemetryMode');
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('clientType');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('telemetryMode');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({
       profile: 'work',
       port: 4001,
       gatewayKey: 'k',
@@ -2669,49 +2830,57 @@ describe('proxy restart', () => {
 
   describe('a restart from another directory keeps the project (PR #758 review, finding 6)', () => {
     it('a project recorded from a repo config (local) is kept, though the profile resolves elsewhere', async () => {
-      const { daemon, command } = await setup({ running: true, state: { ...runningState, projectBinding: 'local' } }, 4001, 'work', 'own');
+      const { spawner, command } = await setup({ running: true, state: { ...runningState, projectBinding: 'local' } }, 4001, 'work', 'own');
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'recorded-project', projectBinding: 'local', gatewayKey: 'k' });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'recorded-project', projectBinding: 'local', gatewayKey: 'k' });
     });
 
     it('an unowned profile keeps the recorded project (state file from an older CLI, no binding)', async () => {
-      const { daemon, command } = await setup({ running: true, state: runningState }, 4001, 'work', 'unowned');
+      const { spawner, command } = await setup({ running: true, state: runningState }, 4001, 'work', 'unowned');
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'recorded-project' });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'recorded-project' });
     });
 
     it('a profile that is now off CodeMie drops the recorded project', async () => {
-      const { ConfigLoader, daemon, command } = await setup({ running: true, state: runningState }, 4001, 'work', 'none');
+      const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState }, 4001, 'work', 'none');
       vi.mocked(ConfigLoader.load).mockResolvedValue({ name: 'work', provider: 'ai-run-sso', baseUrl: 'https://example.com/api' } as Awaited<ReturnType<typeof ConfigLoader.load>>);
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].project).toBeUndefined();
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].projectBinding).toBe('none');
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].project).toBeUndefined();
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].projectBinding).toBe('none');
     });
   });
 
   it('switches only the profile when --profile is given', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: runningState });
+    const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState });
+
+    vi.mocked(ConfigLoader.analyticsProjectOf).mockResolvedValueOnce('P');
+      const { hasActiveAnalyticsConnector: connected } = await import('../analytics-connectors.js');
+      vi.mocked(connected).mockResolvedValue(true); // the analytics-project report needs a connected connector
 
     await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
 
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'other' });
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({
       profile: 'other',
       port: 4001,
       project: 'config-project',
     });
+    // The report names the restarted profile, never the one the daemon ran on before.
+    expect(loggedOutput()).toContain('Analytics project: P (profile other)');
+    expect(ConfigLoader.analyticsProjectOf).toHaveBeenCalledWith('other');
+    expect(ConfigLoader.analyticsProjectOf).not.toHaveBeenCalledWith('work');
     // The old profile's model may not exist on the new profile's tenant.
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].model).toBeUndefined();
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBeUndefined();
   });
 
   it('starts with the new profile\'s own model when --profile is given', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: runningState });
+    const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState });
     vi.mocked(ConfigLoader.load).mockImplementation(async (_cwd, options) => ({
       name: (options as { name?: string } | undefined)?.name ?? 'work',
       provider: 'ai-run-sso',
@@ -2723,20 +2892,17 @@ describe('proxy restart', () => {
     await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
 
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'other' });
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'other', model: 'm1' });
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'other', model: 'm1' });
   });
 
   it('leaves the running daemon untouched when SSO credentials are missing', async () => {
-    const { daemon, command } = await setup({ running: true, state: runningState });
-    const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-    vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-      return { getStoredCredentials: vi.fn().mockResolvedValue(null) };
-    } as unknown as typeof CodeMieSSO);
+    const { daemon, spawner, command } = await setup({ running: true, state: runningState });
+    storedCookies.mockResolvedValue(null);
 
     await expect(command.parseAsync(['restart'], { from: 'user' })).rejects.toThrow('process.exit:1');
 
     expect(daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(spawner.spawnDaemon).not.toHaveBeenCalled();
   });
 
   it('leaves the running daemon untouched when the profile has no base URL', async () => {
@@ -2773,7 +2939,7 @@ describe('proxy restart', () => {
   });
 
   it('stops a daemon that started during the restart window before re-spawning', async () => {
-    const { daemon, command } = await setup({ running: true, state: runningState });
+    const { daemon, spawner, command } = await setup({ running: true, state: runningState });
     vi.mocked(daemon.checkStatus)
       .mockReset()
       .mockResolvedValueOnce({ running: true, state: runningState })
@@ -2784,18 +2950,18 @@ describe('proxy restart', () => {
 
     expect(daemon.stopDaemon).toHaveBeenCalledTimes(2);
     expect(vi.mocked(daemon.stopDaemon).mock.invocationCallOrder[1])
-      .toBeLessThan(vi.mocked(daemon.spawnDaemon).mock.invocationCallOrder[0]);
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ port: 4001, gatewayKey: 'k' });
+      .toBeLessThan(vi.mocked(spawner.spawnDaemon).mock.invocationCallOrder[0]);
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ port: 4001, gatewayKey: 'k' });
   });
 
   it('behaves like start when the recorded daemon is not running', async () => {
     const { DEFAULT_DAEMON_PORT } = await import('../connect-orchestrator.js');
-    const { daemon, command } = await setup({ running: false, state: runningState }, DEFAULT_DAEMON_PORT, 'default');
+    const { daemon, spawner, command } = await setup({ running: false, state: runningState }, DEFAULT_DAEMON_PORT, 'default');
 
     await command.parseAsync(['restart'], { from: 'user' });
 
     expect(daemon.stopDaemon).not.toHaveBeenCalled();
-    const options = vi.mocked(daemon.spawnDaemon).mock.calls[0][0];
+    const options = vi.mocked(spawner.spawnDaemon).mock.calls[0][0];
     expect(options).toMatchObject({
       profile: 'default',
       port: DEFAULT_DAEMON_PORT,
@@ -2822,8 +2988,8 @@ describe('proxy restart', () => {
   });
 
   it('names the lost identity and the restore command when the re-spawn fails', async () => {
-    const { daemon, command } = await setup({ running: true, state: runningState });
-    vi.mocked(daemon.spawnDaemon).mockRejectedValue(new Error('Daemon failed to start within 5 seconds'));
+    const { spawner, command } = await setup({ running: true, state: runningState });
+    vi.mocked(spawner.spawnDaemon).mockRejectedValue(new Error('Daemon failed to start within 5 seconds'));
 
     await expect(command.parseAsync(['restart'], { from: 'user' })).rejects.toThrow('process.exit:1');
 
@@ -2836,26 +3002,26 @@ describe('proxy restart', () => {
   });
 
   it.each(['claude-code-otlp', 'vscode-byok'])('spawns with no identity when the state names %s', async (clientType) => {
-    const { daemon, command } = await setup({ running: true, state: { ...runningState, clientType } });
+    const { spawner, command } = await setup({ running: true, state: { ...runningState, clientType } });
 
     await command.parseAsync(['restart'], { from: 'user' });
 
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('clientType');
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('telemetryMode');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('clientType');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('telemetryMode');
   });
 
   it('re-spawns a running daemon of an older CLI whose state has no model with the global profile\'s model', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: { ...runningState, model: undefined } as typeof runningState });
+    const { ConfigLoader, spawner, command } = await setup({ running: true, state: { ...runningState, model: undefined } as typeof runningState });
     vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValueOnce({ name: 'work', model: 'global-model' });
 
     await command.parseAsync(['restart'], { from: 'user' });
 
     expect(ConfigLoader.loadGlobalConfigProfile).toHaveBeenCalledWith('work');
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].model).toBe('global-model');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBe('global-model');
   });
 
   it('re-spawns a running daemon whose state has no model with the loaded config\'s when the global profile has none', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: { ...runningState, model: undefined } as typeof runningState });
+    const { ConfigLoader, spawner, command } = await setup({ running: true, state: { ...runningState, model: undefined } as typeof runningState });
     vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValueOnce({});
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'work', provider: 'ai-run-sso', baseUrl: 'https://example.com/api', codeMieProject: 'config-project', model: 'm1',
@@ -2863,18 +3029,18 @@ describe('proxy restart', () => {
 
     await command.parseAsync(['restart'], { from: 'user' });
 
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].model).toBe('m1');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBe('m1');
   });
 
   it('keeps the state\'s model over the loaded config\'s when no --profile is given', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: runningState });
+    const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState });
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'work', provider: 'ai-run-sso', baseUrl: 'https://example.com/api', codeMieProject: 'config-project', model: 'm1',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
 
     await command.parseAsync(['restart'], { from: 'user' });
 
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].model).toBe('m');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBe('m');
   });
 
   it.each([
@@ -2882,7 +3048,7 @@ describe('proxy restart', () => {
     ['was replaced by another run', { running: true, state: { ...runningState, pid: 9191 } }],
     ['was restarted with another start time', { running: true, state: { ...runningState, startedAt: '2026-01-01T00:00:00.000Z' } }],
   ])('fails, touching nothing, when the daemon %s during the preparation', async (_label, underLock) => {
-    const { daemon, command } = await setup({ running: true, state: runningState });
+    const { daemon, spawner, command } = await setup({ running: true, state: runningState });
     vi.mocked(daemon.checkStatus).mockReset().mockResolvedValue(underLock as Awaited<ReturnType<typeof daemon.checkStatus>>);
     const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'k');
     const before = await Promise.all(Object.values(files).map((path) => readFile(path, 'utf-8')));
@@ -2891,7 +3057,7 @@ describe('proxy restart', () => {
 
     expect(errorOutput()).toContain('The proxy changed while restarting; run the command again.');
     expect(daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(await Promise.all(Object.values(files).map((path) => readFile(path, 'utf-8')))).toEqual(before);
   });
 
@@ -2899,28 +3065,28 @@ describe('proxy restart', () => {
     ['the record\'s profile and port', ['restart'], 'recorded'],
     ['--profile p2 and the record\'s port', ['restart', '--profile', 'p2'], 'p2'],
   ])('starts a stopped daemon with %s', async (_label, argv, profile) => {
-    const { ConfigLoader, daemon, command } = await setup({ running: false, state: null }, 52311, 'default');
+    const { ConfigLoader, daemon, spawner, command } = await setup({ running: false, state: null }, 52311, 'default');
     vi.mocked(daemon.readConnectionRecord).mockResolvedValue({ version: 1, profile: 'recorded', updatedAt: '', port: 52311 });
 
     await command.parseAsync(argv, { from: 'user' });
 
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: profile });
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile, port: 52311 });
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile, port: 52311 });
   });
 
   it('starts a stopped daemon with no record on the active profile\'s name', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: false, state: null }, 4001, 'work');
+    const { ConfigLoader, daemon, spawner, command } = await setup({ running: false, state: null }, 4001, 'work');
     vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
     vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValueOnce('work');
 
     await command.parseAsync(['restart'], { from: 'user' });
 
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'work' });
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'work', port: 4001 });
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'work', port: 4001 });
   });
 
   it('starts a stopped daemon with the loaded config\'s values and its model', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: false, state: null }, 4001, 'p');
+    const { ConfigLoader, daemon, spawner, command } = await setup({ running: false, state: null }, 4001, 'p');
     vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'p', provider: 'ai-run-sso', baseUrl: 'https://t', codeMieProject: 'A', model: 'm1',
@@ -2929,14 +3095,14 @@ describe('proxy restart', () => {
 
     await command.parseAsync(['restart'], { from: 'user' });
 
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toEqual({
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toEqual({
       targetUrl: 'https://t', provider: 'ai-run-sso', profile: 'p', project: 'A', projectBinding: 'own',
       syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', port: 4001, writeRecord: true, model: 'm1',
     });
   });
 
   it('starts a stopped daemon without a model when the profile\'s model is blank', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: false, state: null }, 4001, 'p');
+    const { ConfigLoader, daemon, spawner, command } = await setup({ running: false, state: null }, 4001, 'p');
     vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'p', provider: 'ai-run-sso', baseUrl: 'https://t', codeMieProject: 'A', model: '  ',
@@ -2944,18 +3110,18 @@ describe('proxy restart', () => {
 
     await command.parseAsync(['restart'], { from: 'user' });
 
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('model');
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('model');
   });
 
   it('starts without a model when --profile names a profile whose model is blank', async () => {
-    const { ConfigLoader, daemon, command } = await setup({ running: true, state: runningState });
+    const { ConfigLoader, spawner, command } = await setup({ running: true, state: runningState });
     vi.mocked(ConfigLoader.load).mockResolvedValue({
       name: 'other', provider: 'ai-run-sso', baseUrl: 'https://example.com/api', codeMieProject: 'config-project', model: '  ',
     } as Awaited<ReturnType<typeof ConfigLoader.load>>);
 
     await command.parseAsync(['restart', '--profile', 'other'], { from: 'user' });
 
-    expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0].model).toBeUndefined();
+    expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBeUndefined();
   });
 
   describe('while Claude Desktop is connected', () => {
@@ -2969,13 +3135,13 @@ describe('proxy restart', () => {
       ['on its own port, not the gateway port', 4002],
     ])('re-spawns a running daemon with no identity %s and records it', async (_label, port) => {
       const onPort = { ...runningState, clientType: 'claude-code-otlp', port, url: `http://127.0.0.1:${port}` };
-      const { daemon, command } = await setup({ running: true, state: onPort }, port);
+      const { daemon, spawner, command } = await setup({ running: true, state: onPort }, port);
       await connectDesktop(4001);
       vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      const [spawned] = vi.mocked(daemon.spawnDaemon).mock.calls[0];
+      const [spawned] = vi.mocked(spawner.spawnDaemon).mock.calls[0];
       expect(spawned.port).toBe(port);
       expect(spawned).not.toHaveProperty('clientType');
       expect(spawned).not.toHaveProperty('telemetryMode');
@@ -2999,13 +3165,13 @@ describe('proxy restart', () => {
       ['comes up there', 4005],
       ['comes up off that port', 62000],
     ])('starts a stopped daemon with no identity on Desktop\'s gateway port when nothing else names one, and %s', async (_label, upOn) => {
-      const { daemon, command } = await setup({ running: false, state: null }, upOn, 'default');
+      const { daemon, spawner, command } = await setup({ running: false, state: null }, upOn, 'default');
       await connectDesktop(4005);
 
       await command.parseAsync(['restart'], { from: 'user' });
 
       expect(daemon.stopDaemon).not.toHaveBeenCalled();
-      const [spawned] = vi.mocked(daemon.spawnDaemon).mock.calls[0];
+      const [spawned] = vi.mocked(spawner.spawnDaemon).mock.calls[0];
       expect(spawned).toMatchObject({ port: 4005, writeRecord: true });
       expect(spawned).not.toHaveProperty('clientType');
       expect(spawned).not.toHaveProperty('telemetryMode');
@@ -3017,11 +3183,11 @@ describe('proxy restart', () => {
     const validRecord = { version: 1 as const, profile: 'recorded', updatedAt: new Date().toISOString() };
 
     it('defers the write of a running restart to after the port check', async () => {
-      const { daemon, command } = await setup({ running: true, state: runningState });
+      const { spawner, command } = await setup({ running: true, state: runningState });
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: false });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: false });
     });
 
     it('writes the restarted daemon\'s profile when there is no valid record', async () => {
@@ -3070,13 +3236,13 @@ describe('proxy restart', () => {
     });
 
     it('a restart with no daemon running starts one and moves the clients off the shared key', async () => {
-      const { daemon, command } = await setup({ running: false, state: null }, 4001, 'default');
+      const { daemon, spawner, command } = await setup({ running: false, state: null }, 4001, 'default');
       const files = await arrangeClientFiles(clientHome, OLDER_RECORD, 'codemie-proxy');
 
       await command.parseAsync(['restart'], { from: 'user' });
 
       expect(daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'default', port: 4001 });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'default', port: 4001 });
       await expectMovedToNamedKeys(
         files, 'codemie-proxy', consoleLogSpy.mock.calls.map((call: unknown[]) => String(call[0]))
       );
@@ -3097,19 +3263,19 @@ describe('proxy restart', () => {
       ['a valid record exists and there is no --profile', ['restart'], validRecord, false],
     ])('decides the stopped-restart write when %s', async (_description, argv, record, expected) => {
       const { DEFAULT_DAEMON_PORT } = await import('../connect-orchestrator.js');
-      const { daemon, command } = await setup({ running: false, state: null }, DEFAULT_DAEMON_PORT, 'default');
+      const { daemon, spawner, command } = await setup({ running: false, state: null }, DEFAULT_DAEMON_PORT, 'default');
       vi.mocked(daemon.readConnectionRecord).mockResolvedValue(record);
 
       await command.parseAsync(argv, { from: 'user' });
 
-      expect(vi.mocked(daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: expected });
+      expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ writeRecord: expected });
       expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
     });
   });
 });
 
 describe('proxy connect: which Claude client routes were typed', () => {
-  const connectTargets = vi.fn(async () => undefined);
+  const connectTargets = vi.fn(async () => ({ wired: false, targets: new Set<string>() }));
 
   beforeEach(() => {
     vi.resetModules();
@@ -3183,3 +3349,4 @@ describe('proxy connect help of the routing flags', () => {
     expect(await description('--vscode-claude-code')).toContain('through the proxy');
   });
 });
+

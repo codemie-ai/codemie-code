@@ -1,13 +1,15 @@
 ---
 name: codemie-sdk
 description: >-
-  Manage CodeMie platform assets (assistants, workflows, datasources, integrations, skills, users, projects, assistant-categories) directly from CLI
+  Manage CodeMie platform assets (assistants, workflows, datasources, integrations, skills, users, projects, assistant-categories, hosted-apps) directly from CLI
   using CodeMie SDK. Use when user says "create assistant from this config", "list workflows", "update datasource",
   "delete assistant", "show my assistants", "get workflow details", "manage integrations",
   "create integration", "list integrations", "list llm models", "list embedding models",
   "list skills", "get skill", "create skill", "update skill", "delete skill", "publish skill",
   "import skill", "export skill", "attach skill", "list assistant categories", "get assistant category",
-  "create assistant category", "delete assistant category", "who am i", "current user", "my profile", "user info",
+  "create assistant category", "delete assistant category",
+  "publish this page", "host this html", "deploy hosted app", "list hosted apps", "download hosted app", "activate hosted app",
+  "who am i", "current user", "my profile", "user info",
   "list projects", "get project", "does project exist", "create project", "assign user to project", "project members",
   or any request to manage CodeMie platform resources.
   NOTE: For analytics requests (usage analytics, summaries, spending, users activity, leaderboards, etc.) use the codemie-analytics skill instead.
@@ -20,7 +22,7 @@ Manage CodeMie platform assets from the CLI.
 
 > **Analytics requests** (usage data, summaries, spending, activity, etc.) are handled by the **codemie-analytics** skill — use that instead.
 
-**Asset Types:** `assistants`, `workflows`, `datasources`, `integrations`, `skills`, `users`, `projects`, `assistant-categories`
+**Asset Types:** `assistants`, `workflows`, `datasources`, `integrations`, `skills`, `users`, `projects`, `assistant-categories`, `hosted-apps`
 
 **Operations:** `list`, `get`, `create`, `update`, `delete`
 
@@ -100,6 +102,7 @@ Once the project is known, use it in all subsequent commands:
 | Users | [examples/users.md](${CLAUDE_PLUGIN_ROOT}/skills/codemie-sdk/examples/users.md) |
 | Projects | [examples/projects.md](${CLAUDE_PLUGIN_ROOT}/skills/codemie-sdk/examples/projects.md) |
 | Assistant Categories | [examples/categories.md](${CLAUDE_PLUGIN_ROOT}/skills/codemie-sdk/examples/categories.md) |
+| Hosted apps (publish a page, deploy, activate, download) | [examples/hosted-apps.md](${CLAUDE_PLUGIN_ROOT}/skills/codemie-sdk/examples/hosted-apps.md) |
 
 Do **not** guess field names or skip this step — all required/optional fields, nested schemas, and asset cross-reference commands are documented there.
 
@@ -290,4 +293,24 @@ codemie sdk assistant-categories delete <id>
 ```
 
 **Required on create:** `name` (1–255 chars)
+
+---
+
+## Hosted Apps
+
+> See [examples/hosted-apps.md](${CLAUDE_PLUGIN_ROOT}/skills/codemie-sdk/examples/hosted-apps.md) for the full publish flow. Read it before the first deploy.
+
+```bash
+codemie sdk hosted-apps list [--scope mine|project|marketplace|shared] [--search <text>] [--project <name>] [--json]
+codemie sdk hosted-apps get <app-id> [--version <id>] [--json]
+codemie sdk hosted-apps download <app-id> [--version <id>] [--output <path>] [--force]
+codemie sdk hosted-apps deploy [path] [--app <id>] [--name <n> --description <t> --project <p>] [--spa | --no-spa] [--dry-run] [--activate] [--timeout <s>] [--json]
+codemie sdk hosted-apps activate <app-id> <version-id>
+codemie sdk hosted-apps update <app-id> [--name <n>] [--description <t>] [--etag <etag>]
+codemie sdk hosted-apps delete <app-id>
+codemie sdk hosted-apps cancel <app-id> <version-id>
+codemie sdk hosted-apps uploads [--app <id>] [--cancel <version-id>...]
+```
+
+**Required to create an app on deploy:** `--name`, `--description`, `--project`. A new app is private.
 

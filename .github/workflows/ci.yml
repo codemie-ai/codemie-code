@@ -98,6 +98,10 @@ jobs:
           name: dist
           path: dist/
 
+      # zsh, fish and bash-completion (v2 loader) are needed by the shell completion tests
+      - name: Install zsh, fish and bash-completion
+        run: sudo apt-get install -y zsh fish bash-completion
+
       - name: Run unit tests
         run: npx vitest run --project unit
 

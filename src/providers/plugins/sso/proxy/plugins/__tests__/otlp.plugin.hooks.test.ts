@@ -3,25 +3,48 @@
  * to the spool as a single write, so the client's commit decision can be a single boolean
  * (honest 500 on a spool-write failure, 202 only once the batch is actually durable).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const recordStampLossMock = vi.fn().mockResolvedValue(undefined);
 const appendSpoolMock = vi.fn(
-  async (_sessionId: string, _stream: string, _data: string, _projectNames?: string[]) => {}
+  async (_sessionId: string, _stream: string, _data: string, _projectNames?: string[], _options?: { skipIf?: () => Promise<boolean> }) => {}
 );
 vi.mock('../otlp-spool/spool-io.js', () => ({ appendSpool: appendSpoolMock, recordStampLoss: recordStampLossMock }));
 
 const scheduleMock = vi.fn();
-vi.mock('../otlp-spool/copilot-usage-enrichment.js', () => ({ scheduleCopilotUsageEnrichment: scheduleMock }));
+const lateSkipMock = vi.fn((_agent: string, _sid: string, _events: unknown[]): (() => Promise<boolean>) | undefined => undefined);
+const hookLifecycle = {
+  beforeSessionTicks: vi.fn(),
+  skipAppend: lateSkipMock,
+  afterBatchAccepted: scheduleMock,
+};
 
 const getAnalyticsAgentMock = vi.fn((name: string) =>
   name === 'claude-code-otlp' || name === 'copilot-cli-otlp' ? { name } : undefined
 );
 vi.mock('@/agents/registry.js', () => ({
   AgentRegistry: { getAnalyticsAgent: getAnalyticsAgentMock },
+}));
+
+// The stop path's final tick: walk, owner and per-session processing are stubbed (the route tests never reach them).
+const processSessionTickMock = vi.fn(async (_sessionId: string, _creds: unknown, _options?: { final?: boolean }) => {});
+vi.mock('../otlp-spool/tick-processor.js', () => ({ processSessionTick: processSessionTickMock, applyConsentRefusals: async () => 0, applyStoredDestinationRefusals: async () => 0 }));
+const walkSpoolMock = vi.fn(async (_segment: string | undefined, visit: (ids: string[]) => Promise<void>) => visit(['s1']));
+vi.mock('../otlp-spool/spool-walk.js', () => ({
+  walkSpool: walkSpoolMock,
+  ownSpoolSegment: vi.fn(async () => undefined),
+  forwardingLogin: vi.fn(async (_config: unknown, creds: unknown) => creds),
+}));
+vi.mock('../otlp-spool/owner-pending-replay.js', () => ({ processPendingOwner: vi.fn(async () => {}) }));
+vi.mock('../../../../../core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn(async (creds: unknown) => creds) }));
+vi.mock('../otlp-spool/auth-state.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  areCredentialsStale: vi.fn(() => false),
+  resolveFreshCredentials: vi.fn(async () => undefined),
 }));
 
 const { OtlpPlugin } = await import('../otlp.plugin.js');
@@ -55,7 +78,7 @@ function hooksContext(body: unknown, overrides: Partial<ProxyContext> = {}): Pro
 }
 
 async function postHooks(body: unknown, overrides: Partial<ProxyContext> = {}) {
-  const plugin = new OtlpPlugin();
+  const plugin = new OtlpPlugin(hookLifecycle);
   const interceptor = plugin.createInterceptor({} as never);
   const res = fakeResponse();
   await interceptor.handleRequest(hooksContext(body, overrides), {} as IncomingMessage, res, {} as ProxyHTTPClient);
@@ -65,6 +88,63 @@ async function postHooks(body: unknown, overrides: Partial<ProxyContext> = {}) {
 function hookEvent(sessionId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return { type: 'agent.usage.request', session_id: sessionId, ...extra };
 }
+
+describe('OtlpPlugin — a session proxy config wires the launch key and the destination into the intake (CR-028)', () => {
+  const DEST = { project: 'proj-launch', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com' };
+  const KEY = 'test-launch-key';
+  const SESSION = '0b7c2e7a-1f4e-4c55-9a8e-2f6a5d7c9e11';
+  let home = '';
+
+  beforeEach(async () => {
+    const { mkdtemp } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    home = await mkdtemp(join(tmpdir(), 'otlp-plugin-session-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    appendSpoolMock.mockReset();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+    await (await import('@/utils/logger.js')).logger.close();
+    const { rm } = await import('node:fs/promises');
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  async function post(headers: Record<string, string>): Promise<number> {
+    const interceptor = new OtlpPlugin(hookLifecycle).createInterceptor({
+      config: { analyticsKey: KEY, analyticsDestination: DEST },
+    } as never);
+    const res = fakeResponse();
+    // The gateway key is validated: only the launch key may open a session proxy's analytics intake.
+    await interceptor.handleRequest(
+      hooksContext({ agentName: 'claude-code-otlp', hookEvents: [hookEvent(SESSION)] }, { headers }),
+      {} as IncomingMessage,
+      res,
+      {} as ProxyHTTPClient
+    );
+    return res.statusCode;
+  }
+
+  it('401 without the bearer, 403 with a browser Origin, 202 with the key and the line spooled under the destination segment', async () => {
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const { currentSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    const segments: Array<string | undefined> = [];
+    appendSpoolMock.mockImplementation(async () => {
+      segments.push(currentSpoolSegment());
+    });
+
+    expect(await post({})).toBe(401);
+    expect(await post({ authorization: `Bearer ${KEY}`, origin: 'https://evil.example.com' })).toBe(403);
+    expect(appendSpoolMock).not.toHaveBeenCalled();
+
+    expect(await post({ authorization: `Bearer ${KEY}` })).toBe(202);
+    expect(appendSpoolMock).toHaveBeenCalledTimes(1);
+    expect(appendSpoolMock.mock.calls[0][0]).toBe(SESSION);
+    expect(segments).toEqual([spoolSegment(DEST)]);
+  });
+});
 
 describe('OtlpPlugin — POST /v1/analytics/hooks', () => {
   beforeEach(() => {
@@ -243,6 +323,15 @@ describe('OtlpPlugin — deferred Copilot usage scheduling', () => {
     expect(scheduleMock).toHaveBeenCalledWith('copilot-cli-otlp', events);
   });
 
+  it('appends a Copilot end batch under the late-end skip guard of its session and events', async () => {
+    const guard = async (): Promise<boolean> => false;
+    lateSkipMock.mockReturnValueOnce(guard);
+    const events = [hookEvent('s1', { type: 'agent.session.end' })];
+    await postHooks({ agentName: 'copilot-cli-otlp', hookEvents: events });
+    expect(lateSkipMock).toHaveBeenCalledWith('copilot-cli-otlp', 's1', events);
+    expect(appendSpoolMock.mock.calls[0][4]?.skipIf).toBe(guard);
+  });
+
   it('does not schedule anything when the batch could not be persisted', async () => {
     appendSpoolMock.mockRejectedValue(new Error('disk full'));
     const res = await postHooks({ agentName: 'copilot-cli-otlp', hookEvents: [hookEvent('s1', { type: 'agent.session.end' })] });
@@ -299,5 +388,76 @@ describe('OtlpPlugin — session_id validation', () => {
       hookEvents: [hookEvent('c73ecba6-c21a-415d-b40f-cb0cdb416155')],
     });
     expect(res.statusCode).toBe(202);
+  });
+});
+
+describe('OtlpPlugin — final delivery on stop', () => {
+  const stopContext = {
+    credentialRefresher: { get: () => toSSOAuth({ type: 'cookie', record: { cookies: {}, apiUrl: 'https://api' } }, 'https://api') },
+    config: { targetApiUrl: 'https://api' },
+  } as never;
+  const interceptorWith = (pendingWork?: () => Promise<void>) =>
+    new OtlpPlugin({ ...hookLifecycle, ...(pendingWork ? { pendingWork } : {}) }).createInterceptor(stopContext);
+
+  beforeEach(() => {
+    processSessionTickMock.mockReset();
+    processSessionTickMock.mockResolvedValue(undefined);
+    walkSpoolMock.mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stop waits, bounded, for a pending Copilot usage enrichment before the final tick', async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    let finishEnrichment!: () => void;
+    const enrichment = new Promise<void>((resolve) => {
+      finishEnrichment = resolve;
+    }).then(() => {
+      order.push('enriched');
+    });
+    processSessionTickMock.mockImplementation(async () => {
+      order.push('tick');
+    });
+
+    const stopping = interceptorWith(() => enrichment).onProxyStop!();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(processSessionTickMock).not.toHaveBeenCalled();
+    finishEnrichment();
+    await stopping;
+    expect(order).toEqual(['enriched', 'tick']);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true });
+
+    // An enrichment that never settles: the final tick still runs, and the stop ends inside the 5 s budget.
+    processSessionTickMock.mockClear();
+    let stopped = false;
+    void interceptorWith(() => new Promise<void>(() => {})).onProxyStop!().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true });
+    expect(stopped).toBe(true);
+  });
+
+  it('a stop interrupted mid-flush leaves the session sendable by the next proxy', async () => {
+    vi.useFakeTimers();
+    // First proxy: its send hangs past the budget (the process exits mid-flush).
+    processSessionTickMock.mockImplementationOnce(() => new Promise<void>(() => {}));
+    let firstStopped = false;
+    void interceptorWith().onProxyStop!().then(() => {
+      firstStopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(firstStopped).toBe(true);
+
+    // Second proxy: its send rejects. The stop still completes without throwing.
+    processSessionTickMock.mockRejectedValueOnce(new Error('send failed'));
+    await expect(interceptorWith().onProxyStop!()).resolves.toBeUndefined();
+
+    // The next proxy on the machine still walks the session and sends it.
+    await interceptorWith().onProxyStop!();
+    expect(processSessionTickMock).toHaveBeenCalledTimes(3);
+    expect(processSessionTickMock.mock.calls.every(([sessionId]) => sessionId === 's1')).toBe(true);
   });
 });
