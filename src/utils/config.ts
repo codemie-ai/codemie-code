@@ -23,7 +23,7 @@ import { bindingLabel, type ProjectBindingState } from './project-binding.js';
 import { envKeyId, isFromDotenv, recordDotenvValues } from './model-origin.js';
 import { writeJsonFileAtomic } from './atomic-write.js';
 import { ProviderRegistry } from '../providers/index.js';
-import { getCodemieHome, getCodemiePath } from './paths.js';
+import { getCodemieHome, getCodemiePath, isSameFile, isSamePathResolved, isSamePathResolvedSync } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
 
@@ -194,9 +194,45 @@ export class ConfigLoader {
   // Cache for multi-provider config
   private static multiProviderCache: MultiProviderConfig | null = null;
 
+  /**
+   * The local config path for `workingDir`, or null when it is the global config file (e.g. launched at home):
+   * there is then no local scope. Compares the `.codemie` directories first, so the answer does not depend on
+   * the file existing, then the files. The global path is recomputed per call.
+   */
+  private static async resolveLocalPath(workingDir: string): Promise<string | null> {
+    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+    const sameDir = await isSamePathResolved(path.dirname(localConfigPath), path.dirname(this.GLOBAL_CONFIG));
+    if (sameDir && path.basename(localConfigPath) === path.basename(this.GLOBAL_CONFIG)) return null;
+    if (await isSamePathResolved(localConfigPath, this.GLOBAL_CONFIG)) return null;
+    // A hard link has another path but is still the global file.
+    if (await isSameFile(localConfigPath, this.GLOBAL_CONFIG)) return null;
+    return localConfigPath;
+  }
+
+  /** Whether `workingDir` has a local config scope at all (false when its local path is the global config file). */
+  static async hasLocalScope(workingDir: string = process.cwd()): Promise<boolean> {
+    return (await this.resolveLocalPath(workingDir)) !== null;
+  }
+
+  /** The local config path for a write; throws when local and global config are the same file. */
+  private static async requireLocalPath(workingDir: string): Promise<string> {
+    const localConfigPath = await this.resolveLocalPath(workingDir);
+    if (!localConfigPath) {
+      throw new ConfigurationError(
+        `Local and global config are the same file (${this.GLOBAL_CONFIG}); there is no local scope here. Use global scope instead.`
+      );
+    }
+    return localConfigPath;
+  }
+
   static getConfigLocationLabel(scope: StorageScope, workingDir: string): string {
-    return scope === StorageScope.LOCAL
-      ? path.join(workingDir, this.LOCAL_CONFIG)
+    const localPath = path.join(workingDir, this.LOCAL_CONFIG);
+    // At the global file there is no local scope: name the global file, not a "local" path. Resolved through the
+    // filesystem like resolveLocalPath, so a symlinked or junctioned working dir is the same file too.
+    const isGlobalFile = path.basename(localPath) === path.basename(this.GLOBAL_CONFIG)
+      && isSamePathResolvedSync(path.dirname(localPath), path.dirname(this.GLOBAL_CONFIG));
+    return scope === StorageScope.LOCAL && !isGlobalFile
+      ? localPath
       : `global (${this.GLOBAL_CONFIG})`;
   }
 
@@ -813,7 +849,9 @@ export class ConfigLoader {
    * `profiles` key reads as if it had `"profiles": {}`, so it selects that profile.
    */
   private static async loadLocalJsonConfig(workingDir: string): Promise<Partial<CodeMieConfigOptions>> {
-    const raw: unknown = await this.loadJsonConfig(path.join(workingDir, this.LOCAL_CONFIG));
+    const localConfigPath = await this.resolveLocalPath(workingDir);
+    if (!localConfigPath) return {};
+    const raw: unknown = await this.loadJsonConfig(localConfigPath);
     if (isPlainObject(raw) && raw.version === 2 && hasActiveProfile(raw.activeProfile) && raw.profiles == null) {
       return { ...raw, profiles: {} } as Partial<CodeMieConfigOptions>;
     }
@@ -871,7 +909,7 @@ export class ConfigLoader {
   }
 
   static async loadLocalMultiProviderConfig(workingDir: string): Promise<MultiProviderConfig> {
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+    const localConfigPath = await this.resolveLocalPath(workingDir);
     const rawConfig: unknown = await this.loadLocalJsonConfig(workingDir);
 
     switch (this.classifyLocalConfig(rawConfig)) {
@@ -905,7 +943,7 @@ export class ConfigLoader {
    * <workingDir>/.codemie/codemie-cli.config.json.
    */
   static async saveLocalMultiProviderConfig(workingDir: string, config: MultiProviderConfig): Promise<void> {
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+    const localConfigPath = await this.requireLocalPath(workingDir);
     const onDisk: unknown = await this.loadJsonConfig(localConfigPath);
     const configDir = path.dirname(localConfigPath);
     await fs.mkdir(configDir, { recursive: true });
@@ -1109,7 +1147,7 @@ export class ConfigLoader {
 
     if (hasLocal) {
       // Delete from local config
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+      const localConfigPath = await this.requireLocalPath(workingDir);
       const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
@@ -1171,7 +1209,7 @@ export class ConfigLoader {
 
     if (hasLocal) {
       // Update activeProfile in local config
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+      const localConfigPath = await this.requireLocalPath(workingDir);
       const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
@@ -1400,6 +1438,7 @@ export class ConfigLoader {
       [key: string]: any;
     }
   ): Promise<void> {
+    await this.requireLocalPath(workingDir);
     const configDir = path.join(workingDir, '.codemie');
     await fs.mkdir(configDir, { recursive: true });
 
@@ -1526,8 +1565,8 @@ export class ConfigLoader {
    * Delete project config file
    */
   static async deleteProjectConfig(workingDir: string): Promise<void> {
+    const localConfigPath = await this.requireLocalPath(workingDir);
     try {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
       await fs.unlink(localConfigPath);
     } catch (error: any) {
       // Ignore if file doesn't exist
@@ -1556,7 +1595,8 @@ export class ConfigLoader {
    */
   static async hasProjectConfig(workingDir: string = process.cwd()): Promise<boolean> {
     try {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+      const localConfigPath = await this.resolveLocalPath(workingDir);
+      if (!localConfigPath) return false;
       await fs.access(localConfigPath);
       return true;
     } catch {

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "branch": "[ticket]_global-config-same-file-override",
+  "head": "e58ef1d7c71bcfa0cf50fde49297970c74c8a402",
+  "runner": "npm",
+  "started_at": "2026-12-02T12:39:52.845Z",
+  "completed_at": "2026-12-02T12:39:52.845Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6507,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 43105,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 16362,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 28713,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 390565,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "8 failures in hook.session-delivery.test.ts and local-install.test.ts; neither file is in the branch diff"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": null,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "help/workflow hook timeouts, self-update, skills subprocess timeout; none touched by branch diff"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3853,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 4180,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "No staged changes to scan; CI runs the scan unconditionally"
+    }
+  ],
+  "failures": {
+    "unit": "    525|   });\n    526|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/8]⎯\n\n FAIL  |unit| src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts > localInstallPlan > an undone install that made analytics/ removes an empty local spool made after it, then analytics/\nAssertionError: expected true to be false // Object.is equality\n\n- Expected\n+ Received\n\n- false\n+ true\n\n ❯ src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts:544:49\n    542|\n    543|     expect(code).toBe(1);\n    544|     expect(existsSync(join(home, 'analytics'))).toBe(false);\n       |                                                 ^\n    545|   });\n    546|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯\n\n FAIL  |unit| src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts > localInstallPlan > a settings write that fails after the folder was made removes that folder\nAssertionError: expected true to be false // Object.is equality\n\n- Expected\n+ Received\n\n- false\n+ true\n\n ❯ src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts:592:63\n    590|\n    591|       await expect(settingsStep.apply()).rejects.toThrow('EACCES');\n    592|       expect(existsSync(join(home, 'analytics', 'sessions'))).toBe(fal…\n       |                                                               ^\n    593|       expect(existsSync(settingsPath())).toBe(false);\n    594|     } finally {\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯\n\n\n Test Files  2 failed | 747 passed | 1 skipped (750)\n      Tests  8 failed | 14217 passed | 121 skipped (14346)\n   Start at  14:28:38\n   Duration  386.28s (transform 182.01s, setup 21.35s, import 762.55s, tests 1973.83s, environment 248ms)\n\n",
+    "integration": "\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/cli-commands/self-update.test.ts > TC-030 — self-update command > exits 0 and reports the current version\nAssertionError: self-update --check failed\nstdout: \n  Please check your internet connection and try again.\n\n\nstderr: - Checking for CodeMie CLI updates...\n✖ Could not check for updates\n: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n ❯ tests/integration/cli-commands/self-update.test.ts:51:7\n     49|       result.status,\n     50|       `self-update --check failed\\nstdout: ${result.stdout}\\nstderr: $…\n     51|     ).toBe(0);\n       |       ^\n     52|\n     53|     // Command must produce one of the two expected messages.\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯\n\n FAIL  |cli| tests/integration/cli-commands/skills.test.ts > codemie skills (subprocess e2e) > shows help for each subcommand\nError: Test timed out in 30000ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".\n ❯ tests/integration/cli-commands/skills.test.ts:120:3\n    118|   });\n    119|\n    120|   it('shows help for each subcommand', () => {\n       |   ^\n    121|     for (const sub of ['add', 'update', 'remove', 'list', 'find']) {\n    122|       const result = runCLI([sub, '--help']);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯\n\n\n Test Files  4 failed | 54 passed | 7 skipped (65)\n      Tests  2 failed | 457 passed | 93 skipped (552)\n   Start at  14:35:10\n   Duration  229.03s (transform 85.22s, setup 1.34s, import 128.06s, tests 1493.20s, environment 26ms)\n\n"
+  }
+}

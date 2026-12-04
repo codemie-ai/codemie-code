@@ -25,6 +25,8 @@ Diagnostic: `codemie profile status --show-sources` prints each field with its s
 
 Local config does **not** isolate from global — missing local fields fall back to global. Both files use the same schema (`version: 2`).
 
+When the computed local and global config paths are the same file (for example, launched at the home directory), there is no local scope: the file is read as global only, and local-scope writes fail with a `ConfigurationError`.
+
 **File: `src/env/` and `src/utils/config.ts`** — `ConfigLoader` implementation.
 
 ---
