@@ -1,6 +1,8 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '@/agents/registry.js';
-import { getAgentUninstallCommand, getUserFacingAgentName, resolveAgentAlias } from '@/agents/core/agent-aliases.js';
+import { getAgentLauncherCommand, getAgentUninstallCommand, getUserFacingAgentName, resolveAgentAlias } from '@/agents/core/agent-aliases.js';
+import { resolveAgentReplacement } from '@/cli/commands/shared/agent-replacement.js';
+import { isSilentInvocation } from '@/cli/deprecation.js';
 import { AgentNotFoundError, getErrorMessage } from '@/utils/errors.js';
 import {
   STATUSLINE_NAME,
@@ -85,6 +87,15 @@ export function createUninstallCommand(): Command {
         const agent = AgentRegistry.getAgent(canonicalName);
 
         if (agent) {
+          // A retired agent's launcher runs its replacement, which removing the retired agent leaves in place
+          const { adapter: replacement } = resolveAgentReplacement(agent, getAgentLauncherCommand);
+          if (replacement !== agent && !isSilentInvocation()) {
+            process.stderr.write(
+              `Note: ${getAgentLauncherCommand(agent.name)} runs ${replacement.displayName}, which stays installed; ` +
+              `remove it with ${getAgentUninstallCommand(replacement.name)}\n`
+            );
+          }
+
           // Check if installed
           if (!(await agent.isInstalled())) {
             console.log(chalk.blueBright(`${agent.displayName} is not installed`));
