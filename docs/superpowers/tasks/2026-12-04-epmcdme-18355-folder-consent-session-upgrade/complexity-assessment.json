@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "task": "Fix the codemie-code CLI so the re-check of a running session's frozen work consent holds for a still-stored folder consent after an upgrade from 0.17.5 (own project with no answer; any project once a yes is stored), a no still revokes, new-session consent is unchanged, one doctor/status line is reworded, and tests cover the re-check.",
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest existing pattern is the consent store's own tri-state re-check plus the 0.17.5 matching rule readable at the release tag; neither is the answer-aware rule the ticket decides, so the base is M. The matching function is shared between the new-session freeze (must stay as is) and the re-check (must change), the yes-branch applies to non-proxy sessions too, and the three consumer groups pass the folder differently (live folder, start folder, none). The work loosens a consent decision that gates sending analytics: an error one way sends data without consent, the other way writes a permanent stop marker; a released CLI is not trivially rolled back. Compliance red flag takes it to L. The edge-case auto-bump is not applied: the consent store's real-file unit suite is an existing template for the enumerated variants, though the hook, replay and send-guard paths only mock the verdict."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "By count, not by line volume: the consent store and the proxy report line as source; the consent-store, session-scope, proxy command and legacy-gate test files (existing assertions pin the verdicts being reversed, and the named coverage gaps need new cases); about eleven comments and doc lines that restate the rule across the session types, the legacy gate, two architecture/usage docs, the commands doc and the changelog. Roughly 9-13 modified, 0-1 new, in 4+ directories. Most edits outside the consent store are single lines."
+    },
+    {
+      "dimension": "component_scope",
+      "reason": "The logic change sits in one decision function of the evidence core plus one CLI report line, which alone reads as S. Its verdict flows unchanged to the Claude Code and Copilot CLI hooks, the owner-pending replay, the daemon send guard and the legacy metrics gate, so the shared-utility flag lifts it to M. Calibration: the nearest bundled example by code scope is the S one (epmcdme-10102, single service method, additive, total 11); this assessment lands in M (nearest M anchor epmcdme-10203, total 15) and disagrees with the S anchor on purpose - the difference is Technical Risk and File Change Estimate, not scope: the change is a behaviour reversal in a consent gate, not an additive validation."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from S to M: touches a core shared utility - the consent re-check and its matching function are consumed by five call sites (both agent hooks, owner-pending replay, daemon send guard, legacy metrics gate). The 'affects multiple agents' flag rests on the same fact and is not applied a second time.",
+    "Technical Risk bumped from M to L: security/compliance - the change decides whether analytics data leaves the machine under a work consent."
+  ],
+  "split_recommendation": null
+}
