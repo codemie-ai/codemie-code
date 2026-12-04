@@ -69,6 +69,13 @@ function layerOver(low: Record<string, unknown>, high: Record<string, unknown>):
   return out;
 }
 
+/** Problems already reported by applyOpenCodeSessionConfig, so the dry-run reader does not repeat them. */
+const reportedProblems = new Set<string>();
+
+function problemKey(p: ConfigProblem): string {
+  return `${p.kind}:${p.path}`;
+}
+
 export function applyOpenCodeSessionConfig(
   env: NodeJS.ProcessEnv,
   generated: Record<string, unknown> | undefined,
@@ -78,6 +85,7 @@ export function applyOpenCodeSessionConfig(
   const { layers, problems } = readUserConfigLayers(env, opts.cwd ?? process.cwd());
   const { experimental, raisedFrom } = resolveExperimental(layers);
   emitNotices(problems, raisedFrom, opts.silent);
+  for (const p of problems) reportedProblems.add(problemKey(p));
 
   const userInline = layers.find((l) => l.layer === 'inline')?.config ?? {};
   const gen = generated ?? {};
@@ -120,8 +128,6 @@ export function readEffectiveOpenCodeConfig(env: NodeJS.ProcessEnv, silent = fal
   const file = env.OPENCODE_CONFIG ? readConfigFile(env.OPENCODE_CONFIG) : {};
   const inline = env.OPENCODE_CONFIG_CONTENT ? parseText(env.OPENCODE_CONFIG_CONTENT, 'OPENCODE_CONFIG_CONTENT') : {};
   const problems = [file.problem, inline.problem].filter((p): p is ConfigProblem => p !== undefined);
-  emitNotices(problems, undefined, silent);
-  const fromFile = file.config ?? {};
-  const fromInline = inline.config ?? {};
-  return { ...fromFile, ...fromInline };
+  emitNotices(problems.filter((p) => !reportedProblems.has(problemKey(p))), undefined, silent);
+  return layerOver(file.config ?? {}, inline.config ?? {});
 }
