@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import stripAnsi from 'strip-ansi';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -24,7 +24,21 @@ vi.mock('../daemon-manager.js', async (importOriginal) => ({
   isOlderDaemon: daemon.isOlderDaemon,
 }));
 
-const destination = { project: 'Secret-Project-Name', environmentUrl: 'https://api.example.com', owner: 'u@example.com' };
+type WalkResult = Array<{ sessionId: string; outcome: 'deleted' | 'files_left' | 'not_stopped' }> | undefined;
+/** `walk` set: what the command's refusal walk answers instead of walking the spool. */
+const refusal = vi.hoisted(() => ({ walk: undefined as (() => Promise<WalkResult>) | undefined }));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js')>();
+  return {
+    ...actual,
+    refuseProject: (...args: Parameters<typeof actual.refuseProject>) => (refusal.walk ? refusal.walk() : actual.refuseProject(...args)),
+  };
+});
+
+const destination = { project: 'Secret-Project-Name', environmentUrl: 'https://api.example.com', owner: 'u@example.com', loginUrl: 'https://api.example.com' };
+const NOT_STOPPED = 'not stopped yet: run `codemie proxy analytics consent revoke` again before granting consent';
+const FILES_LEFT = 'stopped, nothing of it is sent; its held data is still on disk: run `codemie proxy analytics consent revoke` again to delete it';
+const STORED_NO = '  Analytics from personal Claude subscriptions are not reported for this project — run: codemie proxy analytics consent grant';
 
 describe('connect consent step', () => {
   let out: ReturnType<typeof vi.spyOn>;
@@ -35,6 +49,9 @@ describe('connect consent step', () => {
     daemon.readState.mockReset().mockResolvedValue(null);
     daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
     daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
+    refusal.walk = undefined;
+    const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeStoredDestination(destination);
   });
   afterEach(async () => {
     await (await import('@/utils/logger.js')).logger.close();
@@ -51,8 +68,8 @@ describe('connect consent step', () => {
   };
   const workConsentFile = (): string => join(tempDir, 'work-consent.json');
 
-  /** A held governed background session of `project` at the spool root (record, hold, hooks bytes). */
-  const seedHeld = async (sessionId: string, project: string, ident: { api_identity: string; owner_hash: string }): Promise<() => Promise<boolean>> => {
+  /** A held governed background session of `project` (record, hold, hooks bytes) at the spool root, or in `segment` with no destination record. */
+  const seedHeld = async (sessionId: string, project: string, ident: { api_identity: string; owner_hash: string }, segment?: string): Promise<() => Promise<boolean>> => {
     const rs = await import('@/agents/core/evidence/record-store.js');
     const paths = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
     const statusMod = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
@@ -61,12 +78,30 @@ describe('connect consent step', () => {
       session_id: sessionId, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', project,
       project_source: 'none', api_identity: ident.api_identity, owner_hash: ident.owner_hash, funding_route: 'subscription', negotiate_publication: true, collection_generation: 0,
     });
-    await mkdir(paths.spoolRoot(), { recursive: true });
-    await writeFile(paths.streamFile(sessionId, 'hooks'), `{"session_id":"${sessionId}"}\n`);
-    const status = statusMod.createStatus();
-    status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
-    await statusMod.writeStatus(sessionId, status);
-    return async () => (await readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
+    const inScope = <T>(fn: () => Promise<T>): Promise<T> => (segment ? paths.withSpoolSegment(segment, fn) : fn());
+    await inScope(async () => {
+      await mkdir(paths.spoolRoot(), { recursive: true });
+      await writeFile(paths.streamFile(sessionId, 'hooks'), `{"session_id":"${sessionId}"}\n`);
+      const status = statusMod.createStatus();
+      status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
+      await statusMod.writeStatus(sessionId, status);
+    });
+    await (await import('@/agents/core/evidence/stop-marker.js')).writeNotice(key, 'work_consent_required', sessionId);
+    return () => inScope(() => readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
+  };
+  /** A held batch of a session of `project` that froze a consent, in the owner-pending queue of `segment`; answers how many batches are left there. */
+  const seedPending = async (sessionId: string, project: string, ident: { api_identity: string }, segment: string): Promise<() => Promise<number>> => {
+    const pendingQueue = await import('@/agents/core/evidence/owner-pending.js');
+    await pendingQueue.enqueuePendingOwner({
+      fp: segment, agentName: 'claude-code-otlp', api_identity: ident.api_identity, session_id: sessionId,
+      fields: {
+        session_id: sessionId, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', project, project_source: 'none',
+        api_identity: ident.api_identity, funding_route: 'subscription', collection_generation: 0, negotiate_publication: true, consent_ref: '0123456789abcdef',
+      },
+      events: [{ type: 'agent.tool.end', session_id: sessionId }],
+    });
+    const pendingDir = join(pendingQueue.pendingOwnerDir(), pendingQueue.fpDirName(segment));
+    return async () => (await readdir(pendingDir).catch(() => [] as string[])).filter((name) => name.endsWith('.json')).length;
   };
 
   describe('recordConnectConsent', () => {
@@ -111,7 +146,7 @@ describe('connect consent step', () => {
       expect(await isStopped(rs.recordKey(k.api_identity, k.owner_hash, 'held-1'))).toBe(true);
     });
 
-    it('with a daemon alive a no only records the answer; the held sessions are left to its next tick', async () => {
+    it('with a daemon alive a no stops and deletes the held sessions before it returns', async () => {
       daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
       daemon.isDaemonAlive.mockResolvedValue(true);
       const { recordConnectConsent } = await import('../connect-consent.js');
@@ -121,7 +156,73 @@ describe('connect consent step', () => {
       expect((await recordConnectConsent(k, 'no')).ok).toBe(true);
 
       expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+      expect(await held()).toBe(false);
+      const rs = await import('@/agents/core/evidence/record-store.js');
+      const { stopReason } = await import('@/agents/core/evidence/stop-marker.js');
+      expect(await stopReason(rs.recordKey(k.api_identity, k.owner_hash, 'held-1'))).toBe('consent_revoked');
+    });
+
+    it('a no stops and deletes what is held in the destination\'s segment and in owner-pending', async () => {
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+      const answerKey = await key();
+      const segment = spoolSegment(destination);
+      const held = await seedHeld('held-seg', 'Secret-Project-Name', answerKey, segment);
+      const pending = await seedPending('held-pend', 'Secret-Project-Name', answerKey, segment);
+
+      expect((await recordConnectConsent(answerKey, 'no')).ok).toBe(true);
+
+      expect(await held()).toBe(false);
+      expect(await pending()).toBe(0);
+      const rs = await import('@/agents/core/evidence/record-store.js');
+      const { stopReason } = await import('@/agents/core/evidence/stop-marker.js');
+      for (const sessionId of ['held-seg', 'held-pend']) {
+        expect(await stopReason(rs.recordKey(answerKey.api_identity, answerKey.owner_hash, sessionId)), sessionId).toBe('consent_revoked');
+      }
+    });
+
+    it('a background destination that cannot be read fails the step: nothing was walked', async () => {
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const answerKey = await key();
+      const held = await seedHeld('held-1', 'Secret-Project-Name', answerKey);
+      await writeFile(join(tempDir, 'background-destination.json'), '{ broken');
+
+      const result = await recordConnectConsent(answerKey, 'no');
+
+      expect(result).toEqual({ label: 'Personal subscription analytics', ok: false, error: 'held sessions were not stopped' });
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+      expect(printed()).toEqual([`  Held sessions of this project: ${NOT_STOPPED}`]);
       expect(await held()).toBe(true);
+    });
+
+    it('a session stopped with its files left is named with what removes them, and the step succeeds; an id that would not print as it is, is not shown', async () => {
+      refusal.walk = async () => [{ sessionId: 'held\u0008-1', outcome: 'files_left' }, { sessionId: 'held-2', outcome: 'deleted' }, { sessionId: 'held-3', outcome: 'files_left' }];
+      const { recordConnectConsent } = await import('../connect-consent.js');
+
+      const result = await recordConnectConsent(await key(), 'no');
+
+      expect(result.ok).toBe(true);
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+      expect(printed()).toEqual([
+        `  A held session with an unprintable id: ${FILES_LEFT}`,
+        `  held-3: ${FILES_LEFT}`,
+        STORED_NO,
+      ]);
+    });
+
+    it.each([
+      ['a session that is not stopped', async (): Promise<WalkResult> => [{ sessionId: 'held-1', outcome: 'not_stopped' }], 'held-1'],
+      ['a walk that did not run to its end', async (): Promise<WalkResult> => undefined, 'Held sessions of this project'],
+      ['a walk that failed', async (): Promise<WalkResult> => { throw new Error('boom'); }, 'Held sessions of this project'],
+    ])('%s fails the step and asks for a second revoke before a grant; the no stays recorded', async (_label, walk, subject) => {
+      refusal.walk = walk;
+      const { recordConnectConsent } = await import('../connect-consent.js');
+
+      const result = await recordConnectConsent(await key(), 'no');
+
+      expect(result).toEqual({ label: 'Personal subscription analytics', ok: false, error: 'held sessions were not stopped' });
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+      expect(printed()).toEqual([`  ${subject}: ${NOT_STOPPED}`]);
     });
 
     it.each([
