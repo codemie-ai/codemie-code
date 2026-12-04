@@ -210,7 +210,109 @@ codemie-codex-acp --profile work
 
 **Note:** Like `codemie-claude-acp`, the ACP adapter is designed to be invoked by editors, not used interactively in a terminal.
 
+## Antigravity CLI
+
+Google's Antigravity CLI (`agy`), the successor of Gemini CLI.
+
+**Installation:** `codemie install agy`
+
+`agy` is a native binary, not an npm package. `codemie install agy` runs Google's installer — `curl -fsSL https://antigravity.google/cli/install.sh | bash` on Linux/macOS (installs `~/.local/bin/agy`), `install.ps1` on Windows (installs `%LOCALAPPDATA%\agy\bin\agy.exe`) — and always installs the latest version. agy updates itself (`agy update`), so `codemie update` does not manage it.
+
+**Requirements:**
+- Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth
+- No Google sign-in is needed for CodeMie runs
+
+**How CodeMie connects agy:**
+CodeMie starts agy in its enterprise model gateway mode with the OpenAI-compatible wire protocol and points it at the CodeMie proxy, so any model in the CodeMie catalog works (Gemini, Claude, GPT), not only Gemini. The profile model is the default; the other catalog models are listed in `/model`. An organisation's MDM-managed agy admin settings override these environment variables.
+
+**Session Analytics:**
+CodeMie installs a small agy plugin in `~/.gemini/config/plugins/codemie`. Its SessionStart and Stop hooks call `codemie hook`. CodeMie reads agy transcripts from `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` for session metrics, conversation sync and `codemie analytics` cost.
+
+**Customization locations:**
+- Skills: `.agents/skills/` (project), `~/.agents/skills/` (user) — `codemie setup skills --agent agy` and `codemie setup assistants --agent agy` write here
+- MCP config: `<workspace>/.agents/mcp_config.json` (project), `~/.gemini/config/mcp_config.json` (user), key `mcpServers`
+
+**Usage:**
+```bash
+codemie-agy                                      # Interactive mode
+codemie-agy --task "your prompt"                 # Non-interactive mode (maps to agy -p)
+codemie-agy -m gemini-3-pro                      # Specify model
+codemie-agy --model claude-sonnet-4-6 --task "analyze code"
+codemie-agy --output-format json --task "list the TODOs"   # agy's own flags pass through
+```
+
+## Antigravity CLI ACP
+
+Antigravity CLI adapter for IDE integration via ACP (Agent Communication Protocol).
+
+**Installation:** `codemie install agy-acp`
+
+**What is ACP?**
+Same stdio-based JSON-RPC protocol as Claude Code ACP above. agy has **native** ACP support in the same binary — the `agy acp` subcommand — so `agy-acp` reuses the `agy` install of the regular agent.
+
+**Requirements:**
+- Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth (same as `agy`)
+- IDE with ACP support (Zed, JetBrains, Emacs, etc.)
+
+**Features:**
+- Stdio-based JSON-RPC communication
+- Silent mode (no console output interfering with protocol)
+- Same gateway routing as the regular agent; the profile model is the default model of the ACP session (`agy acp` has no `--model` flag)
+
+**IDE Configuration:**
+
+After installation, configure your IDE to use `codemie-agy-acp`:
+
+**Zed** (`~/.config/zed/settings.json`):
+```json
+{
+  "agent_servers": {
+    "agy": {
+      "command": "codemie-agy-acp",
+      "args": ["--profile", "work"]
+    }
+  }
+}
+```
+
+**JetBrains** (`~/.jetbrains/acp.json`):
+```json
+{
+  "agent_servers": {
+    "Antigravity CLI via CodeMie": {
+      "command": "codemie-agy-acp",
+      "args": ["--profile", "work"]
+    }
+  }
+}
+```
+
+**JetBrains AIR** (`~/Library/Application Support/JetBrains/Air/acp.json` on macOS):
+```json
+{
+  "agent_servers": {
+    "Antigravity CLI via CodeMie": {
+      "command": "codemie-agy-acp"
+    }
+  }
+}
+```
+
+**Usage:**
+```bash
+# Install the ACP adapter (shares the agy install)
+codemie install agy-acp
+
+# The command is typically invoked by your IDE, not directly
+# But you can test it manually:
+codemie-agy-acp --profile work
+```
+
+**Note:** Like `codemie-claude-acp`, the ACP adapter is designed to be invoked by editors, not used interactively in a terminal.
+
 ## Gemini CLI
+
+> **Deprecated:** use [Antigravity CLI](#antigravity-cli) (`codemie-agy`) instead. `codemie-gemini` still works and prints a one-line notice; removal is planned for 2027-06-30. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
 
 Google's Gemini AI coding assistant with advanced code understanding.
 
@@ -250,6 +352,8 @@ codemie-gemini --model gemini-2.5-flash "analyze code"  # With config override
 **Note:** Installed via Python (pip/uv), not npm. Requires Python 3.9+ and Anthropic or OpenAI API key.
 
 ## Gemini CLI ACP
+
+> **Deprecated:** use [Antigravity CLI ACP](#antigravity-cli-acp) (`codemie-agy-acp`) instead. `codemie-gemini-acp` still works and prints a one-line notice; removal is planned for 2027-06-30.
 
 Gemini CLI adapter for IDE integration via ACP (Agent Communication Protocol).
 

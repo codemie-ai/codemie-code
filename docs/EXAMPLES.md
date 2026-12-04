@@ -91,7 +91,8 @@ codemie-gemini -p "Generate tests for src/utils" --output json
 codemie doctor                   # Full system check
 codemie-code health             # Built-in agent check
 codemie-claude health           # Claude agent check
-codemie-gemini health           # Gemini agent check
+codemie-agy health              # Antigravity CLI agent check
+codemie-gemini health           # Gemini agent check (deprecated)
 ```
 
 ## Analytics Usage Examples

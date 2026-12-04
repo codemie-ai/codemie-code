@@ -24,7 +24,12 @@ import {
   registerAllOrAbort,
 } from '@/cli/commands/shared/helpers.js';
 import { promptStorageScope } from '@/cli/commands/shared/prompts/storage-scope.js';
-import { resolveAgentSetupTargets, type AgentSetupTarget, type TargetAgent } from '@/cli/commands/shared/agent-targets.js';
+import {
+  AGENT_TARGET_OPTION_DESCRIPTION,
+  resolveAgentSetupTargets,
+  type AgentSetupTarget,
+  type TargetAgent,
+} from '@/cli/commands/shared/agent-targets.js';
 import { RegistrationItemNotFoundError, ConfigurationError } from '@/utils/errors.js';
 import {
   isHeadlessMode,
@@ -62,7 +67,7 @@ export function createAssistantsSetupCommand(hostAgent?: TargetAgent): Command {
     .option('--profile <name>', MESSAGES.SETUP.OPTION_PROFILE)
     .option('--project <project>', MESSAGES.SETUP.OPTION_PROJECT)
     .option('--all-projects', MESSAGES.SETUP.OPTION_ALL_PROJECTS)
-    .option('--agent <agents>', 'Target agent(s), comma-separated: claude, codex, gemini')
+    .option('--agent <agents>', AGENT_TARGET_OPTION_DESCRIPTION)
     .option('--assistant <ids>', MESSAGES.SETUP.OPTION_ASSISTANT)
     .option('--scope <scope>', MESSAGES.SETUP.OPTION_SCOPE)
     .option('--mode <mode>', MESSAGES.SETUP.OPTION_MODE)

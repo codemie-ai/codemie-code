@@ -8,11 +8,13 @@ import { registerClaudeSkill, unregisterClaudeSkill } from '@/cli/commands/skill
 import { sanitizeToSlug } from '@/utils/slug.js';
 import { registerCodexSkill, unregisterCodexSkill } from '@/cli/commands/skills/setup/generators/codex-skill-generator.js';
 import { registerGeminiSkill, unregisterGeminiSkill } from '@/cli/commands/skills/setup/generators/gemini-skill-generator.js';
+import { registerAgySkill, unregisterAgySkill } from '@/cli/commands/skills/setup/generators/agy-skill-generator.js';
 import { executeWithSpinner, executeWithSpinnerStrict, determineChanges as _determineChanges } from '@/cli/commands/shared/helpers.js';
 import {
   targetsClaude,
   targetsCodex,
   targetsGemini,
+  targetsAgy,
   type AgentSetupTarget,
 } from '@/cli/commands/shared/agent-targets.js';
 
@@ -63,6 +65,9 @@ export async function unregisterSkill(
       if (targetsGemini(target)) {
         await unregisterGeminiSkill(skill.slug, scope, workingDir);
       }
+      if (targetsAgy(target)) {
+        await unregisterAgySkill(skill.slug, scope, workingDir);
+      }
     },
     `Unregistered ${chalk.bold(skill.name)} ${chalk.cyan(`/${skill.slug}`)}`,
     `Failed to unregister ${skill.name}`,
@@ -89,6 +94,9 @@ export async function registerSkill(
       }
       if (targetsGemini(target)) {
         slug = await registerGeminiSkill(skill, scope, workingDir);
+      }
+      if (targetsAgy(target)) {
+        slug = await registerAgySkill(skill, scope, workingDir);
       }
       return slug;
     },

@@ -9,6 +9,7 @@ import { registerClaudeSubagent, unregisterClaudeSubagent } from '@/cli/commands
 import { registerClaudeSkill, unregisterClaudeSkill } from '@/cli/commands/assistants/setup/generators/claude-skill-generator.js';
 import { registerCodexAssistantSkill, unregisterCodexAssistantSkill } from '@/cli/commands/assistants/setup/generators/codex-skill-generator.js';
 import { registerGeminiAssistantSkill, unregisterGeminiAssistantSkill } from '@/cli/commands/assistants/setup/generators/gemini-skill-generator.js';
+import { registerAgyAssistantSkill, unregisterAgyAssistantSkill } from '@/cli/commands/assistants/setup/generators/agy-skill-generator.js';
 import type { RegistrationMode } from '@/cli/commands/assistants/setup/manualConfiguration/types.js';
 import { REGISTRATION_MODE } from '@/cli/commands/assistants/setup/manualConfiguration/constants.js';
 import { executeWithSpinner, executeWithSpinnerStrict, determineChanges as _determineChanges } from '@/cli/commands/shared/helpers.js';
@@ -18,6 +19,7 @@ import {
   targetsClaude,
   targetsCodex,
   targetsGemini,
+  targetsAgy,
   type AgentSetupTarget,
 } from '@/cli/commands/shared/agent-targets.js';
 
@@ -71,6 +73,10 @@ export async function unregisterAssistant(
       if (targetsGemini(target)) {
         await unregisterGeminiAssistantSkill(assistant.slug, scope, workingDir);
       }
+
+      if (targetsAgy(target)) {
+        await unregisterAgyAssistantSkill(assistant.slug, scope, workingDir);
+      }
     },
     MESSAGES.SETUP.SUCCESS_UNREGISTERED(chalk.bold(assistant.name), chalk.cyan(assistant.slug)),
     MESSAGES.SETUP.ERROR_UNREGISTER_FAILED(assistant.name),
@@ -103,6 +109,9 @@ export async function registerAssistant(
           if (targetsGemini(target)) {
             await registerGeminiAssistantSkill(assistant, scope, workingDir);
           }
+          if (targetsAgy(target)) {
+            await registerAgyAssistantSkill(assistant, scope, workingDir);
+          }
           break;
 
         case REGISTRATION_MODE.SKILL:
@@ -114,6 +123,9 @@ export async function registerAssistant(
           }
           if (targetsGemini(target)) {
             await registerGeminiAssistantSkill(assistant, scope, workingDir);
+          }
+          if (targetsAgy(target)) {
+            await registerAgyAssistantSkill(assistant, scope, workingDir);
           }
           break;
       }

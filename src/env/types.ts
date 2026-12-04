@@ -29,7 +29,7 @@ export interface CodemieAssistant {
   project?: string;
   registeredAt: string;
   registrationMode?: 'agent' | 'skill';
-  agentTargets?: Array<'claude' | 'codex' | 'gemini'>;
+  agentTargets?: Array<'claude' | 'codex' | 'gemini' | 'agy'>;
 }
 
 /**
@@ -42,7 +42,7 @@ export interface CodemieSkill {
   description: string;
   project?: string;
   registeredAt: string;
-  agentTargets?: Array<'claude' | 'codex' | 'gemini'>;
+  agentTargets?: Array<'claude' | 'codex' | 'gemini' | 'agy'>;
 }
 
 /**

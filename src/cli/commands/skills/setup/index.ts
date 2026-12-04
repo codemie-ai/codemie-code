@@ -17,6 +17,7 @@ import {
 import { promptStorageScope } from '@/cli/commands/shared/prompts/storage-scope.js';
 import { SHARED_MESSAGES } from '@/cli/commands/shared/constants.js';
 import {
+  AGENT_TARGET_OPTION_DESCRIPTION,
   resolveAgentSetupTargets,
   formatAgentSetupTarget,
   type AgentSetupTarget,
@@ -51,7 +52,7 @@ export function createSkillsSetupCommand(hostAgent?: TargetAgent): Command {
   command
     .description('Manage CodeMie platform skills (view, register, unregister)')
     .option('--profile <name>', 'Profile to use')
-    .option('--agent <agents>', 'Target agent(s), comma-separated: claude, codex, gemini')
+    .option('--agent <agents>', AGENT_TARGET_OPTION_DESCRIPTION)
     .option('--skill <ids>', 'Skill identifier(s) to register, comma-separated (id or exact name); enables non-interactive mode')
     .option('--scope <scope>', 'Storage scope for non-interactive registration: global or local')
     .option('-y, --yes', 'Run non-interactively; requires --skill, --scope and --agent')

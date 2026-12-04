@@ -13,6 +13,7 @@ import type { TokenUsage } from './types.js';
 import { emptyUsage, addUsage } from './cost-calculator.js';
 import { isCodexFamilyAgent } from './codex-agent.js';
 import { isPiFamilyAgent } from './pi-agent.js';
+import { isAgyFamilyAgent } from './agy-agent.js';
 import { PI_FORKED_CONTINUATION } from '@/agents/plugins/pi/pi.session.js';
 import { logger } from '@/utils/logger.js';
 // Plain JS + hand-written .d.mts, not compiled TS modules: these are the exact files any agent's
@@ -20,6 +21,7 @@ import { logger } from '@/utils/logger.js';
 import { parseRoutingHeaders, type RoutingDecision, type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
 import { resolveKimiModelId } from '@/agents/plugins/kimi/kimi.env-model.js';
+import type { AgyStep } from '@/agents/plugins/agy/session/agy-transcript.js';
 
 /** model -> usage */
 type UsageMap = Map<string, TokenUsage>;
@@ -380,6 +382,32 @@ function readGemini(parsed: ParsedSession): UsageMap {
       cacheCreation: 0,
       cacheCreation1h: 0,
       total: t.total ?? input + output + cacheRead,
+    });
+  }
+  return out;
+}
+
+/**
+ * Antigravity CLI: the usage of each model call (PLANNER_RESPONSE step), per model. agy's
+ * `input_tokens` already leaves out `cache_read_tokens`, so the two are disjoint. A step whose
+ * model is unknown (the adapter fills it from earlier steps when it can) is counted under 'agy'.
+ */
+function readAgy(parsed: ParsedSession): UsageMap {
+  const out: UsageMap = new Map();
+  for (const step of messagesOf(parsed) as AgyStep[]) {
+    if (step.input_tokens === undefined && step.output_tokens === undefined && step.cache_read_tokens === undefined) {
+      continue;
+    }
+    const input = step.input_tokens ?? 0;
+    const output = step.output_tokens ?? 0;
+    const cacheRead = step.cache_read_tokens ?? 0;
+    accumulate(out, step.model ?? 'agy', {
+      input,
+      output,
+      cacheRead,
+      cacheCreation: 0,
+      cacheCreation1h: 0,
+      total: input + output + cacheRead,
     });
   }
   return out;
@@ -884,6 +912,9 @@ export function readUsageByModel(agentName: string, parsed: ParsedSession): Usag
       return readClaudeDesktop(parsed);
     case 'gemini':
       return readGemini(parsed);
+    case 'agy':
+    case 'agy-acp': // the ACP mode writes the same transcript
+      return readAgy(parsed);
     case 'kimi':
       return readKimi(parsed);
     case 'pi':
@@ -920,6 +951,9 @@ export function gatherUsageDeduped(
   const a = agentName.toLowerCase();
   if (a === 'gemini') {
     return readGemini(parsed);
+  }
+  if (isAgyFamilyAgent(a)) {
+    return readAgy(parsed);
   }
   if (a === 'kimi') {
     return readKimi(parsed);

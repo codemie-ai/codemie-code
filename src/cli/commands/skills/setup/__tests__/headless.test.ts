@@ -288,6 +288,38 @@ describe('setupSkillsHeadless', () => {
     );
   });
 
+  it('passes an agy --agent target through to the writers and persists it', async () => {
+    const { setupSkillsHeadless } = await import('../index.js');
+
+    await setupSkillsHeadless({ ...fullOptions, skill: 'id-1', agent: 'agy' });
+
+    expect(registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'id-1' }),
+      StorageScope.GLOBAL,
+      expect.any(String),
+      ['agy']
+    );
+    expect(ConfigLoader.saveSkillsToProjectConfig).toHaveBeenCalledWith(
+      expect.any(String),
+      StorageScope.GLOBAL,
+      [expect.objectContaining({ id: 'id-1', agentTargets: ['agy'] })]
+    );
+  });
+
+  it('accepts agy as the hosting agent in place of --agent', async () => {
+    const { agent: _agent, ...options } = fullOptions;
+    const { setupSkillsHeadless } = await import('../index.js');
+
+    await setupSkillsHeadless({ ...options, skill: 'id-1' }, 'agy');
+
+    expect(registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'id-1' }),
+      StorageScope.GLOBAL,
+      expect.any(String),
+      ['agy']
+    );
+  });
+
   it('proves every skill is readable before the first artifact is written', async () => {
     // Arrange: the detail fetch is what proves access. When the last skill of the
     // batch is unreadable, nothing at all may have been written.
@@ -390,5 +422,13 @@ describe('setupSkillsHeadless', () => {
     expect(defaultOptionNames).toEqual(
       expect.arrayContaining(['--skill', '--scope', '--yes', '--agent'])
     );
+  });
+
+  it('lists agy among the --agent targets in the help text', async () => {
+    const { createSkillsSetupCommand } = await import('../index.js');
+
+    const agentOption = createSkillsSetupCommand().options.find(opt => opt.long === '--agent');
+
+    expect(agentOption?.description).toBe('Target agent(s), comma-separated: claude, codex, gemini, agy');
   });
 });

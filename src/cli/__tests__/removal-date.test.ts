@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createProgram } from '../program.js';
+import { AgentRegistry } from '../../agents/registry.js';
 import {
   listDeprecations,
   findPastDue,
@@ -30,10 +31,28 @@ describe('findPastDue', () => {
   });
 });
 
+/** The agent launchers CodeMie is retiring (metadata.deprecation), e.g. `codemie-gemini`. */
+function retiredLaunchers(): DeprecationEntry[] {
+  return AgentRegistry.getAllAgents().flatMap(({ name, metadata }) =>
+    metadata.deprecation ? [{ kind: 'deprecated' as const, old: `codemie-${name}`, ...metadata.deprecation }] : []
+  );
+}
+
+describe('retired agent launchers', () => {
+  it('are gated by their removal date', () => {
+    expect(retiredLaunchers()).toEqual(
+      expect.arrayContaining([
+        { kind: 'deprecated', old: 'codemie-gemini', replacement: 'codemie-agy', removeOn: '2027-06-30' },
+        { kind: 'deprecated', old: 'codemie-gemini-acp', replacement: 'codemie-agy-acp', removeOn: '2027-06-30' },
+      ])
+    );
+  });
+});
+
 describe('registered deprecations past their removal date', () => {
   it('none remain once the date has passed (fails on release gates, warns otherwise)', () => {
     createProgram();
-    const pastDue = findPastDue(listDeprecations(), new Date());
+    const pastDue = findPastDue([...listDeprecations(), ...retiredLaunchers()], new Date());
     if (pastDue.length === 0) return;
     const message = `Past removal date, still registered: ${pastDue.map((e) => e.old).join(', ')}`;
     if (isReleaseGate(process.env)) {
