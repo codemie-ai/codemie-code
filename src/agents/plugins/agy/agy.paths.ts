@@ -6,7 +6,9 @@
  * (hooks, MCP servers, plugins) in `config/`.
  */
 
+import { realpath, stat } from 'fs/promises';
 import { basename, dirname, join } from 'path';
+import { PathSecurityError } from '../../../utils/errors.js';
 import { isSamePath, resolveHomeDir } from '../../../utils/paths.js';
 
 /** One folder name, never a path: agy names conversations with UUIDs. */
@@ -38,9 +40,26 @@ export function getAgyBrainDir(): string {
   return join(getAgyDataDir(), 'brain');
 }
 
+const TRANSCRIPT_IN_CONVERSATION = join('.system_generated', 'logs', 'transcript_full.jsonl');
+
 /** The JSONL transcript agy writes for one conversation (the path its hooks report as `transcriptPath`). */
 export function getAgyTranscriptPath(conversationId: string): string {
-  return join(getAgyBrainDir(), conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
+  return join(getAgyBrainDir(), conversationId, TRANSCRIPT_IN_CONVERSATION);
+}
+
+/**
+ * The transcript of a conversation as a file to read. Throws PathSecurityError when a link inside
+ * the `brain/` folder leads it elsewhere or it is not a regular file; the error of a missing file
+ * is passed on as it is.
+ */
+export async function resolveAgyTranscriptFile(conversationId: string): Promise<string> {
+  const transcriptPath = getAgyTranscriptPath(conversationId);
+  const [brainDir, actualPath] = await Promise.all([realpath(getAgyBrainDir()), realpath(transcriptPath)]);
+  const inConversation = isSamePath(actualPath, join(brainDir, conversationId, TRANSCRIPT_IN_CONVERSATION));
+  if (!inConversation || !(await stat(actualPath)).isFile()) {
+    throw new PathSecurityError(transcriptPath, 'the transcript is not a file inside its conversation folder');
+  }
+  return actualPath;
 }
 
 /** `~/.gemini/config/plugins/codemie`: agy loads every plugin folder under `plugins/` at startup. */

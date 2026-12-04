@@ -12,6 +12,7 @@ import {
   ConfigWithSources,
   CodemieAssistant,
   CodemieSkill,
+  RegistrationTarget,
   StorageScope,
   StoredIdentity,
   IDENTITY_KEYS,
@@ -25,7 +26,7 @@ import { ProviderRegistry } from '../providers/index.js';
 import { getCodemieHome, getCodemiePath } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
-import { withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
+import { registeredFor, withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
 
 // Re-export for backward compatibility
 export type { CodeMieConfigOptions, CodeMieIntegrationInfo, ConfigWithSource, ConfigWithSources };
@@ -1909,18 +1910,23 @@ export async function getInstallationId(): Promise<string> {
 }
 
 /**
- * Load registered CodeMie assistants from configuration
+ * Load registered CodeMie assistants from configuration; a project registration hides the global
+ * one of the same assistant.
+ * @param target - Only the registrations these agents have. Each scope is filtered before the
+ *   project one can hide the global one, which another agent may have.
  * @returns Array of registered assistants, or empty array if none configured
  */
-export async function loadRegisteredAssistants(): Promise<CodemieAssistant[]> {
+export async function loadRegisteredAssistants(target?: RegistrationTarget[]): Promise<CodemieAssistant[]> {
   try {
     const workingDir = process.cwd();
     const [globalAssistants, localAssistants] = await Promise.all([
       ConfigLoader.loadAssistantsByScope(StorageScope.GLOBAL, workingDir).catch(() => [] as CodemieAssistant[]),
       ConfigLoader.loadAssistantsByScope(StorageScope.LOCAL, workingDir).catch(() => [] as CodemieAssistant[]),
     ]);
+    const ofTarget = (assistants: CodemieAssistant[]): CodemieAssistant[] =>
+      target ? registeredFor(assistants, target) : assistants;
     const seen = new Set<string>();
-    return [...localAssistants, ...globalAssistants].filter(a => {
+    return [...ofTarget(localAssistants), ...ofTarget(globalAssistants)].filter(a => {
       if (seen.has(a.id)) return false;
       seen.add(a.id);
       return true;

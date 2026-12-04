@@ -5,29 +5,13 @@
  */
 
 import type { RegistrationTarget } from '@/env/types.js';
-import { registrationTargetsOf } from '@/utils/skill-registrations.js';
+import { registrationTargetsOf, type AgentRegistration } from '@/utils/skill-registrations.js';
 import type { AgentSetupTarget } from './agent-targets.js';
-
-export interface AgentRegistration {
-  id: string;
-  agentTargets?: RegistrationTarget[];
-}
-
-/** The agents being set up that already have the registration. */
-export function sharedTargets(registration: AgentRegistration, target: AgentSetupTarget): AgentSetupTarget {
-  const own = registrationTargetsOf(registration);
-  return target.filter((agent) => own.includes(agent));
-}
 
 /** The agents being set up that do not have the registration yet. */
 export function missingTargets(registration: AgentRegistration, target: AgentSetupTarget): AgentSetupTarget {
   const own = registrationTargetsOf(registration);
   return target.filter((agent) => !own.includes(agent));
-}
-
-/** The registrations that at least one of the agents being set up has. */
-export function registeredFor<T extends AgentRegistration>(registrations: T[], target: AgentSetupTarget): T[] {
-  return registrations.filter((registration) => sharedTargets(registration, target).length > 0);
 }
 
 /** The agents of `previous` followed by the agents `written` added. */

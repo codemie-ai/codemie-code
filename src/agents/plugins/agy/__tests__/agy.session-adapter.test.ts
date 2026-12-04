@@ -2,7 +2,7 @@
  * Seam: AgySessionAdapter over a temp home (agy's brain folders) and a temp CodeMie home.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { getDirname } from '@/utils/paths.js';
@@ -179,6 +179,28 @@ describe('AgySessionAdapter transcript paths', () => {
     copyFileSync(FIXTURE, outside);
 
     await expect(newAdapter().parseSessionFile(outside, 'codemie-session')).rejects.toThrow(PathSecurityError);
+  });
+
+  // Creating links on Windows needs a privilege CI does not have.
+  it.skipIf(process.platform === 'win32')('refuses a transcript that is a link to a file outside its conversation folder', async () => {
+    const outside = join(home, 'elsewhere.jsonl');
+    copyFileSync(FIXTURE, outside);
+    const linked = transcriptPath('conv-1');
+    symlinkSync(outside, linked);
+
+    await expect(newAdapter().parseSessionFile(linked, 'codemie-session')).rejects.toThrow(PathSecurityError);
+    expect(await newAdapter().discoverSessions()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a transcript whose conversation folder is a link elsewhere', async () => {
+    const outside = join(home, 'elsewhere');
+    mkdirSync(join(outside, '.system_generated', 'logs'), { recursive: true });
+    copyFileSync(FIXTURE, join(outside, '.system_generated', 'logs', 'transcript_full.jsonl'));
+    const conversationDir = dirname(dirname(dirname(getAgyTranscriptPath('conv-1'))));
+    mkdirSync(dirname(conversationDir), { recursive: true });
+    symlinkSync(outside, conversationDir, 'dir');
+
+    await expect(newAdapter().parseSessionFile(getAgyTranscriptPath('conv-1'), 'codemie-session')).rejects.toThrow(PathSecurityError);
   });
 
   it('locates no transcript for a record whose conversation id is not one folder name', async () => {

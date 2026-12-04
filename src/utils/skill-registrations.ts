@@ -21,9 +21,25 @@ const SKILLS_DIRS: Record<RegistrationTarget, string> = {
   agy: path.join('.agents', 'skills'),
 };
 
+export interface AgentRegistration {
+  id: string;
+  agentTargets?: RegistrationTarget[];
+}
+
 /** The agents a saved registration was written for. */
 export function registrationTargetsOf(registration: { agentTargets?: RegistrationTarget[] }): RegistrationTarget[] {
   return registration.agentTargets ?? [...LEGACY_TARGETS];
+}
+
+/** The agents of `target` that already have the registration. */
+export function sharedTargets(registration: AgentRegistration, target: RegistrationTarget[]): RegistrationTarget[] {
+  const own = registrationTargetsOf(registration);
+  return target.filter((agent) => own.includes(agent));
+}
+
+/** The registrations that at least one agent of `target` has. */
+export function registeredFor<T extends AgentRegistration>(registrations: T[], target: RegistrationTarget[]): T[] {
+  return registrations.filter((registration) => sharedTargets(registration, target).length > 0);
 }
 
 /** The folder name a target wrote for a skill. */
