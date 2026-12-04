@@ -5,8 +5,9 @@
  */
 import { MAX_ENV_SIZE, writeConfigToTempFile } from './temp-config.js';
 import { logger } from '../../utils/logger.js';
-import { readUserConfigLayers, readConfigFile, parseText, resolveExperimental } from './opencode-user-config.js';
+import { readUserConfigLayers, readConfigFile, parseText, resolveExperimental, type ConfigProblem } from './opencode-user-config.js';
 import { emitNotices } from './opencode-notices.js';
+import { ConfigurationError } from '../../utils/errors.js';
 
 export interface SessionConfigOptions {
   agentTag: 'opencode' | 'codemie-code';
@@ -40,6 +41,34 @@ function mergePlugins(...lists: unknown[]): unknown[] {
   return out;
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Recursively merge records; `high` wins on collision, non-record values are replaced. */
+function deepMerge(low: Record<string, unknown>, high: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...low };
+  for (const [k, v] of Object.entries(high)) {
+    const prev = out[k];
+    out[k] = isRecord(prev) && isRecord(v) ? deepMerge(prev, v) : v;
+  }
+  return out;
+}
+
+/**
+ * Overlay `high` on `low`: top-level keys from `high` win, the provider map is deep-merged
+ * (high wins per entry) and plugins are deduped with `high` first so its entries survive.
+ */
+function layerOver(low: Record<string, unknown>, high: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...low, ...high };
+  if (isRecord(low.provider) && isRecord(high.provider)) {
+    out.provider = deepMerge(low.provider, high.provider);
+  }
+  const plugins = mergePlugins(high.plugin, low.plugin);
+  if (plugins.length > 0) out.plugin = plugins;
+  return out;
+}
+
 export function applyOpenCodeSessionConfig(
   env: NodeJS.ProcessEnv,
   generated: Record<string, unknown> | undefined,
@@ -53,9 +82,7 @@ export function applyOpenCodeSessionConfig(
   const userInline = layers.find((l) => l.layer === 'inline')?.config ?? {};
   const gen = generated ?? {};
 
-  const merged: Record<string, unknown> = { ...userInline, ...gen, experimental };
-  const plugins = mergePlugins(userInline.plugin, gen.plugin);
-  if (plugins.length > 0) merged.plugin = plugins;
+  const merged: Record<string, unknown> = { ...layerOver(userInline, gen), experimental };
 
   const mergedJson = JSON.stringify(merged);
   if (generated === undefined || mergedJson.length <= MAX_ENV_SIZE) {
@@ -66,17 +93,35 @@ export function applyOpenCodeSessionConfig(
   logger.warn(`Config size (${mergedJson.length} bytes) exceeds env var limit (${MAX_ENV_SIZE}), using temp file fallback`, {
     agent: opts.agentTag
   });
-  const configPath = writeConfigToTempFile(JSON.stringify(generated), opts.agentTag);
-  logger.debug(`[${opts.agentTag}] Wrote config to temp file: ${configPath}`);
+  // The inline layer outranks the file layer, so any key CodeMie generates is folded into the
+  // temp file (generated wins) and removed from the inline block; otherwise a user inline value
+  // would override CodeMie's. The user's own OPENCODE_CONFIG file layer is folded in too, since
+  // OPENCODE_CONFIG is about to point at the temp file.
   const { experimental: _ignored, ...userRest } = userInline;
   void _ignored;
+  const userFile = layers.find((l) => l.layer === 'envFile')?.config ?? {};
+  const inlineOverlap = Object.fromEntries(Object.entries(userRest).filter(([k]) => k in gen));
+  const fileConfig = layerOver(layerOver(userFile, inlineOverlap), gen);
+  const inlineRest = Object.fromEntries(Object.entries(userRest).filter(([k]) => !(k in gen)));
+  const inlineJson = JSON.stringify({ ...inlineRest, experimental });
+  if (inlineJson.length > MAX_ENV_SIZE) {
+    throw new ConfigurationError(
+      `OpenCode inline config (${inlineJson.length} bytes) exceeds the env var limit (${MAX_ENV_SIZE}); move it into an OPENCODE_CONFIG file`
+    );
+  }
+  const configPath = writeConfigToTempFile(JSON.stringify(fileConfig), opts.agentTag);
+  logger.debug(`[${opts.agentTag}] Wrote config to temp file: ${configPath}`);
   env.OPENCODE_CONFIG = configPath;
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...userRest, experimental });
+  env.OPENCODE_CONFIG_CONTENT = inlineJson;
 }
 
 /** File named by OPENCODE_CONFIG overlaid by inline OPENCODE_CONFIG_CONTENT (inline `experimental` replaces whole). */
-export function readEffectiveOpenCodeConfig(env: NodeJS.ProcessEnv): Record<string, unknown> {
-  const fromFile = env.OPENCODE_CONFIG ? readConfigFile(env.OPENCODE_CONFIG).config ?? {} : {};
-  const fromInline = env.OPENCODE_CONFIG_CONTENT ? parseText(env.OPENCODE_CONFIG_CONTENT, 'OPENCODE_CONFIG_CONTENT').config ?? {} : {};
+export function readEffectiveOpenCodeConfig(env: NodeJS.ProcessEnv, silent = false): Record<string, unknown> {
+  const file = env.OPENCODE_CONFIG ? readConfigFile(env.OPENCODE_CONFIG) : {};
+  const inline = env.OPENCODE_CONFIG_CONTENT ? parseText(env.OPENCODE_CONFIG_CONTENT, 'OPENCODE_CONFIG_CONTENT') : {};
+  const problems = [file.problem, inline.problem].filter((p): p is ConfigProblem => p !== undefined);
+  emitNotices(problems, undefined, silent);
+  const fromFile = file.config ?? {};
+  const fromInline = inline.config ?? {};
   return { ...fromFile, ...fromInline };
 }
