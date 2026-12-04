@@ -287,6 +287,7 @@ function daemonState(extra: Record<string, unknown> = {}): Record<string, unknow
     profile: 'p',
     gatewayKey: 'gk',
     version: '0.17.0',
+    consentProtocol: 1,
     startedAt: new Date().toISOString(),
     ...extra,
   };
@@ -3711,7 +3712,7 @@ describe('ensureOtlpProxy', () => {
 
     it.each([
       ['a live daemon of an older CLI', {}],
-      ['a daemon that is no longer alive', { pid: 9999999, version: '0.17.0' }],
+      ['a daemon that is no longer alive', { pid: 9999999, version: '0.17.0', consentProtocol: 1 }],
     ])('brings back %s with every value of its state on the recorded port, never the directory\'s project', async (_label, extra) => {
       const s = await arrangeState({ ...OLDER, ...extra }, { version: 1, profile: 'p', updatedAt: '', port: 52400 });
       const { refreshClaudeCodeOtlpEndpoint } = await import('../connectors/claude-code-otlp-endpoint.js');

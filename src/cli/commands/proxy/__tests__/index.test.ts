@@ -948,6 +948,7 @@ describe('proxy start', () => {
         provider: 'ai-run-sso',
         targetUrl: 'https://example.com/api',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       },
     });
@@ -991,6 +992,7 @@ describe('proxy start', () => {
         provider: 'ai-run-sso',
         targetUrl: 'https://example.com/api',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       },
     });
@@ -1101,7 +1103,7 @@ describe('proxy start', () => {
     const { readState } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: older });
     vi.mocked(readState).mockResolvedValue(older);
-    const replaced = { ...older, pid: 5151, version: '0.17.0' };
+    const replaced = { ...older, pid: 5151, version: '0.17.0', consentProtocol: 1 };
     vi.mocked(spawnDaemon).mockResolvedValue(replaced);
 
     try {
@@ -1134,7 +1136,7 @@ describe('proxy start', () => {
     };
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: older });
     vi.mocked(readState).mockResolvedValue(older);
-    const replaced = { ...older, pid: 5151, version: '0.17.0' };
+    const replaced = { ...older, pid: 5151, version: '0.17.0', consentProtocol: 1 };
     vi.mocked(spawnDaemon).mockResolvedValue(replaced);
 
     try {
@@ -1284,6 +1286,7 @@ describe('proxy start', () => {
       provider: 'ai-run-sso',
       targetUrl: 'https://example.com/api',
       version: '0.17.0',
+      consentProtocol: 1,
       startedAt: new Date().toISOString(),
     });
 
@@ -1431,6 +1434,7 @@ describe('proxy start', () => {
         targetUrl: 'https://example.com/api',
         clientType: 'codemie-daemon',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       };
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: running });
@@ -1456,6 +1460,7 @@ describe('proxy start', () => {
         targetUrl: 'https://example.com/api',
         clientType: 'codemie-daemon',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       };
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: running });
@@ -1670,6 +1675,7 @@ describe('proxy connect --vscode', () => {
         model: 'shared-profile-model',
         clientType: 'vscode-byok',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       },
     });
@@ -1746,6 +1752,7 @@ describe('proxy status', () => {
     gatewayKey: 'local-key',
     project: 'team-project',
     version: '0.17.0',
+    consentProtocol: 1,
     startedAt: new Date().toISOString(),
   };
   type Sections = Awaited<ReturnType<(typeof import('../doctor/compose.js'))['composeProxyDoctor']>>['sections'];
@@ -2101,6 +2108,7 @@ describe('proxy status', () => {
       profile: 'work',
       gatewayKey: 'local-key',
       version: '0.17.0',
+      consentProtocol: 1,
       startedAt: new Date().toISOString(),
     };
 
@@ -2186,6 +2194,7 @@ describe('proxy status', () => {
       profile: 'work',
       gatewayKey: 'codemie-proxy',
       version: '0.17.0',
+      consentProtocol: 1,
       startedAt: new Date().toISOString(),
     };
 

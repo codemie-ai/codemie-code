@@ -23,6 +23,12 @@ export const DAEMON_READY_TIMEOUT_MS = 5_000;
 /** The gateway key a daemon is spawned with when the caller names none. */
 export const DEFAULT_GATEWAY_KEY = 'codemie-proxy';
 
+/**
+ * The consent protocol a daemon of this CLI enforces, written into its state. Bumped when a daemon of an earlier
+ * protocol cannot enforce what this CLI records (protocol 1: the project-level consent answer, a stored "no" included).
+ */
+export const DAEMON_CONSENT_PROTOCOL = 1;
+
 export interface DaemonState {
   pid: number;
   port: number;
@@ -39,6 +45,8 @@ export interface DaemonState {
   syncCodeMieUrl?: string;
   /** Version of the CLI that started the daemon (absent in state files from older CLIs). */
   version?: string;
+  /** Consent protocol the daemon enforces; absent in state files from older daemons. */
+  consentProtocol?: number;
   /** When the daemon noticed Claude Desktop connected to it; absent while it is not. Written by the daemon alone. */
   desktopConnectedSince?: string;
   startedAt: string;
@@ -347,12 +355,15 @@ export async function readDaemonStatus(
 }
 
 /**
- * Whether the daemon was started by an older CLI than this one: a state without `version` is; one with a
- * version is not when this CLI's own version is unreadable or either version is not `x.y.z` with an optional
- * pre-release suffix and build metadata; otherwise it is when its version is lower by semantic-version precedence.
+ * Whether the daemon was started by an older CLI than this one: a state without `version` is, and so is one whose
+ * consent protocol is missing, not a number or below `DAEMON_CONSENT_PROTOCOL` (it cannot enforce the consent answers
+ * this CLI records, even at the same version). Otherwise a state is not older when this CLI's own version is
+ * unreadable or either version is not `x.y.z` with an optional pre-release suffix and build metadata; it is when its
+ * version is lower by semantic-version precedence.
  */
-export async function isOlderDaemon(state: Pick<DaemonState, 'version'>): Promise<boolean> {
+export async function isOlderDaemon(state: Pick<DaemonState, 'version' | 'consentProtocol'>): Promise<boolean> {
   if (state.version === undefined) return true;
+  if (typeof state.consentProtocol !== 'number' || state.consentProtocol < DAEMON_CONSENT_PROTOCOL) return true;
   // Loaded on first use: the many importers of this module need none of the updater's dependencies.
   const { getCurrentCliVersion } = await import('../../../utils/cli-updater.js');
   const own = await getCurrentCliVersion();
