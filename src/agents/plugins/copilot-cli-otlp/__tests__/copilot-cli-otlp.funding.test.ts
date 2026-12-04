@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -44,7 +44,10 @@ vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), er
 import { CopilotCliOtlpPlugin } from '../copilot-cli-otlp.plugin.js';
 import { apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { ownerHash } from '@/agents/core/evidence/api-identity.js';
-import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
+import { createOrRead, readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
+import { consentStorePath, resolveConsent } from '@/agents/core/evidence/consent-store.js';
+import { projectConsentPath, writeAnswer } from '@/agents/core/evidence/project-consent.js';
+import { connectFolder } from '@/agents/core/evidence/__tests__/work-consent-seed.js';
 import { isStopped } from '@/agents/core/evidence/stop-marker.js';
 import { classify } from '@/agents/core/evidence/classify.js';
 import { evidenceHeaders } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/evidence-send.js';
@@ -332,6 +335,31 @@ describe('sticky attribution boundary', () => {
     for (const k of ['CODEMIE_SESSION_ID', PINNED_NATIVE_SESSION_ENV]) delete process.env[k];
     await hook('preToolUse', { toolName: 'bash', toolArgs: '{}', toolCallId: 't1' });
     expect(spooled).toHaveLength(1);
+  });
+});
+
+describe('a consent that cannot be told', () => {
+  it('spools nothing for the hook and writes no stop marker', async () => {
+    const scope = { api_identity: apiIdentity(creds.apiUrl), owner_hash: ownerHash(creds.email), project: 'proj-a' };
+    const key = recordKey(scope.api_identity, scope.owner_hash, sid);
+    try {
+      await connectFolder(scope, cwd);
+      const consent_ref = (await resolveConsent(scope, cwd))!;
+      await writeAnswer(scope, 'yes');
+      await createOrRead(key, {
+        ...scope, session_id: sid, agent: 'copilot-cli-otlp', launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
+        project_source: 'profile', profile: 'p1', funding_route: 'api_based', negotiate_publication: true, collection_generation: 0,
+        po: 'p', consent_ref,
+      } as never);
+      writeFileSync(consentStorePath(), 'garbage');
+      await hook('preToolUse', { toolName: 'bash', toolArgs: '{}', toolCallId: 't1' });
+      expect(spooled).toHaveLength(0);
+      expect(await isStopped(key)).toBe(false);
+    } finally {
+      // The CodeMie home is shared by the file: the later tests start with no consent files.
+      rmSync(consentStorePath(), { force: true });
+      rmSync(projectConsentPath(), { force: true });
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import { readClaudeAnalyticsPreferences } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js';
-import { consentHolds } from './consent-store.js';
+import { consentStatus } from './consent-store.js';
 import { isProxyOrigin, type EvidenceRecord } from './record-store.js';
 import type { StopReason } from './stop-marker.js';
 
@@ -29,14 +29,20 @@ export async function currentGeneration(record: EvidenceRecord): Promise<number 
   return prefs.kind === 'ok' ? prefs.value.collectionGeneration : undefined;
 }
 
+/** `unknown`: the consent cannot be told now. Not a stop: the caller sends nothing and writes no marker. */
+export type ScopeVerdict = StopReason | 'unknown' | undefined;
+
 /**
- * Why a recorded session must stop for content seen under `facts`, or undefined when it still holds.
+ * Why a recorded session must stop for content seen under `facts`, `unknown` when its consent cannot be told now, or
+ * undefined when it still holds.
  * One rule for the live transition gate, the post-stamp check, the owner-pending replay, the tick and the forwarder.
  * A record without a frozen generation cannot prove privacy continuity (collection toggle, folder, consent): it suspends;
- * nothing is invented for it and it is never upgraded. A `proxy`-origin record skips the folder-project comparison; its
- * consent's folder coverage still applies.
+ * nothing is invented for it and it is never upgraded. A `proxy`-origin record skips the folder-project comparison; the
+ * consent it froze is still re-checked for the folder, and the consent store says where it holds (a folder consent:
+ * inside its folder while the project has no answer, in any folder under a yes). `unknown` on either consent read wins
+ * over a stop the other read would give: an unreadable store, or a project not answered yet, withdraws nothing.
  */
-export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts): Promise<StopReason | undefined> {
+export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts): Promise<ScopeVerdict> {
   if (!hasScopeEvidence(record)) return 'scope_unproven';
   if (facts.generation !== record.collection_generation) return 'generation_changed';
   // A proxy profile's project is not the folder's: only a cwd-sourced project is compared with the folder.
@@ -44,8 +50,12 @@ export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts):
   if (record.consent_ref) {
     const scope = { owner_hash: record.owner_hash, api_identity: record.api_identity, project: record.project ?? '', proxyProject: isProxyOrigin(record) };
     if (!facts.cwd) return 'folder_changed'; // coverage of the folder cannot be shown
-    if (!(await consentHolds(record.consent_ref, scope, facts.cwd))) {
-      return (await consentHolds(record.consent_ref, scope)) ? 'folder_changed' : 'consent_revoked';
+    const inFolder = await consentStatus(record.consent_ref, scope, facts.cwd);
+    if (inFolder === 'unknown') return 'unknown';
+    if (inFolder === 'revoked') {
+      const anywhere = await consentStatus(record.consent_ref, scope);
+      if (anywhere === 'unknown') return 'unknown';
+      return anywhere === 'holds' ? 'folder_changed' : 'consent_revoked';
     }
   }
   return undefined;

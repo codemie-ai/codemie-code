@@ -126,6 +126,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   /**
    * A recorded session stops spooling when its stop marker exists or its project/generation no longer matches
    * the record (same rule as Claude's gate). Unrecorded sessions are untouched; anything unreadable fails closed.
+   * A consent that cannot be told spools nothing for this hook and writes no stop marker.
    */
   protected override async transitionGate(input: CopilotCliHookInput): Promise<'continue' | 'stop' | 'retry-after-proxy-start'> {
     try {
@@ -164,6 +165,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
         generation,
       });
       if (!violation) return 'continue';
+      if (violation === 'unknown') return 'stop';
       await writeStop(key, violation, input.sessionId);
       return 'stop';
     } catch (err) {
