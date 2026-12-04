@@ -11,6 +11,7 @@ import path from 'path';
 import { registerDirSkill, unregisterDirSkill } from '../skill-dir-generator.js';
 import { registerGeminiSkill, unregisterGeminiSkill } from '../gemini-skill-generator.js';
 import { registerAgySkill, unregisterAgySkill } from '../agy-skill-generator.js';
+import { PathSecurityError } from '@/utils/errors.js';
 
 vi.mock('fs/promises');
 vi.mock('os');
@@ -123,6 +124,11 @@ describe('skill-dir-generator', () => {
         { recursive: true, force: true }
       );
       expect(logger.debug).toHaveBeenCalledWith('Unregistered Test Agent skill', expect.any(Object));
+    });
+
+    it.each(['../outside', 'a/b', '..'])('refuses to remove the folder of a saved slug %j', async (slug) => {
+      await expect(unregisterDirSkill(agent, slug, 'local', PROJECT_DIR)).rejects.toThrow(PathSecurityError);
+      expect(fs.rm).not.toHaveBeenCalled();
     });
   });
 

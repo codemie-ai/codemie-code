@@ -1,4 +1,5 @@
-import type { AgentConfig, AgentMetadata, HookTransformer } from '../../core/types.js';
+import type { AgentConfig, AgentMetadata, HookTransformer, ResumeOwnershipInput, ResumeOwnershipResult } from '../../core/types.js';
+import { flagValue, hasFlagBeforeSeparator } from '../../core/flag-transform.js';
 import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
 import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionInstaller.js';
@@ -51,6 +52,13 @@ const LATEST_INSTALL_CHANNELS = ['latest', 'stable', 'npm'];
 
 /** The channel that asks for the supported version: a pin, which the installer cannot honour. */
 const SUPPORTED_INSTALL_CHANNEL = 'supported';
+
+/** The agent names of agy's session records: the CLI and its ACP variant (agy-acp.plugin.ts). */
+const AGY_AGENT_NAMES = new Set(['agy', 'agy-acp']);
+
+function isAgyAgentName(agentName: string | undefined): boolean {
+  return agentName !== undefined && AGY_AGENT_NAMES.has(agentName);
+}
 
 /** agy subcommands; they do not take the global --model flag. */
 const AGY_SUBCOMMANDS = [
@@ -223,6 +231,37 @@ export class AgyPlugin extends BaseAgentAdapter {
 
   getExtensionInstaller(): BaseExtensionInstaller {
     return (this.extensionInstaller ??= new AgyExtensionInstaller(this.metadata));
+  }
+
+  /** The conversation the launch names with agy's own `--conversation <id>` / `-r <id>`; CodeMie reads `--resume`. */
+  extractNativeResumeId(args: string[]): string | undefined {
+    return flagValue(args, ['--conversation', '-r']);
+  }
+
+  /** `--continue` / `-c` continues agy's most recent conversation without naming it. */
+  continuesNativeSession(args: string[]): boolean {
+    return hasFlagBeforeSeparator(args, ['--continue', '-c']);
+  }
+
+  /**
+   * A conversation is CodeMie's when the record of an earlier agy launch names it. The id may also
+   * be that launch's CodeMie session id, which agy does not know: it is mapped to the conversation.
+   */
+  async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    const { resolveResumeSession } = await import('../../core/session/session-ownership.js');
+    const match = resolveResumeSession(input.resumeId, isAgyAgentName);
+    const conversationId = match.nativeId ?? input.resumeId;
+    return {
+      supported: true,
+      owned: match.owned,
+      nativeResumeId: match.nativeId,
+      fallbackResumeCommand: `agy --conversation ${conversationId}`,
+      auditData: {
+        nativeAgent: 'agy',
+        nativeResumeId: conversationId,
+        ...(match.codemieSessionId && { codemieSessionId: match.codemieSessionId }),
+      },
+    };
   }
 
   override async isInstalled(): Promise<boolean> {

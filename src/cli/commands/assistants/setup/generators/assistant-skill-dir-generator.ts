@@ -4,6 +4,7 @@ import os from 'os';
 import dedent from 'dedent';
 import type { Assistant } from 'codemie-sdk';
 import { logger } from '@/utils/logger.js';
+import { resolveSkillFolder } from '@/cli/commands/shared/skill-folder.js';
 
 export type SkillScope = 'global' | 'local';
 
@@ -84,7 +85,7 @@ export async function registerDirAssistantSkill(
   workingDir?: string
 ): Promise<void> {
   const slug = assistant.slug || assistant.id.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  const skillDir = path.join(resolveSkillsDir(agent, scope, workingDir), slug);
+  const skillDir = resolveSkillFolder(resolveSkillsDir(agent, scope, workingDir), slug);
   const skillFile = path.join(skillDir, 'SKILL.md');
 
   await fs.mkdir(skillDir, { recursive: true });
@@ -103,7 +104,7 @@ export async function unregisterDirAssistantSkill(
   scope: SkillScope,
   workingDir?: string
 ): Promise<void> {
-  const skillDir = path.join(resolveSkillsDir(agent, scope, workingDir), slug);
+  const skillDir = resolveSkillFolder(resolveSkillsDir(agent, scope, workingDir), slug);
 
   await fs.rm(skillDir, { recursive: true, force: true });
   logger.debug(`Unregistered ${agent.label} assistant skill`, { slug, skillDir });

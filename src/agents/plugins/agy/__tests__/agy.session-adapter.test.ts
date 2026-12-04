@@ -16,6 +16,7 @@ vi.mock('@/utils/logger.js', () => ({
 
 const { AgySessionAdapter } = await import('../agy.session-adapter.js');
 const { getAgyTranscriptPath } = await import('../agy.paths.js');
+const { PathSecurityError } = await import('@/utils/errors.js');
 
 const FIXTURE = join(getDirname(import.meta.url), 'fixtures', 'transcript_full.jsonl');
 const METADATA = { name: 'agy', displayName: 'Antigravity CLI' } as AgentMetadata;
@@ -168,6 +169,22 @@ describe('AgySessionAdapter.locateTranscript', () => {
     expect(await newAdapter().locateTranscript(record('unknown'))).toEqual([]);
     expect(await newAdapter().locateTranscript(record(undefined))).toEqual([]);
     expect(await newAdapter().locateTranscript(record('conv-missing'))).toEqual([]);
+  });
+});
+
+describe('AgySessionAdapter transcript paths', () => {
+  it('refuses to read a file that is not the transcript of the conversation it names', async () => {
+    const outside = join(home, 'brain', 'conv-1', '.system_generated', 'logs', 'transcript_full.jsonl');
+    mkdirSync(dirname(outside), { recursive: true });
+    copyFileSync(FIXTURE, outside);
+
+    await expect(newAdapter().parseSessionFile(outside, 'codemie-session')).rejects.toThrow(PathSecurityError);
+  });
+
+  it('locates no transcript for a record whose conversation id is not one folder name', async () => {
+    const record = { correlation: { agentSessionId: '../conv-1' } } as unknown as Session;
+
+    await expect(newAdapter().locateTranscript(record)).resolves.toEqual([]);
   });
 });
 

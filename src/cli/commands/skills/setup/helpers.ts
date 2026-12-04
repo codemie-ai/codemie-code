@@ -6,6 +6,7 @@ import { RegistrationItemNotFoundError } from '@/utils/errors.js';
 import { StorageScope } from '@/env/types.js';
 import { registerClaudeSkill, unregisterClaudeSkill } from '@/cli/commands/skills/setup/generators/claude-skill-generator.js';
 import { sanitizeToSlug } from '@/utils/slug.js';
+import { skillSlugFor } from '@/utils/skill-registrations.js';
 import { registerCodexSkill, unregisterCodexSkill } from '@/cli/commands/skills/setup/generators/codex-skill-generator.js';
 import { registerGeminiSkill, unregisterGeminiSkill } from '@/cli/commands/skills/setup/generators/gemini-skill-generator.js';
 import { registerAgySkill, unregisterAgySkill } from '@/cli/commands/skills/setup/generators/agy-skill-generator.js';
@@ -57,16 +58,16 @@ export async function unregisterSkill(
     `Unregistering ${chalk.bold(skill.name)}...`,
     async () => {
       if (targetsClaude(target)) {
-        await unregisterClaudeSkill(skill.slug, scope, workingDir);
+        await unregisterClaudeSkill(skillSlugFor(skill, 'claude'), scope, workingDir);
       }
       if (targetsCodex(target)) {
-        await unregisterCodexSkill(skill.slug, scope, workingDir);
+        await unregisterCodexSkill(skillSlugFor(skill, 'codex'), scope, workingDir);
       }
       if (targetsGemini(target)) {
-        await unregisterGeminiSkill(skill.slug, scope, workingDir);
+        await unregisterGeminiSkill(skillSlugFor(skill, 'gemini'), scope, workingDir);
       }
       if (targetsAgy(target)) {
-        await unregisterAgySkill(skill.slug, scope, workingDir);
+        await unregisterAgySkill(skillSlugFor(skill, 'agy'), scope, workingDir);
       }
     },
     `Unregistered ${chalk.bold(skill.name)} ${chalk.cyan(`/${skill.slug}`)}`,
@@ -85,20 +86,20 @@ export async function registerSkill(
   const result = await executeWithSpinnerStrict(
     `Registering ${chalk.bold(skill.name)}...`,
     async () => {
-      let slug: string | undefined;
+      const slugs: NonNullable<CodemieSkill['targetSlugs']> = {};
       if (targetsClaude(target)) {
-        slug = await registerClaudeSkill(skill, scope, workingDir);
+        slugs.claude = await registerClaudeSkill(skill, scope, workingDir);
       }
       if (targetsCodex(target)) {
-        slug = await registerCodexSkill(skill, scope, workingDir);
+        slugs.codex = await registerCodexSkill(skill, scope, workingDir);
       }
       if (targetsGemini(target)) {
-        slug = await registerGeminiSkill(skill, scope, workingDir);
+        slugs.gemini = await registerGeminiSkill(skill, scope, workingDir);
       }
       if (targetsAgy(target)) {
-        slug = await registerAgySkill(skill, scope, workingDir);
+        slugs.agy = await registerAgySkill(skill, scope, workingDir);
       }
-      return slug;
+      return slugs;
     },
     `Registered ${chalk.bold(skill.name)} ${chalk.cyan(`/${sanitizeToSlug(skill.name)}`)}`,
     `Failed to register ${skill.name}`,
@@ -108,10 +109,12 @@ export async function registerSkill(
   return {
     id: skill.id,
     name: skill.name,
-    slug: result!,
+    // The last writer's folder name, as before targetSlugs were recorded
+    slug: Object.values(result).at(-1)!,
     description: skill.description,
     project: skill.project,
     registeredAt: new Date().toISOString(),
     agentTargets: target,
+    targetSlugs: result,
   };
 }

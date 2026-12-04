@@ -1,0 +1,120 @@
+/**
+ * Unit tests for the per-agent file checks of saved skill and assistant registrations.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { StorageScope, type CodemieAssistant, type CodemieSkill } from '@/env/types.js';
+import { isAssistantInstalled, isSkillInstalled, skillSlugFor } from '../skill-registrations.js';
+import { redirectHomeDir } from '../../../tests/helpers/home-redirect.js';
+
+function touch(file: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, '');
+}
+
+function skillRecord(overrides: Partial<CodemieSkill>): CodemieSkill {
+  return { id: 's-1', name: 'Code Review', slug: 'code-review', description: '', registeredAt: '2026-12-04T00:00:00Z', ...overrides };
+}
+
+function assistantRecord(overrides: Partial<CodemieAssistant>): CodemieAssistant {
+  return { id: 'a-1', name: 'Release Helper', slug: 'release-helper', registeredAt: '2026-12-04T00:00:00Z', ...overrides };
+}
+
+describe('skill-registrations', () => {
+  let project: string;
+  let home: string;
+  let restoreHome: () => void;
+
+  beforeEach(() => {
+    project = mkdtempSync(join(tmpdir(), 'codemie-reg-project-'));
+    home = mkdtempSync(join(tmpdir(), 'codemie-reg-home-'));
+    restoreHome = redirectHomeDir(home);
+  });
+
+  afterEach(() => {
+    restoreHome();
+    rmSync(project, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  describe('isSkillInstalled', () => {
+    it.each([
+      ['codex', join('.codex', 'skills')],
+      ['gemini', join('.gemini', 'skills')],
+      ['agy', join('.agents', 'skills')],
+    ] as const)('finds a %s-only skill in its own skills folder', async (target, skillsDir) => {
+      const skill = skillRecord({ agentTargets: [target] });
+      touch(join(project, skillsDir, 'code-review', 'SKILL.md'));
+
+      await expect(isSkillInstalled(skill, StorageScope.LOCAL, project)).resolves.toBe(true);
+    });
+
+    it('checks the Claude Code folder for a registration saved without targets', async () => {
+      const skill = skillRecord({ slug: 'code-review-global' });
+      touch(join(home, '.claude', 'skills', 'code-review-global', 'SKILL.md'));
+
+      await expect(isSkillInstalled(skill, StorageScope.GLOBAL, project)).resolves.toBe(true);
+    });
+
+    it("finds Claude Code's own folder name for a mixed registration", async () => {
+      const skill = skillRecord({
+        agentTargets: ['claude', 'agy'],
+        targetSlugs: { claude: 'code-review-global', agy: 'code-review' },
+      });
+      touch(join(home, '.claude', 'skills', 'code-review-global', 'SKILL.md'));
+
+      await expect(isSkillInstalled(skill, StorageScope.GLOBAL, project)).resolves.toBe(true);
+    });
+
+    it("keeps a mixed registration saved before targetSlugs while the last writer's folder is there", async () => {
+      const skill = skillRecord({ agentTargets: ['claude', 'agy'] });
+      touch(join(home, '.agents', 'skills', 'code-review', 'SKILL.md'));
+
+      await expect(isSkillInstalled(skill, StorageScope.GLOBAL, project)).resolves.toBe(true);
+    });
+
+    it('reports a skill whose files are gone for every agent', async () => {
+      const skill = skillRecord({ agentTargets: ['claude', 'agy'] });
+      touch(join(home, '.agents', 'skills', 'code-review', 'SKILL.md'));
+
+      await expect(isSkillInstalled(skill, StorageScope.LOCAL, project)).resolves.toBe(false);
+    });
+  });
+
+  describe('skillSlugFor', () => {
+    it("uses the target's own folder name and falls back to the slug", () => {
+      const skill = skillRecord({ targetSlugs: { claude: 'code-review-local' } });
+
+      expect(skillSlugFor(skill, 'claude')).toBe('code-review-local');
+      expect(skillSlugFor(skill, 'agy')).toBe('code-review');
+    });
+  });
+
+  describe('isAssistantInstalled', () => {
+    it('finds an agy assistant in .agents/skills, whatever its registration mode', async () => {
+      const assistant = assistantRecord({ agentTargets: ['agy'], registrationMode: 'agent' });
+      touch(join(project, '.agents', 'skills', 'release-helper', 'SKILL.md'));
+
+      await expect(isAssistantInstalled(assistant, StorageScope.LOCAL, project)).resolves.toBe(true);
+    });
+
+    it('finds a Claude Code subagent, and a Claude Code skill in skill mode', async () => {
+      touch(join(project, '.claude', 'agents', 'release-helper.md'));
+      touch(join(project, '.claude', 'skills', 'other-helper', 'SKILL.md'));
+
+      await expect(isAssistantInstalled(assistantRecord({}), StorageScope.LOCAL, project)).resolves.toBe(true);
+      await expect(
+        isAssistantInstalled(assistantRecord({ slug: 'other-helper', registrationMode: 'skill' }), StorageScope.LOCAL, project),
+      ).resolves.toBe(true);
+    });
+
+    it('reports an assistant whose files are gone', async () => {
+      const assistant = assistantRecord({ agentTargets: ['codex', 'gemini'] });
+
+      await expect(isAssistantInstalled(assistant, StorageScope.LOCAL, project)).resolves.toBe(false);
+    });
+  });
+});
