@@ -27,7 +27,7 @@
  * own request formatting and don't need this sanitization.
  *
  * codemie-opencode-acp shares the exact same AI SDK request path as
- * codemie-opencode (same opencode-ai binary, same provider config injection,
+ * codemie-opencode (same @opencode/cli binary, same provider config injection,
  * just launched via the `acp` subcommand), so it needs the same sanitization.
  */
 
