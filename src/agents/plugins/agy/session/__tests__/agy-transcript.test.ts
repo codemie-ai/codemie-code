@@ -60,6 +60,15 @@ describe('readAgyTranscript', () => {
     expect(steps[0].model).toBeUndefined();
   });
 
+  it('records a Gemini 4 variant under its catalog model id', async () => {
+    const file = join(dir, 'transcript_full.jsonl');
+    writeFileSync(file, JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon-high' }));
+
+    const steps = await readAgyTranscript(file);
+
+    expect(steps[0].model).toBe('gemini-4-carbon');
+  });
+
   it('keeps a nameless tool call in place, so the calls after it still pair with their results', async () => {
     const file = join(dir, 'transcript_full.jsonl');
     writeFileSync(

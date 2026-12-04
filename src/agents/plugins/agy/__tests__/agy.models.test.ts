@@ -77,6 +77,14 @@ describe('resolveAgyGatewayModels', () => {
     expect(models).toEqual(['claude-sonnet-4-6', 'gpt-5']);
   });
 
+  it('lists a Gemini 4 profile model first as its medium variant', async () => {
+    fetchCatalogMock.mockResolvedValue([model({ deployment_name: 'gpt-5' }), model({ deployment_name: 'gemini-4-carbon' })]);
+
+    const models = await resolveAgyGatewayModels({ CODEMIE_MODEL: 'gemini-4-carbon' });
+
+    expect(models).toEqual(['gemini-4-carbon-medium', 'gemini-4-carbon-low', 'gemini-4-carbon-high', 'gpt-5']);
+  });
+
   it('reads the catalog without requiring stored credentials', async () => {
     fetchCatalogMock.mockResolvedValue([]);
     const env = { CODEMIE_MODEL: 'gpt-5' };

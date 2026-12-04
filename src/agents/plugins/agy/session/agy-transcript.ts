@@ -13,6 +13,7 @@ import type { ParsedSession } from '../../../core/session/BaseSessionAdapter.js'
 import type { FileOperation, FileOperationType } from '../../../core/metrics/types.js';
 import { readJSONLTolerant } from '../../../core/session/utils/jsonl-reader.js';
 import { countContentLines, detectLanguage, extractFormat } from '../../../../utils/file-operations.js';
+import { toCatalogModelId } from '../agy.model-variants.js';
 
 const STEP_TYPES = ['USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'SYSTEM_MESSAGE', 'CHECKPOINT', 'ERROR_MESSAGE'] as const;
 
@@ -105,13 +106,15 @@ function toStep(value: unknown): AgyStep | null {
   if (!isRecord(value) || !isStepType(value.type)) return null;
   const stepIndex = numberOrUndefined(value.step_index);
   if (stepIndex === undefined) return null;
+  const model = stringOrUndefined(value.model);
   return {
     step_index: stepIndex,
     type: value.type,
     status: stringOrUndefined(value.status),
     created_at: stringOrUndefined(value.created_at),
     content: stringOrUndefined(value.content),
-    model: stringOrUndefined(value.model),
+    // agy records the listed id (gemini-4-carbon-high); analytics and cost use the catalog id.
+    model: model === undefined ? undefined : toCatalogModelId(model),
     input_tokens: numberOrUndefined(value.input_tokens),
     output_tokens: numberOrUndefined(value.output_tokens),
     cache_read_tokens: numberOrUndefined(value.cache_read_tokens),

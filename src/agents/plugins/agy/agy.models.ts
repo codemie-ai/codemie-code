@@ -4,7 +4,8 @@
  * agy reads `AGY_LLM_GATEWAY_MODELS` instead of discovering models from the gateway,
  * and the first entry is its default model in both the CLI and ACP modes (`agy acp`
  * has no --model flag). The profile model therefore goes first; the rest of the
- * CodeMie catalog follows so it stays selectable inside agy.
+ * CodeMie catalog follows so it stays selectable inside agy. Gemini 4 models are listed
+ * once per thinking level, so their effort is adjustable (see agy.model-variants.ts).
  */
 
 import type { LlmModel } from '../../../providers/plugins/sso/sso.http-client.js';
@@ -12,6 +13,7 @@ import { fetchCodeMieCatalogForEnv } from '../../../providers/plugins/sso/sso.ca
 import { getErrorMessage } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
+import { withGeminiEffortVariants } from './agy.model-variants.js';
 
 const LOG_PREFIX = '[agy-models]';
 
@@ -45,10 +47,10 @@ async function fetchCatalogModelIds(env: NodeJS.ProcessEnv): Promise<string[]> {
 
 /**
  * The value of `AGY_LLM_GATEWAY_MODELS`: `CODEMIE_MODEL` first, then the other enabled
- * catalog models, without duplicates.
+ * catalog models, without duplicates, each Gemini 4 model as its thinking-level variants.
  */
 export async function resolveAgyGatewayModels(env: NodeJS.ProcessEnv): Promise<string[]> {
   const catalogIds = await fetchCatalogModelIds(env);
   const ordered = env.CODEMIE_MODEL ? [env.CODEMIE_MODEL, ...catalogIds] : catalogIds;
-  return [...new Set(ordered)];
+  return withGeminiEffortVariants([...new Set(ordered)]);
 }
