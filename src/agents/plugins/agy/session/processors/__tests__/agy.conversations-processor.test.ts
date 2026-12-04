@@ -111,6 +111,21 @@ describe('AgyConversationsProcessor', () => {
     expect(thoughts[0].id).toBe('conv-1:1:0');
   });
 
+  it("never queues the turns of a resumed conversation before this launch's record, but counts them", async () => {
+    await pass([
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-01T08:00:00Z', content: '<USER_REQUEST>asked outside CodeMie</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T08:00:02Z', content: 'answered outside CodeMie' },
+      { step_index: 2, type: 'USER_INPUT', created_at: '2026-12-01T10:00:00Z', content: '<USER_REQUEST>asked through CodeMie</USER_REQUEST>' },
+      { step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T10:00:02Z', content: 'answered through CodeMie' },
+    ]);
+
+    expect(queued().map((p) => p.payloadId)).toEqual(['conv-1@3']);
+    expect(queued()[0].payload.history.map((entry: { message: string; history_index: number }) => [entry.message, entry.history_index])).toEqual([
+      ['asked through CodeMie', 1],
+      ['answered through CodeMie', 1],
+    ]);
+  });
+
   it('queues only the turns after the checkpoint of the previous pass, continuing its history index', async () => {
     const steps = await readAgyTranscript(FIXTURE);
     await pass(steps.filter((s) => s.step_index <= 9));

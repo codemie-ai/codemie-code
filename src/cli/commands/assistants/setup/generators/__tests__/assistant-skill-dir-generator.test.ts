@@ -22,6 +22,7 @@ vi.mock('@/utils/logger.js', () => ({
 }));
 
 import { logger } from '@/utils/logger.js';
+import { PathSecurityError } from '@/utils/errors.js';
 
 const HOME_DIR = '/home/testuser';
 const PROJECT_DIR = '/work/project';
@@ -115,6 +116,20 @@ describe('assistant-skill-dir-generator', () => {
         { recursive: true, force: true }
       );
       expect(logger.debug).toHaveBeenCalledWith('Unregistered Test Agent assistant skill', expect.any(Object));
+    });
+  });
+
+  describe('slugs that are not one folder name', () => {
+    it.each(['../outside', 'a/b', '..'])('refuses to write a skill for slug %j', async (slug) => {
+      await expect(registerDirAssistantSkill(agent, makeAssistant({ slug, id: '../asst' }), 'global')).rejects.toThrow(
+        PathSecurityError,
+      );
+      expect(fs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['../outside', 'a/b', '..'])('refuses to remove the folder of slug %j', async (slug) => {
+      await expect(unregisterDirAssistantSkill(agent, slug, 'local', PROJECT_DIR)).rejects.toThrow(PathSecurityError);
+      expect(fs.rm).not.toHaveBeenCalled();
     });
   });
 

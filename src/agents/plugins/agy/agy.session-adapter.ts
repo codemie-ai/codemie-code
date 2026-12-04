@@ -8,7 +8,6 @@
 
 import { existsSync } from 'fs';
 import { readdir } from 'fs/promises';
-import { basename, dirname } from 'path';
 import {
   latestRecordTime,
   type AggregatedResult,
@@ -23,7 +22,8 @@ import type { AgentMetadata } from '../../core/types.js';
 import { SessionStore } from '../../core/session/SessionStore.js';
 import { applyProcessingSyncUpdates } from '../../core/session/sync-state-utils.js';
 import { logger } from '../../../utils/logger.js';
-import { getAgyBrainDir, getAgyTranscriptPath } from './agy.paths.js';
+import { PathSecurityError } from '../../../utils/errors.js';
+import { agyConversationIdOf, getAgyBrainDir, getAgyTranscriptPath, isAgyConversationId, isAgyTranscriptPath } from './agy.paths.js';
 import {
   allToolInvocations,
   readAgyTranscript,
@@ -38,11 +38,6 @@ const DEFAULT_MAX_AGE_DAYS = 30;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 type ProcessorOutcome = AggregatedResult['processors'][string];
-
-/** The conversation id of a transcript: its `brain/` folder, three levels up (see getAgyTranscriptPath). */
-function conversationIdOf(transcriptPath: string): string {
-  return basename(dirname(dirname(dirname(transcriptPath))));
-}
 
 export class AgySessionAdapter implements SessionAdapter {
   readonly agentName: string;
@@ -112,13 +107,17 @@ export class AgySessionAdapter implements SessionAdapter {
     };
   }
 
+  /** Reads only a conversation transcript: hook events and session records name the path. */
   async parseSessionFile(filePath: string, sessionId: string): Promise<ParsedSession> {
+    if (!isAgyTranscriptPath(filePath)) {
+      throw new PathSecurityError(filePath, 'not the transcript of an Antigravity CLI conversation');
+    }
     const steps = await readAgyTranscript(filePath);
     const recordTimes = steps.map((step) => step.created_at);
     const parsed: AgyParsedSession = {
       sessionId,
       agentName: this.metadata.displayName,
-      agentSessionId: conversationIdOf(filePath),
+      agentSessionId: agyConversationIdOf(filePath),
       metadata: { createdAt: recordTimes[0], updatedAt: recordTimes.at(-1) },
       messages: steps,
       recordTimes,
@@ -131,7 +130,7 @@ export class AgySessionAdapter implements SessionAdapter {
   /** The transcript of the conversation the record names, when it is on disk. */
   async locateTranscript(record: Session): Promise<string[]> {
     const conversationId = record.correlation?.agentSessionId;
-    if (!conversationId || conversationId === 'unknown') return [];
+    if (!conversationId || conversationId === 'unknown' || !isAgyConversationId(conversationId)) return [];
     const transcript = getAgyTranscriptPath(conversationId);
     return existsSync(transcript) ? [transcript] : [];
   }

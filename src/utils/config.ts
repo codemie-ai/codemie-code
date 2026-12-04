@@ -1,6 +1,5 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as os from 'os';
 import dotenv from 'dotenv';
 import chalk from 'chalk';
 import {
@@ -26,6 +25,7 @@ import { ProviderRegistry } from '../providers/index.js';
 import { getCodemieHome, getCodemiePath } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
+import { isAssistantInstalled, isSkillInstalled } from './skill-registrations.js';
 
 // Re-export for backward compatibility
 export type { CodeMieConfigOptions, CodeMieIntegrationInfo, ConfigWithSource, ConfigWithSources };
@@ -1452,21 +1452,8 @@ export class ConfigLoader {
   ): Promise<CodemieSkill[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const skills = config.codemieSkills ?? [];
-
-    const skillsDir = scope === StorageScope.GLOBAL
-      ? path.join(os.homedir(), '.claude', 'skills')
-      : path.join(workingDir, '.claude', 'skills');
-
-    const verified = await Promise.all(skills.map(async (skill) => {
-      try {
-        await fs.access(path.join(skillsDir, skill.slug, 'SKILL.md'));
-        return skill;
-      } catch {
-        return null;
-      }
-    }));
-
-    return verified.filter((s): s is CodemieSkill => s !== null);
+    const installed = await Promise.all(skills.map((skill) => isSkillInstalled(skill, scope, workingDir)));
+    return skills.filter((_, index) => installed[index]);
   }
 
   static async loadAssistantsByScope(
@@ -1478,24 +1465,10 @@ export class ConfigLoader {
   ): Promise<CodemieAssistant[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const assistants = config.codemieAssistants ?? [];
-    const baseDir = scope === StorageScope.GLOBAL ? os.homedir() : workingDir;
-
-    // One fs.access per assistant — acceptable for small lists (<20) but may add
+    // One fs.access per assistant and agent — acceptable for small lists (<20) but may add
     // measurable latency on agent startup if the list grows large.
-    const verified = await Promise.all(assistants.map(async (assistant) => {
-      try {
-        const isSkill = assistant.registrationMode === 'skill';
-        const filePath = isSkill
-          ? path.join(baseDir, '.claude', 'skills', assistant.slug, 'SKILL.md')
-          : path.join(baseDir, '.claude', 'agents', `${assistant.slug}.md`);
-        await fs.access(filePath);
-        return assistant;
-      } catch {
-        return null;
-      }
-    }));
-
-    return verified.filter((a): a is CodemieAssistant => a !== null);
+    const installed = await Promise.all(assistants.map((assistant) => isAssistantInstalled(assistant, scope, workingDir)));
+    return assistants.filter((_, index) => installed[index]);
   }
 
   static async saveSkillsToProjectConfig(

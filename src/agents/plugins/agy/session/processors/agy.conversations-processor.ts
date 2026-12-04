@@ -11,6 +11,10 @@
  * (a background task or a subagent reports back as a SYSTEM_MESSAGE, and the model replies again),
  * so the turn the checkpoint is in is queued again, whole, at its own history index: the backend
  * replaces the messages of a turn sent again at the same index.
+ *
+ * Only the turns this launch's record owns are queued: a turn whose prompt is in its run window.
+ * A resumed or continued conversation keeps one transcript, and its earlier turns may come from agy
+ * runs CodeMie never saw; they are counted for the history index but never sent.
  */
 
 import type { SessionProcessor, ProcessingContext, ProcessingResult } from '../../../../core/session/BaseProcessor.js';
@@ -21,6 +25,8 @@ import { CODEMIE_ASSISTANT_ID } from '../../../../../providers/plugins/sso/sessi
 import { appendSessionFile } from '../../../../../providers/plugins/sso/session/utils/locked-jsonl.js';
 import { SessionStore } from '../../../../core/session/SessionStore.js';
 import { persistedHistoryIndexOf } from '../../../../core/session/conversation-checkpoint.js';
+import type { RunWindow } from '../../../../../providers/plugins/sso/session/processors/metrics/MetricsWriter.js';
+import { isInWindow, resolveAgyRunWindow } from '../agy-run-window.js';
 import { logger } from '../../../../../utils/logger.js';
 import {
   stepTime,
@@ -43,6 +49,7 @@ interface AgyTurn {
 /** A turn queued for sync: its payload record, its history index, and its last step (the next checkpoint). */
 interface QueuedTurn {
   record: ConversationPayloadRecord;
+  user: AgyStep;
   historyIndex: number;
   lastStepIndex: number;
 }
@@ -74,8 +81,10 @@ export class AgyConversationsProcessor implements SessionProcessor {
       const { agentSessionId: conversationId, messages } = session as AgyParsedSession;
       const state = (await new SessionStore().loadSession(session.sessionId))?.sync?.conversations;
       const syncedStepIndex = syncedStepIndexOf(state?.lastSyncedMessageUuid, conversationId);
+      const window = await resolveAgyRunWindow(session.sessionId, context);
       const turns = detectTurns(settledSteps(messages)).filter((turn) => lastStepIndexOf(turn) > syncedStepIndex);
-      const queued = queueTurns(conversationId, turns, syncedStepIndex, persistedHistoryIndexOf(state, conversationId));
+      const queued = queueTurns(conversationId, turns, syncedStepIndex, persistedHistoryIndexOf(state, conversationId))
+        .filter((turn) => startsInWindow(turn.user, window));
       const last = queued.at(-1);
       if (!last) {
         return { success: true, message: 'No new turns' };
@@ -141,6 +150,12 @@ function detectTurns(steps: AgyStep[]): AgyTurn[] {
   return turns;
 }
 
+/** Whether a turn's prompt is in the run window; a prompt with no readable time is in none. */
+function startsInWindow(user: AgyStep, window: RunWindow): boolean {
+  const time = stepTime(user);
+  return time !== undefined && isInWindow(time, window);
+}
+
 function lastStepIndexOf(turn: AgyTurn): number {
   return (turn.steps.at(-1) ?? turn.user).step_index;
 }
@@ -161,6 +176,7 @@ function queueTurns(conversationId: string, turns: AgyTurn[], syncedStepIndex: n
     historyIndex = turnHistoryIndex;
     const lastStepIndex = lastStepIndexOf(turn);
     queued.push({
+      user: turn.user,
       historyIndex,
       lastStepIndex,
       record: {

@@ -5,15 +5,12 @@
 
 import type { RunWindow } from '../../../../providers/plugins/sso/session/processors/metrics/MetricsWriter.js';
 import { stepTime, type AgyStep } from './agy-transcript.js';
+import { isInWindow } from './agy-run-window.js';
 
 /** The time from the first to the last step of one agy execution, epoch ms. */
 interface ExecutionSpan {
   start: number;
   end: number;
-}
-
-function isInWindow(time: number, window: RunWindow): boolean {
-  return time >= window.startTime && (window.upperBound === undefined || time < window.upperBound);
 }
 
 /** A reply that calls no tool ends an agy execution (Stop reason NO_TOOL_CALL). */

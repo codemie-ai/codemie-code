@@ -31,8 +31,9 @@ interface LoadedRecord {
 }
 
 /** A record holds a Claude session unless it names another agent (older records name none). */
-function isClaudeRecord(record: SessionRecordFile): boolean {
-  return !record.agentName || CLAUDE_AGENT_NAMES.has(record.agentName);
+/** Records written before agent names were recorded are Claude's. */
+function isClaudeAgentName(agentName: string | undefined): boolean {
+  return !agentName || CLAUDE_AGENT_NAMES.has(agentName);
 }
 
 /** A native id is usable unless it is missing, 'unknown', or the placeholder equal to the CodeMie id. */
@@ -113,11 +114,23 @@ export function resolveClaudeResumeSession(
   resumeId: string,
   sessionsDir?: string,
 ): ResumeSessionMatch {
+  return resolveResumeSession(resumeId, isClaudeAgentName, sessionsDir);
+}
+
+/**
+ * {@link resolveClaudeResumeSession} for any agent: only the records whose agent name
+ * `isAgentName` accepts are considered.
+ */
+export function resolveResumeSession(
+  resumeId: string,
+  isAgentName: (agentName: string | undefined) => boolean,
+  sessionsDir?: string,
+): ResumeSessionMatch {
   const records = loadRecords(sessionsDir ?? getCodemiePath('sessions'));
 
-  const claudeRecords = records.filter(({ record }) => isClaudeRecord(record));
+  const agentRecords = records.filter(({ record }) => isAgentName(record.agentName));
 
-  const nativeMatch = claudeRecords.find(
+  const nativeMatch = agentRecords.find(
     ({ record }) => usableNativeId(record) === resumeId,
   );
   if (nativeMatch) {
@@ -128,7 +141,7 @@ export function resolveClaudeResumeSession(
     };
   }
 
-  const codemieMatches = claudeRecords.filter(
+  const codemieMatches = agentRecords.filter(
     ({ fileName, record }) =>
       record.sessionId === resumeId || displayedId(fileName) === resumeId,
   );

@@ -98,6 +98,34 @@ describe('Antigravity CLI target', () => {
   });
 });
 
+describe('a skill registered for Claude Code and another agent', () => {
+  const skill = { id: 'skill-1', name: 'Code Review', description: 'Reviews code', project: 'proj' } as SkillDetail;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(registerClaudeSkill).mockResolvedValue('code-review-proj-global');
+    vi.mocked(registerAgySkill).mockResolvedValue('code-review');
+  });
+
+  it("records the folder name each agent wrote, keeping the last writer's as the slug", async () => {
+    const result = await registerSkill(skill, StorageScope.GLOBAL, undefined, ['claude', 'agy']);
+
+    expect(result).toEqual(expect.objectContaining({
+      slug: 'code-review',
+      targetSlugs: { claude: 'code-review-proj-global', agy: 'code-review' },
+    }));
+  });
+
+  it("removes each agent's own folder", async () => {
+    const registered = await registerSkill(skill, StorageScope.GLOBAL, undefined, ['claude', 'agy']);
+
+    await unregisterSkill(registered, StorageScope.GLOBAL, undefined, ['claude', 'agy']);
+
+    expect(unregisterClaudeSkill).toHaveBeenCalledWith('code-review-proj-global', StorageScope.GLOBAL, undefined);
+    expect(unregisterAgySkill).toHaveBeenCalledWith('code-review', StorageScope.GLOBAL, undefined);
+  });
+});
+
 describe('resolveMissingSkills', () => {
   const registered: CodemieSkill[] = [
     { id: 'stale-1', name: 'Stale One', slug: 'stale-one', description: '', registeredAt: '2026-01-01T00:00:00.000Z' },

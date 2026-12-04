@@ -7,7 +7,7 @@
  */
 
 import type { BaseHookEvent, HookTransformer } from '../../core/types.js';
-import { getAgyTranscriptPath } from './agy.paths.js';
+import { getAgyTranscriptPath, isAgyConversationId } from './agy.paths.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -42,8 +42,9 @@ function isInternalEvent(payload: Record<string, unknown>): boolean {
 }
 
 /**
- * Maps agy hook payloads to BaseHookEvent. A payload without `conversationId` or
- * `hookEventName` maps to empty fields, which the hook command's validation rejects.
+ * Maps agy hook payloads to BaseHookEvent. A payload without `hookEventName`, or without a
+ * `conversationId` that is a single folder name, maps to empty fields, which the hook
+ * command's validation rejects.
  */
 export class AgyHookTransformer implements HookTransformer {
   constructor(readonly agentName: string) {}
@@ -55,11 +56,12 @@ export class AgyHookTransformer implements HookTransformer {
     }
 
     const conversationId = readString(payload, 'conversationId');
-    const sessionId = conversationId ?? '';
+    const sessionId = conversationId && isAgyConversationId(conversationId) ? conversationId : '';
     const cwd = readString(payload, 'cwd');
     return {
       session_id: sessionId,
-      transcript_path: readString(payload, 'transcriptPath') ?? (sessionId ? getAgyTranscriptPath(sessionId) : ''),
+      // The named conversation's own transcript; the payload's `transcriptPath` is never read.
+      transcript_path: sessionId ? getAgyTranscriptPath(sessionId) : '',
       hook_event_name: eventNameOf(payload, conversationId),
       permission_mode: 'default',
       ...(cwd && { cwd }),

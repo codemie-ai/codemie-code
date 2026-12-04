@@ -12,8 +12,7 @@
 import type { SessionProcessor, ProcessingContext, ProcessingResult } from '../../../../core/session/BaseProcessor.js';
 import type { ParsedSession } from '../../../../core/session/BaseSessionAdapter.js';
 import type { MetricDelta } from '../../../../core/metrics/types.js';
-import type { RunWindow } from '../../../../../providers/plugins/sso/session/processors/metrics/MetricsWriter.js';
-import { resolveRunWindow } from '../../../../core/session/run-window.js';
+import { resolveAgyRunWindow } from '../agy-run-window.js';
 import { SessionStore } from '../../../../core/session/SessionStore.js';
 import { logger } from '../../../../../utils/logger.js';
 import {
@@ -27,7 +26,6 @@ import { activeDurationMs } from '../agy-active-duration.js';
 
 type NewDelta = Omit<MetricDelta, 'syncStatus' | 'syncAttempts'>;
 
-const MS_PER_SECOND = 1000;
 
 export class AgyMetricsProcessor implements SessionProcessor {
   readonly name = 'agy-metrics';
@@ -45,7 +43,7 @@ export class AgyMetricsProcessor implements SessionProcessor {
         return { success: true, message: 'No deltas generated', metadata: { recordsProcessed: 0 } };
       }
 
-      const window = toSecondResolution(await resolveRunWindow(session.sessionId, context));
+      const window = await resolveAgyRunWindow(session.sessionId, context);
       const { MetricsWriter } = await import('../../../../../providers/plugins/sso/session/processors/metrics/MetricsWriter.js');
       const appended = await new MetricsWriter(session.sessionId).appendDeltas(deltas, window);
       if (appended.gone) {
@@ -106,23 +104,6 @@ function deltaOf(session: AgyParsedSession, position: number, timestamp: number)
     ...(Object.keys(toolStatus).length > 0 && { toolStatus }),
     ...(fileOperations.length > 0 && { fileOperations }),
     ...(step.model && { models: [step.model] }),
-  };
-}
-
-function floorToSecond(time: number): number {
-  return Math.floor(time / MS_PER_SECOND) * MS_PER_SECOND;
-}
-
-/**
- * agy stamps steps to the second, and the record starts at the SessionStart hook, often a fraction
- * of a second after the stamp of its first reply. Both bounds are floored to whole seconds, so that
- * reply falls inside its own record's window and consecutive windows still split the transcript.
- */
-function toSecondResolution(window: RunWindow): RunWindow {
-  return {
-    ...window,
-    startTime: floorToSecond(window.startTime),
-    ...(window.upperBound !== undefined && { upperBound: floorToSecond(window.upperBound) }),
   };
 }
 

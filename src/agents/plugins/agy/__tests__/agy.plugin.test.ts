@@ -424,3 +424,71 @@ describe('AgyPlugin', () => {
     });
   });
 });
+
+describe('AgyPlugin resume of a conversation', () => {
+  const plugin = new AgyPlugin();
+
+  it.each([
+    [['--conversation', 'conv-1'], 'conv-1'],
+    [['--conversation=conv-1', '-p', 'hi'], 'conv-1'],
+    [['--mode', 'plan', '-r', 'conv-1'], 'conv-1'],
+    [['-p', 'hi'], undefined],
+    [['--', '-r', 'conv-1'], undefined],
+  ])('reads the conversation agy resumes from %j', (args, conversationId) => {
+    expect(plugin.extractNativeResumeId(args)).toBe(conversationId);
+  });
+
+  it.each([
+    [['--continue'], true],
+    [['-c', '-p', 'hi'], true],
+    [['-p', 'hi'], false],
+    [['--', '-c'], false],
+  ])('knows that %j continues the most recent conversation', (args, continues) => {
+    expect(plugin.continuesNativeSession(args)).toBe(continues);
+  });
+
+  describe('resolveResumeOwnership', () => {
+    const CODEMIE_SESSION_ID = '0b9c2f4e-8d1a-4c3b-9e7f-1a2b3c4d5e6f';
+    const previousHome = process.env.CODEMIE_HOME;
+    let home: string;
+
+    const ownershipOf = (resumeId: string) =>
+      plugin.resolveResumeOwnership({ resumeId, cwd: home, env: process.env });
+
+    beforeEach(async () => {
+      const { mkdtempSync, mkdirSync, writeFileSync } = await import('fs');
+      const { tmpdir } = await import('os');
+      home = mkdtempSync(join(tmpdir(), 'agy-resume-'));
+      process.env.CODEMIE_HOME = home;
+      const sessionsDir = join(home, 'sessions');
+      mkdirSync(sessionsDir);
+      const record = (sessionId: string, agentName: string, conversationId: string): void =>
+        writeFileSync(join(sessionsDir, `${sessionId}.json`), JSON.stringify({ sessionId, agentName, correlation: { agentSessionId: conversationId } }));
+      record(CODEMIE_SESSION_ID, 'agy', 'conv-1');
+      record('5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f', 'claude', 'conv-claude');
+    });
+
+    afterEach(async () => {
+      const { rmSync } = await import('fs');
+      if (previousHome === undefined) delete process.env.CODEMIE_HOME;
+      else process.env.CODEMIE_HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    it('owns a conversation an earlier CodeMie launch recorded', async () => {
+      await expect(ownershipOf('conv-1')).resolves.toEqual(expect.objectContaining({ supported: true, owned: true, nativeResumeId: 'conv-1' }));
+    });
+
+    it('maps the CodeMie session id of that launch to its conversation', async () => {
+      await expect(ownershipOf(CODEMIE_SESSION_ID)).resolves.toEqual(expect.objectContaining({ owned: true, nativeResumeId: 'conv-1' }));
+    });
+
+    it.each(['conv-elsewhere', 'conv-claude'])('does not own %s, started outside CodeMie or by another agent', async (resumeId) => {
+      await expect(ownershipOf(resumeId)).resolves.toEqual(expect.objectContaining({
+        supported: true,
+        owned: false,
+        fallbackResumeCommand: `agy --conversation ${resumeId}`,
+      }));
+    });
+  });
+});
