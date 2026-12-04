@@ -1515,8 +1515,8 @@ codemie install <agent>
 - `codex-acp` - Codex ACP adapter for IDE integration (npm-based)
 - `agy` - Antigravity CLI (native binary; runs Google's `install.sh` / `install.ps1`, always the latest version)
 - `agy-acp` - Antigravity CLI ACP mode for IDE integration (same `agy` install)
-- `gemini` - Gemini CLI (npm-based; deprecated: `codemie-gemini` runs `agy`)
-- `gemini-acp` - Gemini CLI ACP mode for IDE integration (same `gemini` install; deprecated: `codemie-gemini-acp` runs `agy-acp`)
+- `gemini` - deprecated: installs and runs `agy` in place of Gemini CLI
+- `gemini-acp` - deprecated: installs and runs `agy-acp` in place of Gemini CLI ACP
 - `opencode` - OpenCode AI assistant (npm-based)
 - `opencode-acp` - OpenCode ACP mode for IDE integration (same `opencode` install)
 

@@ -14,8 +14,8 @@ import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
 import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
-import { AgentRegistry, BUILTIN_AGENT_NAME } from '../registry.js';
-import { AgentNotFoundError } from '../../utils/errors.js';
+import { BUILTIN_AGENT_NAME } from '../registry.js';
+import { resolveAgentReplacement } from './agent-replacement.js';
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
 import { CodeMieCodePluginMetadata } from '../plugins/codemie-code.plugin.js';
 import { GeminiPluginMetadata } from '../plugins/gemini/gemini.plugin.js';
@@ -41,26 +41,6 @@ import { deprecateRunningReplacement, type DeprecationEntry } from '../../cli/de
 import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
 
 /**
- * The agent a launcher runs: a retired agent's launcher (metadata.deprecation) runs the agent
- * that replaces it, with the notice that says so; any other launcher runs its own agent.
- */
-function resolveLaunch(launched: AgentAdapter): { adapter: AgentAdapter; notice?: DeprecationEntry } {
-  const deprecation = launched.metadata.deprecation;
-  if (!deprecation) return { adapter: launched };
-  const adapter = AgentRegistry.getAgent(deprecation.replacedBy);
-  if (!adapter) throw new AgentNotFoundError(deprecation.replacedBy);
-  return {
-    adapter,
-    notice: {
-      kind: 'deprecated',
-      old: getAgentLauncherCommand(launched.name),
-      replacement: getAgentLauncherCommand(adapter.name),
-      removeOn: deprecation.removeOn,
-    },
-  };
-}
-
-/**
  * Universal CLI builder for any agent
  * Builds commander programs from agent metadata
  */
@@ -72,7 +52,7 @@ export class AgentCLI {
   private readonly retiredLauncherNotice?: DeprecationEntry;
 
   constructor(launched: AgentAdapter) {
-    const { adapter, notice } = resolveLaunch(launched);
+    const { adapter, notice } = resolveAgentReplacement(launched, getAgentLauncherCommand);
     this.adapter = adapter;
     this.retiredLauncherNotice = notice;
     this.program = new Command();
