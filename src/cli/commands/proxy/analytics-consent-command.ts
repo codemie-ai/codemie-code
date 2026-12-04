@@ -34,6 +34,8 @@ import {
 
 /** The bare connect command a hint names: it saves the background destination. */
 const CONNECT_COMMAND = 'codemie proxy connect';
+/** The bare start command a hint names: with `--profile` it records that profile in proxy-connection.json. */
+const START_COMMAND = 'codemie proxy start';
 
 /** The folder-management actions apply to Claude Code only; the Copilot connectors have no work consent. */
 export function assertClaudeOnly(opts: ConnectorOptions): void {
@@ -81,7 +83,9 @@ function boundTo(identity: Identity, destination: AnalyticsDestination): boolean
 /**
  * The refusal when no login is found. With the proxy stopped and no stored destination the login looked up is the one
  * of the profile proxy-connection.json records, which need not be the profile the last bare `proxy start` ran on: the
- * message names that profile and the command that saves the destination of the profile the user works with.
+ * message names that profile and the two commands that make the profile the user works with the one these commands use,
+ * also after a later `proxy stop`: `proxy start --profile` (it records that profile in proxy-connection.json) and
+ * `proxy connect --profile` (it saves that profile's destination).
  */
 async function noLoginMessage(): Promise<string> {
   const signIn = 'Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.';
@@ -92,7 +96,8 @@ async function noLoginMessage(): Promise<string> {
     return (
       `No CodeMie login was found for profile "${sanitizeDisplayText(record.profile)}", the profile proxy-connection.json records: ` +
       'with the proxy stopped and no saved background destination, consent and resend use its account. Nothing was changed.\n' +
-      renderHint({ reason: 'To use the profile you work with, save its destination', command: `${CONNECT_COMMAND} --profile <name>` })
+      renderHint({ reason: 'To use the profile you work with, start the proxy on it', command: `${START_COMMAND} --profile <name>` }) + '\n' +
+      renderHint({ reason: 'Or save its destination', command: `${CONNECT_COMMAND} --profile <name>` })
     );
   } catch {
     return signIn;

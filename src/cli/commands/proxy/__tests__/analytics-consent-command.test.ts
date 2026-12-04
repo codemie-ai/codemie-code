@@ -21,12 +21,13 @@ vi.mock('@/utils/paths.js', async () => {
 vi.mock('@/utils/project-root.js', () => ({ resolveProjectRoot: () => work }));
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
-const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn() }));
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn(), readConnectionRecord: vi.fn() }));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readState: daemon.readState,
   isDaemonAlive: daemon.isDaemonAlive,
   isOlderDaemon: daemon.isOlderDaemon,
+  readConnectionRecord: daemon.readConnectionRecord,
 }));
 
 
@@ -52,6 +53,7 @@ describe('consent grant / revoke / list actions', () => {
     daemon.readState.mockReset().mockResolvedValue(null);
     daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
     daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
+    daemon.readConnectionRecord.mockReset().mockResolvedValue(null);
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});
     stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -105,6 +107,10 @@ describe('consent grant / revoke / list actions', () => {
     status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
     await statusMod.writeStatus(sessionId, status);
     return async () => (await readFile(paths.streamFile(sessionId, 'hooks'), 'utf-8').then(() => true, () => false));
+  };
+  const connectFolderFor = async (key: { api_identity: string; owner_hash: string; project: string }, folder: string) => {
+    const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+    await connectFolder(key, folder);
   };
   const seedAllFolders = async () => {
     const { connectAllFolders } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
@@ -322,6 +328,61 @@ describe('consent grant / revoke / list actions', () => {
     });
   });
 
+  describe('the login must be the destination\'s (EPMCDME-17925)', () => {
+    it.each([
+      ['another owner', () => ({ ...id, owner_hash: 'b'.repeat(64) })],
+      ['another backend', () => ({ ...id, api_identity: 'https://other.example.com' })],
+    ])('a login of %s than the destination: grant and revoke refuse and write nothing', async (_label, login) => {
+      await seedFolder(work);
+      identityMock.mockResolvedValue(login());
+      await run(['consent', 'grant', '--yes']);
+      expect(process.exitCode).toBe(1);
+      expect(said(err)).toContain('background destination changed while this command ran. Nothing was changed');
+      process.exitCode = 0;
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(1);
+      expect(await answers()).toEqual([]);
+      expect((await store()).entries).toHaveLength(1);
+    });
+  });
+
+  describe('no login for the recorded profile, proxy stopped, no saved destination (EPMCDME-17925)', () => {
+    beforeEach(async () => {
+      const { storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await rm(storedDestinationPath(), { force: true });
+      identityMock.mockResolvedValue(null);
+      daemon.readConnectionRecord.mockResolvedValue({ version: 1, profile: 'old-work', updatedAt: '' });
+    });
+
+    it('revoke names the recorded profile and both commands that switch it, says nothing was changed and does not ask to sign in', async () => {
+      await seedFolder(work);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(1);
+      const text = said(err);
+      expect(text).toContain('No CodeMie login was found for profile "old-work"');
+      expect(text).toContain('Nothing was changed');
+      expect(text).toContain('codemie proxy start --profile <name>');
+      expect(text).toContain('codemie proxy connect --profile <name>');
+      expect(text).not.toContain('Sign in to CodeMie first');
+      expect((await store()).entries).toHaveLength(1);
+      expect(await answers()).toEqual([]);
+    });
+
+    it('with a daemon state (proxy running) the plain sign-in message stays', async () => {
+      daemon.readState.mockResolvedValue({ pid: 1, startedAt: '', port: 1, profile: 'b' });
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(1);
+      expect(said(err)).toContain('Sign in to CodeMie first');
+      expect(said(err)).not.toContain('old-work');
+    });
+
+    it('without a connection record the plain sign-in message stays', async () => {
+      daemon.readConnectionRecord.mockResolvedValue(null);
+      await run(['consent', 'revoke']);
+      expect(said(err)).toContain('Sign in to CodeMie first');
+    });
+  });
+
   describe('list', () => {
     it('says so when there is nothing', async () => {
       await run(['consent', 'list']);
@@ -345,8 +406,18 @@ describe('consent grant / revoke / list actions', () => {
 
     it('shows only the signed-in account\'s entries', async () => {
       await seedFolder(work);
-      identityMock.mockResolvedValue({ ...id, owner_hash: 'b'.repeat(64) });
+      // Another account signed in, with its own destination: the list runs (no binding refusal) and filters by account.
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      const { answerKeyOf } = await import('@/agents/core/evidence/project-consent.js');
+      const other = { ...destination, project: 'Proj-B', owner: 'b@example.com' };
+      await writeStoredDestination(other);
+      const { owner_hash, api_identity } = answerKeyOf(other);
+      identityMock.mockResolvedValue({ owner_hash, api_identity });
+      await connectFolderFor({ owner_hash, api_identity, project: 'Proj-B' }, join(work, 'sub'));
       await run(['consent', 'list']);
+      expect(process.exitCode).toBe(0);
+      expect(said(err)).toBe('');
+      expect(said(out)).toContain('project Proj-B');
       expect(said(out)).not.toContain('Proj-A');
     });
 
