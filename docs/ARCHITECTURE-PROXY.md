@@ -58,7 +58,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         AI Coding Agent                         │
-│              (claude, codex, gemini, kimi, vscode-byok, ...)    │
+│           (claude, codex, agy, gemini, kimi, vscode-byok, ...)  │
 └────────────────────────────┬────────────────────────────────────┘
                              │ HTTP Request
                              ▼
@@ -635,7 +635,7 @@ In short: Codex = detect-in-stream, no retry, permanent latch for later requests
 On `/v1/metrics` the proxy does not inject `X-CodeMie-Client`, `X-CodeMie-Repository`, `X-CodeMie-Branch` or `X-CodeMie-Project`, because a metric can belong to another session or agent than the running launch: `MetricsApiClient` sets them, the client from its sender's client type, the other three from the metric's attributes (the end metric detects the branch only when the record has none), and a request without one stays without it. The entries below for these four headers describe every other path; the remaining entries also apply to `/v1/metrics`.
 
 - `X-CodeMie-Session-ID`: Session UUID for correlation, only `if (context.sessionId && context.sessionId !== 'unknown')`
-- `X-CodeMie-Client`: Agent identifier (e.g., `codemie-claude`, `codemie-gemini`, `codemie-code`), set when a client is known: in-process the launching agent's client type; in the daemon the client the request's gateway key names (the default client for the bare key)
+- `X-CodeMie-Client`: Agent identifier (e.g., `codemie-claude`, `codemie-agy`, `codemie-code`), set when a client is known: in-process the launching agent's client type; in the daemon the client the request's gateway key names (the default client for the bare key)
 - `X-CodeMie-Integration`: Integration ID (only when provider requires integration via `requiresIntegration` flag)
 - `X-CodeMie-CLI-Model`: Model name from config (if configured) — this fires for `vscode-byok` too whenever the active profile has a `model` set, since the daemon receives `--model` for every target (see §6.13)
 - `X-CodeMie-CLI-Timeout`: Timeout value from config (if configured)

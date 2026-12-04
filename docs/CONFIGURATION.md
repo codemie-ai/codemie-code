@@ -71,7 +71,7 @@ codemie-code "analyze this code"
 
 # Override with specific profile for one command
 codemie-claude --profile work-litellm "review PR"
-codemie-gemini --profile personal-openai "generate tests"
+codemie-agy --profile work-litellm --task "generate tests"
 
 # Show profile details
 codemie profile show work-litellm
