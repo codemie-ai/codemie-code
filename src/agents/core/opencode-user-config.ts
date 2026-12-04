@@ -171,7 +171,9 @@ function descending(layers: LayerConfig[]): LayerConfig[] {
 
 export function resolveExperimental(layers: LayerConfig[]): { experimental: Record<string, unknown>; raisedFrom?: number } {
   const ranked = descending(layers);
-  const block = ranked.map((l) => l.config.experimental).find(isRecord);
+  // The highest layer that sets `experimental` at all wins, even if malformed (then it yields no options).
+  const top = ranked.map((l) => l.config.experimental).find((e) => e !== undefined);
+  const block = isRecord(top) ? top : undefined;
   let depthSource: unknown;
   if (EXPERIMENTAL_MODE === 'merge') {
     const withDepth = ranked
