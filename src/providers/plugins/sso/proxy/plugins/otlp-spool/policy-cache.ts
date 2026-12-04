@@ -177,9 +177,10 @@ export async function refreshPolicy(id: NamespaceId, input: RefreshInput): Promi
   try {
     const prev = await load(id);
     if (!input.force && prev) {
-      if (prev.backoffUntil !== undefined && now < prev.backoffUntil) return getPolicyState(id, { now, needContract: input.needContract });
+      // Early returns also re-read the clock: a concurrent refresh may have saved a later fetchedAt than the early `now`.
+      if (prev.backoffUntil !== undefined && now < prev.backoffUntil) return getPolicyState(id, { now: input.now ?? Date.now(), needContract: input.needContract });
       if (prev.capability === 'legacy' && prev.probedAt !== undefined && now - prev.probedAt < LEGACY_REPROBE_MS) {
-        return getPolicyState(id, { now, needContract: input.needContract });
+        return getPolicyState(id, { now: input.now ?? Date.now(), needContract: input.needContract });
       }
     }
     const out = await probe(input);
@@ -205,5 +206,6 @@ export async function refreshPolicy(id: NamespaceId, input: RefreshInput): Promi
   } catch (err) {
     logger.debug(`[policy-cache] refresh failed: ${(err as NodeJS.ErrnoException).code ?? 'error'}`);
   }
-  return getPolicyState(id, { now, needContract: input.needContract });
+  // Re-read the clock: a concurrent refresh may have saved a later fetchedAt than the early `now`.
+  return getPolicyState(id, { now: input.now ?? Date.now(), needContract: input.needContract });
 }
