@@ -273,6 +273,19 @@ describe('connectDesktop managed MCP list (ported from writeDesktopConfig)', () 
     expect(record?.displacedDefaults).toEqual(['Notion']);
   });
 
+  it('logs how many of the written servers carry structured OAuth, the legacy flag or no auth, counted over the written list', async () => {
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    h.fetchCatalog.mockResolvedValue([canonical('Notion', 'https://mcp.notion.com/mcp/', { auth: 'none' })]);
+
+    await h.connect();
+
+    const record = info.mock.calls.find(([message]) => typeof message === 'string' && /managed MCP list/i.test(message))?.[1] as Record<string, number> | undefined;
+    const written = await h.writtenServers() as { oauth?: unknown }[];
+    expect(record?.oauthConfiguredCount).toBe(written.filter((server) => typeof server.oauth === 'object' && server.oauth !== null).length);
+    expect(record?.oauthFlaggedCount).toBe(written.filter((server) => server.oauth === true).length);
+    expect((record?.oauthConfiguredCount ?? 0) + (record?.oauthFlaggedCount ?? 0) + (record?.noAuthCount ?? 0)).toBe(written.length);
+  });
+
   it('does not warn about a downgrade when a backend entry only reuses a default name at another endpoint (:1464)', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     h.fetchCatalog.mockResolvedValue([canonical('notion', 'https://mcp.internal.corp/notion', { auth: 'none' })]);

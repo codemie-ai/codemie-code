@@ -33,7 +33,7 @@ import {
   writeManagedMcpRecord,
   type ManagedMcpServerEntry,
 } from './desktop.js';
-import { compose, displayName, IMPORT_NOTHING, lostPlugins, type Category, type ComposeResult } from './desktop-import.js';
+import { compose, displayName, IMPORT_NOTHING, lostPlugins, summarizeOauthShapes, type Category, type ComposeResult } from './desktop-import.js';
 import {
   PROJECTS_STATEMENT,
   categoryItems,
@@ -313,12 +313,22 @@ async function applyUnderLock(
   });
 }
 
-function logApplied(profileId: string, composed: ComposeResult, mcp: { managedMcpServerCount: number; displacedDefaults: string[] }): void {
+function logApplied(profileId: string, composed: ComposeResult, mcp: { servers: unknown[]; displacedDefaults: string[] }): void {
   logger.info(
     '[proxy] Claude Desktop CodeMie profile applied',
     ...sanitizeLogArgs({ profileId, imported: composed.imported, collisions: composed.collisions })
   );
-  logger.info('[proxy] Claude Desktop managed MCP list written', ...sanitizeLogArgs(mcp));
+  const shapes = summarizeOauthShapes(mcp.servers);
+  logger.info(
+    '[proxy] Claude Desktop managed MCP list written',
+    ...sanitizeLogArgs({
+      managedMcpServerCount: mcp.servers.length,
+      displacedDefaults: mcp.displacedDefaults,
+      oauthConfiguredCount: shapes.oauthConfigured,
+      oauthFlaggedCount: shapes.oauthFlagged,
+      noAuthCount: shapes.noAuth,
+    })
+  );
 }
 
 interface Chosen {
@@ -428,6 +438,6 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   result.configPath = join(library.libDir, `${applied.profileId}.json`);
   if (applied.switchedFrom !== undefined) result.switchedFrom = applied.switchedFrom;
   result.report = reportLines(applied.profileId, source === null ? null : { label: labelOf(source.name, source.id) }, composed, composed.collisions);
-  logApplied(applied.profileId, composed, { managedMcpServerCount: reconciled.servers.length, displacedDefaults });
+  logApplied(applied.profileId, composed, { servers: reconciled.servers, displacedDefaults });
   return result;
 }

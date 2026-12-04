@@ -11,6 +11,7 @@ import {
   lostPlugins,
   requiredEgressHosts,
   summarizeNames,
+  summarizeOauthShapes,
   type Category,
 } from '../desktop-import.js';
 import { normalizeProfile, type NormalizedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
@@ -527,5 +528,24 @@ describe('summarizeNames', () => {
 
   it('strips control characters from every shown name', () => {
     expect(summarizeNames(['ev\u001bil'])).toBe('evil');
+  });
+});
+
+describe('summarizeOauthShapes', () => {
+  it('counts structured OAuth, the legacy flag and everything else, so the three add up to the list', () => {
+    const servers = [
+      { name: 'a', oauth: { clientId: 'x' } },
+      { name: 'b', oauth: true },
+      { name: 'c', oauth: false },
+      { name: 'd' },
+      'not a record',
+      { name: 'e', oauth: { clientId: 'y' } },
+    ];
+
+    expect(summarizeOauthShapes(servers)).toEqual({ oauthConfigured: 2, oauthFlagged: 1, noAuth: 3 });
+  });
+
+  it('is all zero for an empty list', () => {
+    expect(summarizeOauthShapes([])).toEqual({ oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 });
   });
 });

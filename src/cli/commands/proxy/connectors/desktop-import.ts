@@ -61,6 +61,27 @@ export function summarizeNames(names: string[], max = 3): string {
   return rest > 0 ? `${shown.join(', ')} and ${rest} more` : shown.join(', ');
 }
 
+export interface OauthShapeSummary {
+  /** Entries forwarding a structured OAuth client configuration. */
+  oauthConfigured: number;
+  /** Entries carrying only the legacy `oauth: true` flag. */
+  oauthFlagged: number;
+  /** Entries with `oauth: false`, no auth information, or that are not a server object. */
+  noAuth: number;
+}
+
+/** Counts the auth shapes of the written MCP list, so a silent downgrade (every entry landing on no auth) shows in the daemon log. */
+export function summarizeOauthShapes(servers: readonly unknown[]): OauthShapeSummary {
+  const summary: OauthShapeSummary = { oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 };
+  for (const server of servers) {
+    const oauth = isRecord(server) ? server.oauth : undefined;
+    if (isRecord(oauth)) summary.oauthConfigured += 1;
+    else if (oauth === true) summary.oauthFlagged += 1;
+    else summary.noAuth += 1;
+  }
+  return summary;
+}
+
 /** The hosts the CodeMie gateway needs in a limited host list. A placeholder until checked against Desktop's Egress page. */
 export function requiredEgressHosts(): string[] {
   return ['127.0.0.1'];
