@@ -18,6 +18,7 @@ import {
 } from '@/utils/errors.js';
 import { StorageScope } from '@/env/types.js';
 import { ACTIONS } from '@/cli/commands/assistants/constants.js';
+import { ACTION_TYPE } from '@/cli/commands/assistants/setup/constants.js';
 import type { SetupCommandOptions } from '../index.js';
 
 vi.mock('@/utils/logger.js', () => ({
@@ -104,7 +105,7 @@ import { ConfigLoader, loadRegisteredAssistants } from '@/utils/config.js';
 import { getAuthenticatedClient } from '@/utils/auth.js';
 import { createDataFetcher } from '@/cli/commands/assistants/setup/data.js';
 import { promptAssistantSelection } from '@/cli/commands/assistants/setup/selection/index.js';
-import { promptModeSelection } from '@/cli/commands/assistants/setup/configuration/index.js';
+import { promptModeSelection, CONFIGURATION_CHOICE } from '@/cli/commands/assistants/setup/configuration/index.js';
 import { promptManualConfiguration } from '@/cli/commands/assistants/setup/manualConfiguration/index.js';
 import { promptStorageScope } from '@/cli/commands/shared/prompts/storage-scope.js';
 import { resolveAgentSetupTargets } from '@/cli/commands/shared/agent-targets.js';
@@ -511,6 +512,37 @@ describe('setup assistants wizard, per scope', () => {
 
       expect(unregisterAssistant).toHaveBeenCalledWith(globalClaude, StorageScope.GLOBAL, expect.any(String), ['claude']);
       expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, []);
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTty, configurable: true });
+    }
+  });
+
+  it("seeds the manual modes from Claude Code's registrations, not from another agent's record of the same assistant", async () => {
+    const assistant = { id: 'id-1', name: 'Assistant One', slug: 'assistant-one' };
+    vi.mocked(loadRegisteredAssistants).mockImplementation(async (agents) =>
+      (agents?.length === 1 && agents[0] === 'claude' ? [globalClaude] : [{ ...projectAgy, registrationMode: 'skill' }]) as any);
+    vi.mocked(createDataFetcher).mockReturnValue({
+      fetchAssistants: vi.fn(),
+      fetchAssistantsByIds: vi.fn().mockResolvedValue({ found: [assistant], missing: [] }),
+      fetchAllVisibleAssistants: vi.fn(),
+    });
+    vi.mocked(promptAssistantSelection).mockResolvedValue({ selectedIds: ['id-1'], action: ACTIONS.UPDATE } as any);
+    vi.mocked(promptModeSelection).mockResolvedValue({ choice: CONFIGURATION_CHOICE.MANUAL } as any);
+    vi.mocked(promptManualConfiguration).mockResolvedValue({ registrationModes: new Map(), action: ACTION_TYPE.CANCEL } as any);
+    const originalIsTty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+
+    try {
+      const { createAssistantsSetupCommand } = await import('../index.js');
+
+      await createAssistantsSetupCommand().parseAsync([], { from: 'user' });
+
+      expect(promptManualConfiguration).toHaveBeenCalledWith(
+        [assistant],
+        new Set(['id-1']),
+        [globalClaude],
+        [],
+      );
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTty, configurable: true });
     }

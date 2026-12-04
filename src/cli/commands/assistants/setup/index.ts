@@ -162,11 +162,14 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
         configurationComplete = true;
       } else {
         const registeredIds = new Set(registeredAssistants.map(a => a.id));
+        // The saved mode is Claude Code's: seed it from Claude Code's registrations, never from
+        // another agent's registration of the same assistant.
+        const claudeRegistrations = await loadRegisteredAssistants(['claude']);
 
         const { registrationModes: modes, action: configAction } = await promptManualConfiguration(
           selectedAssistants as Assistant[],
           registeredIds,
-          registeredAssistants,
+          claudeRegistrations,
           staleWarnings
         );
 
