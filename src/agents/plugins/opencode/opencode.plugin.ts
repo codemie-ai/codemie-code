@@ -23,6 +23,14 @@ import { toBedrockModelId } from '../../../providers/plugins/bedrock/bedrock.uti
 import { MAX_ENV_SIZE, writeConfigToTempFile } from '../../core/temp-config.js';
 import { ensureSessionFile } from '../../core/session/ensure-session.js';
 
+/**
+ * Supported OpenCode version
+ * Latest version tested and verified with CodeMie backend
+ *
+ * **UPDATE THIS WHEN BUMPING OPENCODE VERSION**
+ */
+const OPENCODE_SUPPORTED_VERSION = '2.4.4';
+
 const OPENCODE_SUBCOMMANDS = ['run', 'chat', 'config', 'init', 'help', 'version'];
 
 const OPENCODE_CLIENT_TYPE = 'codemie-opencode';
@@ -163,7 +171,8 @@ export const OpenCodePluginMetadata: AgentMetadata = {
   name: 'opencode',
   displayName: 'OpenCode CLI',
   description: 'OpenCode - open-source AI coding assistant',
-  npmPackage: 'opencode-ai',  // Official npm package (npm i -g opencode-ai)
+  npmPackage: '@opencode/cli',  // Official npm package; the old `opencode-ai` is frozen at 1.19.6
+  supportedVersion: OPENCODE_SUPPORTED_VERSION,  // Latest version tested with CodeMie backend
   cliCommand: process.env.CODEMIE_OPENCODE_BIN || 'opencode',
 
   sessionAnalyticsReport: true,
@@ -608,7 +617,7 @@ export class OpenCodePlugin extends BaseAgentAdapter {
       // Actual user-facing message is handled by AgentCLI layer
       logger.debug('[opencode-plugin] OpenCode not installed. Install with:');
       logger.debug('[opencode-plugin]   codemie install opencode');
-      logger.debug('[opencode-plugin]   Or directly: npm i -g opencode-ai');
+      logger.debug('[opencode-plugin]   Or directly: npm i -g @opencode/cli');
     }
 
     return installed;
