@@ -51,6 +51,7 @@ const {
 const { AgyHookTransformer } = await import('../agy.hook-transformer.js');
 const { AgyExtensionInstaller } = await import('../agy.extension-installer.js');
 const { AgentInstallationError } = await import('../../../../utils/errors.js');
+const { applyReasoningEffort } = await import('../../../core/reasoning-effort.js');
 
 const NATIVE_BINARY = join(homedir(), '.local', 'bin', 'agy');
 
@@ -187,6 +188,32 @@ describe('withProfileModel', () => {
 
   it('skips when the profile has no model', () => {
     expect(withProfileModel(['-p', 'hi'], {})).toEqual(['-p', 'hi']);
+  });
+});
+
+describe('agy arguments after CodeMie options are consumed', () => {
+  const config: AgentConfig = { model: 'gemini-4-carbon' };
+  const effort = AgyPluginMetadata.reasoningEffort!;
+  /** The arguments agy receives: model enrichment, then --reasoning-effort, as BaseAgentAdapter.run applies them. */
+  const agyArgs = (args: string[], level?: string): string[] =>
+    applyReasoningEffort(withProfileModel(args, config), {}, effort, level, 'agy').args;
+
+  it('passes native agy flags through unchanged and in order', () => {
+    const native = ['--mode', 'plan', '--add-dir', '/tmp/a', '--dangerously-skip-permissions', '--settings', '{}'];
+
+    expect(agyArgs([...native, '-p', 'hi'])).toEqual(['--model', 'gemini-4-carbon', ...native, '-p', 'hi']);
+  });
+
+  it('turns --reasoning-effort into --effort before the first argument that is not a flag', () => {
+    expect(agyArgs(['fix the build'], 'high')).toEqual(['--effort', 'high', '--model', 'gemini-4-carbon', 'fix the build']);
+  });
+
+  it.each([[['--effort', 'low']], [['--effort=low']]])('keeps the effort the user gives agy: %j', (native) => {
+    expect(agyArgs([...native, '-p', 'hi'], 'high')).toEqual(['--model', 'gemini-4-carbon', ...native, '-p', 'hi']);
+  });
+
+  it('uses the lowest agy level for minimal, which agy does not have', () => {
+    expect(agyArgs([], 'minimal').slice(0, 2)).toEqual(['--effort', 'low']);
   });
 });
 

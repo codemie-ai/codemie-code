@@ -160,6 +160,16 @@ export const AgyPluginMetadata: AgentMetadata = {
     '--resume': { type: 'flag', target: '--conversation' },
   },
 
+  // --reasoning-effort becomes agy's own --effort; an --effort the user passes wins. Prepended,
+  // because agy stops reading flags at the first argument that is not one (a prompt).
+  reasoningEffort: {
+    strategy: 'cli-flag',
+    flag: '--effort',
+    placement: 'prepend',
+    supportedLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    userOverrideFlags: ['--effort'],
+  },
+
   // agy shares ~/.gemini with Gemini CLI: its data is in antigravity-cli/, shared config in config/
   dataPaths: {
     home: '.gemini',

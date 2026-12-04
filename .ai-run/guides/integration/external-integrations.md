@@ -185,6 +185,7 @@ agy runs in its enterprise model gateway mode, environment only (no Google sign-
 - `AGY_LLM_GATEWAY_MODELS` replaces discovery; its first entry is the default in CLI and ACP (`agy acp` has no `--model`). Value: profile model, then the enabled catalog ids. `file:src/agents/plugins/agy/agy.models.ts:52`
 - CLI mode also passes `--model <profile model>` unless argv starts with an agy subcommand. `file:src/agents/plugins/agy/agy.plugin.ts:108`
 - agy changes effort only between ids that differ by a level suffix, so `/effort` is "not adjustable" for plain catalog ids. Each Gemini 4 id is listed as `-medium`, `-low`, `-high`; agy sends the base id with `reasoning_effort`. Other ids reach the gateway unchanged, so they get no variants (use `--effort` at launch). Transcripts name the variant; the reader maps it back to the catalog id. `file:src/agents/plugins/agy/agy.model-variants.ts`
+- `--reasoning-effort` is a `cli-flag` mapping to agy's `--effort`, prepended because agy stops reading flags at the first prompt argument; a native `--effort` wins. `agy acp` has no `--effort`, so `agy-acp` declares no mapping. Every flag CodeMie does not define passes through to agy unchanged.
 - Backend LiteLLM below v1.104.0 turns `reasoning_effort` for gemini-4 into a thinking budget → HTTP 400 "Thinking budget is not supported". agy always sends an effort for Gemini 4, so those models fail on such a backend.
 
 ### Hooks
