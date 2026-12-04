@@ -291,8 +291,8 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false' && CI_IS_LOCAL_RUN)('Hosted
       return result.status !== 0 && !(doc.error ?? '').includes(NO_DOWNLOAD_ROUTE_ERROR);
     }
 
-    // The lab backend has no download route yet, so the CLI refuses with NO_DOWNLOAD_ROUTE_ERROR; the
-    // contract assertions stay in place and `it.fails` ends when the route ships (then drop it.fails).
+    // Known issue: the lab backend has no hosted-app download route. This expected failure is fixed in a
+    // separate ticket; drop it.fails when the route ships.
     // @case manage-hosted-apps-sdk-codemie_TC_002
     it.fails('downloads the live version back byte for byte', () => {
       const { result, doc } = downloadLive();
@@ -305,7 +305,8 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false' && CI_IS_LOCAL_RUN)('Hosted
       expect(doc.bytes).toBe(Buffer.byteLength(secondHtml));
     }, FLOW_TIMEOUT);
 
-    // Depends on the download, so it fails with the same missing-route error (see above).
+    // Known issue: the lab backend has no hosted-app download route. This expected failure is fixed in a
+    // separate ticket; drop it.fails when the route ships.
     // @case manage-hosted-apps-sdk-codemie_TC_002
     it.fails('deploys the edited download with --app as a third version of the same app, not a new app', () => {
       const download = downloadLive();
