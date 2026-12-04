@@ -610,6 +610,12 @@ export class OpenCodePlugin extends BaseAgentAdapter {
     }
   }
 
+  /** OpenCode v2 prints `opencode v2.4.4`; v1 printed the bare `1.19.6`. */
+  async getVersion(): Promise<string | null> {
+    const output = await super.getVersion();
+    return output?.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/)?.[0] ?? output;
+  }
+
   async install(): Promise<void> {
     await this.removeLegacyPackage();
     return super.install();
