@@ -6,6 +6,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -268,6 +269,7 @@ describe('consent refusal (applyRefusals)', () => {
     afterEach(() => {
       vi.doUnmock('../forward-lock.js');
       vi.doUnmock('@/agents/core/evidence/stop-marker.js');
+      vi.doUnmock('@/agents/core/evidence/owner-pending.js');
     });
 
     /** Replaces the forward lock with one that is always busy and records the options of each attempt. */
@@ -419,6 +421,29 @@ describe('consent refusal (applyRefusals)', () => {
       await writeFile(join(pendingDir, `${Date.now()}-${'0'.repeat(16)}.json`), '{not json');
 
       expect(await refuseProject(fixture.identity, 'Work', { segment: fixture.segment })).toBeUndefined();
+    });
+
+    it('takes a held batch that is gone between the listing and the read as handled, not as unread', async () => {
+      let consumed = '';
+      // The daemon's replay removes the batch after the listing: the name filter runs between the listing and the read.
+      vi.doMock('@/agents/core/evidence/owner-pending.js', async (orig) => {
+        const actual = await orig<typeof import('@/agents/core/evidence/owner-pending.js')>();
+        return {
+          ...actual,
+          entryFirstAt: (fileName: string) => {
+            if (consumed) rmSync(consumed, { force: true });
+            return actual.entryFirstAt(fileName);
+          },
+        };
+      });
+      const fixture = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      const pendingDir = join(fixture.op.pendingOwnerDir(), fixture.op.fpDirName(fixture.segment));
+      await mkdir(pendingDir, { recursive: true });
+      consumed = join(pendingDir, `${Date.now()}-${'0'.repeat(16)}.json`);
+      await writeFile(consumed, '{not json'); // read after all, it would be reported as unread
+
+      expect(await refuseProject(fixture.identity, 'Work', { segment: fixture.segment })).toEqual([]);
     });
 
     it('reports a session one of whose files cannot be removed as stopped with its files left', async () => {

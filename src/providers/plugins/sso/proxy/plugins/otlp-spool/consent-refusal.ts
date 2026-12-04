@@ -132,6 +132,7 @@ async function refusePending(identity: EvidenceIdentity, walk: RefusalWalk, segm
       if (!(await isGoverned(key, fields))) continue;
       await walk.refuse(key, sessionId, path);
     } catch (err) {
+      if (isMissing(err)) continue; // the daemon's replay consumed the batch after the listing
       logger.debug('[consent-refusal] held batch skipped', ...sanitizeLogArgs({ err: err instanceof Error ? err.name : 'error' }));
       walk.unread?.();
     }
