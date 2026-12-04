@@ -113,7 +113,7 @@ describe('connect consent step', () => {
       expect(result.ok).toBe(true);
       expect(await answers()).toEqual([expect.objectContaining({ ...(await key()), answer: 'yes' })]);
       expect(printed()).toEqual([
-        '✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder (applies to new sessions only).',
+        '✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder.',
         '  Sessions already held for lack of consent: codemie proxy analytics resend',
       ]);
       expect(printed().join('\n')).not.toContain('Secret-Project-Name');

@@ -144,7 +144,7 @@ export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no')
   try {
     if (answer === 'yes') {
       await writeAnswer(key, 'yes');
-      console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder (applies to new sessions only).'));
+      console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder.'));
       console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     } else {
       if (!(await refuseConsent(key))) return { label: WORK_CONSENT_LABEL, ok: false, error: 'held sessions were not stopped' };
