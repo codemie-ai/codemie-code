@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "task": "Fix a race in refreshPolicy where a concurrent refresh makes a freshly fetched policy look unusable (negative age), causing a false 'analytics backend is not ready' notice (EPMCDME-18121).",
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 1, "label": "XS" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 10,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Concurrency race in policy-cache refreshPolicy with no exact precedent for concurrent-refresh handling. Related last-writer-wins and backoff/probedAt visibility issues share the readback. The negative-age rule and injected-now tests constrain the fix. There is no security surface and rollback is trivial, so M." },
+    { "dimension": "component_scope", "reason": "One component (policy-cache.ts refreshPolicy readback, about 3 lines). Consumers such as tick-processor, publication-mode and evidence-send only read PolicyState and are unchanged." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

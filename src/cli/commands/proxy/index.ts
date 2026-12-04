@@ -28,6 +28,7 @@ import {
   DEFAULT_DAEMON_PORT,
   printProxyError,
   connectTargets,
+  type ConnectTargets,
 } from './connect-orchestrator.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
@@ -214,6 +215,20 @@ function aggregatesGiven(opts: AggregateOptions): AggregateId[] {
   return ANALYTICS_AGGREGATES.filter((aggregate) => opts[aggregate.option]).map((aggregate) => aggregate.id);
 }
 
+/** The connect targets the flags of a `proxy connect` ask for. */
+function connectTargetsOf(opts: UnifiedConnectOptions): ConnectTargets {
+  return {
+    claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
+    copilotChatOtlp: Boolean(opts.copilotChatOtlp),
+    copilotCliOtlp: Boolean(opts.copilotCliOtlp),
+    claudeDesktop: Boolean(opts.claudeDesktop),
+    vscode: Boolean(opts.vscode),
+    vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
+    codexDesktop: Boolean(opts.codexDesktop),
+    omp: Boolean(opts.omp),
+  };
+}
+
 export function createProxyCommand(): Command {
   const proxy = new Command('proxy');
   proxy
@@ -373,23 +388,14 @@ export function createProxyCommand(): Command {
     .addOption(deprecatedOption(CONNECT_SILENT_DEPRECATION, '--silent', 'Same as --yes'))
     .option(
       '--include-personal-subscriptions',
-      'With --claude-otlp: also send analytics from personal Claude subscriptions, for this repository (--scope project) or any repository (--scope user). Without it, an interactive connect asks (not with --yes).',
+      'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
     )
     .action(async (opts: UnifiedConnectOptions) => {
       if (opts.force) deprecate(CONNECT_FORCE_DEPRECATION);
       if (opts.silent) deprecate(CONNECT_SILENT_DEPRECATION);
       deprecateConnectorFlags(connect, CONNECT_CONNECTOR_FLAGS);
       await connectTargets({
-        targets: {
-          claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
-          copilotChatOtlp: Boolean(opts.copilotChatOtlp),
-          copilotCliOtlp: Boolean(opts.copilotCliOtlp),
-          claudeDesktop: Boolean(opts.claudeDesktop),
-          vscode: Boolean(opts.vscode),
-          vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
-          codexDesktop: Boolean(opts.codexDesktop),
-          omp: Boolean(opts.omp),
-        },
+        targets: connectTargetsOf(opts),
         profile: opts.profile,
         insiders: Boolean(opts.insiders),
         // `--force` keeps both meanings during its deprecation period.
@@ -421,7 +427,8 @@ export function createProxyCommand(): Command {
     .option('--insiders', 'Target VS Code Insiders (applies to --vscode / --vscode-claude-code)')
     .option('--codex-desktop', 'Remove the CodeMie block from ~/.codex/config.toml')
     .option('--omp', 'Remove the CodeMie model catalog extension from oh-my-pi')
-    .option('--all', 'Disconnect every connected client and analytics connector (see `codemie proxy clients`)');
+    .option('--all', 'Disconnect every connected client and analytics connector (see `codemie proxy clients`)')
+    .option('--yes', 'With --claude-otlp, remove the listed apps\' CodeMie proxy route without asking');
   addConnectorFlags(disconnect, DISCONNECT_CONNECTOR_FLAGS)
     .addOption(
       new Option(
@@ -442,6 +449,7 @@ export function createProxyCommand(): Command {
       all?: boolean;
       insiders?: boolean;
       scope?: 'user' | 'project';
+      yes?: boolean;
     }) => {
       deprecateConnectorFlags(disconnect, DISCONNECT_CONNECTOR_FLAGS);
       if (opts.all) {
@@ -466,6 +474,7 @@ export function createProxyCommand(): Command {
         scope: opts.scope,
         insiders: Boolean(opts.insiders),
         aggregates: aggregatesGiven(opts),
+        yes: Boolean(opts.yes),
       });
       printNext('proxy disconnect');
     });

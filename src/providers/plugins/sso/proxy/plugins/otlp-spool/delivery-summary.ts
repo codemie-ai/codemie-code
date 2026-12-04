@@ -2,7 +2,8 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { liveDelivery } from './delivery-state.js';
 import { listSessionIdsStrict, SPOOL_STREAMS, type SpoolStream } from './spool-paths.js';
-import { createStatus, readStatus, type SessionStatus } from './session-status.js';
+import { createStatus, readStatus, type DeliveryFailure, type SessionStatus } from './session-status.js';
+import type { DeliveryLossReason, HoldReason } from './session-project.js';
 import { readSpoolState } from './spool-state.js';
 
 /** How many sessions are inspected at once (bounds open file handles on a large spool). */
@@ -53,6 +54,8 @@ export interface SpoolDeliverySummary {
   heldBytes?: number;
   /** `heldBytes` split by the session hold reason (the values sum to `heldBytes`). Absent when nothing is held. */
   heldByReason?: Record<string, number>;
+  /** How many sessions make up `heldBytes`, by the same hold reasons. Absent when nothing is held. */
+  heldSessions?: Record<string, number>;
   /** The spool could not be read completely, so `pendingBytes` may be too low. */
   incomplete?: boolean;
   /** A session with pending data is held because the analytics endpoint does not match the credential identity. */
@@ -144,9 +147,57 @@ async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary
     mismatchHeld,
     classificationStalled,
     organizationEncodingStalled,
-    ...(heldBytes > 0 ? { heldBytes, heldByReason: { [holdReason]: heldBytes } } : {}),
+    ...(heldBytes > 0 ? { heldBytes, heldByReason: { [holdReason]: heldBytes }, heldSessions: { [holdReason]: 1 } } : {}),
     ...(sendFailure ? { sendFailure } : {}),
     ...(latestDrop ? { latestDrop } : {}),
+  };
+}
+
+/** Whether failure `a` stands before `b`: a backend rejection first, then the sooner retry. */
+function failureBefore(a: DeliveryFailure, b: DeliveryFailure): boolean {
+  const rejected = (f: DeliveryFailure): number => (f.reason === 'delivery_rejected' ? 0 : 1);
+  return rejected(a) - rejected(b) < 0 || (rejected(a) === rejected(b) && a.nextAt < b.nextAt);
+}
+
+/** What one session's spool files and status say about its delivery (see {@link sessionDeliveryFacts}). */
+export interface SessionDeliveryFacts {
+  /** Sum of unsent bytes (size - cursor) across the session's streams. */
+  unsentBytes: number;
+  /** The hold of the session as a whole. */
+  holdReason?: HoldReason;
+  /**
+   * The live failure record the session's state is read from: a backend rejection before any other failure (the order
+   * of the state table), then the one that retries first. Absent while the session is held as a whole (it is not retried).
+   */
+  failure?: { reason: DeliveryLossReason; detail?: string; nextAt: number };
+  /** The reason of the discard that ended the session's publication. */
+  endingDiscardReason?: string;
+  /** The project bound to the session. */
+  project?: string;
+  /** When the backend last accepted a batch of the session (epoch ms). */
+  lastDeliveryAt?: number;
+}
+
+/**
+ * The delivery facts of one session of the current spool segment (`withSpoolSegment`), by the same rules as
+ * {@link summarizeSpoolDelivery}. A session without a readable status answers its unsent bytes only. May throw on an
+ * unreadable spool; callers guard.
+ */
+export async function sessionDeliveryFacts(sessionId: string): Promise<SessionDeliveryFacts> {
+  const status = await readStatus(sessionId);
+  const spool = await readSpoolState(sessionId, status ?? createStatus());
+  const unsentBytes = SPOOL_STREAMS.reduce((sum, stream) => sum + Math.max(0, spool.streams[stream].size - spool.streams[stream].cursor), 0);
+  if (!status) return { unsentBytes };
+  const holdReason = status.holds?.session?.reason;
+  const live = holdReason ? [] : await Promise.all(SPOOL_STREAMS.map((stream) => liveDelivery(sessionId, status, stream)));
+  const failure = live.reduce<DeliveryFailure | undefined>((first, rec) => (rec && (!first || failureBefore(rec, first)) ? rec : first), undefined);
+  return {
+    unsentBytes,
+    ...(holdReason && { holdReason }),
+    ...(failure && { failure: { reason: failure.reason, ...(failure.detail && { detail: failure.detail }), nextAt: failure.nextAt } }),
+    ...(status.endingDiscard && { endingDiscardReason: status.endingDiscard.reason }),
+    ...(status.project !== undefined && { project: status.project }),
+    ...(status.lastDeliveryAt !== undefined && { lastDeliveryAt: status.lastDeliveryAt }),
   };
 }
 
@@ -173,6 +224,9 @@ export async function summarizeSpoolDelivery(): Promise<SpoolDeliverySummary> {
         if (s.heldBytes) summary.heldBytes = (summary.heldBytes ?? 0) + s.heldBytes;
         for (const [reason, bytes] of Object.entries(s.heldByReason ?? {})) {
           summary.heldByReason = { ...summary.heldByReason, [reason]: (summary.heldByReason?.[reason] ?? 0) + bytes };
+        }
+        for (const [reason, count] of Object.entries(s.heldSessions ?? {})) {
+          summary.heldSessions = { ...summary.heldSessions, [reason]: (summary.heldSessions?.[reason] ?? 0) + count };
         }
         summary.mismatchHeld ||= s.mismatchHeld;
         const sendFailure = earlier(summary.sendFailure, s.sendFailure);

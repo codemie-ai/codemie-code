@@ -59,6 +59,12 @@ export interface SessionStatus {
    */
   lastEndedAt?: number;
   /**
+   * When the backend last accepted a batch of this session's records, on any stream (hooks included): written in
+   * the same status write that advances the cursor. A discard, a fully rejected answer or a cursor moved with no
+   * request never set it.
+   */
+  lastDeliveryAt?: number;
+  /**
    * Size of each OTEL spool file when that `SessionEnd` was forwarded: bytes before it belong to the run
    * that ended, bytes after it to a reopen. Lets the hold tell the reopen's startup records from records of
    * the earlier run that are still unsent.
@@ -343,6 +349,10 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (lastEndedAt > 0) {
     status.lastEndedAt = lastEndedAt;
   }
+  const lastDeliveryAt = toOffset(source['lastDeliveryAt']);
+  if (lastDeliveryAt > 0) {
+    status.lastDeliveryAt = lastDeliveryAt;
+  }
   const endedSizes = source['endedSizes'];
   if (typeof endedSizes === 'object' && endedSizes !== null) {
     const sizes: Partial<Record<SpoolStream, number>> = {};
@@ -467,15 +477,20 @@ export async function markSessionEnded(sessionId: string): Promise<void> {
   });
 }
 
-/** Advance an acknowledged cursor. Monotonic: never moves backwards. A final discard is recorded in the same write. */
+/**
+ * Advance an acknowledged cursor. Monotonic: never moves backwards. A final discard is recorded in the same write,
+ * and so is `acceptedAt`, the time the backend accepted at least one record of the batch.
+ */
 export async function advanceCursor(
   sessionId: string,
   stream: SpoolStream,
   nextOffset: number,
-  discard?: Discard
+  discard?: Discard,
+  acceptedAt?: number
 ): Promise<void> {
   await updateStatus(sessionId, (status) => {
     status.cursors[stream] = Math.max(status.cursors[stream], nextOffset);
+    if (acceptedAt !== undefined) status.lastDeliveryAt = acceptedAt;
     // A partial acknowledgement trims the failing range to what is still unacknowledged; its first-failure
     // time and `end` stay, so the old remainder keeps its deadline. Only reaching `end` ends the range.
     const failing = status.delivery?.[stream];
