@@ -9,6 +9,7 @@ import { logger } from "@/utils/logger.js";
 import { sanitizeLogArgs } from "@/utils/security.js";
 import { takeNetworkError } from "@/utils/network-error-capture.js";
 import { canPromptUser } from "@/utils/interactive.js";
+import { apiErrorText } from "./workflow-report.js";
 import z, { ZodError } from "zod";
 
 export const SIGN_IN_MESSAGE =
@@ -146,10 +147,10 @@ export function describeSdkError(error: unknown, operation: string): SdkErrorDes
     }
     if (isGenericNetworkFailure(error, status)) {
       const network = takeNetworkError();
-      const detail = network ? `${network.code}${network.message ? `: ${network.message}` : ""}` : msg;
+      const detail = network ? `${network.code}${network.message ? `: ${network.message}` : ""}` : apiErrorText(error);
       return { lines: [`❌ API error: ${detail}`] };
     }
-    return { lines: [`❌ API error: ${msg}`] };
+    return { lines: [`❌ API error: ${apiErrorText(error)}`] };
   }
   if (error instanceof ZodError) {
     return { lines: [`❌ Operation failed:`, z.prettifyError(error)] };
