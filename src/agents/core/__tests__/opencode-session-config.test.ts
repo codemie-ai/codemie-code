@@ -42,13 +42,13 @@ describe('applyOpenCodeSessionConfig', () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugin: [['user-plug', { a: 1 }], 'dup'] })
     };
     applyOpenCodeSessionConfig(env, { plugin: ['dup', HOOKS] }, opts());
-    expect(inline(env).plugin).toEqual([['user-plug', { a: 1 }], 'dup', HOOKS]);
+    expect(inline(env).plugin).toEqual(['dup', HOOKS, ['user-plug', { a: 1 }]]);
   });
 
   it('concatenates and dedupes plugin arrays', () => {
     const env: NodeJS.ProcessEnv = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugin: ['user-p', HOOKS] }) };
     applyOpenCodeSessionConfig(env, { plugin: [HOOKS] }, opts());
-    expect(inline(env).plugin).toEqual(['user-p', HOOKS]);
+    expect(inline(env).plugin).toEqual([HOOKS, 'user-p']);
   });
 
   it('is idempotent on a nested launch', () => {
