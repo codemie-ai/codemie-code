@@ -408,6 +408,6 @@ describe('new-contract forwarding', () => {
     });
     await (await import('../forwarder.js')).forwardSession('s1', false, credentials);
     expect(fetchMock).toHaveBeenCalledTimes(1); // hooks only; queued OTLP/JSON never sent
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', batch.byteLength);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', batch.byteLength, undefined, expect.any(Number));
   });
 });

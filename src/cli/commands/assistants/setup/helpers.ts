@@ -129,7 +129,7 @@ export async function registerAssistant(
     id: assistant.id,
     name: assistant.name,
     slug: assistant.slug!,
-    description: assistant.description,
+    description: assistant.description ?? undefined,
     project: assistant.project,
     registeredAt: new Date().toISOString(),
     registrationMode: mode,

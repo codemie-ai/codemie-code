@@ -22,7 +22,8 @@ vi.mock('../record-store.js', async (importOriginal) => {
   };
 });
 
-import { connectFolder, disconnectFolder, resolveConsent } from '../consent-store.js';
+import { disconnectFolder, resolveConsent } from '../consent-store.js';
+import { connectFolder } from './work-consent-seed.js';
 import { isStopped, takeNotice, writeNotice, writeStop } from '../stop-marker.js';
 import { recordKey, type EvidenceRecord } from '../record-store.js';
 import { sendGuard } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/evidence-send.js';

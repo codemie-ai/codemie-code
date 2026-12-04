@@ -16,6 +16,7 @@ vi.mock('@/utils/network-error-capture.js', () => ({
   },
 }));
 vi.mock('@/utils/sdk-client.js', () => ({
+  HOSTED_WRITE_CLIENT_MARKER: 'codemie-cli',
   getCodemieClient: vi.fn(async () => {
     order.push('install');
     order.push('construct');

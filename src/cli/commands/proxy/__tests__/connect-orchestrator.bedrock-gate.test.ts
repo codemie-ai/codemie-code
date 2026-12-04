@@ -5,6 +5,9 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
@@ -13,6 +16,8 @@ vi.mock('../../../../utils/config.js', () => ({
     getActiveProfileName: vi.fn(),
     loadLocalConfigProfile: vi.fn(),
     loadGlobalConfigProfile: vi.fn(),
+    // The global analytics project of the one profile these tests load (`p`): the project connect saves.
+    analyticsProjectOf: vi.fn(async () => 'proj'),
   },
 }));
 vi.mock('../../../../providers/index.js', () => ({
@@ -84,7 +89,11 @@ vi.mock('../connectors/managed-mcp-remote.js', () => ({
   fetchManagedMcpServers: vi.fn().mockResolvedValue([]),
 }));
 vi.mock('../../../../providers/integration/setup-ui.js', () => ({ displaySetupInstructions: vi.fn() }));
-vi.mock('../../../../providers/plugins/sso/auth/index.js', () => ({ resolveSSOAuth: vi.fn() }));
+vi.mock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuth: vi.fn(),
+  resolveSSOAuthForUrl: vi.fn(),
+}));
 vi.mock('../../../../cli/commands/skills/setup/sync.js', () => ({
   syncRegisteredSkills: vi.fn().mockResolvedValue(undefined),
 }));
@@ -119,7 +128,7 @@ function emptyResult(backupDir: string | null = null): { backupDir: string | nul
 async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
   const { ConfigLoader } = await import('../../../../utils/config.js');
   const { ProviderRegistry } = await import('../../../../providers/index.js');
-  const { resolveSSOAuth } = await import('../../../../providers/plugins/sso/auth/index.js');
+  const { resolveSSOAuth, resolveSSOAuthForUrl } = await import('../../../../providers/plugins/sso/auth/index.js');
   const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
   const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
   vi.mocked(ConfigLoader.load).mockResolvedValue({
@@ -133,16 +142,23 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
     name: 'ai-run-sso',
     authType: 'sso',
   } as ReturnType<typeof ProviderRegistry.getProvider>);
-  vi.mocked(resolveSSOAuth).mockResolvedValue({
-    type: 'jwt',
-    apiUrl: 'https://x.example.com/api',
+  // One SSO-backed profile and a login with its environment and owner: the background destination connect saves.
+  vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+    [{ name: 'p', profile: { provider } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+  );
+  const login = {
+    type: 'cookie' as const,
+    apiUrl: 'https://x.example.com/code-assistant-api',
     url: 'https://x.example.com',
-    headers: { authorization: 'Bearer t' },
-    authValue: 't',
+    headers: { cookie: 'session=c' },
+    authValue: 'session=c',
     fingerprint: 'fp',
-    token: 't',
-    source: 'store',
-  });
+    cookies: { session: 'c' },
+    email: 'u@example.com',
+    source: 'store' as const,
+  };
+  vi.mocked(resolveSSOAuth).mockResolvedValue(login);
+  vi.mocked(resolveSSOAuthForUrl).mockResolvedValue(login);
   vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
   vi.mocked(spawnDaemon).mockResolvedValue({
     pid: process.pid,
@@ -186,16 +202,25 @@ function spyConsole(): { restore: () => void; err: () => string } {
 describe('connectTargets: Bedrock settings conflict gate', () => {
   let console_: ReturnType<typeof spyConsole>;
 
-  beforeEach(() => {
+  let home: string;
+
+  beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     process.exitCode = 0;
     console_ = spyConsole();
+    // The background destination a connect saves stays in this test's own home.
+    home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
+    vi.stubEnv('CODEMIE_HOME', home);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     console_.restore();
     process.exitCode = 0;
+    vi.unstubAllEnvs();
+    // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+    await (await import('../../../../utils/logger.js')).logger.close();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('warns only for Claude Code analytics alone: no prompt, no paths, flow connect-otlp-only', async () => {
