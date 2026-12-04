@@ -4,6 +4,8 @@
 
 import type { SessionAdapter } from './session/BaseSessionAdapter.js';
 import type { ShadowVerdict } from '../../utils/path-shadow.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import type { PendingFields } from './evidence/owner-pending.js';
 
 /**
  * Post-install hint - simple text lines shown after installation
@@ -768,6 +770,11 @@ export interface CollectionPolicy {
   onUntracked(sessionId: string | undefined, byFilter: boolean, stopMarker: () => Promise<void>): Promise<void>;
   /** The block reason of an enforced event when the connector scope file is corrupt: what to do, in this mode's words. */
   scopeCorruptReason(): string;
+  /**
+   * True when the mode tracks every session without asking the developer's filters (excluded folder, project scope,
+   * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
+   */
+  alwaysTracked?(): boolean;
 }
 
 export interface OtlpAdapterDeps {
@@ -775,6 +782,17 @@ export interface OtlpAdapterDeps {
   ensureOtlpProxy: (agentName: string, event?: string) => Promise<void>;
   /** The collection policy this hook runs under. */
   policy: CollectionPolicy;
+  /**
+   * Where this hook's analytics go, when the launch's own env names it (a session-proxy or do-not-send destination:
+   * built without reading anything). Absent or `null`, or `source: 'background'`: the background daemon, whose state
+   * each site reads as before. A session-proxy destination is read instead of daemon state. It carries no credentials.
+   */
+  destination?: AnalyticsDestination | null;
+  /**
+   * The background destination, resolved lazily: called at most once per hook, only after the adapter's tracked gate
+   * passed (its lookup reads daemon state and stored credentials, which an untracked project must not pay for).
+   */
+  resolveDestination?: () => Promise<AnalyticsDestination | null>;
   /**
    * Sends one hook invocation's events as a single batch; true only for a 2xx response. A batch the adapter holds in the
    * owner-pending queue instead counts as accepted for the adapter's `finalize`, not for this function's result.
@@ -791,6 +809,10 @@ export interface OtlpAdapterDeps {
        * or a 401 answered before any spool. A timeout, a reset or another status leaves it false: the batch may be spooled.
        */
       undelivered?: { value: boolean };
+      /** The hook's destination: a session-proxy one is posted to its intake, `none` is never sent. */
+      destination?: AnalyticsDestination | null;
+      /** A session-proxy batch the hook could not stamp: its session proxy holds it for the destination's owner. */
+      ownerPending?: { fields: PendingFields; cwd: string; project_at_cwd: string };
     }
   ) => Promise<boolean>;
 }

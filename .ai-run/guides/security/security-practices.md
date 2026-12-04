@@ -45,6 +45,8 @@ Injected today by `src/providers/plugins/sso/proxy/plugins/header-injection.plug
 
 Exception: on `/v1/metrics` the plugin does not inject `X-CodeMie-Client`, `X-CodeMie-Repository`, `X-CodeMie-Branch` or `X-CodeMie-Project`. `MetricsApiClient` sets them, the client from its sender's client type, the other three from the metric's attributes.
 
+Exception: hosted-application writes. Both SDK client builders, `getCodemieClient()` in `src/utils/sdk-client.ts` and the JWT branch of `getAuthenticatedClient()` in `src/utils/auth.ts`, pass the SDK `clientMarker` option the fixed constant `HOSTED_WRITE_CLIENT_MARKER = 'codemie-cli'` (`src/utils/sdk-client.ts`). The codemie-sdk client then sends exactly one `X-CodeMie-Client: codemie-cli` on hosted-application write requests to the CodeMie API, and on nothing else: it is never a default header, never sent on reads, and never on LLM proxy traffic, which keeps getting `X-CodeMie-Client` from `header-injection.plugin.ts` unchanged. The value never comes from the agent client type (`CODEMIE_CLIENT_TYPE`) or any other source. The backend's SSO hosted-write check (EPMCDME-17230) requires it. A change to the constant, to which requests carry it, or to where its value comes from is a CRITICAL change under the rules below.
+
 Also in scope even though they are body fields, not headers: the Responses API `user` field, JWT `sub` / `email` overrides, and any other identifier the server treats as authoritative for attribution.
 
 ### Rules for changes that touch any of the above
@@ -110,11 +112,7 @@ URL in `~/.codemie/analytics-sync.json` (mode `0o600`), not `CredentialStore`: t
 unattended job must read it without an OS keychain/credential prompt. The signed `sig=`
 query parameter is still secret — every printed or logged string that may contain the URL
 goes through `redactSecrets()` (`src/cli/commands/analytics/sync/redact.ts`) first, and
-`status`/the install summary show only the webhook's host. The same file holds, in the local
-analytics mode, `local: true` and `localJob` (the `node` and CLI entry the job was registered
-with); every write goes to a temporary file renamed over the target and sets mode `0o600`
-whatever the old file had (`writePrivateText()`, `src/cli/commands/analytics/sync/private-file.ts`),
-so a hook never reads a half-written file.
+`status`/the install summary show only the webhook's host.
 
 The same exception covers `codemie analytics sync bootstrap`'s lead state,
 `~/.codemie/analytics-sync-bootstrap.json` (mode `0o600`, written via `writePrivateJson()` in
@@ -128,6 +126,21 @@ again when a saved state is reused, and push access comes from each developer's 
 or credential helper. The same rules apply: non-interactive mode (`--webhook`/`--git-repo`)
 never reads or writes it, and the wizard shows the saved webhook and git repository only as
 their host.
+
+**Exception — per-launch Claude Code settings file.** An SSO `codemie-claude` launch hands
+Claude Code its session proxy's OTel routing through a per-launch `--settings` file in the OS
+temp directory (`writeSecretConfigToTempFile()`, `src/agents/core/temp-config.ts`), not
+`CredentialStore`: Claude Code reads its settings from a file, and only `--settings` beats a
+connected home's `~/.claude/settings.json` `env` block. The file holds the session proxy's
+per-launch analytics key (`OTEL_EXPORTER_OTLP_HEADERS`). The key is random per launch, opens
+only that launch's local analytics intake (`127.0.0.1`, `/v1/analytics/*`) and is worthless
+once the session proxy stops; it is no CodeMie login and no model-route key. Rules: the file
+is created exclusively (`wx`) with mode `0o600` under a per-launch unique name; it is removed
+when the launcher exits and on a signal-driven teardown (`SIGINT`, `SIGTERM`, `SIGHUP`), and
+not earlier, because Claude Code reads it again during the session (`--resume`); the key is
+never logged, never written to `~/.claude/settings.json` and never placed in the process
+environment's OTel variables. A launcher killed with `SIGKILL` can leave the file behind: its
+key is dead with the proxy.
 
 ---
 

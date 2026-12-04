@@ -25,7 +25,7 @@ import { readJSONLTolerant } from '@/agents/core/session/utils/jsonl-reader.js';
 import { rewriteSessionFile } from '../../utils/locked-jsonl.js';
 import type { MetricDelta } from '../../../../../../agents/core/metrics/types.js';
 import type { Session } from '../../../../../../agents/core/session/types.js';
-import { awaitsDestination, legacyMetricsVerdict, persistLegacyMetricsWithheld } from '@/agents/core/session/legacy-metrics-gate.js';
+import { alignLegacyMetricsProject, awaitsDestination, legacyMetricsVerdict, persistLegacyMetricsWithheld } from '@/agents/core/session/legacy-metrics-gate.js';
 import { noteAwaitingDestination, type RequestOutcome } from '@/providers/plugins/sso/session/bounded-request.js';
 import { SessionFileLockTimeoutError } from '@/utils/errors.js';
 import { isDeltaSendCandidate } from './delta-queue.js';
@@ -143,12 +143,14 @@ export class MetricsSyncProcessor implements SessionProcessor {
       }
 
       // 3. Load session metadata
-      const sessionMetadata = await this.sessionStore.loadSession(session.sessionId);
+      const loadedMetadata = await this.sessionStore.loadSession(session.sessionId);
 
-      if (!sessionMetadata) {
+      if (!loadedMetadata) {
         logger.error(`[${this.name}] Session not found: ${session.sessionId}`);
         return { success: false, message: 'Session metadata not found' };
       }
+      // The gate and the aggregated metrics name the project of the session's evidence record
+      const sessionMetadata = await alignLegacyMetricsProject(loadedMetadata);
 
       // The legacy work-consent gate (EPMCDME-17054): withheld deltas stay as they are, never sent or retried here.
       // A final verdict is persisted on the record, so the delivered checks count the deltas as delivered.
@@ -234,6 +236,7 @@ export class MetricsSyncProcessor implements SessionProcessor {
         baseUrl: context.apiBaseUrl,
         cookies: context.cookies,
         apiKey: context.apiKey,
+        jwtToken: context.jwtToken,
         timeout: 30000,
         retryAttempts: context.stopAtFirstFailure ? 0 : 3, // a timer run ends at its first outcome that is not ok
         version: context.version,

@@ -1,7 +1,7 @@
 import { logger } from '@/utils/logger.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
+import type { SSOAuth } from '../../../auth/index.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
@@ -20,6 +20,7 @@ import {
 } from './spool-io.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
+import { readHookRecordsLocked } from './copilot-usage-spool.js';
 import { forwardSession } from './forwarder.js';
 import { areCredentialsStale } from './auth-state.js';
 import {
@@ -33,9 +34,12 @@ import type { PolicyState } from './policy-cache.js';
 import { readVerdictState } from './verdict-store.js';
 import { heldRetentionMs } from './spool-config.js';
 import { isPreEpoch, readOrCreateEpoch, sessionBirthMs } from './epoch.js';
-import { classifySession, resolveAnalyticsEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
+import { classifySession, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
+import { applyRefusals } from './consent-refusal.js';
+import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
 
@@ -49,7 +53,7 @@ async function stickyPersonalOf(key: string): Promise<boolean> {
  * the session lock is taken, so a slow backend never blocks spool appends. `undefined` = no identity.
  */
 async function tickPolicyState(
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   endpoint: AnalyticsEndpoint,
   reprobe: boolean,
   sessionId: string
@@ -75,7 +79,7 @@ async function applySessionEvidenceLocked(
   sessionId: string,
   status: SessionStatus,
   spool: SpoolState,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   policy: PolicyState | undefined,
   now: number = Date.now()
 ): Promise<{ decision: TickEvidenceDecision; result?: ClassResult }> {
@@ -207,9 +211,52 @@ async function holdEndpointMismatch(sessionId: string, now: number = Date.now())
  * so the pending-data check is what keeps a fully drained tick from issuing
  * any HTTP requests.
  */
+export interface SessionTickOptions {
+  /** The proxy's final flush on stop: an ended hooks-only session is sent without the hooks-only wait. */
+  final?: boolean;
+}
+
+/** A session-end event is in the hooks spool (the caller holds the session lock). */
+async function hooksSpoolHasEnd(sessionId: string): Promise<boolean> {
+  return (await readHookRecordsLocked(sessionId)).some((record) => record['type'] === 'agent.session.end');
+}
+
+/**
+ * A background daemon's consent-refusal step, run each tick before the session walk and the owner-pending replay
+ * (the hold release): the stored "no" answers of the forwarding login's owner and environment stop and delete the
+ * held governed sessions they cover (`consent-refusal.ts`). No identity: nothing. Returns how many were deleted.
+ */
+export async function applyConsentRefusals(
+  credentials: SSOAuth,
+  segment: string | undefined
+): Promise<number> {
+  const identity = forwarderIdentity(credentials);
+  return identity ? applyRefusals(identity, segment ? { segment } : {}) : 0;
+}
+
+/**
+ * The same step for a background daemon that has no login usable for the stored destination (signed out, another
+ * account or environment): the identity and the segment come from the stored destination itself, so a "no" still stops
+ * and deletes what it refuses while nothing can be sent. Nothing stored, an unreadable record or an environment address
+ * that is not a URL: nothing. Returns how many were deleted. Never throws.
+ */
+export async function applyStoredDestinationRefusals(): Promise<number> {
+  try {
+    const stored = await readStoredDestination();
+    if (stored.kind !== 'stored') return 0;
+    const { owner_hash, api_identity } = answerKeyOf(stored.value);
+    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    return await applyRefusals({ owner_hash, api_identity }, { segment: spoolSegment(stored.value) });
+  } catch {
+    return 0;
+  }
+}
+
 export async function processSessionTick(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials
+  credentials: SSOAuth,
+  options: SessionTickOptions = {}
 ): Promise<void> {
   // The daemon and wrapper share the spool. Hold the lock across checkpoint recovery and
   // forwarding so a live send cannot be mistaken for an interrupted one by another tick.
@@ -217,7 +264,7 @@ export async function processSessionTick(
   if (!lock) return;
 
   try {
-    await processLockedTick(sessionId, credentials);
+    await processLockedTick(sessionId, credentials, options);
   } finally {
     await lock.release();
   }
@@ -225,14 +272,16 @@ export async function processSessionTick(
 
 async function processLockedTick(
   sessionId: string,
-  credentials: SSOCredentials | JWTCredentials
+  credentials: SSOAuth,
+  options: SessionTickOptions
 ): Promise<void> {
   let shouldForward = false;
   let hooksOnly = false;
   let classification: ClassResult | undefined;
   // Re-decided every tick: the policy is refreshed (when due) before the classification below.
   // One analytics endpoint per tick, validated against the credential identity before any network call.
-  const endpoint = areCredentialsStale() ? undefined : await resolveAnalyticsEndpoint(credentials);
+  // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
+  const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, credentials);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
   const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';
   const policyState = endpoint ? await tickPolicyState(credentials, endpoint, reprobe, sessionId) : undefined;
@@ -276,7 +325,9 @@ async function processLockedTick(
       return;
     }
 
-    let decision = gateDecision(spool, status);
+    // Only the final flush reads the hooks spool for an end event, and only for a hooks-only session.
+    const ended = options.final === true && hooksGroupPresent(spool) && (await hooksSpoolHasEnd(sessionId));
+    let decision = gateDecision(spool, status, { final: options.final, ended });
     // A valid evidence record proves the project is tracked (the hook stamps only tracked projects),
     // which is what the OTEL-only invariant guards: such a session no longer waits to be skipped.
     if (evidenceSend && !hooksGroupPresent(spool) && decision !== 'noop') {

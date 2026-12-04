@@ -18,14 +18,14 @@ import { logger } from '../../../utils/logger.js';
 import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
+import { createViewCommand } from './view/view-command.js';
 import type { AnalyticsSource } from './sources/types.js';
 import { ConfigLoader } from '../../../utils/config.js';
 import { parseDuration } from './date-args.js';
 import { EMAIL_REGEX } from './sync/identity.js';
 import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
-import { ConfigurationError, SyncConfigError } from '@/utils/errors.js';
-import { getInvocationContext } from '@/utils/invocation-context.js';
+import { ConfigurationError } from '../../../utils/errors.js';
 import {
   DEPRECATION_REMOVE_ON,
   deprecate,
@@ -110,6 +110,13 @@ export function createAnalyticsCommand(): Command {
     });
   command.addCommand(otel);
 
+  // `codemie analytics view --input <export.json>` — numbers, a session trace or the HTML report
+  // from an existing export, without reading agent logs. Options typed after `view` reach it
+  // alone, so it carries the removed `--report*` stubs too: they fail there as they do here.
+  const view = createViewCommand();
+  for (const { flags, entry } of REMOVED_REPORT_FLAGS) view.addOption(removedOption(entry, flags));
+  command.addCommand(view);
+
   // `codemie analytics sync` — a daily per-user OS job that sends this machine's analytics
   // reports one way to the team's webhook and/or a team git repository. A pure group (no
   // action of its own, no `--from/--to/--last`): everything lives in its four subcommands
@@ -136,7 +143,7 @@ export function createAnalyticsCommand(): Command {
 function createSyncCommand(): Command {
   const sync = new Command('sync')
     .description(
-      "Send this machine's analytics reports one way to the team's webhook and/or a team git repository on a daily schedule (on a machine with no CLI profile: also the OTLP files the local analytics mode gathers)"
+      "Send this machine's analytics reports one way to the team's webhook and/or a team git repository on a daily schedule"
     )
     .enablePositionalOptions();
 
@@ -187,9 +194,7 @@ function createSyncBootstrapCommand(): Command {
 function createSyncInstallCommand(): Command {
   return new Command('install')
     .allowExcessArguments(false)
-    .description(
-      'Developer: register the daily delivery job on this machine; on a machine with no CLI profile also turn on the local analytics mode (the local proxy and the hooks of Claude Code, Copilot CLI and Copilot Chat)'
-    )
+    .description('Developer: register the daily delivery job on this machine')
     .option(
       '--webhook <url>',
       "The team's https webhook URL that receives the daily report (one of two possible delivery targets, alongside --git-repo; at least one is required)"
@@ -209,23 +214,7 @@ function createSyncInstallCommand(): Command {
     .option('--force', 'Overwrite an existing scheduler task with the --task-name name that this tool did not create')
     .action(async (options: InstallOptions) => {
       const { runInstall, createRealInstallDeps } = await import('./sync/install.js');
-      const { printFailure } = await import('./sync/install-plan.js');
-      const { loadSyncSettings } = await import('./sync/config-store.js');
-      const { resolveInstallCollection } = await import('../shared/analytics-collection/resolve.js');
-      // A settings file that does not load is installed over, as before: the mode is resolved as for none.
-      const previous = await loadSyncSettings().catch(() => null);
-      let resolved: Awaited<ReturnType<typeof resolveInstallCollection>>;
-      try {
-        resolved = await resolveInstallCollection(previous);
-      } catch (error) {
-        if (!(error instanceof SyncConfigError)) throw error;
-        printFailure({ print: (line) => console.log(line) }, error);
-        process.exitCode = 1;
-        return;
-      }
-      const { collection, note } = resolved;
-      if (note !== undefined) console.log(note);
-      process.exitCode = await runInstall(options, createRealInstallDeps(collection.install));
+      process.exitCode = await runInstall(options, createRealInstallDeps());
     });
 }
 
@@ -237,9 +226,7 @@ function createSyncStatusCommand(): Command {
     .description('Developer: show whether the delivery job is installed and its last outcome')
     .action(async () => {
       const { runStatus, createRealStatusDeps } = await import('./sync/status.js');
-      const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
-      const collection = await resolveCollection();
-      process.exitCode = await runStatus(createRealStatusDeps(() => collection.statusLines()));
+      process.exitCode = await runStatus(createRealStatusDeps());
     });
 }
 
@@ -251,13 +238,12 @@ function createSyncRunCommand(): Command {
   return new Command('run')
     .allowExcessArguments(false)
     .description(
-      'Developer or the daily scheduled job: send the pending analytics report (in the local analytics mode, the OTLP files and the report) to the configured webhook and/or team git repository now'
+      'Developer or the daily scheduled job: send the pending analytics report to the configured webhook and/or team git repository now'
     )
     .addOption(new Option('--scheduled').hideHelp())
     .action(async () => {
       const { runSync, realSyncDeps } = await import('./sync/run-sync.js');
-      const { resolveCollection } = await import('../shared/analytics-collection/resolve.js');
-      process.exitCode = await runSync(realSyncDeps(await resolveCollection()));
+      process.exitCode = await runSync(realSyncDeps());
     });
 }
 
@@ -267,14 +253,10 @@ function createSyncRunCommand(): Command {
 function createSyncUninstallCommand(): Command {
   return new Command('uninstall')
     .allowExcessArguments(false)
-    .description(
-      'Developer: remove the delivery job and its settings from this machine, and in the local analytics mode its hooks, local proxy and spool (the analytics folder stays)'
-    )
+    .description('Developer: remove the delivery job and its settings from this machine')
     .action(async () => {
       const { runUninstall, createRealUninstallDeps } = await import('./sync/uninstall.js');
-      const { resolveUninstallCollection } = await import('../shared/analytics-collection/resolve.js');
-      const collection = await resolveUninstallCollection();
-      process.exitCode = await runUninstall(createRealUninstallDeps((removeInstall) => collection.teardown(removeInstall)));
+      process.exitCode = await runUninstall(createRealUninstallDeps());
     });
 }
 
@@ -340,9 +322,6 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
       exportFormat = 'html';
     } else if (output !== undefined) {
       exportFormat = output.toLowerCase().endsWith('.json') ? 'json' : 'html';
-    }
-    if ((exportFormat === 'json' || exportFormat === 'both') && !getInvocationContext().silent) {
-      process.stderr.write('Deprecated: the JSON analytics export (`--export json`).\n');
     }
 
     const filter = parseFilterOptions(options);

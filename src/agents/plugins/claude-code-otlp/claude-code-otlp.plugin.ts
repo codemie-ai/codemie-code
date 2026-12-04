@@ -139,7 +139,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       };
       // Native launch on a loopback endpoint: the live proxy daemon is the only thing that can prove it routed.
       if (localProxyCandidate(routingInput)) {
-        routingInput.localProxy = await resolveLocalProxy();
+        routingInput.localProxy = await resolveLocalProxy(this.destination);
         const daemonProfile = routingInput.localProxy?.profile;
         if (routingInput.localProxy && daemonProfile !== routingInput.profileName) {
           logger.debug(`[${this.name}] local proxy daemon serves another profile; routing stays unproven`);
@@ -170,7 +170,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   protected async isTracked(hookInput: HookInput): Promise<boolean> {
-    const decision = await evaluateClaudeAnalyticsGate(hookInput.cwd);
+    const decision = await evaluateClaudeAnalyticsGate(hookInput.cwd, this.trackingPolicy);
     logger.debug(`[${this.name}] analytics gate decision`, ...sanitizeLogArgs({ reason: decision.reason }));
     this.gateReason = decision.reason;
     return decision.tracked;
@@ -237,7 +237,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
    */
   protected override async transitionGate(hookInput: HookInput): Promise<'continue' | 'stop'> {
     try {
-      let id = await currentEvidenceIdentity();
+      let id = await currentEvidenceIdentity(this.destination);
       const sessionId = hookInput.session_id;
       if (!id) {
         // A prompt checks auth before the ownerless transition, so a signed-out prompt never reaches the model.
@@ -252,7 +252,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
             this.emitBlock(decision);
             return 'stop';
           }
-          id = await currentEvidenceIdentity();
+          id = await currentEvidenceIdentity(this.destination);
         }
         if (!id) {
           const source = readOptionalString(hookInput, 'source');

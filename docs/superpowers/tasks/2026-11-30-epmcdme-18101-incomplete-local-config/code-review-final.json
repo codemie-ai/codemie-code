@@ -1,0 +1,246 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved: CR-001 and CR-002 resolved, empty remaining fix set"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix set CR-001, CR-002 (import style in new tests); user instructed to proceed without waiting, recommended actions applied"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved: CR-001 and CR-002 resolved, empty remaining fix set"
+    }
+  ],
+  "reviewed_head": "e05a2ae37c86d3424a973148eb1161277ea22720",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both blocking findings resolved at HEAD: CR-001 os/path wildcard imports replaced with named imports in both test files, the remaining paths namespace import kept for vi.spyOn with an explanatory comment as the recommendation allowed; CR-002 deep relative imports replaced with @/utils/... aliases. business_review and standards_review carried forward from the final round; changes to .codemie/codemie-cli.config.json and src/cli/first-time.ts are outside the fix set and were not graded.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/profile/__tests__/partial-local-config.test.ts",
+      "line": 7,
+      "title": "Wildcard imports in new test files",
+      "problem": "The code-quality guide's Imports rule (.ai-run/guides/standards/code-quality.md:49) forbids wildcard imports, but both new test files use them: partial-local-config.test.ts lines 7, 8, 12 (import * as os/path/paths) and src/utils/__tests__/config-partial-local.test.ts lines 7, 8, 10.",
+      "impact": "Breaks a documented repository rule that applies to every changed .ts file; no ESLint rule enforces it, so only review catches it.",
+      "recommendation": "Replace `import * as os`, `import * as path` and `import * as paths` in src/cli/commands/profile/__tests__/partial-local-config.test.ts (lines 7, 8, 12) and src/utils/__tests__/config-partial-local.test.ts (lines 7, 8, 10) with named imports of the members used (e.g. `import { tmpdir } from 'os'`, `import { join } from 'path'`). If vi.spyOn needs the paths module namespace, keep that one import and add a short comment explaining why.",
+      "status": "resolved",
+      "check_notes": "Both test files now use import { tmpdir } from 'os' and import { dirname, join } from 'path'; no os./path. usage remains. The one import * as paths per file is kept for vi.spyOn with a comment, as the recommendation allowed.",
+      "fix": {
+        "change": "Replaced `import * as os` / `import * as path` with named imports (tmpdir; dirname, join) in both new test files; kept the paths namespace import with a comment because vi.spyOn needs it",
+        "test": "npx vitest run src/utils/__tests__/config-partial-local.test.ts src/cli/commands/profile/__tests__/partial-local-config.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/profile/__tests__/partial-local-config.test.ts",
+      "line": 11,
+      "title": "Deep relative imports instead of @/ alias",
+      "problem": "Lines 11-13 import ../../../../utils/config.js, paths.js and logger.js; AGENTS.md Common Pitfalls says to avoid deep relative imports (../../..) and use the @/ alias, which tsconfig.json and vitest.config.ts already configure.",
+      "impact": "Conflicts with a documented repository convention; no ESLint rule enforces it, so only review catches it.",
+      "recommendation": "Import from `@/utils/config.js`, `@/utils/paths.js` and `@/utils/logger.js` instead of `../../../../utils/...` (lines 11-13); the @/ alias is configured in tsconfig.json and vitest.config.ts.",
+      "status": "resolved",
+      "check_notes": "partial-local-config.test.ts imports ConfigLoader, paths and logger from @/utils/...; no import of three or more ../ levels remains in either file.",
+      "fix": {
+        "change": "partial-local-config.test.ts imports config, paths and logger via @/utils/*.js instead of ../../../../utils/*.js",
+        "test": "npx vitest run src/cli/commands/profile/__tests__/partial-local-config.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/utils/config.ts",
+      "line": 769,
+      "title": "Unparseable local config overwritten on save",
+      "problem": "loadJsonConfig returns {} for invalid JSON, so the file classifies as empty and a skill/assistant save or migration 007 overwrites it with a scaffold, losing its contents.",
+      "preexisting": "Unchanged: before this change the loader also read invalid JSON as {} and the save wrote unconditionally."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/utils/config.ts",
+      "line": 1081,
+      "title": "deleteProfile throws beside a partial local file",
+      "problem": "With any local file that is not complete v2, deleteProfile throws 'Local config is not in multi-provider format', so a global profile cannot be deleted from that directory.",
+      "preexisting": "deleteProfile is unchanged and threw identically before; the spec leaves deleteProfile as it is."
+    },
+    {
+      "id": "DF-003",
+      "severity": "critical",
+      "file": "src/utils/config.ts",
+      "line": 1133,
+      "title": "switchProfile overwrites a partial local file",
+      "problem": "codemie profile switch <name> or setup beside a workspace-only file replaces it with a bare {version, activeProfile, profiles} scaffold; workspace, codemieSkills and codemieAssistants are lost.",
+      "preexisting": "Unchanged; its listProfiles pre-check reads the raw file and never threw; the original task puts switchProfile out of scope."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Design 1: one private four-kind classification (empty/complete/partial/unrecognised) shared by loader, save step and updateProfile",
+      "status": "pass",
+      "notes": "classifyLocalConfig used by loader, omitPlaceholderKeys and updateProfile. Side note: a JSON-array local file ([]) used to load as empty and now throws as unrecognised"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: loader accepts a partial file; unset profiles -> {}, unset activeProfile -> '' (never 'default'); workspace kept",
+      "status": "pass",
+      "notes": "partial case spreads raw and fills profiles {} / activeProfile ''; asserted by the version-only load test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: save re-reads disk; for a partial file, placeholder profiles/activeProfile written as on disk or omitted",
+      "status": "pass",
+      "notes": "saveLocalMultiProviderConfig re-reads disk and applies omitPlaceholderKeys only when disk is partial; save tests in config-partial-local.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: rule lives only in the load/save pair as one helper; migrations unchanged",
+      "status": "pass",
+      "notes": "single helper omitPlaceholderKeys; no migration file in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: updateProfile edits a local profile only when the on-disk local file is complete, else the global profile",
+      "status": "pass",
+      "notes": "updateProfile gates on classifyLocalConfig(rawLocal) === 'complete'"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 5: missing file and {} load as default scaffold; complete v2 unchanged; other non-empty files still throw the same error",
+      "status": "pass",
+      "notes": "tests for missing, {}, no-version and legacy files; updateProfile now falls back to global beside an unrecognised file, as Design 4 directs"
+    },
+    {
+      "kind": "spec",
+      "item": "switchProfile, deleteProfile and initProjectConfig left as they are",
+      "status": "pass",
+      "notes": "none of them appear in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: isMultiProviderConfig type guard and its truth table unchanged",
+      "status": "pass",
+      "notes": "src/env/types.ts and types.test.ts not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: a partial file's activeProfile is ignored and the global active profile runs",
+      "status": "pass",
+      "notes": "fixture {version:2, activeProfile:'other'} asserts the global model is used"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: six partial v2 local files do not throw from load(), resolveWorkspace() or resolveProfileIdentity(); global profile used",
+      "status": "pass",
+      "notes": "PARTIAL_FIXTURES cover all six shapes through all three entry points"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: workspace-only local file gives the local workspace (whole-object override) and isLocalProfile false",
+      "status": "pass",
+      "notes": "test asserts the local workspace, isLocalProfile false, profileName 'work'"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: codemie-claude -p, codemie profile status and codemie doctor exit 0 with a valid global profile and any AC1 file",
+      "status": "pending-stage-7",
+      "notes": "unit tests cover loadStatusConfig and AIConfigCheck for two fixtures; real CLI exit codes need Stage 7 execution"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: saving a loaded partial file (migrations 004/005/007, skills/assistants saves) adds neither activeProfile nor profiles",
+      "status": "pass",
+      "notes": "all save through saveLocalMultiProviderConfig; tests cover round-trip, 004/007 and skills; 005 and assistants have no dedicated test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: missing file, {} and a complete v2 local file behave as before, including what a save writes",
+      "status": "pass",
+      "notes": "omitPlaceholderKeys is a no-op unless disk is partial; tests for missing, {} and complete round-trip"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: a non-empty local file without version 2 still fails with the same message; CoworkEventProducer.test.ts:419-439 passes unchanged",
+      "status": "pending-stage-7",
+      "notes": "message unchanged and asserted; Cowork fixture still classifies as unrecognised; the unchanged Cowork test run needs Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: regression tests cover workspace-only and version-only configs through load/resolve, save round-trip and updateProfile",
+      "status": "pass",
+      "notes": "config-partial-local.test.ts, partial-local-config.test.ts and a new case in config-update-profile.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: updateProfile beside a partial local file with profiles updates the global profile and leaves the local file unchanged",
+      "status": "pass",
+      "notes": "complete-only gate; test asserts global model m2 and a byte-identical local file"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 3 subjects use <type>(<scope>): <subject> with allowed type fix and scope config, imperative mood, longest 82 chars (limit 100), no ticket key in subject"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "src/utils/config.ts conforms; the two new test files use wildcard imports (code-quality.md Imports rule) and partial-local-config.test.ts uses four-level relative imports instead of @/"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "config.ts only classifies and merges local JSON from the fixed .codemie/codemie-cli.config.json path; no new logging, secrets, user-supplied paths or credential storage"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two blocking code-quality violations in the new test files (wildcard imports; four-level relative imports instead of the @/ alias), both from the standards audit; edge-case and acceptance found no defect introduced by the change, every spec row passes and AC3/AC6 are pending Stage 7, blind and verification-gap n/a under the balanced profile. 3 deferred to code-review-deferred.local.md, all in unchanged code: switchProfile overwrites a partial local file, deleteProfile throws beside one, an unparseable local file is overwritten on save. 2 findings (0 advisory), 1 dismissed as unreachable.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

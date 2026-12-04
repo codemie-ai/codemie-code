@@ -1,0 +1,454 @@
+/**
+ * How `codemie proxy connect` chooses, confirms, resolves and saves the background destination (its only writer): the
+ * profile connect runs on and the destination by value. Choosing and confirming write nothing; `destinationSaver` is
+ * the one write, which the caller runs once a target was wired, and only when `changed`.
+ */
+import chalk from 'chalk';
+import inquirer from 'inquirer';
+import { ConfigLoader } from '@/utils/config.js';
+import { ProviderRegistry } from '@/providers/index.js';
+import { authMaterial, resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
+import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
+import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
+import { CodeMieUserInfoError, fetchCodeMieUserInfo, projectMembership } from '@/providers/core/codemie-auth-helpers.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
+import { ConfigurationError } from '@/utils/errors.js';
+import { renderHint } from '@/utils/hint.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { isNonInteractiveEnvironment } from '@/utils/interactive.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
+import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
+import {
+  readStoredDestination,
+  sameDestination,
+  storedDestinationPath,
+  writeStoredDestination,
+  type StoredDestination,
+} from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readConnectionRecord } from './daemon-manager.js';
+import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
+import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
+import { printPlainNotice } from './session-analytics-notice.js';
+
+export type LoadedProfileConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
+
+/** A destination as connect saves it (`savedAt` is set by the store). */
+export type DestinationValue = Omit<StoredDestination, 'savedAt'>;
+
+/** Where the profile connect runs on came from (the verbose `Using profile` line names it). */
+export type ConnectProfileSource = 'explicit' | 'active' | 'record' | 'only' | 'chosen';
+
+/** `without` keeps the matcher off every real command line. */
+export const CONNECT_YES_WITHOUT_PROFILE_DEPRECATION: DeprecationEntry = {
+  kind: 'deprecated',
+  old: 'codemie proxy connect --yes without --profile',
+  replacement: 'codemie proxy connect --yes --profile <name>',
+  removeOn: DEPRECATION_REMOVE_ON,
+};
+// `--yes` stays offered; only its use without `--profile` (and with no destination stored) is deprecated. Registered
+// when the connect command's modules load, since no `deprecatedOption` stub exists for a form that stays visible.
+registerDeprecation(CONNECT_YES_WITHOUT_PROFILE_DEPRECATION);
+
+/** How the verbose `Using profile` line names where the profile came from. */
+export const PROFILE_SOURCE_LABELS: Record<ConnectProfileSource, string> = {
+  explicit: '--profile',
+  active: 'active profile',
+  record: 'proxy connection',
+  only: 'only SSO-backed profile',
+  chosen: 'chosen',
+};
+
+/**
+ * The background connectors: the targets the analytics aggregates set (Claude Code, the VS Code Claude Code extension,
+ * Claude Desktop, Copilot Chat and Copilot CLI), whose sessions the proxy daemon collects. A connect with one of them
+ * chooses, confirms and saves the background destination; one without (VS Code BYOK, Codex Desktop, oh-my-pi) runs on
+ * its profile as before and saves none.
+ */
+const BACKGROUND_CONNECTORS: ReadonlySet<AnalyticsMember> = new Set(ANALYTICS_AGGREGATES.flatMap((aggregate) => aggregate.members));
+
+/** Whether `targets` name a background connector (see {@link BACKGROUND_CONNECTORS}). */
+export function hasBackgroundConnector(targets: ConnectTargets): boolean {
+  return [...BACKGROUND_CONNECTORS].some((member) => targets[member]);
+}
+
+export interface ConnectDestinationOptions {
+  profile?: string;
+  yes: boolean;
+  /** Client label and base command echoed in remediation messages. */
+  clientLabel?: string;
+  commandExample?: string;
+}
+
+export interface ConnectProfileChoice {
+  config: LoadedProfileConfig;
+  profileSource: ConnectProfileSource;
+  /** The stored destination, when one is stored. */
+  stored: StoredDestination | null;
+}
+
+export interface ConnectDestination {
+  config: LoadedProfileConfig;
+  profileSource: ConnectProfileSource;
+  destination: DestinationValue;
+  /** The destination differs from what is stored (or nothing is stored): connect saves it. */
+  changed: boolean;
+  /** A stored destination is replaced: the daemon is restarted on the new one. */
+  replaced: boolean;
+}
+
+const DEFAULT_LABEL = 'CodeMie';
+const DEFAULT_COMMAND = 'codemie proxy connect';
+
+/** The names of the SSO-backed profiles the working directory sees (the ones connect can run on). */
+export async function listSsoProfileNames(): Promise<string[]> {
+  const profiles = await ConfigLoader.listProfiles(process.cwd());
+  return profiles
+    .filter(({ profile }) => ProviderRegistry.getProvider(profile.provider ?? '')?.authType === 'sso')
+    .map(({ name }) => name);
+}
+
+type SsoProxyConfig = { config: LoadedProfileConfig; profileSource: 'explicit' | 'active' };
+
+/** `profileName` as the proxy's profile; throws, naming the SSO-backed profiles to try, when it is not SSO-backed. */
+async function explicitSsoProxyConfig(profileName: string, clientLabel: string, commandExample: string): Promise<SsoProxyConfig> {
+  const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
+  const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
+  if (explicitProvider?.authType === 'sso') return { config: explicitConfig, profileSource: 'explicit' };
+
+  const available = await listSsoProfileNames();
+  const details = available.length > 0
+    ? `Profiles to try:\n- ${available.join('\n- ')}`
+    : renderHint({ reason: 'No SSO-backed CodeMie profiles were found', command: 'codemie setup' });
+
+  throw new ConfigurationError(
+    `Profile "${profileName}" cannot be used for ${clientLabel} proxy because it is not SSO-backed.\n\n` +
+    `${renderHint({ reason: 'Use an SSO-backed profile', command: `${commandExample} --profile <name>` })}\n\n` +
+    `${details}`
+  );
+}
+
+/** The active profile as the proxy's profile; throws, with how to switch or name another, when it is not SSO-backed. */
+async function activeSsoProxyConfig(clientLabel: string, commandExample: string): Promise<SsoProxyConfig> {
+  // Resolve the active profile by name first so ConfigLoader.load()'s
+  // profile-protection branch engages - otherwise env vars like
+  // CODEMIE_BASE_URL silently clobber the profile's baseUrl below.
+  const activeProfileName = await ConfigLoader.getActiveProfileName(process.cwd());
+  const activeConfig = await ConfigLoader.load(
+    process.cwd(),
+    activeProfileName ? { name: activeProfileName } : undefined
+  );
+  const activeProvider = ProviderRegistry.getProvider(activeConfig.provider ?? '');
+  if (activeProvider?.authType === 'sso') {
+    return { config: activeConfig, profileSource: 'active' };
+  }
+
+  const available = await listSsoProfileNames();
+  const providerName = activeConfig.provider ?? 'unknown';
+  const details = available.length > 0
+    ? `${renderHint({ reason: 'Switch to an SSO-backed profile', command: `codemie profile switch <codemie-profile> && ${commandExample}` })}\n\n` +
+    `Or run once with a specific profile:\n` +
+    `  ${commandExample} --profile <codemie-profile>\n\n` +
+    `Profiles to try:\n- ${available.join('\n- ')}`
+    : `No SSO-backed CodeMie profiles were found.\n\n` +
+    renderHint({ reason: 'Set up a profile', command: 'codemie setup' });
+
+  throw new ConfigurationError(
+    `${clientLabel} proxy needs an SSO-backed CodeMie profile.\n` +
+    `Current active profile: "${activeProfileName ?? 'unknown'}" (provider: ${providerName})\n\n` +
+    `${details}`
+  );
+}
+
+/**
+ * Resolve an SSO-backed CodeMie profile for the proxy: `profileName`, else the active profile. `commandExample` is the
+ * base command echoed back in remediation messages (e.g. `codemie proxy connect --claude-desktop`).
+ */
+export async function resolveSsoProxyConfig(
+  profileName: string | undefined,
+  clientLabel: string,
+  commandExample: string
+): Promise<SsoProxyConfig> {
+  return profileName
+    ? explicitSsoProxyConfig(profileName, clientLabel, commandExample)
+    : activeSsoProxyConfig(clientLabel, commandExample);
+}
+
+/** The SSO-backed profile picked from a list (the active one preselected); throws when no prompt can be shown. */
+async function promptForProfile(names: string[], commandExample: string): Promise<string> {
+  if (isNonInteractiveEnvironment()) {
+    throw new ConfigurationError(
+      `Several SSO-backed profiles can report background analytics: ${names.join(', ')}.\n` +
+      renderHint({ reason: 'Choose one', command: `${commandExample} --profile <name>` })
+    );
+  }
+  const active = await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null);
+  try {
+    const { profile } = await inquirer.prompt<{ profile: string }>([
+      {
+        type: 'list',
+        name: 'profile',
+        message: 'Which profile should background sessions be reported with?',
+        default: active && names.includes(active) ? active : names[0],
+        choices: names.map((name) => ({ name, value: name })),
+      },
+    ]);
+    return profile;
+  } catch (error) {
+    // A closed prompt (Ctrl+C) chooses nothing: connect stops before any side effect, as a declined confirmation does.
+    if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) {
+      throw new ConfigurationError('No profile was chosen. Nothing was changed.');
+    }
+    throw error;
+  }
+}
+
+/**
+ * The profile connect runs on (spec "Choosing it"), before any side effect. An unreadable stored destination refuses
+ * here, naming the file. `--profile` wins; else the connection record's profile; else, with a destination stored, the
+ * active profile (the destination stays the stored one); else `--yes` takes the active profile with the deprecation
+ * notice; else the only SSO-backed profile, or the one picked from a list.
+ */
+export async function chooseConnectProfile(opts: ConnectDestinationOptions): Promise<ConnectProfileChoice> {
+  const read = await readStoredDestination();
+  if (read.kind === 'unreadable') {
+    throw new ConfigurationError(
+      `The background destination record is unreadable: ${storedDestinationPath()}. Nothing was changed.\n` +
+      renderHint({ reason: 'Fix or delete it, then retry', command: DEFAULT_COMMAND })
+    );
+  }
+  const stored = read.kind === 'stored' ? read.value : null;
+  const label = opts.clientLabel ?? DEFAULT_LABEL;
+  const example = opts.commandExample ?? DEFAULT_COMMAND;
+
+  if (opts.profile) {
+    return { ...(await resolveSsoProxyConfig(opts.profile, label, example)), stored };
+  }
+  const record = await readConnectionRecord();
+  if (record?.profile) {
+    const { config } = await resolveSsoProxyConfig(record.profile, label, example);
+    return { config, profileSource: 'record', stored };
+  }
+  if (stored) {
+    return { ...(await resolveSsoProxyConfig(undefined, label, example)), stored };
+  }
+  if (opts.yes) {
+    deprecate(CONNECT_YES_WITHOUT_PROFILE_DEPRECATION);
+    return { ...(await resolveSsoProxyConfig(undefined, label, example)), stored };
+  }
+  const names = await listSsoProfileNames();
+  if (names.length === 0) {
+    return { ...(await resolveSsoProxyConfig(undefined, label, example)), stored };
+  }
+  if (names.length === 1) {
+    const { config } = await resolveSsoProxyConfig(names[0], label, example);
+    return { config, profileSource: 'only', stored };
+  }
+  const { config } = await resolveSsoProxyConfig(await promptForProfile(names, example), label, example);
+  return { config, profileSource: 'chosen', stored };
+}
+
+/**
+ * What connect runs on: with a background connector the profile chosen for the destination (`chooseConnectProfile`,
+ * which carries the stored destination); without one the profile as before (`--profile`, else the active one), and no
+ * destination is chosen or saved.
+ */
+export async function resolveConnectProfile(
+  background: boolean,
+  opts: ConnectDestinationOptions
+): Promise<ConnectProfileChoice | SsoProxyConfig> {
+  return background
+    ? chooseConnectProfile(opts)
+    : resolveSsoProxyConfig(opts.profile, opts.clientLabel ?? DEFAULT_LABEL, opts.commandExample ?? DEFAULT_COMMAND);
+}
+
+/**
+ * The destination of `config` by value: its analytics project, and the environment and verified owner of the login at
+ * its login address (`codeMieUrl`, else `baseUrl`) — the login the hook and the daemon will find usable for it. The
+ * project is the profile's global analytics project (`ConfigLoader.analyticsProjectOf`, the source every other reader
+ * uses), never the one a repo-local config of the folder connect runs in resolves. The verified credentials of that
+ * login come with it, for the project access check.
+ */
+export async function destinationOfProfile(
+  config: LoadedProfileConfig
+): Promise<{ destination: DestinationValue; credentials: SSOAuth }> {
+  const name = sanitizeDisplayText(config.name ?? 'default');
+  const project = (await ConfigLoader.analyticsProjectOf(config.name))?.trim();
+  if (!project) {
+    throw new ConfigurationError(
+      `Profile "${name}" has no CodeMie project, so background sessions have nowhere to be reported. Nothing was saved.\n` +
+      renderHint({ reason: `Set a project for profile "${name}"`, command: 'codemie setup' })
+    );
+  }
+  const loginUrl = (config.codeMieUrl || config.baseUrl || '').trim();
+  const stored = loginUrl ? await resolveSSOAuthForUrl(loginUrl) : null;
+  const credentials = stored ? await withVerifiedOwner(stored) : null;
+  const owner = credentials ? resolveEmailFromCredentials(credentials) : '';
+  if (!credentials?.apiUrl || !owner) {
+    throw new ConfigurationError(
+      `The login of profile "${name}" has no verified owner, so the background destination cannot be saved. Nothing was saved.\n` +
+      // A profile with no login address has nothing to sign in to: setup sets the address first.
+      (loginUrl
+        ? renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${sanitizeDisplayText(loginUrl)}` })
+        : renderHint({ reason: `Set a CodeMie address for profile "${name}"`, command: 'codemie setup' }))
+    );
+  }
+  return { destination: { project, environmentUrl: credentials.apiUrl, owner, loginUrl }, credentials };
+}
+
+/** Short limits, and a redirect (to the sign-in page) answered as a refused login rather than followed. */
+const ACCESS_CHECK_OPTIONS = { timeout: 5000, maxRetries: 0, followRedirects: false };
+
+/** A 401, a 403 or a redirect: the login is expired or refused. */
+function isRefusedLogin(error: unknown): boolean {
+  if (!(error instanceof CodeMieUserInfoError) || error.statusCode === undefined) return false;
+  return error.statusCode === 401 || error.statusCode === 403 || (error.statusCode >= 300 && error.statusCode < 400);
+}
+
+/**
+ * Whether the signed-in account of `destination` holds its project, before anything is saved. A project the account
+ * does not hold, or a refused login (401, 403, a redirect to the sign-in page), stops connect with how to fix it; a
+ * network failure or an answer without the project arrays goes on with one stderr line that access was not checked.
+ */
+async function checkProjectAccess(destination: DestinationValue, credentials: SSOAuth): Promise<void> {
+  const project = sanitizeDisplayText(destination.project);
+  const owner = sanitizeDisplayText(destination.owner);
+  const loginUrl = sanitizeDisplayText(destination.loginUrl);
+  let membership: ReturnType<typeof projectMembership>;
+  try {
+    const userInfo = await fetchCodeMieUserInfo(credentials.apiUrl, authMaterial(credentials), ACCESS_CHECK_OPTIONS);
+    membership = projectMembership(userInfo, destination.project);
+  } catch (error) {
+    if (isRefusedLogin(error)) {
+      throw new ConfigurationError(
+        `The login ${owner} at ${loginUrl} was refused, so access to project ${project} cannot be checked. Nothing was saved.\n` +
+        renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
+      );
+    }
+    logger.debug(
+      '[connect] project access not checked',
+      ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) })
+    );
+    membership = 'unknown';
+  }
+  if (membership === 'not_member') {
+    throw new ConfigurationError(
+      `The account ${owner} signed in at ${loginUrl} does not hold project ${project}, so background sessions cannot be reported there. Nothing was saved.\n` +
+      renderHint({ reason: 'Choose a project this account holds', command: 'codemie setup' })
+    );
+  }
+  if (membership === 'unknown') {
+    printPlainNotice(`Project access was not checked: the projects of ${owner} could not be fetched; project ${project} is used as configured.`);
+  }
+}
+
+function describeDestination(d: DestinationValue): string {
+  let host = d.environmentUrl;
+  try {
+    host = new URL(d.environmentUrl).host;
+  } catch {
+    // shown as stored
+  }
+  return `project ${sanitizeDisplayText(d.project)} on ${sanitizeDisplayText(host)} (${sanitizeDisplayText(d.owner)})`;
+}
+
+const HELD_SENTENCE = "Open sessions' queued data is held up to 24 hours, then dropped.";
+
+function withoutSavedAt(stored: StoredDestination): DestinationValue {
+  const { project, environmentUrl, owner, loginUrl } = stored;
+  return { project, environmentUrl, owner, loginUrl };
+}
+
+/** A Confirm / Decline list asking `message`; a closed prompt (Ctrl+C) counts as Decline. */
+export async function confirmReplace(message: string): Promise<boolean> {
+  try {
+    const { confirm } = await inquirer.prompt<{ confirm: boolean }>([
+      {
+        type: 'list',
+        name: 'confirm',
+        message,
+        default: true,
+        choices: [
+          { name: 'Confirm', value: true },
+          { name: 'Decline', value: false },
+        ],
+      },
+    ]);
+    return confirm === true;
+  } catch (error) {
+    if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) return false;
+    throw error;
+  }
+}
+
+/**
+ * The destination connect saves for `choice`, confirmed before any side effect. With a destination stored and no
+ * `--profile` it is the stored one (nothing printed). Replacing a different stored destination shows old and new and
+ * asks; with `--yes` it prints one line. `null` when the change is declined: nothing may change then.
+ */
+export async function confirmConnectDestination(
+  choice: ConnectProfileChoice,
+  opts: ConnectDestinationOptions
+): Promise<ConnectDestination | null> {
+  const { config, profileSource, stored } = choice;
+  if (stored && !opts.profile) {
+    return { config, profileSource, destination: withoutSavedAt(stored), changed: false, replaced: false };
+  }
+  const { destination, credentials } = await destinationOfProfile(config);
+  // A destination identical to the stored one, login address included, was checked when it was saved.
+  const kept = stored !== null && sameDestination(stored, destination) && stored.loginUrl === destination.loginUrl;
+  if (!kept) await checkProjectAccess(destination, credentials);
+  if (!stored) return { config, profileSource, destination, changed: true, replaced: false };
+  if (sameDestination(stored, destination)) {
+    const changed = stored.loginUrl !== destination.loginUrl;
+    return { config, profileSource, destination, changed, replaced: changed };
+  }
+
+  const old = withoutSavedAt(stored);
+  const moved = !sameDestination(stored, { ...destination, project: stored.project });
+  if (opts.yes) {
+    console.log(chalk.yellow(
+      `Background destination replaced: ${describeDestination(old)} → ${describeDestination(destination)}.` +
+      (moved ? ` ${HELD_SENTENCE}` : '')
+    ));
+    return { config, profileSource, destination, changed: true, replaced: true };
+  }
+  if (isNonInteractiveEnvironment()) {
+    throw new ConfigurationError(
+      'Changing the background destination needs confirmation, but no interactive terminal is available. Nothing was changed.\n' +
+      renderHint({ reason: 'Confirm it with --yes', command: `${opts.commandExample ?? DEFAULT_COMMAND} --profile ${opts.profile} --yes` })
+    );
+  }
+  console.log(chalk.cyan('Background sessions are reported to another destination:'));
+  console.log(`  Saved: ${describeDestination(old)}`);
+  console.log(`  New:   ${describeDestination(destination)}`);
+  if (moved) console.log(chalk.yellow(HELD_SENTENCE));
+  if (!(await confirmReplace('Replace the background destination?'))) {
+    console.log(chalk.yellow('The background destination was not changed.'));
+    return null;
+  }
+  return { config, profileSource, destination, changed: true, replaced: true };
+}
+
+/** `chooseConnectProfile` then `confirmConnectDestination`: the profile, the destination and whether it changes. */
+export async function resolveConnectDestination(opts: ConnectDestinationOptions): Promise<ConnectDestination | null> {
+  return confirmConnectDestination(await chooseConnectProfile(opts), opts);
+}
+
+/**
+ * The one write of the stored destination, for `connectTargets`: the returned function saves `connect.destination` the
+ * first time it is called, and only when it `changed` (nothing to save: it does nothing). A failed write is reported
+ * as a failed `Background destination` result in `results` rather than thrown, so the other targets still report.
+ */
+export function destinationSaver(connect: ConnectDestination | null | undefined, results: TargetResult[]): () => Promise<void> {
+  let saved = !connect?.changed;
+  return async (): Promise<void> => {
+    if (saved || !connect) return;
+    saved = true;
+    try {
+      await writeStoredDestination(connect.destination);
+    } catch (error) {
+      results.push({ label: 'Background destination', ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+}
