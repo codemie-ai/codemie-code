@@ -24,6 +24,9 @@ export const AgyAcpPluginMetadata: AgentMetadata = {
   // The ACP client drives everything over stdio
   flagMappings: {},
 
+  // `agy acp` has no --effort flag; the editor picks a model's effort through its variant id
+  reasoningEffort: undefined,
+
   // stdout is the JSON-RPC channel
   silentMode: true,
 

@@ -51,6 +51,11 @@ describe('AgyAcpPluginMetadata', () => {
     expect(enrichArgs(['--debug'], { model: 'gpt-5' } as AgentConfig)).toEqual(['acp', '--debug']);
   });
 
+  it('maps no --reasoning-effort, because agy acp has no --effort flag', () => {
+    expect(AgyPluginMetadata.reasoningEffort).toBeDefined();
+    expect(AgyAcpPluginMetadata.reasoningEffort).toBeUndefined();
+  });
+
   it('shows IDE configuration for codemie-agy-acp', () => {
     const hints = AgyAcpPluginMetadata.postInstallHints ?? [];
 
