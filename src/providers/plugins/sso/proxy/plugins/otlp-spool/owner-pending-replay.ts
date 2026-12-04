@@ -15,13 +15,16 @@ import {
   type PendingOwnerEntry,
 } from '@/agents/core/evidence/owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
-import { isSSOCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { heldRetentionMs } from './spool-config.js';
 import { appendSpool, recordStampLoss } from './spool-io.js';
+import { withSpoolSegment } from './spool-paths.js';
+import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 import { hookEventProjectNames } from './session-project.js';
 
 const STALE_TMP_MS = 60 * 60_000;
 const EXPIRED_REASON = 'owner_unresolved_expired';
+const UNDELIVERED_EXPIRED_REASON = 'daemon_undelivered_expired';
 
 const list = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
 
@@ -43,16 +46,25 @@ async function sweepPending(now: number): Promise<void> {
           const bytes = (await stat(path)).size;
           let sessionId = '';
           let events = 1;
+          let undelivered = false;
           try {
             const entry = JSON.parse(await readFile(path, 'utf8')) as Partial<PendingOwnerEntry>;
             sessionId = typeof entry.session_id === 'string' ? entry.session_id : '';
             events = Array.isArray(entry.events) ? Math.max(1, entry.events.length) : 1;
+            undelivered = entry.undelivered === true;
           } catch {
-            /* unreadable: still expires */
+            /* unreadable: still expires, with the identity-outage reason */
           }
           await unlink(path);
-          logger.warn('[owner-pending] held hook events dropped: owner not resolved within the retention window', ...sanitizeLogArgs({ reason: EXPIRED_REASON, bytes, events }));
-          if (sessionId && isSafeSessionId(sessionId)) await recordStampLoss(sessionId, EXPIRED_REASON, events, now);
+          // A known-owner entry the daemon never took has no unresolved owner: it names its own loss.
+          const reason = undelivered ? UNDELIVERED_EXPIRED_REASON : EXPIRED_REASON;
+          logger.warn(
+            undelivered
+              ? '[owner-pending] held hook events dropped: the daemon did not take them within the retention window'
+              : '[owner-pending] held hook events dropped: owner not resolved within the retention window',
+            ...sanitizeLogArgs({ reason, bytes, events })
+          );
+          if (sessionId && isSafeSessionId(sessionId)) await recordStampLoss(sessionId, reason, events, now);
         }
       } catch (error) {
         logger.debug(`[owner-pending] sweep skipped an entry: ${error instanceof Error ? error.name : 'error'}`);
@@ -72,7 +84,17 @@ async function sessionOf(path: string): Promise<string | undefined> {
 }
 
 /** `true` only when the entry's events are in the spool; `false` leaves it queued (and blocks the session's later entries, keeping order). */
-async function replayEntry(path: string, fp: string, api: string, email: string): Promise<boolean> {
+async function replayEntry(
+  path: string,
+  fp: string,
+  api: string,
+  email: string,
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
+  /** The entry is bound to a destination segment (`fp` is the segment), not to a login: its environment is the segment's. */
+  segmentBound = false,
+  /** The entry was held with no destination at all: it is sent to this project, the stored destination's. */
+  destinationProject?: string
+): Promise<boolean> {
   let entry: PendingOwnerEntry;
   try {
     entry = JSON.parse(await readFile(path, 'utf8')) as PendingOwnerEntry;
@@ -80,7 +102,7 @@ async function replayEntry(path: string, fp: string, api: string, email: string)
     return false; // unreadable: left to expire
   }
   if (
-    entry.v !== 1 || entry.fp !== fp || entry.api_identity !== api || !isSafeSessionId(entry.session_id) ||
+    entry.v !== 1 || entry.fp !== fp || (!segmentBound && entry.api_identity !== api) || !isSafeSessionId(entry.session_id) ||
     !Array.isArray(entry.events) || entry.events.length === 0 ||
     // The normal hook path rejects these before the spool (a blank or foreign session id would hold the session's hooks stream until retention).
     typeof entry.agentName !== 'string' || !entry.agentName ||
@@ -91,7 +113,7 @@ async function replayEntry(path: string, fp: string, api: string, email: string)
 
   const owner = ownerHash(email);
   const key = recordKey(api, owner, entry.session_id);
-  const fields = { ...entry.fields, api_identity: api, owner_hash: owner };
+  const fields = { ...entry.fields, ...sentTo(destinationProject), api_identity: api, owner_hash: owner };
   let created = await createOrRead(key, fields);
   if (created.kind === 'evidence_capacity') {
     const { pendingSpoolSessionIds } = await import('./sweep.js');
@@ -116,43 +138,87 @@ async function replayEntry(path: string, fp: string, api: string, email: string)
   }
 
   // Hook-time facts stay as captured; only identity comes from the verified login (never git/OS/config values).
-  const events = entry.events.map((event) => ({ ...event, user_email: email, developer_name: email, identity_source: 'jwt' }));
+  // A batch held with no destination names the project its record carries (the destination's, unless a later hook of
+  // the session stamped the record first): the record is the single source, events never disagree with it.
+  const sentProject = destinationProject ? created.record.project : undefined;
+  const events = entry.events.map((event) => ({
+    ...event,
+    ...(sentProject ? { codemie_project_name: sentProject } : {}),
+    user_email: email,
+    developer_name: email,
+    identity_source: 'jwt',
+  }));
   const lines = events.map((event) => JSON.stringify({ agentName: entry.agentName, hookEvent: JSON.stringify(event), evidence_v: 1 }));
-  const appended = await appendSpool(entry.session_id, 'hooks', lines.join('\n') + '\n', events.flatMap((event) => hookEventProjectNames(event)), entry.first_at);
-  if (!appended) return false; // not the head of the pending range, or too many ranges: stays queued with its original age
+  // A skipped duplicate is consumed under the spool lock after the scope check. A refused write retries.
+  const covered = lifecycle?.skipAppend(entry.agentName, entry.session_id, events);
+  let deduplicated = false;
+  const skipIf = covered && (async (): Promise<boolean> => (deduplicated = await covered()));
+  const appended = await appendSpool(entry.session_id, 'hooks', lines.join('\n') + '\n', events.flatMap((event) => hookEventProjectNames(event)), { carriedSince: entry.undelivered ? undefined : entry.first_at, skipIf });
+  if (!appended && !deduplicated) return false; // not the head of the pending range, or too many ranges: stays queued with its original age
   await rename(path, path.replace(/\.json$/, '.done'));
   await unlink(path.replace(/\.json$/, '.done')).catch(() => undefined);
   return true;
 }
 
 /**
- * Daemon tick step: expire, then replay what belongs to the current login once it carries a verified owner.
- * Entries of any other login/environment are untouched. Never throws.
+ * The record fields of a batch held with no destination, once one exists: the destination's project, as a `proxy`-origin
+ * project (its consent is the project's answer), without the launcher binding computed for the folder's project.
+ */
+function sentTo(destinationProject: string | undefined): Partial<PendingOwnerEntry['fields']> {
+  return destinationProject
+    ? { project: destinationProject, project_source: 'profile', po: 'p', projectBinding: undefined }
+    : {};
+}
+
+/** Replays the entries of one queue directory in order; a deferred entry blocks the later entries of its session. */
+async function replayDir(
+  fp: string,
+  api: string,
+  email: string,
+  lifecycle: Pick<OtlpHookLifecycle, 'skipAppend'> | undefined,
+  segmentBound: boolean,
+  destinationProject?: string
+): Promise<void> {
+  const dir = join(pendingOwnerDir(), fpDirName(fp));
+  const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
+  for (const file of (await list(dir)).filter((f) => f.endsWith('.json')).sort()) {
+    try {
+      const sid = await sessionOf(join(dir, file));
+      if (sid && blocked.has(sid)) continue;
+      if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle, segmentBound, destinationProject)) && sid) blocked.add(sid);
+    } catch (error) {
+      const sid = await sessionOf(join(dir, file));
+      if (sid) blocked.add(sid);
+      logger.debug(`[owner-pending] replay deferred: ${error instanceof Error ? error.name : 'error'}`);
+    }
+  }
+}
+
+/**
+ * Proxy tick step: expire, then replay what belongs to the current login once it carries a verified owner: the entries
+ * bound to this exact login, and — for a proxy that walks a destination segment (`segment`, its own: the environment
+ * and owner of this login) — the entries a session proxy held for that destination's owner, stamped and spooled inside
+ * that segment. A background daemon that owns the stored destination also takes the batches hooks held with no
+ * destination at all (`unbound`: their binding and the stored destination's project): they are stamped with this login's
+ * environment and that project and spooled in the segment, where the tick applies the project's consent answer as to
+ * any other session. Entries of any other login, environment or segment are untouched. Never throws.
  */
 export async function processPendingOwner(
-  credentials: SSOCredentials | JWTCredentials | undefined,
-  now: number = Date.now()
+  auth: SSOAuth | undefined,
+  now: number = Date.now(),
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
+  segment?: string,
+  unbound?: { fp: string; project: string }
 ): Promise<void> {
   try {
     await sweepPending(now);
-    if (!credentials || !isSSOCredentials(credentials)) return;
-    const email = resolveEmailFromCredentials(credentials);
+    if (!auth) return;
+    const email = resolveEmailFromCredentials(auth);
     if (!email) return;
-    const fp = credentialFingerprint(credentials);
-    const dir = join(pendingOwnerDir(), fpDirName(fp));
-    const api = apiIdentity(credentials.apiUrl);
-    const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
-    for (const file of (await list(dir)).filter((f) => f.endsWith('.json')).sort()) {
-      try {
-        const sid = await sessionOf(join(dir, file));
-        if (sid && blocked.has(sid)) continue;
-        if (!(await replayEntry(join(dir, file), fp, api, email)) && sid) blocked.add(sid);
-      } catch (error) {
-        const sid = await sessionOf(join(dir, file));
-        if (sid) blocked.add(sid);
-        logger.debug(`[owner-pending] replay deferred: ${error instanceof Error ? error.name : 'error'}`);
-      }
-    }
+    const api = apiIdentity(auth.apiUrl);
+    await replayDir(credentialFingerprint(auth), api, email, lifecycle, false);
+    if (segment) await withSpoolSegment(segment, () => replayDir(segment, api, email, lifecycle, true));
+    if (segment && unbound) await withSpoolSegment(segment, () => replayDir(unbound.fp, api, email, lifecycle, true, unbound.project));
   } catch (error) {
     logger.debug(`[owner-pending] pass failed: ${error instanceof Error ? error.name : 'error'}`);
   }

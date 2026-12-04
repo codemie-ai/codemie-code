@@ -44,6 +44,8 @@ vi.mock('@/cli/commands/proxy/daemon-manager.js', async (importOriginal) => ({
 
 import { boundedText, TEXT_FIELD_LIMITS } from '@/agents/core/otlp-field-limits.js';
 import { logger } from '@/utils/logger.js';
+import { ConfigLoader } from '@/utils/config.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import { forwardSession } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.js';
 import { appendSpool } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js';
 import { discoverClaudeDesktopSessions } from '@/telemetry/clients/claude-desktop/claude-desktop.discovery.js';
@@ -161,6 +163,11 @@ function markServed(cliSessionId: string): void {
 function writeProfile(project: string): void {
   const profile = { provider: 'ai-run-sso', baseUrl: 'https://api.example.com', model: 'model', codeMieUrl: 'https://api.example.com', codeMieProject: project };
   writeFileSync(join(codemieHome, 'codemie-cli.config.json'), JSON.stringify({ version: 2, activeProfile: 'cowork', profiles: { cowork: profile } }));
+}
+
+/** Today's working-directory resolution applies only when the daemon profile has no analytics project (AC8 fallback). */
+function withoutAnalyticsProject(): void {
+  vi.spyOn(ConfigLoader, 'analyticsProjectOf').mockResolvedValue(undefined);
 }
 
 function newProducer(discover?: (sinceMs: number) => ReturnType<typeof discoverClaudeDesktopSessions>): CoworkEventProducer {
@@ -416,7 +423,47 @@ describe('CoworkEventProducer.run', () => {
     expect(warnings()).toHaveLength(1);
   });
 
+  describe('with a stored background destination (background-destination-consent)', () => {
+    const STORED = {
+      project: 'stored-project', environmentUrl: 'https://api.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://api.example.com',
+    };
+
+    it('stamps the session with the stored project, not the daemon profile\'s', async () => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      const written = events();
+      expect(written.length).toBeGreaterThan(0);
+      expect(new Set(written.map((event) => event['codemie_project_name']))).toEqual(new Set(['stored-project']));
+    });
+
+    it('appends nothing while the stored destination is unreadable: no fallback to the profile', async () => {
+      writeFileSync(join(codemieHome, 'background-destination.json'), '{broken');
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(events()).toEqual([]);
+      expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`))).toBe(false);
+    });
+
+    it.each([
+      ['enabled: false', () => JSON.stringify({ enabled: false })],
+      ['the working directory under excludedProjects', () => JSON.stringify({ excludedProjects: [home] })],
+    ])('still produces nothing with %s (AC14)', async (_case, preferences) => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+      writeFileSync(join(codemieHome, 'claude-analytics.json'), preferences());
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(existsSync(spoolPath())).toBe(false);
+    });
+  });
+
   it('appends nothing and saves no cursor while the local config cannot be loaded, and appends the full set once after it is fixed', async () => {
+    withoutAnalyticsProject();
     const [session] = await discoverClaudeDesktopSessions(LAST_LINE_MS - DAY_MS);
     const localConfig = join(session.workingDirectory, '.codemie', 'codemie-cli.config.json');
     mkdirSync(dirname(localConfig), { recursive: true });
@@ -1300,7 +1347,10 @@ describe('CoworkEventProducer and the pruning of served marks', () => {
 });
 
 describe('CoworkEventProducer and the forwarder\'s send', () => {
-  const credentials = { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 };
+  const credentials = toSSOAuth(
+    { type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api' } },
+    'https://api.example.com'
+  );
   const fetchMock = vi.fn();
 
   beforeEach(() => {
@@ -1324,7 +1374,7 @@ describe('CoworkEventProducer and the forwarder\'s send', () => {
   }
 
   async function forward(): Promise<void> {
-    await forwardSession(CLI, true, credentials as never);
+    await forwardSession(CLI, true, credentials);
   }
 
   it('sends the producer\'s events to event-hooks under the session\'s project', async () => {
@@ -1373,7 +1423,10 @@ describe('CoworkEventProducer and the forwarder\'s send', () => {
 });
 
 describe('CoworkEventProducer and the session\'s fixed project (EPMCDME-17385)', () => {
-  const credentials = { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 };
+  const credentials = toSSOAuth(
+    { type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api' } },
+    'https://api.example.com'
+  );
   const fetchMock = vi.fn();
   const FIRST = LAST_LINE_MS + 20_000;
   const END = LAST_LINE_MS + INACTIVITY_TIMEOUT_MS + 40_000;
@@ -1388,6 +1441,8 @@ describe('CoworkEventProducer and the session\'s fixed project (EPMCDME-17385)',
   }
 
   beforeEach(() => {
+    // These cases cover today's working-directory resolution: the daemon profile has no analytics project.
+    withoutAnalyticsProject();
     writeSharedProject('synthetic-project');
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
@@ -1781,6 +1836,33 @@ describe('CoworkEventProducer and the session\'s fixed project (EPMCDME-17385)',
       expect(requests).toHaveLength(1);
       expect(fundingHeaders(requests[0].headers)).toEqual({ 'X-CodeMie-Project': 'native-project' });
     });
+  });
+});
+
+describe("CoworkEventProducer and the daemon profile's analytics project", () => {
+  async function linkFolder(project: string): Promise<void> {
+    const [session] = await discoverClaudeDesktopSessions(LAST_LINE_MS - DAY_MS);
+    const localConfig = join(session.workingDirectory, '.codemie', 'codemie-cli.config.json');
+    mkdirSync(dirname(localConfig), { recursive: true });
+    // The repo defines its own `cowork` profile too: the analytics project ignores it, today's resolution takes it.
+    const local = { provider: 'ai-run-sso', baseUrl: 'https://api.example.com', model: 'model', codeMieUrl: 'https://api.example.com' };
+    writeFileSync(localConfig, JSON.stringify({ version: 2, activeProfile: 'cowork', profiles: { cowork: local }, workspace: { codeMieProject: project } }));
+  }
+
+  it("pins the daemon profile's own project over the folder's, with the profile source", async () => {
+    writeProfile('P');
+    await linkFolder('epm-cdme');
+    await settle(newProducer(), LAST_LINE_MS + 20_000);
+    expect(JSON.parse(readFileSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`), 'utf-8'))).toEqual({ project: 'P', projectSource: 'profile' });
+    for (const event of events()) expect(event['codemie_project_name']).toBe('P');
+  });
+
+  it("with no analytics project, today's resolution applies", async () => {
+    withoutAnalyticsProject();
+    writeProfile('P');
+    await linkFolder('epm-cdme');
+    await settle(newProducer(), LAST_LINE_MS + 20_000);
+    expect(JSON.parse(readFileSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`), 'utf-8'))).toEqual({ project: 'epm-cdme', projectSource: 'linked_folder' });
   });
 });
 

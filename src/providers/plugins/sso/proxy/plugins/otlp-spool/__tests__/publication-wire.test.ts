@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { evidenceHeaders, sendGuard, type EvidenceContext } from '../evidence-send.js';
 import { buildAttributionHeaders } from '../../header-injection.plugin.js';
 import { stripAnalyticsOnlyHeaders } from '@/agents/core/evidence/publication-contract.js';
-import { connectFolder, resolveConsent, disconnectFolder } from '@/agents/core/evidence/consent-store.js';
+import { resolveConsent, disconnectFolder } from '@/agents/core/evidence/consent-store.js';
+import { connectFolder } from '@/agents/core/evidence/__tests__/work-consent-seed.js';
 import { isStopped } from '@/agents/core/evidence/stop-marker.js';
 import { recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 

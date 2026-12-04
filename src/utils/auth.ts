@@ -4,14 +4,15 @@
 
 import chalk from 'chalk';
 import { CodeMieClient } from 'codemie-sdk';
-import { getCodemieClient } from '@/utils/sdk-client.js';
-import { ConfigurationError } from '@/utils/errors.js';
+import { getCodemieClient, HOSTED_WRITE_CLIENT_MARKER } from '@/utils/sdk-client.js';
+import { ConfigurationError, SignInRequiredError } from '@/utils/errors.js';
 import { resolveJwtToken, resolveJwtTokenEnvVar } from '@/providers/plugins/jwt/jwt.utils.js';
 import { AuthMethod } from '@/providers/core/types.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 import { ProviderRegistry } from '@/providers/core/registry.js';
 import { handleAuthValidationFailure } from '@/providers/core/auth-validation.js';
 import { applySystemProxyEnvironment } from '@/utils/system-proxy.js';
+import { installNetworkErrorCapture } from '@/utils/network-error-capture.js';
 
 export interface AuthenticationOptions {
   /**
@@ -21,13 +22,19 @@ export interface AuthenticationOptions {
    * flag-triggered headless run can still have one attached (CI with a pty).
    */
   nonInteractive?: boolean;
+  /**
+   * When true, the SSO client is built without the spinner and its status lines, so a caller that
+   * reports a missing session itself prints the only message.
+   */
+  quiet?: boolean;
 }
 
 /**
  * Get authenticated CodeMie client with automatic re-authentication on failure
  *
  * @param config - Provider configuration
- * @param options - Authentication behaviour; set `nonInteractive` to forbid prompting
+ * @param options - Authentication behaviour; set `nonInteractive` to forbid prompting, `quiet` to
+ *   build the SSO client without status output
  * @returns Authenticated CodeMieClient instance
  * @throws ConfigurationError if authentication fails and user declines re-auth,
  *         or immediately when `nonInteractive` is set
@@ -52,24 +59,28 @@ export async function getAuthenticatedClient(
     // The SDK talks over axios, which resolves proxies from the environment per
     // request; on Windows the corporate proxy lives in Internet Settings only.
     await applySystemProxyEnvironment(config.baseUrl);
+    // Must precede the constructor: axios.create() copies the default adapter.
+    installNetworkErrorCapture();
     return new CodeMieClient({
       codemie_api_domain: config.baseUrl,
       external_token: token,
       verify_ssl: process.env.CODEMIE_INSECURE !== '1',
+      clientMarker: HOSTED_WRITE_CLIENT_MARKER,
     });
   }
 
+  const quiet = Boolean(options.quiet);
   try {
-    return await getCodemieClient();
+    return await getCodemieClient(quiet);
   } catch (error) {
     if (
       !options.nonInteractive
-      && error instanceof ConfigurationError
-      && error.message.includes('SSO authentication required')
+      && error instanceof SignInRequiredError
+      && error.reason === 'missing'
     ) {
       const reauthed = await promptReauthentication(config);
       if (reauthed) {
-        return await getCodemieClient();
+        return await getCodemieClient(quiet);
       }
     }
     throw error;
@@ -96,5 +107,5 @@ export async function promptReauthentication(config: CodeMieConfigOptions): Prom
     }
   }
 
-  throw new ConfigurationError('Authentication expired. Please re-authenticate.');
+  throw new SignInRequiredError('Authentication expired. Please re-authenticate.', 'expired');
 }

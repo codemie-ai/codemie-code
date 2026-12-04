@@ -199,6 +199,58 @@ describe('createProxyAnalyticsCommand', () => {
     expect(prefs.excludedProjects).toEqual([parent]);
   });
 
+  describe('session-analytics off-switch notice', () => {
+    const COPY = 'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
+    const linesOf = (spy: { mock: { calls: unknown[][] } }): string[] =>
+      spy.mock.calls.map((c: unknown[]) => stripVTControlCharacters(String(c[0]))).filter((l: string) => l.includes(COPY));
+    // The off-switch notice is one stderr line (Behaviour 8, CR-019); stdout carries it only as `status`'s own fact line.
+    let stderrSpy: ReturnType<typeof vi.spyOn>;
+    const noticeLines = (): string[] => linesOf(stderrSpy);
+    const stdoutLines = (): string[] => linesOf(logSpy);
+    beforeEach(() => {
+      stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    });
+    afterEach(() => {
+      stderrSpy.mockRestore();
+    });
+
+    it('disable exits as before and prints the notice once', async () => {
+      await runCommand(['disable', '--claude-code-otlp']);
+      expect(await readPreferences()).toMatchObject({ enabled: false });
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(noticeLines()).toHaveLength(1);
+      expect(stdoutLines()).toHaveLength(0);
+    });
+
+    it('exclude exits as before and prints the notice once', async () => {
+      await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
+      expect(await readPreferences()).toMatchObject({ excludedProjects: [expect.any(String)] });
+      expect(noticeLines()).toHaveLength(1);
+      expect(stdoutLines()).toHaveLength(0);
+    });
+
+    it('is silent in a hook and in a scheduled run', async () => {
+      const argv = process.argv;
+      try {
+        process.argv = ['node', 'codemie', 'hook'];
+        await runCommand(['disable', '--claude-code-otlp']);
+        process.argv = ['node', 'codemie', 'analytics', 'sync', 'run', '--scheduled'];
+        await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
+      } finally {
+        process.argv = argv;
+      }
+      expect(noticeLines()).toHaveLength(0);
+    });
+
+    it('status shows the fact as a line, and not in --json', async () => {
+      await runCommand(['status']);
+      expect(stdoutLines()).toHaveLength(1);
+      logSpy.mockClear();
+      await runCommand(['status', '--json']);
+      expect(stdoutLines()).toHaveLength(0);
+    });
+  });
+
   it('status prints formatted output through the real command wiring (CR-004)', async () => {
     await runCommand(['exclude', '/work/a', '--claude-code-otlp']);
     logSpy.mockClear();
@@ -294,7 +346,7 @@ describe('createProxyAnalyticsCommand', () => {
     });
 
     it('lists consented folders in text and in --json', async () => {
-      const { connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       const folder = await (await import('@/agents/core/project-allowlist.js')).canonicalizePath(projectRoot);
       await connectFolder({ owner_hash: 'o', api_identity: 'a', project: 'proj-x' }, folder);
       // Another account's consent on the same machine is not this account's.
@@ -315,7 +367,7 @@ describe('createProxyAnalyticsCommand', () => {
     });
 
     it('shows the all-folders consent as any repository, with allFolders: true in --json on that entry only', async () => {
-      const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+      const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
       const folder = await (await import('@/agents/core/project-allowlist.js')).canonicalizePath(projectRoot);
       await connectFolder({ owner_hash: 'o', api_identity: 'a', project: 'proj-x' }, folder);
       await connectAllFolders({ owner_hash: 'o', api_identity: 'a' });
@@ -395,11 +447,11 @@ describe('createProxyAnalyticsCommand', () => {
       expect(output).not.toContain('Claude:');
     });
 
-    it('lists every connected tool in --json, after the delivery, with consentedFolders last', async () => {
+    it('lists every connected tool in --json, after the delivery, then consentedFolders and the sessions', async () => {
       mockActiveConnectors(['claude-code-otlp', 'copilot-chat-otlp']);
       await runCommand(['status', '--json']);
       const parsed = JSON.parse(logSpy.mock.calls[0][0] as string);
-      expect(Object.keys(parsed)).toEqual(['delivery', 'connectors', 'consentedFolders']);
+      expect(Object.keys(parsed)).toEqual(['delivery', 'connectors', 'consentedFolders', 'sessions']);
       expect(parsed.connectors.map((c: { connector: string }) => c.connector)).toEqual([
         'claude-code-otlp',
         'copilot-chat-otlp',
@@ -438,7 +490,7 @@ describe('createProxyAnalyticsCommand', () => {
     const names = createProxyAnalyticsCommand()
       .commands.map((c) => c.name())
       .sort();
-    expect(names).toEqual(['connect-folder', 'consent', 'disable', 'disconnect-folder', 'enable', 'exclude', 'include', 'status']);
+    expect(names).toEqual(['connect-folder', 'consent', 'disable', 'disconnect-folder', 'enable', 'exclude', 'include', 'resend', 'status']);
   });
 
   it('the group description names what the group does now: enable/disable, include/exclude, consent, status', async () => {
@@ -579,7 +631,12 @@ describe('createProxyAnalyticsCommand', () => {
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
         await runCommand(['disable', flag]);
-        const lines = stderr.mock.calls.map((c) => String(c[0])).join('').split('\n').filter(Boolean);
+        // `disable` also writes the session-analytics note to stderr (Behaviour 8): one deprecation notice next to it.
+        const lines = stderr.mock.calls
+          .map((c) => stripVTControlCharacters(String(c[0])))
+          .join('')
+          .split('\n')
+          .filter((line) => line && !line.startsWith('CodeMie-inference agent sessions are always reported'));
         expect(lines).toEqual([
           `Deprecated: codemie proxy analytics ${flag} — use ${replacement} instead (removal on 2026-12-31)`,
         ]);
@@ -601,7 +658,7 @@ describe('createProxyAnalyticsCommand', () => {
         .filter((c) => !['connect-folder', 'disconnect-folder'].includes(c.name()))
         .flatMap((c) => (c.name() === 'consent' ? [...c.commands] : [c]))
         .filter((c) => c.name() !== 'list');
-      expect(leaves.map((c) => c.name()).sort()).toEqual(['disable', 'enable', 'exclude', 'grant', 'include', 'revoke', 'status']);
+      expect(leaves.map((c) => c.name()).sort()).toEqual(['disable', 'enable', 'exclude', 'grant', 'include', 'resend', 'revoke', 'status']);
       for (const sub of leaves) {
         const help = sub.helpInformation();
         expect(help, sub.name()).toContain('--claude-otlp');

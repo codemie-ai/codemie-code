@@ -21,9 +21,10 @@ vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
   };
 });
 
-const { freezeLegacyMetricsConsent, legacyMetricsVerdict, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
-const { connectFolder, consentStorePath, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
-const { recordKey } = await import('@/agents/core/evidence/record-store.js');
+const { alignLegacyMetricsProject, freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
+const { consentStorePath, disconnectAllFolders, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice, writeStop, markerState } = await import('@/agents/core/evidence/stop-marker.js');
 const { acceptedFileName, endedFileName, evidenceDir, projectTag, stopFileName } = await import('@/agents/core/evidence/record-store.js');
 const { writeAccepted, acceptedState, writeDestinationMarker } = await import('@/agents/core/evidence/accepted-marker.js');
@@ -166,6 +167,155 @@ describe('legacy /v1/metrics gate', () => {
     expect(await legacyMetricsVerdict(resumed)).toEqual(UNCONFIRMED);
     await accept(NATIVE_ID, 'other-b');
     expect(await legacyMetricsVerdict(resumed)).toEqual({ publish: true });
+  });
+
+  describe('the frozen analytics project (the proxy profile\'s, not the launcher\'s)', () => {
+    /** A launch on project Y whose OTLP record is stamped with the proxy profile's analytics project P. */
+    async function launch(analyticsProject: string | undefined, launchProject = 'launch-y', fromProxy = false) {
+      const startTime = Date.now();
+      const frozen = await freezeLegacyMetricsConsent(GATED, analyticsProject ?? launchProject, folder, fromProxy);
+      return {
+        provider: GATED,
+        project: launchProject,
+        ...(analyticsProject && { analyticsProject }),
+        ...(fromProxy && { analyticsProjectOrigin: 'proxy' as const }),
+        workingDirectory: folder,
+        startTime,
+        correlation: { agentSessionId: NATIVE_ID },
+        ...frozen,
+      };
+    }
+
+    it('legacyMetricsProject: the analytics project, else (an older record) the launcher\'s', () => {
+      expect(legacyMetricsProject({ project: 'Y', analyticsProject: 'P' })).toBe('P');
+      expect(legacyMetricsProject({ project: 'Y' })).toBe('Y');
+      expect(legacyMetricsProject({ project: 'Y', analyticsProject: '  ' })).toBe('Y');
+      expect(legacyMetricsProject(null)).toBeUndefined();
+    });
+
+    it('publishes once the OTLP side is accepted for the analytics project, though the launcher names another', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s = await launch('proxy-p');
+      expect(s.legacyMetricsConsent).toBeDefined();
+      expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
+      // The forwarder writes the acceptance for the project the record is stamped with: P, never Y
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it("an acceptance for the launcher's project does not publish a session frozen for the analytics project", async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s = await launch('proxy-p');
+      await accept(NATIVE_ID, 'launch-y');
+      expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
+    });
+
+    it("a folder consent does not cover the proxy profile's analytics project; an all-folders consent does", async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      expect((await launch('proxy-p', 'launch-y', true)).legacyMetricsConsent).toBeUndefined();
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      const s = await launch('proxy-p', 'launch-y', true);
+      expect(s.legacyMetricsConsent).toBeDefined();
+      expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it('a covering all-folders consent disconnected after the freeze is consent-revoked', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      const s = await launch('proxy-p', 'launch-y', true);
+      await accept(NATIVE_ID, 'proxy-p');
+      await disconnectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'consent-revoked' });
+    });
+
+    it('a store unreadable at start is looked up at send time with the proxy origin', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      const { readFileSync } = await import('node:fs');
+      const good = readFileSync(consentStorePath(), 'utf-8');
+      writeFileSync(consentStorePath(), '{not json');
+      const s = await launch('proxy-p', 'launch-y', true);
+      expect(s.legacyMetricsConsentUnresolved).toBeDefined();
+      writeFileSync(consentStorePath(), good);
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it("without the proxy origin a folder consent only for the launcher's project is no consent for the analytics project", async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const s = await launch('proxy-p');
+      expect(s.legacyMetricsConsent).toBeUndefined();
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'no-work-consent' });
+    });
+
+    it('a consent store unreadable at start is looked up at send time for the analytics project', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const { readFileSync } = await import('node:fs');
+      const good = readFileSync(consentStorePath(), 'utf-8');
+      writeFileSync(consentStorePath(), '{not json');
+      const s = await launch('proxy-p');
+      expect(s.legacyMetricsConsentUnresolved).toBeDefined();
+      writeFileSync(consentStorePath(), good);
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    /** The session's OTLP evidence record, stamped with `project` (`po: 'p'` when it is the proxy profile's). */
+    const stamp = (project: string, fromProxy = false): Promise<unknown> =>
+      createOrRead(recordKey('api-x', 'owner-x', NATIVE_ID), {
+        session_id: NATIVE_ID, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
+        project, project_source: 'profile', api_identity: 'api-x', owner_hash: 'owner-x',
+        ...(fromProxy && { po: 'p' }),
+      } as never);
+    const align = <T>(s: T): Promise<T> => alignLegacyMetricsProject(s as never) as Promise<T>;
+
+    it('a resume whose evidence record names an older project publishes to that project, not the proxy one frozen now', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      await stamp('launch-y');
+      // SessionStart of the resume froze the proxy profile's current project; the record kept the first one
+      const s = await align(await launch('proxy-p', 'launch-y', true));
+      expect(s).toMatchObject({ analyticsProject: 'launch-y' });
+      expect(s).not.toHaveProperty('analyticsProjectOrigin');
+      expect(s.legacyMetricsConsent).toBeDefined();
+      await accept(NATIVE_ID, 'launch-y');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it('a start that fell back after a failed lookup follows the proxy-origin record, and its all-folders consent covers it', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      await stamp('proxy-p', true);
+      const s = await align(await launch('launch-y'));
+      expect(s).toMatchObject({ analyticsProject: 'proxy-p', analyticsProjectOrigin: 'proxy' });
+      await accept(NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
+
+    it('a consent connected after the start never counts for the aligned project', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
+      const s0 = await launch('proxy-p', 'launch-y', true);
+      await stamp('other-z');
+      await new Promise((r) => setTimeout(r, 5));
+      await connectFolder({ ...SCOPE, project: 'other-z' }, folder);
+      const s = await align(s0);
+      expect(s).toMatchObject({ analyticsProject: 'other-z' });
+      expect(s.legacyMetricsConsent).toBeUndefined();
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'no-work-consent' });
+    });
+
+    it('with no record yet, or one naming the same project, the session is returned as it is', async () => {
+      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      const s = await launch('proxy-p', 'launch-y', true);
+      expect(await align(s)).toBe(s);
+      await stamp('proxy-p', true);
+      expect(await align(s)).toBe(s);
+    });
+
+    it("an older record without the field keeps the launcher's project, as on main", async () => {
+      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      const s = await launch(undefined);
+      await accept(NATIVE_ID, 'launch-y');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+    });
   });
 
   it('the project of an acceptance is compared case-insensitively, as the echo is', async () => {

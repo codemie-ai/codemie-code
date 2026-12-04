@@ -112,7 +112,9 @@ type FixedCodemieEnvKey = Exclude<
 //
 // A full Record, not Partial + `as` cast: a future key missing its value
 // here is now a compile error, not a silent runtime gap.
-const CODEMIE_ENV_FIXED_VALUES: Record<FixedCodemieEnvKey, string> = {
+//
+// Exported: a session-proxy launch's per-launch `--settings` env carries the same fixed set (exporters included).
+export const CODEMIE_ENV_FIXED_VALUES: Readonly<Record<FixedCodemieEnvKey, string>> = {
   CLAUDE_CODE_ENABLE_TELEMETRY: '1',
   CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
   OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
@@ -354,6 +356,23 @@ export async function localizeCodemieHookCommands(hooksBlock: Record<string, unk
     .flatMap((group) => (isHookGroup(group) ? group.hooks : []))
     .filter(isCodemieCommand);
   return rewriteHooksCommandTree(entries, binary, process.platform === 'win32');
+}
+
+/**
+ * Repair stale CodeMie CLI paths in the OTLP hooks of ~/.claude/settings.json (EPMCDME-17164).
+ * Missing file or invalid JSON is a no-op; nothing is written when no path is stale.
+ */
+export async function healClaudeSettingsHooks(): Promise<boolean> {
+  const file = getClaudeSettingsPath();
+  let settings: { hooks?: Record<string, unknown> };
+  try {
+    settings = JSON.parse(await readFile(file, 'utf-8'));
+  } catch {
+    return false; // missing or invalid JSON: leave the file alone
+  }
+  if (!settings?.hooks || !(await localizeCodemieHookCommands(settings.hooks))) return false;
+  await writeAtomically(file, JSON.stringify(settings, null, 2) + '\n');
+  return true;
 }
 
 /**

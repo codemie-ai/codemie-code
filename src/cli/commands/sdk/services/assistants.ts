@@ -74,7 +74,9 @@ export async function updateAssistant(
   const defaultLlmModel =
     llmModels.find((m) => m.default)?.base_name ?? llmModels[0].base_name;
 
-  const mergedParams: Writeable<Partial<AssistantUpdateParams>> = {
+  // The read model allows null where the update schema allows only undefined; nulls
+  // from `existing` round-trip to the platform unchanged, so the literal is cast.
+  const mergedParams = {
     ...existing,
     ...params,
     icon_url: existing.icon_url ?? "",
@@ -88,7 +90,7 @@ export async function updateAssistant(
     mcp_servers:
       params.mcp_servers ??
       ((existing.mcp_servers ?? []) as unknown as AssistantUpdateParams["mcp_servers"]),
-  };
+  } as Writeable<Partial<AssistantUpdateParams>>;
 
   if (params.temperature !== undefined) mergedParams.temperature = params.temperature;
   else if (existing.temperature === null) delete mergedParams.temperature;

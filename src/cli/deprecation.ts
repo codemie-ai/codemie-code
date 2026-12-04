@@ -1,4 +1,5 @@
 import { Command, Option } from 'commander';
+import { markHidden } from './hidden.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
 
 export interface DeprecationEntry {
@@ -55,9 +56,14 @@ export function isReleaseGate(env: Record<string, string | undefined>): boolean 
   );
 }
 
+/** True in a hook or the scheduled run: no notices there. Shared by every notice that must stay quiet in them. */
+export function isSilentInvocation(ctx: { json?: boolean } = {}): boolean {
+  return getInvocationContext({ json: ctx.json }).silent;
+}
+
 /** One stderr line, also under --json; silent in hooks and the scheduled run. */
 export function deprecate(entry: DeprecationEntry, ctx: { json?: boolean } = {}): void {
-  if (getInvocationContext({ json: ctx.json }).silent) return;
+  if (isSilentInvocation(ctx)) return;
   process.stderr.write(
     `Deprecated: ${entry.old} — use ${entry.replacement} instead (removal on ${dueDate(entry)})\n`
   );
@@ -87,7 +93,7 @@ export function deprecatedCommand(entry: DeprecationEntry, name: string): Comman
 function hide(cmd: Command): Command {
   // Commander's public way to hide a command is addCommand(cmd, { hidden: true }),
   // which only applies at registration; set the flag directly so it holds either way.
-  (cmd as unknown as { _hidden: boolean })._hidden = true;
+  markHidden(cmd);
   return cmd;
 }
 

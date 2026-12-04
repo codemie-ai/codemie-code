@@ -18,6 +18,7 @@ import { logger } from '../../../utils/logger.js';
 import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
+import { createViewCommand } from './view/view-command.js';
 import type { AnalyticsSource } from './sources/types.js';
 import { ConfigLoader } from '../../../utils/config.js';
 import { parseDuration } from './date-args.js';
@@ -109,6 +110,13 @@ export function createAnalyticsCommand(): Command {
     });
   command.addCommand(otel);
 
+  // `codemie analytics view --input <export.json>` — numbers, a session trace or the HTML report
+  // from an existing export, without reading agent logs. Options typed after `view` reach it
+  // alone, so it carries the removed `--report*` stubs too: they fail there as they do here.
+  const view = createViewCommand();
+  for (const { flags, entry } of REMOVED_REPORT_FLAGS) view.addOption(removedOption(entry, flags));
+  command.addCommand(view);
+
   // `codemie analytics sync` — a daily per-user OS job that sends this machine's analytics
   // reports one way to the team's webhook and/or a team git repository. A pure group (no
   // action of its own, no `--from/--to/--last`): everything lives in its four subcommands
@@ -199,6 +207,11 @@ function createSyncInstallCommand(): Command {
     .option('--at <HH:MM>', 'Daily run time, 24-hour local time (default: 03:00)')
     .option('--lookback-days <n>', 'Session window looked back on each run, 1-30 (default: 7)')
     .option('--include-external <policy>', 'Native agent sessions CodeMie did not launch: windows, always, or never (default: never)')
+    .option(
+      '--task-name <name>',
+      'Full name of the scheduler task, used as-is (default: com.epam.codemie.analytics-sync on macOS, codemie-analytics-sync on Linux, "CodeMie Analytics Sync" on Windows). No "/", "\\" or "..", no leading "-" or ".", at most 100 characters'
+    )
+    .option('--force', 'Overwrite an existing scheduler task with the --task-name name that this tool did not create')
     .action(async (options: InstallOptions) => {
       const { runInstall, createRealInstallDeps } = await import('./sync/install.js');
       process.exitCode = await runInstall(options, createRealInstallDeps());

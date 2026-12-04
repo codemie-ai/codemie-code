@@ -3,7 +3,8 @@ import { logger } from '@/utils/logger.js';
 import { AgentRegistry } from '@/agents/registry.js';
 import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSION_ORIGIN_ENV_KEY, type Session } from '@/agents/core/session/types.js';
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
-import { ensureOtlpProxy } from './proxy/otlp-cold-start.js';
+import { resolveCollection } from './shared/analytics-collection/resolve.js';
+import { destinationFromEnv, intakeFromEnv } from './shared/analytics-collection/destination.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -21,7 +22,8 @@ import { applySessionEndOptions, sessionEndOptions, type SessionEndOptions } fro
 import type { PidLock } from '@/utils/pid-lock.js';
 import { isSessionFileLockTimeout } from '@/utils/errors.js';
 import { buildProcessingContext } from './hook/processing-context.js';
-import { loadAnalyticsCookies } from './hook/analytics-cookies.js';
+import { loadAnalyticsAuth } from './hook/analytics-auth.js';
+import { analyticsAuthFields, hasAnalyticsAuth } from '@/providers/plugins/sso/session/analytics-auth.js';
 import { deliverSessionRecord, liveWrapperDelivering, nativeSessionId } from './hook/delivery.js';
 import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, moveUnclosedGeneration, runCloseAttempt, sendsThroughThisLaunch, setGenerationAside } from './hook/generation-close.js';
 import { ensureOwnGeneration, generationStartEvent, isOtherGeneration } from './hook/own-generation.js';
@@ -898,6 +900,27 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
 }
 
 /**
+ * The analytics project of a gated launch (see `Session.analyticsProject`): the one the session's OTLP record is stamped
+ * with, pinned under the agent's native session id, and whether it is the proxy profile's. Never throws; undefined
+ * leaves the legacy path on the launcher's project.
+ */
+async function launchAnalyticsProject(
+  nativeSessionId: string | undefined,
+  launchProject: string | undefined
+): Promise<{ project: string; fromProxy: boolean } | undefined> {
+  try {
+    const { resolveLaunchAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
+    const pinId = nativeSessionId && nativeSessionId !== 'unknown' ? nativeSessionId : undefined;
+    const resolved = await resolveLaunchAnalyticsProject(pinId, launchProject);
+    const project = resolved.project.trim();
+    return project ? { project, fromProxy: resolved.origin === 'proxy' } : undefined;
+  } catch (error) {
+    logger.debug('[hook:SessionStart] Analytics project could not be resolved:', error instanceof Error ? error.name : 'unknown');
+    return undefined;
+  }
+}
+
+/**
  * Helper: Create and save session record
  * Uses correlation information from hook event
  *
@@ -1021,9 +1044,11 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
     const resumeSessionId = config?.env?.[RESUME_SESSION_ENV_KEY];
     const continuesPriorSession = config?.env?.[CONTINUE_SESSION_ENV_KEY] === '1';
 
-    // Work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
-    const { freezeLegacyMetricsConsent } = await import('../../agents/core/session/legacy-metrics-gate.js');
-    const frozenConsent = await freezeLegacyMetricsConsent(provider, project, workingDirectory);
+    // Project and work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
+    const { freezeLegacyMetricsConsent, isLegacyGatedProvider } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    const analytics = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(event.session_id, project) : undefined;
+    const analyticsProject = analytics?.project;
+    const frozenConsent = await freezeLegacyMetricsConsent(provider, analyticsProject ?? project, workingDirectory, analytics?.fromProxy === true);
 
     // Create session record with correlation already matched
     const startTime = event.startTime ?? Date.now();
@@ -1032,6 +1057,8 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       agentName,
       provider,
       ...(project && { project }),
+      ...(analyticsProject && { analyticsProject }),
+      ...(analytics?.fromProxy && { analyticsProjectOrigin: 'proxy' as const }),
       ...owner,
       ...(codemieUrl && { codemieUrl }),
       ...(clientType && { clientType }),
@@ -1203,13 +1230,15 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
     // see handleSessionStart. Never upload lifecycle metrics for a confirmed external resume.
     const { isExternalOrigin } = await import('../../agents/core/session/session-origin-audit.js');
     const { SessionStore } = await import('../../agents/core/session/SessionStore.js');
-    const session = await new SessionStore().loadSession(sessionId);
-    if (isExternalOrigin(session)) {
+    const loaded = await new SessionStore().loadSession(sessionId);
+    if (isExternalOrigin(loaded)) {
       logger.debug('[hook:SessionStart] Skipping start metrics for external-resume session');
       return;
     }
     // A missing record has no frozen consent: a gated provider withholds, the others send as before
-    const { legacyMetricsVerdict } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    const { alignLegacyMetricsProject, legacyMetricsProject, legacyMetricsVerdict } = await import('../../agents/core/session/legacy-metrics-gate.js');
+    // A resumed session's evidence record already names its project: the gate and the metric follow it
+    const session = loaded && (await alignLegacyMetricsProject(loaded));
     const verdict = await legacyMetricsVerdict(session ?? { provider: provider ?? '', workingDirectory: event.cwd || process.cwd() });
     if (!verdict.publish) {
       logger.debug(`[hook:SessionStart] Start metric withheld: ${verdict.reason}`);
@@ -1261,10 +1290,10 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
       logger.debug('[hook:SessionStart] Setup scan failed, continuing without scan data', error);
     }
 
-    // Load SSO credentials if not provided in config
-    const { cookies: cookieHeader, credentialsSuperseded } = await loadAnalyticsCookies('[hook:SessionStart]', ssoUrl, config);
+    // Load the stored SSO credential (cookies or JWT) if not provided in config
+    const auth = await loadAnalyticsAuth('[hook:SessionStart]', ssoUrl, config);
 
-    if (!cookieHeader) {
+    if (!hasAnalyticsAuth(auth)) {
       if (syncApiUrl) {
         logger.info(
           `[hook:SessionStart] CodeMie analytics sync is configured for ${syncApiUrl}, but no stored credentials were found. Run: codemie profile login --url ${ssoUrl}`
@@ -1284,8 +1313,7 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
 
     const sender = new MetricsSender({
       baseUrl: apiUrl,
-      cookies: cookieHeader,
-      credentialsSuperseded,
+      ...analyticsAuthFields(auth),
       timeout: 10000,
       retryAttempts: 2,
       version: cliVersion,
@@ -1304,7 +1332,8 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
         sessionId: agentSessionId,
         agentName,
         provider: provider || 'unknown',
-        project,
+        // The gate checked this project's acceptance: the metric names the same one
+        project: (session && legacyMetricsProject(session)) || project,
         model,
         startTime: Date.now(),
         workingDirectory,
@@ -1607,6 +1636,32 @@ export async function processEvent(event: BaseHookEvent, config?: HookProcessing
   }
 }
 
+/** `--source` value of the OTLP entries in the CodeMie Claude plugin's own hooks.json. */
+const SHIPPED_PLUGIN_HOOK_SOURCE = 'plugin';
+/** Agents whose launch also installs a marked entry, so their connector's unmarked entry yields to it. */
+const SESSION_PROXY_MARKED_AGENTS: ReadonlySet<string> = new Set(['claude-code-otlp', 'copilot-cli-otlp']);
+
+/**
+ * Whether this OTLP hook invocation leaves the event to the other entry, so each event is sent once. A Claude Code
+ * or Copilot CLI launch with a session proxy fires both the launch's marked entry (the shipped Claude plugin's, the
+ * Copilot launcher's hook file) and, on a connected home, the connector's unmarked entry: the marked one sends only
+ * with a session proxy, the connector's only without one.
+ * Decided before any destination is resolved, so a stood-down hook reads no daemon state and starts no daemon.
+ */
+function otlpHookStandsDown(opts: { agent?: string; source?: string }, env: NodeJS.ProcessEnv): boolean {
+  // The marked entry sends only when the launch confirmed it is installed for this agent (`CODEMIE_SESSION_ANALYTICS_HOOKS`,
+  // set by the launcher once the Copilot hook file is written or the Claude plugin is known to load). Without that
+  // confirmation the connector's entry keeps sending (to the session proxy, when the launch has one), so a failed
+  // hook-file write or a plugin that is not loaded never leaves the launch with no sender. One predicate for both
+  // entries: exactly one of them sends.
+  const marked =
+    intakeFromEnv(env) !== null &&
+    opts.agent !== undefined &&
+    SESSION_PROXY_MARKED_AGENTS.has(opts.agent) &&
+    env.CODEMIE_SESSION_ANALYTICS_HOOKS?.trim() === opts.agent;
+  return opts.source === SHIPPED_PLUGIN_HOOK_SOURCE ? !marked : marked;
+}
+
 /**
  * Create unified hook command
  * Routes to appropriate handler based on hook_event_name in JSON payload
@@ -1616,7 +1671,8 @@ export function createHookCommand(): Command {
     .description('Unified hook event handler (called by agent plugins)')
     .option('--agent <name>', 'Agent name for hook attribution')
     .option('--event <name>', 'Event name for hosts whose hook payload carries none (e.g. Copilot CLI)')
-    .action(async (opts: { agent?: string; event?: string }) => {
+    .option('--source <name>', `Which entry invoked the hook: '${SHIPPED_PLUGIN_HOOK_SOURCE}' for the CodeMie Claude plugin's own entry`)
+    .action(async (opts: { agent?: string; event?: string; source?: string }) => {
       const hookStartTime = Date.now();
       let event: BaseHookEvent | null = null;
 
@@ -1657,10 +1713,32 @@ export function createHookCommand(): Command {
           process.exit(2); // Blocking error
         }
 
+        if (otlpHookStandsDown(opts, process.env)) {
+          logger.debug(`[hook] ${opts.agent} entry (source: ${opts.source ?? 'connector'}) stands down for this launch`);
+          await logger.close();
+          process.exitCode = 0;
+          return;
+        }
+
         const analyticsAgent = AgentRegistry.getAnalyticsAgent(opts.agent!);
         if (analyticsAgent) {
           const otlpInput = opts.event ? injectEventName(input, opts.event) : input;
-          await analyticsAgent.processOtlpEvent(otlpInput, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+          const collection = await resolveCollection();
+          // The launch's own destination (a session proxy's, or a JWT launch's do-not-send one) is built from the env and
+          // reads nothing, so it is handed over as a value. The background one reads daemon state and stored credentials:
+          // the adapter resolves it itself, once, only after its tracked gate passed.
+          const launch = destinationFromEnv(process.env);
+          // The session proxy's intake (address and per-launch key) is a credential: bound into the sender here, never
+          // part of the destination and never handed to the adapter.
+          const intake = launch?.source === 'session-proxy' ? intakeFromEnv(process.env) : null;
+          await analyticsAgent.processOtlpEvent(otlpInput, {
+            ensureOtlpProxy: collection.launcher,
+            policy: collection.hookPolicy(),
+            ...(launch ? { destination: launch } : { resolveDestination: () => collection.destination() }),
+            forwardOtlpEventsToSpool: intake
+              ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
+              : forwardOtlpEventsToSpool,
+          });
           await logger.close();
           process.exitCode = 0;
           return;
