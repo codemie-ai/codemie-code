@@ -172,7 +172,7 @@ CodeMie injects model config via env vars before spawning OpenCode:
 
 ## Antigravity CLI (`agy`) Integration
 
-`codemie-agy` / `codemie-agy-acp` replace the deprecated `codemie-gemini` / `codemie-gemini-acp` (removal 2027-06-30, `AgentMetadata.deprecation`). agy is a native binary: `npmPackage: null`, installed by Google's `install.sh` / `install.ps1` (no version pin; agy updates itself, so `codemie install agy <version>` is refused).
+`codemie-agy` / `codemie-agy-acp` replace the deprecated `codemie-gemini` / `codemie-gemini-acp`, which run them in their place (`AgentMetadata.deprecation.replacedBy`, resolved by `AgentCLI`; removal 2027-06-30). agy is a native binary: `npmPackage: null`, installed by Google's `install.sh` / `install.ps1` (no version pin; agy updates itself, so `codemie install agy <version>` is refused).
 
 ### Gateway Routing
 

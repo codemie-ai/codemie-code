@@ -318,7 +318,7 @@ codemie-agy-acp --profile work
 
 ## Gemini CLI
 
-> **Deprecated:** use [Antigravity CLI](#antigravity-cli) (`codemie-agy`) instead. `codemie-gemini` still works and prints a one-line notice; removal is planned for 2027-06-30. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
+> **Deprecated:** `codemie-gemini` now runs [Antigravity CLI](#antigravity-cli) (`codemie-agy`) in its place, with the same arguments, and prints a one-line notice on stderr. The launcher is removed on 2027-06-30. To run Gemini CLI itself, run `gemini`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
 
 Google's Gemini AI coding assistant with advanced code understanding.
 
@@ -359,7 +359,7 @@ codemie-gemini --model gemini-2.5-flash "analyze code"  # With config override
 
 ## Gemini CLI ACP
 
-> **Deprecated:** use [Antigravity CLI ACP](#antigravity-cli-acp) (`codemie-agy-acp`) instead. `codemie-gemini-acp` still works and prints a one-line notice; removal is planned for 2027-06-30.
+> **Deprecated:** `codemie-gemini-acp` now runs [Antigravity CLI ACP](#antigravity-cli-acp) (`codemie-agy-acp`) in its place and prints a one-line notice on stderr, so the ACP stream on stdout is unchanged. The launcher is removed on 2027-06-30.
 
 Gemini CLI adapter for IDE integration via ACP (Agent Communication Protocol).
 

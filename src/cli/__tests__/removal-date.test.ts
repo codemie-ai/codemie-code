@@ -34,7 +34,14 @@ describe('findPastDue', () => {
 /** The agent launchers CodeMie is retiring (metadata.deprecation), e.g. `codemie-gemini`. */
 function retiredLaunchers(): DeprecationEntry[] {
   return AgentRegistry.getAllAgents().flatMap(({ name, metadata }) =>
-    metadata.deprecation ? [{ kind: 'deprecated' as const, old: `codemie-${name}`, ...metadata.deprecation }] : []
+    metadata.deprecation
+      ? [{
+        kind: 'deprecated' as const,
+        old: `codemie-${name}`,
+        replacement: `codemie-${metadata.deprecation.replacedBy}`,
+        removeOn: metadata.deprecation.removeOn,
+      }]
+      : []
   );
 }
 

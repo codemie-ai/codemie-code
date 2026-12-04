@@ -14,7 +14,8 @@ import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
 import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
-import { BUILTIN_AGENT_NAME } from '../registry.js';
+import { AgentRegistry, BUILTIN_AGENT_NAME } from '../registry.js';
+import { AgentNotFoundError } from '../../utils/errors.js';
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
 import { CodeMieCodePluginMetadata } from '../plugins/codemie-code.plugin.js';
 import { GeminiPluginMetadata } from '../plugins/gemini/gemini.plugin.js';
@@ -36,8 +37,28 @@ import { formatNotOnPathHint, formatShadowWarning, type ShadowVerdict } from '..
 import { createAssistantsSetupCommand } from '../../cli/commands/assistants/setup/index.js';
 import { createSkillsSetupCommand } from '../../cli/commands/skills/setup/index.js';
 import { createClaudeModelsCommand } from '../../cli/commands/claude-models.js';
-import { deprecate } from '../../cli/deprecation.js';
+import { deprecateRunningReplacement, type DeprecationEntry } from '../../cli/deprecation.js';
 import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
+
+/**
+ * The agent a launcher runs: a retired agent's launcher (metadata.deprecation) runs the agent
+ * that replaces it, with the notice that says so; any other launcher runs its own agent.
+ */
+function resolveLaunch(launched: AgentAdapter): { adapter: AgentAdapter; notice?: DeprecationEntry } {
+  const deprecation = launched.metadata.deprecation;
+  if (!deprecation) return { adapter: launched };
+  const adapter = AgentRegistry.getAgent(deprecation.replacedBy);
+  if (!adapter) throw new AgentNotFoundError(deprecation.replacedBy);
+  return {
+    adapter,
+    notice: {
+      kind: 'deprecated',
+      old: getAgentLauncherCommand(launched.name),
+      replacement: getAgentLauncherCommand(adapter.name),
+      removeOn: deprecation.removeOn,
+    },
+  };
+}
 
 /**
  * Universal CLI builder for any agent
@@ -46,8 +67,14 @@ import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
 export class AgentCLI {
   private program: Command;
   private version: string = '1.0.0';
+  private readonly adapter: AgentAdapter;
+  /** Set when the launcher run is a retired agent's, which runs `adapter` in its place. */
+  private readonly retiredLauncherNotice?: DeprecationEntry;
 
-  constructor(private adapter: AgentAdapter) {
+  constructor(launched: AgentAdapter) {
+    const { adapter, notice } = resolveLaunch(launched);
+    this.adapter = adapter;
+    this.retiredLauncherNotice = notice;
     this.program = new Command();
     this.loadVersion();
     this.setupProgram();
@@ -944,13 +971,12 @@ export class AgentCLI {
   }
 
   /**
-   * One stderr line on every invocation of a retiring agent's launcher, --help and
-   * --version included. stdout stays clean for callers that parse it.
+   * One stderr line on every invocation of a retired agent's launcher, --help and
+   * --version included. stdout stays clean for callers that parse it (ACP among them).
    */
   private printDeprecationNotice(): void {
-    const deprecation = this.adapter.metadata.deprecation;
-    if (deprecation) {
-      deprecate({ kind: 'deprecated', old: this.program.name(), ...deprecation });
+    if (this.retiredLauncherNotice) {
+      deprecateRunningReplacement(this.retiredLauncherNotice);
     }
   }
 

@@ -1,6 +1,6 @@
 /**
- * AgentCLI prints a deprecation notice on stderr for every invocation of a
- * retiring agent's launcher (metadata.deprecation), --version and --help included.
+ * A retired agent's launcher (metadata.deprecation) runs the agent that replaces it, and says so
+ * in one stderr line on every invocation, --version and --help included.
  *
  * @group unit
  */
@@ -9,11 +9,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AgentCLI } from '../AgentCLI.js';
 import type { AgentAdapter, AgentMetadata } from '../types.js';
 import { logger } from '../../../utils/logger.js';
+import { AgentRegistry } from '../../registry.js';
 import { GeminiPluginMetadata } from '../../plugins/gemini/gemini.plugin.js';
 import { GeminiAcpPluginMetadata } from '../../plugins/gemini/gemini-acp.plugin.js';
 import { AgyPluginMetadata } from '../../plugins/agy/agy.plugin.js';
+import { AgyAcpPluginMetadata } from '../../plugins/agy/agy-acp.plugin.js';
 
-function makeAdapter(metadata: AgentMetadata): AgentAdapter {
+function makeAdapter(metadata: AgentMetadata, installed = true): AgentAdapter {
   return {
     name: metadata.name,
     displayName: metadata.displayName,
@@ -21,44 +23,65 @@ function makeAdapter(metadata: AgentMetadata): AgentAdapter {
     metadata,
     install: async () => {},
     uninstall: async () => {},
-    isInstalled: async () => true,
+    isInstalled: async () => installed,
     run: vi.fn(),
-    getVersion: async () => '1.0.0',
+    getVersion: vi.fn(async () => (installed ? `${metadata.name} 1.0.0` : null)),
     getMetricsConfig: () => undefined,
   } as unknown as AgentAdapter;
 }
 
-describe('AgentCLI deprecation notice', () => {
+describe('a retired agent launcher', () => {
   let stderrWrite: ReturnType<typeof vi.spyOn>;
+  let agy: AgentAdapter;
+  let agyAcp: AgentAdapter;
+  let gemini: AgentAdapter;
 
   function stderrText(): string {
     return stderrWrite.mock.calls.map(([chunk]) => String(chunk)).join('');
   }
 
-  async function runVersion(metadata: AgentMetadata): Promise<void> {
-    await new AgentCLI(makeAdapter(metadata)).run(['node', `codemie-${metadata.name}`, '--version']);
+  async function runVersion(adapter: AgentAdapter): Promise<void> {
+    await new AgentCLI(adapter).run(['node', `codemie-${adapter.name}`, '--version']);
   }
 
   beforeEach(() => {
     vi.spyOn(logger, 'setAgentName').mockImplementation(() => undefined);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    agy = makeAdapter(AgyPluginMetadata);
+    agyAcp = makeAdapter(AgyAcpPluginMetadata);
+    gemini = makeAdapter(GeminiPluginMetadata);
+    vi.spyOn(AgentRegistry, 'getAgent').mockImplementation((name) => ({ agy, 'agy-acp': agyAcp })[name]);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    process.exitCode = undefined;
   });
 
-  it('names codemie-agy as the replacement of codemie-gemini', async () => {
-    await runVersion(GeminiPluginMetadata);
+  it('runs codemie-agy in place of codemie-gemini and says so', async () => {
+    await runVersion(gemini);
 
-    expect(stderrText()).toBe('Deprecated: codemie-gemini — use codemie-agy instead (removal on 2027-06-30)\n');
+    expect(stderrText()).toBe('Deprecated: codemie-gemini — running codemie-agy instead (removal on 2027-06-30)\n');
+    expect(console.log).toHaveBeenCalledWith('agy 1.0.0');
+    expect(gemini.getVersion).not.toHaveBeenCalled();
   });
 
-  it('names codemie-agy-acp as the replacement of codemie-gemini-acp', async () => {
-    await runVersion(GeminiAcpPluginMetadata);
+  it('runs codemie-agy-acp in place of codemie-gemini-acp and says so', async () => {
+    await runVersion(makeAdapter(GeminiAcpPluginMetadata));
 
-    expect(stderrText()).toBe('Deprecated: codemie-gemini-acp — use codemie-agy-acp instead (removal on 2027-06-30)\n');
+    expect(stderrText()).toBe('Deprecated: codemie-gemini-acp — running codemie-agy-acp instead (removal on 2027-06-30)\n');
+    expect(console.log).toHaveBeenCalledWith('agy-acp 1.0.0');
+  });
+
+  it('reports a missing agy as codemie-agy does', async () => {
+    agy = makeAdapter(AgyPluginMetadata, false);
+
+    await runVersion(gemini);
+
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Antigravity CLI is not installed'));
+    expect(process.exitCode).toBe(1);
   });
 
   it('prints the notice before --help output exits', async () => {
@@ -67,15 +90,13 @@ describe('AgentCLI deprecation notice', () => {
       throw new Error('process.exit');
     });
 
-    await expect(
-      new AgentCLI(makeAdapter(GeminiPluginMetadata)).run(['node', 'codemie-gemini', '--help']),
-    ).rejects.toThrow('process.exit');
+    await expect(new AgentCLI(gemini).run(['node', 'codemie-gemini', '--help'])).rejects.toThrow('process.exit');
 
-    expect(stderrText()).toContain('Deprecated: codemie-gemini — use codemie-agy instead');
+    expect(stderrText()).toContain('Deprecated: codemie-gemini — running codemie-agy instead');
   });
 
   it('prints nothing for an agent that is not deprecated', async () => {
-    await runVersion(AgyPluginMetadata);
+    await runVersion(agy);
 
     expect(stderrText()).toBe('');
   });

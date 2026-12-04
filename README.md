@@ -249,7 +249,7 @@ CodeMie installs external agents, routes them through the CodeMie proxy, and tra
 
 ACP agents are launched by your IDE, not directly — see [ACP Agent usage](#acp-agent-usage-in-ides-and-editors) below.
 
-`codemie-gemini` and `codemie-gemini-acp` are deprecated in favour of `codemie-agy` and `codemie-agy-acp` (removal planned for 2027-06-30). They still work and print a one-line notice. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist. See [Antigravity CLI](#antigravity-cli-codemie-agy).
+`codemie-gemini` and `codemie-gemini-acp` are deprecated: they now run `codemie-agy` and `codemie-agy-acp` in their place, with the same arguments, and print a one-line notice (the launchers are removed on 2027-06-30). Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist. See [Antigravity CLI](#antigravity-cli-codemie-agy).
 
 ### Documentation & Knowledge Tools
 

@@ -502,8 +502,8 @@ codemie-claude-acp               # Claude Code ACP (invoked by IDEs)
 codemie-codex-acp                # Codex ACP (invoked by IDEs)
 codemie-agy --task "message"     # Antigravity CLI agent
 codemie-agy-acp                  # Antigravity CLI ACP (invoked by IDEs)
-codemie-gemini "message"         # Gemini CLI agent (deprecated: use codemie-agy)
-codemie-gemini-acp               # Gemini CLI ACP (deprecated: use codemie-agy-acp)
+codemie-gemini "message"         # Deprecated: runs codemie-agy
+codemie-gemini-acp               # Deprecated: runs codemie-agy-acp
 codemie-opencode-acp             # OpenCode ACP (invoked by IDEs)
 
 # Health checks
@@ -1515,8 +1515,8 @@ codemie install <agent>
 - `codex-acp` - Codex ACP adapter for IDE integration (npm-based)
 - `agy` - Antigravity CLI (native binary; runs Google's `install.sh` / `install.ps1`, always the latest version)
 - `agy-acp` - Antigravity CLI ACP mode for IDE integration (same `agy` install)
-- `gemini` - Gemini CLI (npm-based; deprecated, use `agy`)
-- `gemini-acp` - Gemini CLI ACP mode for IDE integration (same `gemini` install; deprecated, use `agy-acp`)
+- `gemini` - Gemini CLI (npm-based; deprecated: `codemie-gemini` runs `agy`)
+- `gemini-acp` - Gemini CLI ACP mode for IDE integration (same `gemini` install; deprecated: `codemie-gemini-acp` runs `agy-acp`)
 - `opencode` - OpenCode AI assistant (npm-based)
 - `opencode-acp` - OpenCode ACP mode for IDE integration (same `opencode` install)
 
