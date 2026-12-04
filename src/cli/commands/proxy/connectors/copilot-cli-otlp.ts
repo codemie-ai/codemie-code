@@ -17,8 +17,6 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { getDirname } from '@/utils/paths.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import {
-  isCopilotProjectTracked,
-  isCopilotConnectorEnabled,
   readCopilotConnectorScope,
   readKeptCopilotConnectorScope,
   writeCopilotConnectorScope,
@@ -62,12 +60,15 @@ export function getCopilotCliHookFilePath(): string {
 }
 
 /** Absolute `node` + script path per event, so the hook runner's PATH doesn't matter. */
-function resolveHookEntry(eventName: string): { exec: string; args: string[]; timeoutSec: number } {
+function resolveHookEntry(eventName: string, source?: string): { exec: string; args: string[]; timeoutSec: number } {
   // dist/cli/commands/proxy/connectors/copilot-cli-otlp.js -> ../../../../../bin/codemie.js (repo root's bin/)
   const cliEntry = join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
   return {
     exec: process.execPath,
-    args: [cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName],
+    args: [
+      cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName,
+      ...(source ? ['--source', source] : []),
+    ],
     timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
   };
 }
@@ -94,11 +95,16 @@ export async function readCopilotCliHookInstall(): Promise<string | null> {
   }
 }
 
+export interface CopilotHookFileOptions {
+  /** `--source` marker on every entry (the launcher's own file uses `plugin`); the connector's entries carry none. */
+  source?: string;
+}
+
 /** Copilot CLI hook config: `version` must be the literal 1 and events live under `hooks`. */
-export function buildHookFileContent(): Record<string, unknown> {
+export function buildHookFileContent(opts: CopilotHookFileOptions = {}): Record<string, unknown> {
   const hooks: Record<string, unknown> = {};
   for (const eventName of CLI_HOOK_EVENT_NAMES) {
-    hooks[eventName] = [resolveHookEntry(eventName)];
+    hooks[eventName] = [resolveHookEntry(eventName, opts.source)];
   }
   return { version: 1, hooks };
 }
@@ -185,25 +191,3 @@ export async function removeCopilotCliOtlpConfig(
   return { removed: true, mode: 'full', hookFilePath };
 }
 
-/**
- * Whether CodeMie's own entries of Copilot CLI are in place now — what {@link removeCopilotCliOtlpConfig} removes: its
- * hook file exists, or its scope record is enabled. A scope record that does not read counts as not enabled.
- */
-export async function hasCopilotCliOtlpHooks(): Promise<boolean> {
-  if (existsSync(getCopilotCliHookFilePath())) return true;
-  return isCopilotConnectorEnabled(COPILOT_CLI_OTLP_AGENT_NAME);
-}
-
-/** Allowlist read used by `codemie proxy status`. */
-export async function describeCopilotCliScope(): Promise<string> {
-  const scope = await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME);
-  if (scope.kind === 'corrupt') return 'corrupt (fix manually or reconnect)';
-  if (!scope.value.enabled) return 'disabled';
-  if (scope.value.scope === 'user') return 'all projects';
-  return scope.value.paths.join(', ') || 'no projects tracked';
-}
-
-/** Exposed for tests / `isTracked()` parity checks only; not part of the write path above. */
-export async function isCopilotCliCwdTracked(cwd: string | undefined): Promise<boolean> {
-  return isCopilotProjectTracked(cwd, await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME));
-}

@@ -15,6 +15,7 @@ import { logger } from '../logger.js';
 
 // identity-fields (hook side) pulls in the updater, which reads a path at import time.
 vi.mock('../cli-updater.js', () => ({ getCurrentCliVersion: vi.fn(async () => '0.0.0') }));
+vi.mock('../../cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: vi.fn(async () => undefined) }));
 
 const TEST_DIR = path.join(process.cwd(), 'tmp-test-per-profile-identity');
 const GLOBAL_CONFIG_DIR = path.join(TEST_DIR, '.codemie');
@@ -445,11 +446,64 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
       expect(env.CODEMIE_PROJECT).not.toBe('workspace-proj');
 
       // Hook side: the stamped project is the active profile's own project.
-      const { resolveSessionProject } = await import('../../agents/core/event-fields/identity-fields.js');
-      expect(await resolveSessionProject(WORKING_DIR, undefined)).toBe('epm-cdme-cp');
+      // No proxy target profile here, so the env → cwd fallback applies.
+      const { resolveAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
+      expect((await resolveAnalyticsProject(WORKING_DIR, undefined)).project).toBe('epm-cdme-cp');
       // And the launcher's exported project wins when present.
       process.env.CODEMIE_PROJECT = env.CODEMIE_PROJECT;
-      expect(await resolveSessionProject(WORKING_DIR, undefined)).toBe('epm-cdme-cp');
+      expect((await resolveAnalyticsProject(WORKING_DIR, undefined)).project).toBe('epm-cdme-cp');
+    });
+  });
+
+  describe('analyticsProjectOf — global-only analytics project of a proxy profile', () => {
+    it('an own global profile gives its own project', async () => {
+      await writeGlobal('a', { a: sso({ codeMieProject: 'pa' }), b: sso({ codeMieProject: 'pb' }) });
+      expect(await ConfigLoader.analyticsProjectOf('b')).toBe('pb');
+    });
+
+    it('unowned and not-applicable profiles give the shared project of the global file', async () => {
+      await writeGlobal('a', {
+        a: sso(),
+        lite: { provider: 'litellm', baseUrl: 'http://localhost:4000', model: 'gpt' },
+      });
+      expect(await ConfigLoader.analyticsProjectOf('a')).toBe('mtlx-amsd');
+      expect(await ConfigLoader.analyticsProjectOf('lite')).toBe('mtlx-amsd');
+    });
+
+    it('a none profile gives no analytics project', async () => {
+      await writeGlobal('a', { a: sso({ codeMieProject: null }) });
+      expect(await ConfigLoader.analyticsProjectOf('a')).toBeUndefined();
+    });
+
+    it('a name missing from the global profiles, or a blank name, gives no analytics project', async () => {
+      await writeGlobal('a', { a: sso({ codeMieProject: 'pa' }) });
+      expect(await ConfigLoader.analyticsProjectOf('missing')).toBeUndefined();
+      expect(await ConfigLoader.analyticsProjectOf(undefined)).toBeUndefined();
+      expect(await ConfigLoader.analyticsProjectOf('  ')).toBeUndefined();
+    });
+
+    it('an unparsable or unreadable global config throws instead of reading as a profile without a project; a missing one gives none', async () => {
+      await fs.mkdir(GLOBAL_CONFIG_DIR, { recursive: true });
+      await fs.writeFile(GLOBAL_CONFIG_PATH, '{ "version": 2, "profiles": {');
+      await expect(ConfigLoader.analyticsProjectOf('a')).rejects.toThrow(/does not parse/);
+      await fs.rm(GLOBAL_CONFIG_PATH);
+      await fs.mkdir(GLOBAL_CONFIG_PATH); // EISDIR: exists but cannot be read as a file
+      await expect(ConfigLoader.analyticsProjectOf('a')).rejects.toThrow(/unreadable/);
+      await fs.rm(GLOBAL_CONFIG_PATH, { recursive: true });
+      expect(await ConfigLoader.analyticsProjectOf('a')).toBeUndefined();
+    });
+
+    it('ignores a repo-local profile, including one that shares the global name', async () => {
+      await writeGlobal('codemie-sso', { 'codemie-sso': sso({ codeMieProject: 'own-p' }) });
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({
+        version: 2,
+        activeProfile: 'codemie-sso',
+        profiles: { 'codemie-sso': sso({ codeMieProject: 'epm-cdme' }), 'repo-only': sso({ codeMieProject: 'epm-cdme' }) },
+        workspace: { codeMieProject: 'epm-cdme' },
+      }));
+      vi.spyOn(process, 'cwd').mockReturnValue(WORKING_DIR);
+      expect(await ConfigLoader.analyticsProjectOf('codemie-sso')).toBe('own-p');
+      expect(await ConfigLoader.analyticsProjectOf('repo-only')).toBeUndefined();
     });
   });
 

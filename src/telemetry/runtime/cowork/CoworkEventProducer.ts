@@ -43,7 +43,7 @@ import { logger } from '@/utils/logger.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
 import { detectGitBranch, detectGitRemoteRepo, resolveRepositoryName } from '@/utils/processes.js';
 import { coworkCursorPath, emptyCoworkCursor, loadCoworkCursor, saveCoworkCursor, type CoworkCursor } from './cowork-cursor.js';
-import { coworkFundingSource, loadCoworkAttribution, saveCoworkAttribution, type CoworkAttribution } from './cowork-attribution.js';
+import { backgroundAttribution, coworkFundingSource, loadCoworkAttribution, saveCoworkAttribution, type CoworkAttribution } from './cowork-attribution.js';
 import { coworkServedMarkPath, forgetCoworkServedMark, listCoworkServedMarks } from './cowork-served-mark.js';
 import { buildCoworkEvents, stampCoworkEvent, type CoworkEnvelope, type CoworkSubagentInput } from './cowork-events.js';
 
@@ -386,9 +386,15 @@ export class CoworkEventProducer {
     if (projectSource) await publishProducerAttribution(cliSessionId, { project, projectSource, routedViaCodemie: true });
   }
 
-  /** The existing working-directory, config and profile-fallback rules, plus where the project came from. */
+  /**
+   * The background destination's project (`backgroundAttribution`: the stored one, else the daemon profile's analytics
+   * project; the profile comes from the spawn args, never from the daemon's state file), else the existing
+   * working-directory, config and profile-fallback rules, plus where the project came from.
+   */
   private async resolveProject(workingDirectory: string): Promise<CoworkAttribution> {
     const profile = this.options.profile;
+    const background = await backgroundAttribution(profile);
+    if (background) return background;
     const config = await ConfigLoader.load(workingDirectory, profile ? { name: profile } : undefined);
     const project = config.codeMieProject ?? '';
     if (!project) throw new AnalyticsSourceError('Session project is unresolved; retrying before pinning or appending');

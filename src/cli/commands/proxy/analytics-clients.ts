@@ -18,7 +18,6 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { renderHint } from '@/utils/hint.js';
 import { ANALYTICS_CONNECTORS, type AnalyticsConnectorId } from './analytics-connectors.js';
 import { CLAUDE_CODE_OTLP_LABEL } from './claude-code-otlp-flow.js';
-import type { DoctorRemedies } from './doctor/plan.js';
 import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG, vendorFlag, type FlagRow } from './flag-list.js';
 import { hasClaudeCodeOtlpHooks } from './connectors/claude-code-otlp.js';
 import { readCodeMieDesktopGateway, readDesktopGateway } from './connectors/desktop.js';
@@ -303,30 +302,42 @@ export function failAggregateInvalidProjectList(
   return undefined;
 }
 
+/** What a member's configuration read answered: something to remove, nothing, or a read that failed. */
+export type MemberConfiguration = 'configured' | 'absent' | 'unchecked';
+
+async function readMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+  switch (member) {
+    case 'claudeDesktop':
+      // The applied config, or the CodeMie entry while another config is applied: disconnect cleans either.
+      return (await readDesktopGateway()) !== null || (await readCodeMieDesktopGateway()) !== null;
+    case 'vscodeClaudeCode':
+      return existsSync(getVsCodeProductDir(run.insiders));
+    case 'claudeCodeOtlp':
+      return await hasClaudeCodeOtlpHooks();
+    case 'copilotChatOtlp':
+      return await isConnectorActive(COPILOT_CHAT_OTLP_AGENT_NAME);
+    case 'copilotCliOtlp':
+      return await isConnectorActive(COPILOT_CLI_OTLP_AGENT_NAME);
+  }
+}
+
 /**
  * Whether a disconnect has something of the member to remove: Claude Desktop, Claude Code and the Copilot members
- * read connected to this proxy; the extension — its VS Code directory exists. Never rejects; a reader that fails
- * reads as configured.
+ * read connected to this proxy; the extension — its VS Code directory exists. Never rejects; a reader that fails is
+ * `unchecked`, which a disconnect treats as configured and a listing names as not checked.
  */
-export async function isMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+export async function memberConfiguration(member: AnalyticsMember, run: { insiders: boolean }): Promise<MemberConfiguration> {
   try {
-    switch (member) {
-      case 'claudeDesktop':
-        // The applied config, or the CodeMie entry while another config is applied: disconnect cleans either.
-        return (await readDesktopGateway()) !== null || (await readCodeMieDesktopGateway()) !== null;
-      case 'vscodeClaudeCode':
-        return existsSync(getVsCodeProductDir(run.insiders));
-      case 'claudeCodeOtlp':
-        return await hasClaudeCodeOtlpHooks();
-      case 'copilotChatOtlp':
-        return await isConnectorActive(COPILOT_CHAT_OTLP_AGENT_NAME);
-      case 'copilotCliOtlp':
-        return await isConnectorActive(COPILOT_CLI_OTLP_AGENT_NAME);
-    }
+    return (await readMemberConfigured(member, run)) ? 'configured' : 'absent';
   } catch (error) {
     logger.debug(`[proxy] ${member} configuration read failed; counted as configured`, ...sanitizeLogArgs(error));
-    return true;
+    return 'unchecked';
   }
+}
+
+/** {@link memberConfiguration} as a yes or no: a reader that fails reads as configured. Never rejects. */
+export async function isMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+  return (await memberConfiguration(member, run)) !== 'absent';
 }
 
 function row({ client, label, lookedUp, connected, aggregateFlag, otherGateway = false, routed = false }: {
@@ -440,10 +451,10 @@ export const EXTENSION_ANALYTICS_ON = `analytics on (${USES_CLAUDE_LOGIN}; model
 export const EXTENSION_ANALYTICS_ON_OTHER_GATEWAY = `analytics on (${USES_OTHER_GATEWAY}; model routing unchanged)`;
 
 /** The note of an extension routed through CodeMie, with the command that gives it back its Claude login. */
-export function routedExtensionNote(flag: string, remedies: DoctorRemedies): string {
+export function routedExtensionNote(flag: string): string {
   const insiders = flag.endsWith('--insiders') ? ' --insiders' : '';
   return 'routed through the proxy — ' +
-    `to use your Claude login: ${remedies.disconnect(`--vscode-claude-code${insiders}`)}`;
+    `to use your Claude login: codemie proxy disconnect --vscode-claude-code${insiders}`;
 }
 
 /**
@@ -452,22 +463,22 @@ export function routedExtensionNote(flag: string, remedies: DoctorRemedies): str
  * comes first) names no command for a found client. Undefined for a connected client, except the extension, whose
  * analytics-on state says whether its model route is CodeMie's (and how to give it back).
  */
-export function analyticsClientHint(row: AnalyticsClientRow, commands: boolean, remedies: DoctorRemedies): string | undefined {
+export function analyticsClientHint(row: AnalyticsClientRow, commands: boolean): string | undefined {
   if (row.client === 'vscode-claude-code' && row.connected) {
-    if (row.routed) return routedExtensionNote(row.flag, remedies);
+    if (row.routed) return routedExtensionNote(row.flag);
     if (!row.otherGateway) return EXTENSION_ANALYTICS_ON;
     const insiders = row.flag.endsWith('--insiders') ? ' --insiders' : '';
     return commands
-      ? `${EXTENSION_ANALYTICS_ON_OTHER_GATEWAY} — to route it through the proxy: ${remedies.connect(`--vscode-claude-code${insiders}`)}`
+      ? `${EXTENSION_ANALYTICS_ON_OTHER_GATEWAY} — to route it through the proxy: codemie proxy connect --vscode-claude-code${insiders}`
       : EXTENSION_ANALYTICS_ON_OTHER_GATEWAY;
   }
   if (row.connected) return undefined;
   if (row.found && !commands) return 'not connected';
-  const command = remedies.connect(row.flag);
+  const command = `codemie proxy connect ${row.flag}`;
   if (row.client === 'claude-desktop' && row.otherGateway && commands) {
     return renderHint({
       reason: 'uses another gateway',
-      command: remedies.connect('--claude-desktop'),
+      command: 'codemie proxy connect --claude-desktop',
     });
   }
   return renderHint({ reason: row.found ? 'not connected' : 'not found', command });

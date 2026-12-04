@@ -22,14 +22,15 @@ import {
   type RequestedDaemonConfig,
 } from './connect-orchestrator.js';
 import { isRestartableState, startFromState } from './otlp-cold-start.js';
+import { printAnalyticsProject } from './analytics-project-report.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 
 export interface ProxyStartOptions {
   port?: string;
   profile?: string;
 }
 
-/** The port in `value`, or `fallback` when it is empty. Throws a `ConfigurationError` when it is not a positive integer. */
-export function parsePortOption(value: string | undefined, fallback: number): number {
+function parsePortOption(value: string | undefined, fallback: number): number {
   if (!value) {
     return fallback;
   }
@@ -51,7 +52,8 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   const config = await ConfigLoader.load(process.cwd(), profileName ? { name: profileName } : undefined);
   const profile = config.name ?? 'default';
   const projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
-
+  // The sync URLs are the stored destination's; the request project stays this profile's.
+  const analytics = await daemonAnalyticsOf(config);
   const requestedDaemon: RequestedDaemonConfig = {
     profile,
     port: requestedPort,
@@ -76,12 +78,11 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     await recordConnection(state);
     console.log(chalk.green(`✓ Proxy already running at ${state.url}  (profile: ${state.profile})`));
   };
-
   const first = await readDaemonStatus();
-  if (first.running && first.state && daemonMatchesRequest(first.state, requestedDaemon) &&
-    !(await isOlderDaemon(first.state))) {
+  if (first.running && first.state && daemonMatchesRequest(first.state, requestedDaemon) && !(await isOlderDaemon(first.state))) {
     await alreadyRunning(first.state);
     await moveClientsToNamedKeys(first.state, new Map());
+    await printAnalyticsProject({ profile: first.state.profile });
     return;
   }
 
@@ -107,6 +108,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     }
 
     const daemonState = await spawnForProfile(prepared, profile, {
+      ...analytics,
       port: requestedPort,
       projectBinding,
       writeRecord: await shouldWriteConnectionRecord(opts.profile),
@@ -116,4 +118,5 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     return daemonState;
   });
   await moveClientsToNamedKeys(runningState, new Map());
+  await printAnalyticsProject({ profile: runningState.profile });
 }

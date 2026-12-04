@@ -219,6 +219,33 @@ describe('disconnectTargets', () => {
 
     expect(process.exitCode).toBe(1);
   });
+
+  it('keeps the stored background destination and the consent answers byte for byte (AC12)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'disconnect-records-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeStoredDestination, storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      const { answerKeyOf, projectConsentPath, writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      const destination = { project: 'proj', environmentUrl: 'https://api.example.com', owner: 'u@example.com', loginUrl: 'https://api.example.com' };
+      await writeStoredDestination(destination);
+      await writeAnswer(answerKeyOf(destination), 'no');
+      const { readFile } = await import('node:fs/promises');
+      const before = [await readFile(storedDestinationPath()), await readFile(projectConsentPath())];
+      vi.doMock('../connectors/claude-code-otlp.js', () => ({
+        removeClaudeCodeOtlpConfig: vi.fn().mockResolvedValue({ removed: true, path: '/home/u/.claude/settings.json', mode: 'full' }),
+      }));
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: { claudeCodeOtlp: true } });
+
+      expect(await readFile(storedDestinationPath())).toEqual(before[0]);
+      expect(await readFile(projectConsentPath())).toEqual(before[1]);
+    } finally {
+      vi.unstubAllEnvs();
+      await (await import('@/utils/logger.js')).logger.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 });
 
 describe('disconnectTargets — the analytics aggregates', () => {
@@ -234,7 +261,8 @@ describe('disconnectTargets — the analytics aggregates', () => {
   async function machine(
     found: Array<'desktop' | 'vscode' | 'vscodeInsiders' | 'claude'>,
     configured: Array<
-      'desktop' | 'desktopProxy' | 'claudeCode' | 'routeStable' | 'routeInsiders' | 'foreignStable' | 'foreignInsiders'
+      'desktop' | 'desktopProxy' | 'desktopThrows' | 'claudeCode' | 'routeStable' | 'routeInsiders'
+      | 'routeStableThrows' | 'foreignStable' | 'foreignInsiders'
     > = [],
   ): Promise<void> {
     if (found.includes('desktop')) await mkdir(join(home, 'Applications', 'Claude.app'), { recursive: true });
@@ -264,7 +292,10 @@ describe('disconnectTargets — the analytics aggregates', () => {
       return {
         ...actual,
         removeDesktopConfig: removers.desktop,
-        readDesktopGateway: configured.includes('desktopProxy') ? async () => ({ port: 4001 }) : actual.readDesktopGateway,
+        readDesktopGateway: async (...args: Parameters<typeof actual.readDesktopGateway>) => {
+          if (configured.includes('desktopThrows')) throw new Error('Claude Desktop config unreadable');
+          return configured.includes('desktopProxy') ? { port: 4001 } : actual.readDesktopGateway(...args);
+        },
       };
     });
     vi.doMock('@/telemetry/clients/claude-desktop/claude-desktop.gateway.js', async (importOriginal) => ({
@@ -275,10 +306,13 @@ describe('disconnectTargets — the analytics aggregates', () => {
       ...(await importOriginal<typeof import('../connectors/vscode-claude-code.js')>()),
       removeVsCodeClaudeCodeConfig: removers.vscode,
       // The extension's route in an edition's settings.json, pointed at a local CodeMie gateway.
-      readVsCodeClaudeCodeGateway: async (_key: string, insiders = false) =>
-        configured.includes(insiders ? 'routeInsiders' : 'routeStable') ? { port: 4001, key: 'named' } : null,
+      readVsCodeClaudeCodeGateway: async (_key: string, insiders = false) => {
+        if (!insiders && configured.includes('routeStableThrows')) throw new Error('settings.json unreadable');
+        return configured.includes(insiders ? 'routeInsiders' : 'routeStable') ? { port: 4001, key: 'named' } : null;
+      },
       // What the client-target table asks: the route is CodeMie's (`ours`), another gateway's (`foreign`) or none.
       readVsCodeClaudeCodeRouteState: async (_key: string, insiders = false) => {
+        if (!insiders && configured.includes('routeStableThrows')) throw new Error('settings.json unreadable');
         if (configured.includes(insiders ? 'routeInsiders' : 'routeStable')) return 'ours';
         return configured.includes(insiders ? 'foreignInsiders' : 'foreignStable') ? 'foreign' : 'none';
       },
@@ -515,6 +549,159 @@ describe('disconnectTargets — the analytics aggregates', () => {
 
     expect(printed.some((line) => line.includes('✗ VS Code Claude Code — VS Code user data directory not found'))).toBe(true);
     expect(process.exitCode).toBe(1);
+  });
+
+  describe('--claude-otlp lists the routed apps and asks before any change (AC15)', () => {
+    let confirmReplace: ReturnType<typeof vi.fn>;
+    let stderr: string[];
+    const isTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    const lines = (): string[] => printed.map(stripVTControlCharacters);
+
+    function terminal(answer: boolean | 'none'): void {
+      Object.defineProperty(process.stdin, 'isTTY', { value: answer !== 'none', configurable: true });
+      confirmReplace = vi.fn().mockResolvedValue(answer === true);
+      vi.doMock('../connect-destination.js', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('../connect-destination.js')>()),
+        confirmReplace,
+      }));
+    }
+
+    beforeEach(() => {
+      stderr = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        stderr.push(String(chunk));
+        return true;
+      });
+    });
+
+    afterEach(() => {
+      vi.doUnmock('../connect-destination.js');
+      if (isTTY) Object.defineProperty(process.stdin, 'isTTY', isTTY);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    });
+
+    it('Desktop and the stable extension routed: both listed, one question, removed on Confirm', async () => {
+      await machine(['desktop', 'vscode', 'claude'], ['desktopProxy', 'routeStable']);
+      terminal(true);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      expect(await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] })).toBe(true);
+
+      expect(lines()).toContain('  - Claude Desktop');
+      expect(lines()).toContain('  - VS Code Claude Code extension');
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      expect(removers.desktop).toHaveBeenCalled();
+      expect(removers.vscode.mock.calls).toEqual([['codemie-proxy', false]]);
+      expect(removers.claudeCode).toHaveBeenCalled();
+    });
+
+    it('Decline changes no client file and resolves true', async () => {
+      await machine(['desktop', 'vscode', 'claude'], ['desktopProxy', 'routeStable']);
+      terminal(false);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      expect(await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] })).toBe(true);
+
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      expect(removers.desktop).not.toHaveBeenCalled();
+      expect(removers.vscode).not.toHaveBeenCalled();
+      expect(removers.claudeCode).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(0);
+    });
+
+    it('an edition whose route check throws: listed as could not be checked, asked about, removed on Confirm', async () => {
+      await machine(['vscode', 'claude'], ['routeStableThrows']);
+      terminal(true);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(lines()).toContain('  - VS Code Claude Code extension (could not be checked)');
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      expect(removers.vscode.mock.calls).toEqual([['codemie-proxy', false]]);
+    });
+
+    it('Claude Desktop whose config read fails: listed as could not be checked, asked about, removed on Confirm', async () => {
+      await machine(['desktop', 'claude'], ['desktopThrows']);
+      terminal(true);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(lines()).toContain('  - Claude Desktop (could not be checked)');
+      expect(lines()).not.toContain('  - Claude Desktop');
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      expect(removers.desktop).toHaveBeenCalled();
+    });
+
+    it('no app in the plan: no question, the hook connector still removed', async () => {
+      await machine(['claude'], ['claudeCode']);
+      terminal(false);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(confirmReplace).not.toHaveBeenCalled();
+      expect(removers.claudeCode).toHaveBeenCalled();
+    });
+
+    it('--yes asks nothing and removes the routes', async () => {
+      await machine(['desktop', 'vscode', 'claude'], ['desktopProxy', 'routeStable']);
+      terminal(false);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+      expect(confirmReplace).not.toHaveBeenCalled();
+      expect(removers.desktop).toHaveBeenCalled();
+      expect(removers.vscode).toHaveBeenCalled();
+      expect(stderr.join('')).not.toContain('Deprecated:');
+    });
+
+    it('unattended without --yes proceeds and writes the notice to stderr', async () => {
+      await machine(['desktop', 'vscode', 'claude'], ['desktopProxy', 'routeStable']);
+      terminal('none');
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(confirmReplace).not.toHaveBeenCalled();
+      expect(removers.desktop).toHaveBeenCalled();
+      expect(removers.vscode).toHaveBeenCalled();
+      expect(stderr.join('')).toContain(
+        'Deprecated: codemie proxy disconnect --claude-otlp without --yes in a non-interactive run — use codemie proxy disconnect --claude-otlp --yes instead'
+      );
+    });
+
+    it('the stored destination and the consent answer stay byte for byte on Confirm', async () => {
+      await machine(['desktop', 'vscode', 'claude'], ['desktopProxy', 'routeStable']);
+      terminal(true);
+      const { writeStoredDestination, storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      const { answerKeyOf, projectConsentPath, writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      const destination = { project: 'proj', environmentUrl: 'https://api.example.com', owner: 'u@example.com', loginUrl: 'https://api.example.com' };
+      await writeStoredDestination(destination);
+      await writeAnswer(answerKeyOf(destination), 'yes');
+      const { readFile } = await import('node:fs/promises');
+      const before = [await readFile(storedDestinationPath()), await readFile(projectConsentPath())];
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      expect(await readFile(storedDestinationPath())).toEqual(before[0]);
+      expect(await readFile(projectConsentPath())).toEqual(before[1]);
+    });
+
+    it('--claude-desktop alone asks nothing', async () => {
+      await machine(['desktop'], ['desktopProxy']);
+      terminal(false);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: { claudeDesktop: true } });
+
+      expect(confirmReplace).not.toHaveBeenCalled();
+      expect(removers.desktop).toHaveBeenCalled();
+    });
   });
 
   it('bare disconnect lists the two aggregates', async () => {

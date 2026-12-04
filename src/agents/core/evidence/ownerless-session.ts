@@ -10,6 +10,8 @@ import { logger } from '@/utils/logger.js';
  * resumed or forked session of unknown scope. This marker records only that the session began without an owner:
  * the gate lets such a session establish its first record once the user signs in. A resumed session leaves no
  * marker, so it stays stopped. Holds a path-free session hash and a timestamp, never an identity.
+ * The same marker admits a fresh session whose first stamp was refused because its analytics project could not be looked
+ * up (`OtlpAgentAdapter`, `unresolved-start.ts`): it too makes its first record at a later hook.
  */
 
 /** A session that never prompts again leaves its marker behind only this long. */
