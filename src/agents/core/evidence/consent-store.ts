@@ -199,11 +199,6 @@ export async function consentStatus(ref: string, scope: ConsentScope, cwd?: stri
   }
 }
 
-/** Whether the entry a record froze is still connected for this scope; any doubt is false. */
-export async function consentHolds(ref: string, scope: ConsentScope, cwd?: string): Promise<boolean> {
-  return (await consentStatus(ref, scope, cwd)) === 'holds';
-}
-
 /** Serializes every load-modify-save of the store across processes (a concurrent revoke must not be undone by a connect). */
 async function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   const lock = await acquirePidLock(`${consentStorePath()}.lock`, { mode: 'wait', budgetMs: 10_000 });

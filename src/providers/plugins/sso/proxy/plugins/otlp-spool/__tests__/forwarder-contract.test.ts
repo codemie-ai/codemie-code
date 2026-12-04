@@ -20,7 +20,7 @@ const writeAcceptedMock = vi.fn(async (_key: string, _sessionId: string, _projec
 const writeEndedMock = vi.fn(async (_key: string, _sessionId: string) => undefined);
 /** A status write that records a destination intent fails (the spool's own storage is unwritable too). */
 const statusFaults = vi.hoisted(() => ({ intentWriteFails: false }));
-const consentHoldsMock = vi.fn();
+const consentStatusMock = vi.fn();
 const noteFailureMock = vi.fn(async () => 'noted');
 const refreshPolicyMock = vi.fn();
 const snapshotNdjsonMock = vi.fn();
@@ -78,7 +78,7 @@ vi.mock('@/agents/core/evidence/accepted-marker.js', async (importOriginal) => {
     },
   };
 });
-vi.mock('@/agents/core/evidence/consent-store.js', () => ({ consentHolds: consentHoldsMock, consentStatus: vi.fn(async () => 'holds') }));
+vi.mock('@/agents/core/evidence/consent-store.js', () => ({ consentStatus: consentStatusMock }));
 vi.mock('@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js', () => ({
   readClaudeAnalyticsPreferences: vi.fn().mockResolvedValue({ kind: 'ok', value: { collectionGeneration: 0 } }),
 }));
@@ -120,7 +120,7 @@ describe('new-contract forwarding', () => {
     getPolicyStateMock.mockResolvedValue(policy(['1']));
     snapshotPendingHookRecordsMock.mockResolvedValue(batch);
     isStoppedMock.mockResolvedValue(false);
-    consentHoldsMock.mockResolvedValue(true);
+    consentStatusMock.mockResolvedValue('holds');
     snapshotNdjsonMock.mockResolvedValue(null);
     snapshotBytesMock.mockResolvedValue(null);
     statusFaults.intentWriteFails = false;
@@ -326,7 +326,7 @@ describe('new-contract forwarding', () => {
 
   it('revoked consent stops the bound session and never sends a downgraded request', async () => {
     readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
-    consentHoldsMock.mockResolvedValue(false);
+    consentStatusMock.mockResolvedValue('revoked');
     await run();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(writeStopMock).toHaveBeenCalledWith(expect.any(String), 'consent_revoked', 's1');

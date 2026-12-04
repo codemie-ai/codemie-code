@@ -6,7 +6,7 @@ import { isProxyOrigin, readRecord, recordKey, type EvidenceRecord } from '@/age
 import type { SSOAuth } from '../../../auth/index.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
-import { consentHolds } from '@/agents/core/evidence/consent-store.js';
+import { consentStatus } from '@/agents/core/evidence/consent-store.js';
 import { currentGeneration, hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
 import { stopIntentPending } from './stop-intent.js';
 import { classifySession, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
@@ -34,8 +34,9 @@ export interface EvidenceContext {
 /**
  * Whether this session may make a NEW network send right now (checked at tick and before every attempt).
  * A stopped session sends nothing, backlog included. For the new contract the frozen collection generation must
- * equal the current one and a frozen consent entry must still hold; a mismatch persists a stop (never a downgrade
- * that would send under another scope). Unreadable evidence is no send, never open.
+ * equal the current one and a frozen consent entry must still hold; a changed generation or a revoked consent
+ * persists a stop (never a downgrade that would send under another scope). What cannot be told (unreadable
+ * preferences, a consent that cannot be told) is no send and no stop: the next check decides.
  */
 export async function sendGuard(key: string, record: EvidenceRecord): Promise<boolean> {
   if ((await isStopped(key)) || (await stopIntentPending(key, record.session_id))) return false;
@@ -56,9 +57,13 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
       await writeStop(key, 'consent_project_unsupported', record.session_id);
       return false;
     }
-    if (record.consent_ref && !(await consentHolds(record.consent_ref, scopeOf(record)))) {
-      await writeStop(key, 'consent_revoked', record.session_id);
-      return false;
+    if (record.consent_ref) {
+      const consent = await consentStatus(record.consent_ref, scopeOf(record));
+      if (consent === 'unknown') return false;
+      if (consent === 'revoked') {
+        await writeStop(key, 'consent_revoked', record.session_id);
+        return false;
+      }
     }
     return true;
   } catch {
