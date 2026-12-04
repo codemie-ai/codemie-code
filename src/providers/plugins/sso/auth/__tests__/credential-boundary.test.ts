@@ -19,7 +19,11 @@ const SRC_DIR = join(REPO_ROOT, 'src');
 
 /** Lint a snippet as if it were the given existing source file (the config is type-aware, so the path must be in tsconfig). */
 async function lintAs(code: string, filePath: string): Promise<ESLint.LintResult> {
-  const eslint = new ESLint({ cwd: REPO_ROOT });
+  // With CI=true, typescript-estree's single-run inference lints the on-disk file instead of the snippet.
+  const eslint = new ESLint({
+    cwd: REPO_ROOT,
+    overrideConfig: { languageOptions: { parserOptions: { disallowAutomaticSingleRunInference: true } } },
+  });
   const [result] = await eslint.lintText(code, { filePath: join(REPO_ROOT, filePath) });
   return result;
 }
