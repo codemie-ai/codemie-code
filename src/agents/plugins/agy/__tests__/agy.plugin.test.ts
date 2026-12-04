@@ -200,6 +200,19 @@ describe('parseAgyVersion', () => {
   });
 });
 
+/** Runs each test of the enclosing describe as if on `platform`: the agy lookup differs on Windows. */
+function runEachTestOn(platform: NodeJS.Platform): void {
+  const originalPlatform = process.platform;
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+  });
+}
+
 describe('AgyPlugin', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -241,15 +254,7 @@ describe('AgyPlugin', () => {
   });
 
   describe('on Windows, where the launcher finds agy through PATH alone', () => {
-    const originalPlatform = process.platform;
-
-    beforeEach(() => {
-      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    });
-
-    afterEach(() => {
-      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-    });
+    runEachTestOn('win32');
 
     it('is not installed when agy is only at the installer location', async () => {
       mocks.commandExists.mockResolvedValue(false);
@@ -268,7 +273,9 @@ describe('AgyPlugin', () => {
     });
   });
 
-  describe('getVersion', () => {
+  describe('getVersion on Linux and macOS', () => {
+    runEachTestOn('linux');
+
     it('reads the agy on PATH first', async () => {
       mocks.exec.mockResolvedValue({ code: 0, stdout: '1.5.24', stderr: '' });
 
@@ -290,7 +297,9 @@ describe('AgyPlugin', () => {
     });
   });
 
-  describe('isInstalled', () => {
+  describe('isInstalled on Linux and macOS', () => {
+    runEachTestOn('linux');
+
     it('is true when agy is on PATH', async () => {
       mocks.commandExists.mockResolvedValue(true);
 
