@@ -151,6 +151,10 @@ export const AgyPluginMetadata: AgentMetadata = {
 
   supportedVersion: AGY_SUPPORTED_VERSION,
   minimumSupportedVersion: AGY_MINIMUM_SUPPORTED_VERSION,
+  // agy updates itself and its installer cannot pin a version: a newer 1.x is expected,
+  // and agy's own updater is the way up from an older one.
+  acceptsSupportedMajor: true,
+  upgradeCommand: 'agy update',
 
   envMapping: {
     baseUrl: ['AGY_LLM_GATEWAY_URL'],

@@ -581,7 +581,7 @@ agy's own flags (`--continue`, `--mode`, `--output-format`, …) pass through un
 
 | What | How |
 |---|---|
-| **Install and updates** | `codemie install agy` runs Google's installer (`install.sh` on Linux/macOS → `~/.local/bin/agy`, `install.ps1` on Windows → `%LOCALAPPDATA%\agy\bin`) and always installs the latest version. agy updates itself (`agy update`), so `codemie update` does not manage it. |
+| **Install and updates** | `codemie install agy` runs Google's installer (`install.sh` on Linux/macOS → `~/.local/bin/agy`, `install.ps1` on Windows → `%LOCALAPPDATA%\agy\bin`) and always installs the latest version. agy updates itself (`agy update`), so `codemie update` does not manage it. Any agy 1.x from 1.5.24 on is accepted; an older one does not start, and the message names `agy update`. |
 | **Model routing** | CodeMie runs agy in its enterprise model gateway mode (OpenAI-compatible) through the CodeMie proxy, so any model in the CodeMie catalog works (Gemini, Claude, GPT). No Google sign-in is needed. The profile model is the default; the other catalog models are listed in `/model`. |
 | **Session analytics** | A small agy plugin in `~/.gemini/config/plugins/codemie` calls `codemie hook` on SessionStart and Stop. CodeMie reads agy transcripts (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`) for metrics, conversation sync and `codemie analytics` cost. |
 | **Skills and assistants** | `codemie setup skills --agent agy` and `codemie setup assistants --agent agy` write to `.agents/skills` (local) or `~/.agents/skills` (global). |

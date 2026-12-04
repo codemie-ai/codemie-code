@@ -1,3 +1,5 @@
+import type { AgentMetadata } from './types.js';
+
 /**
  * User-facing aliases for agent-management and launcher commands.
  *
@@ -39,6 +41,11 @@ export function getAgentLauncherCommand(name: string): string {
 /** Convenience for install-command hints. */
 export function getAgentInstallCommand(name: string): string {
   return `codemie install ${getUserFacingAgentName(name)}`;
+}
+
+/** The command the version notices and `codemie doctor` name to reach a supported version. */
+export function getAgentUpgradeCommand(metadata: Pick<AgentMetadata, 'name' | 'upgradeCommand'>): string {
+  return metadata.upgradeCommand ?? `codemie install ${metadata.name} --supported`;
 }
 
 /** Convenience for uninstall-command hints. */

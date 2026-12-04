@@ -255,6 +255,13 @@ export interface AgentMetadata {
   acceptsSupportedMajor?: boolean;
 
   /**
+   * Command the version notices and `codemie doctor` name to reach a supported version.
+   * Default: `codemie install <name> --supported`. An agent CodeMie cannot pin to a
+   * version names its own updater instead.
+   */
+  upgradeCommand?: string;
+
+  /**
    * Oldest version that still works with CodeMie. Versions below this are
    * known-broken (protocol breaks), so startup is refused — the only hard gate
    * left in version handling.

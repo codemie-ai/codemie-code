@@ -1,4 +1,5 @@
 import { AgentMetadata, AgentAdapter, AgentConfig, MCPConfigSummary, ExtensionsScanSummary, VersionCompatibilityResult, AgentAdapterType } from './types.js';
+import { getAgentUpgradeCommand } from './agent-aliases.js';
 import * as npm from '../../utils/processes.js';
 // Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
 import { VERSION_PROBE_OPTIONS } from '@/utils/exec.js';
@@ -604,7 +605,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         console.error();
         console.error(chalk.yellow(`⚠  ${notice}`));
         console.error(chalk.white('   Continuing. To switch to the recommended version, run:'));
-        console.error(chalk.blueBright(`     codemie install ${this.name} --supported`));
+        console.error(chalk.blueBright(`     ${getAgentUpgradeCommand(this.metadata)}`));
         console.error();
       }
 
@@ -648,7 +649,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     const minimumDisplay = compat.minimumSupportedVersion ?? 'unknown';
     const message =
       `${this.displayName} v${installedDisplay} is below the minimum supported version ` +
-      `v${minimumDisplay}. Run: codemie install ${this.name} --supported`;
+      `v${minimumDisplay}. Run: ${getAgentUpgradeCommand(this.metadata)}`;
 
     if (this.metadata.silentMode) {
       // In silent/ACP mode stdout is a JSON-RPC stream — never write prose to it.
@@ -672,7 +673,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     console.error();
     console.error(chalk.white('  This version is known to be incompatible with CodeMie.'));
     console.error(chalk.white('  Upgrade with:'));
-    console.error(chalk.blueBright(`     codemie install ${this.name} --supported`));
+    console.error(chalk.blueBright(`     ${getAgentUpgradeCommand(this.metadata)}`));
     console.error();
     process.exit(1);
   }
