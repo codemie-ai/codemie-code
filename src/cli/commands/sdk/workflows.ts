@@ -150,7 +150,7 @@ async function runWorkflowCommand(
   try {
     // Acquire the client before the spinner: ora swallows keystrokes, and the
     // re-login prompt must be answerable. JSON mode must never prompt.
-    const client = await getSdkClient({ nonInteractive: format === "json" });
+    const client = await getSdkClient({ json: format === "json" });
     spinner = format === "json" ? undefined : ora(spinnerText).start();
     result = await execute(client);
     spinner?.stop();

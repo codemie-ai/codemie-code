@@ -115,12 +115,12 @@ describe("workflows validate", () => {
     expect(oraMock).not.toHaveBeenCalled();
   });
 
-  it("--format json acquires the client non-interactively and before any spinner", async () => {
+  it("--format json acquires the client in json mode and before any spinner", async () => {
     const utils = await import("../utils/cli-utils.js");
     svc.validateWorkflow.mockResolvedValue({});
     const cfg = file("f.yaml", "a");
     await run("validate", "--config", cfg, "--project", "P", "--format", "json");
-    expect(utils.getSdkClient).toHaveBeenLastCalledWith({ nonInteractive: true });
+    expect(utils.getSdkClient).toHaveBeenLastCalledWith({ json: true });
   });
 
   it("text mode creates the client before the spinner starts", async () => {
@@ -128,7 +128,7 @@ describe("workflows validate", () => {
     svc.validateWorkflow.mockResolvedValue({});
     const cfg = file("f.yaml", "a");
     await run("validate", "--config", cfg, "--project", "P");
-    expect(utils.getSdkClient).toHaveBeenLastCalledWith({ nonInteractive: false });
+    expect(utils.getSdkClient).toHaveBeenLastCalledWith({ json: false });
     const clientOrder = vi.mocked(utils.getSdkClient).mock.invocationCallOrder.at(-1) ?? 0;
     expect(clientOrder).toBeLessThan(oraMock.mock.invocationCallOrder[0]);
   });
