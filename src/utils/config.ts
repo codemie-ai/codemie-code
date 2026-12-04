@@ -79,6 +79,12 @@ export interface ModelResolution {
 
 type ConfigSource = ConfigWithSource['source'];
 
+/** Options for `ConfigLoader.load()`. When `ignoreLocalConfig` is omitted or false, the repository's `.codemie` config is layered over the global profile. */
+export interface LocalConfigLoadOptions {
+  /** When true, nothing is read from the repository's `.codemie` config or its `.env` file; only the global config, process environment and CLI overrides apply. */
+  ignoreLocalConfig?: boolean;
+}
+
 interface LayeredResolution {
   config: CodeMieConfigOptions;
   sources: Record<string, ConfigWithSource>;
@@ -221,9 +227,10 @@ export class ConfigLoader {
   static async load(
     workingDir: string = process.cwd(),
     cliOverrides?: Partial<CodeMieConfigOptions>,
-    envDir: string = workingDir
+    envDir: string = workingDir,
+    loadOptions?: LocalConfigLoadOptions
   ): Promise<CodeMieConfigOptions> {
-    const { config } = await this.resolveLayered(workingDir, cliOverrides, envDir);
+    const { config } = await this.resolveLayered(workingDir, cliOverrides, envDir, loadOptions);
     return config;
   }
 
@@ -239,8 +246,10 @@ export class ConfigLoader {
   private static async resolveLayered(
     workingDir: string,
     cliOverrides: Partial<CodeMieConfigOptions> | undefined,
-    envDir: string
+    envDir: string,
+    loadOptions?: LocalConfigLoadOptions
   ): Promise<LayeredResolution> {
+    const ignoreLocal = loadOptions?.ignoreLocalConfig === true;
     const merge = this.createLayerMerge();
 
     // 5. Built-in defaults (lowest priority)
@@ -256,13 +265,18 @@ export class ConfigLoader {
       'default'
     );
 
-    const selectedProfileName = await this.resolveProfileName(workingDir, cliOverrides?.name);
+    // When the local file is ignored, its activeProfile is ignored too: the profile is the explicit name or the global active profile.
+    const selectedProfileName = ignoreLocal
+      ? cliOverrides?.name
+      : await this.resolveProfileName(workingDir, cliOverrides?.name);
 
     // Determine which local profile to overlay. The local activeProfile represents the
     // team's project defaults for this repository. When a different global profile is
     // selected via --profile, those project defaults should still apply unless the
     // repository explicitly defines an override for the selected profile name.
-    const localProfileName = await this.resolveLocalProfileName(workingDir, selectedProfileName);
+    const localProfileName = ignoreLocal
+      ? undefined
+      : await this.resolveLocalProfileName(workingDir, selectedProfileName);
 
     // 4. Global config (~/.codemie/codemie-cli.config.json)
     merge.apply(await this.loadGlobalConfigProfile(selectedProfileName), 'global');
@@ -270,7 +284,8 @@ export class ConfigLoader {
     // 3. Project-local config (.codemie/codemie-cli.config.json) — provider identity
     // (name/model/baseUrl/apiKey/etc.). Repo/tooling-context fields no longer live on
     // the profile; they resolve independently below via resolveWorkspace().
-    const localConfig = await this.loadLocalConfigProfile(workingDir, localProfileName);
+    // Not read when the local file is ignored, so none of its values enter the merge.
+    const localConfig = ignoreLocal ? {} : await this.loadLocalConfigProfile(workingDir, localProfileName);
 
     // When the selected global profile differs from the team's local profile, the local
     // team profile must not replace provider, model, or credentials — apply none of it.
@@ -284,12 +299,17 @@ export class ConfigLoader {
     const identityIsAuthoritative = await this.applyWorkspaceLayers(
       merge,
       workingDir,
-      { selectedName: selectedProfileName, localName: localProfileName, isLocalProfile: Object.keys(effectiveLocalConfig).length > 0 }
+      {
+        selectedName: selectedProfileName,
+        localName: localProfileName,
+        isLocalProfile: Object.keys(effectiveLocalConfig).length > 0,
+        ignoreLocal
+      }
     );
     const preEnvModel = merge.config.model;
 
-    // 2. Environment variables (load .env first if in project)
-    await this.loadDotenv(envDir);
+    // 2. Environment variables (load the project's .env first, unless the local config is ignored: that .env belongs to the repository)
+    if (!ignoreLocal) await this.loadDotenv(envDir);
     merge.apply(this.envLayer(cliOverrides, identityIsAuthoritative, merge.config.debug), envLayerSource);
 
     // 1. CLI arguments (highest priority)
@@ -336,7 +356,7 @@ export class ConfigLoader {
   private static async applyWorkspaceLayers(
     merge: LayerMerge,
     workingDir: string,
-    names: { selectedName?: string; localName?: string; isLocalProfile: boolean }
+    names: { selectedName?: string; localName?: string; isLocalProfile: boolean; ignoreLocal?: boolean }
   ): Promise<boolean> {
     const resolution = await this.resolveIdentityFor(workingDir, names);
     const identityIsAuthoritative = resolution.state === 'own' || resolution.state === 'none';
@@ -440,8 +460,12 @@ export class ConfigLoader {
    */
   static async resolveProfileIdentity(
     workingDir: string,
-    profileName?: string
+    profileName?: string,
+    ignoreLocalConfig = false
   ): Promise<ProfileIdentityResolution> {
+    if (ignoreLocalConfig) {
+      return this.resolveIdentityFor(workingDir, { selectedName: profileName, isLocalProfile: false, ignoreLocal: true });
+    }
     const selectedName = await this.resolveProfileName(workingDir, profileName);
     const localName = await this.resolveLocalProfileName(workingDir, selectedName);
     const isLocalProfile = !(selectedName && localName && selectedName !== localName)
@@ -452,11 +476,14 @@ export class ConfigLoader {
   /** resolveProfileIdentity() for profile names load() has already resolved (avoids re-reading the local config). */
   private static async resolveIdentityFor(
     workingDir: string,
-    names: { selectedName?: string; localName?: string; isLocalProfile: boolean }
+    names: { selectedName?: string; localName?: string; isLocalProfile: boolean; ignoreLocal?: boolean }
   ): Promise<ProfileIdentityResolution> {
-    const { selectedName, localName, isLocalProfile } = names;
+    const { selectedName, localName, isLocalProfile, ignoreLocal } = names;
     const globalMulti = await this.loadMultiProviderConfig();
-    const localMulti = await this.loadLocalMultiProviderConfig(workingDir);
+    // An empty local config (the shape loadLocalMultiProviderConfig returns when no local file exists), so the local workspace is not read when the local config is ignored.
+    const localMulti: MultiProviderConfig = ignoreLocal
+      ? { version: 2, activeProfile: 'default', profiles: {} }
+      : await this.loadLocalMultiProviderConfig(workingDir);
     const workspace: WorkspaceConfig = localMulti.workspace != null
       ? localMulti.workspace
       : (globalMulti.workspace ?? {});
@@ -574,7 +601,8 @@ export class ConfigLoader {
   }
 
   /** Whether the profile in use (explicit `profileName`, else the active one) is defined in the local config. */
-  static async isLocalProfile(workingDir: string, profileName?: string): Promise<boolean> {
+  static async isLocalProfile(workingDir: string, profileName?: string, ignoreLocalConfig = false): Promise<boolean> {
+    if (ignoreLocalConfig) return false;
     const selected = await this.resolveProfileName(workingDir, profileName);
     const localName = await this.resolveLocalProfileName(workingDir, selected);
     if (selected && localName && selected !== localName) return false;

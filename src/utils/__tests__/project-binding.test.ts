@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeProjectBinding, parseProjectBinding, sanitizeDisplayText } from '../project-binding.js';
+import { describeProjectBinding, isLocalConfigIgnored, parseProjectBinding, sanitizeDisplayText } from '../project-binding.js';
 import { renderProfileInfo } from '../profile.js';
 
 describe('project binding (EPMCDME-15411)', () => {
@@ -30,5 +30,12 @@ describe('project binding (EPMCDME-15411)', () => {
     expect(withProject).toContain('mtlx-csd');
     const without = renderProfileInfo({ profile: 'lite', provider: 'litellm', model: 'm' });
     expect(without).not.toContain('Project');
+  });
+
+  it('the ignore-local flag is on only for the value 1', () => {
+    expect(isLocalConfigIgnored({ CODEMIE_IGNORE_LOCAL_CONFIG: '1' })).toBe(true);
+    expect(isLocalConfigIgnored({ CODEMIE_IGNORE_LOCAL_CONFIG: '' })).toBe(false);
+    expect(isLocalConfigIgnored({ CODEMIE_IGNORE_LOCAL_CONFIG: 'true' })).toBe(false);
+    expect(isLocalConfigIgnored({})).toBe(false);
   });
 });

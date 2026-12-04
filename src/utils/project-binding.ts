@@ -16,6 +16,17 @@ export type ProjectBindingState = 'own' | 'none' | 'unowned' | 'local' | 'not-ap
 /** Output-only env var the launcher exports next to CODEMIE_PROFILE_NAME. Never an input to config loading. */
 export const PROJECT_BINDING_ENV = 'CODEMIE_PROJECT_BINDING';
 
+/**
+ * Set to `1` by the launcher when the user chose a global profile instead of the repository's local one.
+ * Hook processes reload config by profile name alone, so they read this flag to keep ignoring the repository's local config file.
+ */
+export const IGNORE_LOCAL_CONFIG_ENV = 'CODEMIE_IGNORE_LOCAL_CONFIG';
+
+/** True when `CODEMIE_IGNORE_LOCAL_CONFIG` is exactly `1`. Every reader of this flag goes through this function. */
+export function isLocalConfigIgnored(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[IGNORE_LOCAL_CONFIG_ENV] === '1';
+}
+
 const STATES: readonly ProjectBindingState[] = ['own', 'none', 'unowned', 'local', 'not-applicable'];
 
 /** Parse a binding value; unknown or missing values yield `undefined`. */

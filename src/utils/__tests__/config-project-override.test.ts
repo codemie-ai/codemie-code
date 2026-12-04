@@ -833,6 +833,51 @@ describe('ConfigLoader - workspace resolution and project-only composition', () 
         expect((await ConfigLoader.resolveProfileIdentity(workingDir, 'g')).projectOrigin).toBe('none');
       });
     });
+
+    describe('ignoreLocalConfig', () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+
+      async function setupSameNamePair() {
+        await writeGlobal('p', {
+          p: { provider: 'ai-run-sso', model: 'global-model', name: 'p', codeMieProject: 'global-proj' }
+        });
+        await writeLocal('p', {
+          p: { provider: 'ai-run-sso', model: 'local-model', name: 'p', codeMieProject: 'local-proj' }
+        });
+        await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_TIMEOUT=4242\n');
+      }
+
+      it('returns global values and no local project or dotenv value when set', async () => {
+        await setupSameNamePair();
+        const config = await ConfigLoader.load(workingDir, { name: 'p' }, workingDir, { ignoreLocalConfig: true });
+        expect(config.model).toBe('global-model');
+        expect(config.codeMieProject).toBe('global-proj');
+        expect(config.timeout).not.toBe(4242);
+      });
+
+      it('uses the global active profile when no name is given and the local file names another', async () => {
+        await setupSameNamePair();
+        await writeLocal('local-only', { 'local-only': { provider: 'ai-run-sso', model: 'lo', name: 'local-only' } });
+        const config = await ConfigLoader.load(workingDir, undefined, workingDir, { ignoreLocalConfig: true });
+        expect(config.model).toBe('global-model');
+      });
+
+      it('still returns the local overlay without the option', async () => {
+        await setupSameNamePair();
+        const config = await ConfigLoader.load(workingDir, { name: 'p' });
+        expect(config.model).toBe('local-model');
+        expect(config.timeout).toBe(4242);
+      });
+
+      it('resolveProfileIdentity and isLocalProfile honor the option', async () => {
+        await setupSameNamePair();
+        const identity = await ConfigLoader.resolveProfileIdentity(workingDir, 'p', true);
+        expect(identity.isLocalProfile).toBe(false);
+        expect(identity.identity.codeMieProject).toBe('global-proj');
+        expect(await ConfigLoader.isLocalProfile(workingDir, 'p')).toBe(true);
+        expect(await ConfigLoader.isLocalProfile(workingDir, 'p', true)).toBe(false);
+      });
+    });
   });
 });
 
