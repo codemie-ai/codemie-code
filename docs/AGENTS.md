@@ -318,11 +318,11 @@ codemie-agy-acp --profile work
 
 ## Gemini CLI
 
-> **Deprecated:** `codemie-gemini` now runs [Antigravity CLI](#antigravity-cli) (`codemie-agy`) in its place, with the same arguments, and prints a one-line notice on stderr. The launcher is removed on 2027-06-30. To run Gemini CLI itself, run `gemini`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
+> **Deprecated:** `codemie-gemini` now runs [Antigravity CLI](#antigravity-cli) (`codemie-agy`) in its place, with the same arguments, and `codemie install gemini` installs Antigravity CLI. Both print a one-line notice on stderr. The launcher is removed on 2027-06-30. To run Gemini CLI itself, run `gemini`. Skills and assistants set up for Gemini CLI are not carried over: set them up again with `--agent agy`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
 
 Google's Gemini AI coding assistant with advanced code understanding.
 
-**Installation:** `codemie install gemini`
+**Installation:** `codemie install gemini` now installs Antigravity CLI (see above)
 
 **Requirements:**
 - **Requires a valid Google Gemini API key** from https://aistudio.google.com/apikey
@@ -359,11 +359,11 @@ codemie-gemini --model gemini-2.5-flash "analyze code"  # With config override
 
 ## Gemini CLI ACP
 
-> **Deprecated:** `codemie-gemini-acp` now runs [Antigravity CLI ACP](#antigravity-cli-acp) (`codemie-agy-acp`) in its place and prints a one-line notice on stderr, so the ACP stream on stdout is unchanged. The launcher is removed on 2027-06-30.
+> **Deprecated:** `codemie-gemini-acp` now runs [Antigravity CLI ACP](#antigravity-cli-acp) (`codemie-agy-acp`) in its place, and `codemie install gemini-acp` installs Antigravity CLI ACP. Both print a one-line notice on stderr, so the ACP stream on stdout is unchanged. The launcher is removed on 2027-06-30.
 
 Gemini CLI adapter for IDE integration via ACP (Agent Communication Protocol).
 
-**Installation:** `codemie install gemini-acp`
+**Installation:** `codemie install gemini-acp` now installs Antigravity CLI ACP (see above)
 
 **What is ACP?**
 Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and Codex, Gemini CLI has **native** ACP support built into the same binary — `gemini --acp` — so no separate npm package is installed; `gemini-acp` reuses the exact `@google/gemini-cli` install as the regular `gemini` agent.

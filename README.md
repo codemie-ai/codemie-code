@@ -237,8 +237,8 @@ CodeMie installs external agents, routes them through the CodeMie proxy, and tra
 | Codex ACP | `codemie install codex-acp` | `codemie-codex-acp` | `@agentclientprotocol/codex-acp` |
 | Antigravity CLI | `codemie install agy` | `codemie-agy` | `agy` native binary (Google installer) |
 | Antigravity CLI ACP | `codemie install agy-acp` | `codemie-agy-acp` | `agy` (`acp` mode) |
-| Gemini CLI (deprecated) | `codemie install gemini` | `codemie-gemini` | `@google/gemini-cli` |
-| Gemini CLI ACP (deprecated) | `codemie install gemini-acp` | `codemie-gemini-acp` | `@google/gemini-cli` (`--acp` mode) |
+| Gemini CLI (deprecated, runs Antigravity CLI) | `codemie install gemini` | `codemie-gemini` | `agy` native binary |
+| Gemini CLI ACP (deprecated, runs Antigravity CLI ACP) | `codemie install gemini-acp` | `codemie-gemini-acp` | `agy` (`acp` mode) |
 | OpenCode | `codemie install opencode` | `codemie-opencode` | `opencode-ai` |
 | OpenCode ACP | `codemie install opencode-acp` | `codemie-opencode-acp` | `opencode-ai` (`acp` mode) |
 | Pi | `codemie install pi` | `codemie-pi` | `@earendil-works/pi-coding-agent` |
@@ -249,7 +249,7 @@ CodeMie installs external agents, routes them through the CodeMie proxy, and tra
 
 ACP agents are launched by your IDE, not directly — see [ACP Agent usage](#acp-agent-usage-in-ides-and-editors) below.
 
-`codemie-gemini` and `codemie-gemini-acp` are deprecated: they now run `codemie-agy` and `codemie-agy-acp` in their place, with the same arguments, and print a one-line notice (the launchers are removed on 2027-06-30). Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist. See [Antigravity CLI](#antigravity-cli-codemie-agy).
+`codemie-gemini` and `codemie-gemini-acp` are deprecated: they now run `codemie-agy` and `codemie-agy-acp` in their place, with the same arguments, `codemie install gemini` / `gemini-acp` install Antigravity CLI, and each prints a one-line notice (the launchers are removed on 2027-06-30). Skills and assistants set up for Gemini CLI are not carried over: set them up again with `--agent agy`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist. See [Antigravity CLI](#antigravity-cli-codemie-agy).
 
 ### Documentation & Knowledge Tools
 

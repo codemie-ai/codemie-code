@@ -1,6 +1,8 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '@/agents/registry.js';
 import { getAgentInstallCommand, getAgentLauncherCommand, getUserFacingAgentName, resolveAgentAlias } from '@/agents/core/agent-aliases.js';
+import { resolveAgentReplacement } from '@/agents/core/agent-replacement.js';
+import { deprecateRunningReplacement } from '@/cli/deprecation.js';
 import { AgentInstallationError, getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { restoreCliBinLink } from '@/utils/cli-bin.js';
@@ -131,9 +133,13 @@ export function createInstallCommand(): Command {
 
         // Try agent first
         const canonicalName = resolveAgentAlias(name) || name;
-        const agent = AgentRegistry.getAgent(canonicalName);
+        const requestedAgent = AgentRegistry.getAgent(canonicalName);
 
-        if (agent) {
+        if (requestedAgent) {
+          // A retired agent's install installs the agent its launcher runs instead
+          const { adapter: agent, notice } = resolveAgentReplacement(requestedAgent, getAgentInstallCommand);
+          if (notice) deprecateRunningReplacement(notice);
+
           // Agents whose own settings can select a cloud provider (Claude: Bedrock) check them before any other
           // prompt; the agreed switch is applied only once the run really installs.
           // A later failure in this run points at the switch's backup folder again.
