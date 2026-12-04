@@ -1435,6 +1435,7 @@ codemie setup skills [options]
 - Browse all skills available in your CodeMie account
 - Register selected skills as Claude Code `/skill-name` slash commands
 - Unregister skills you no longer need
+- Per agent: the list checks the skills that the agents being set up (`--agent`) have. Checking or unchecking a skill changes it for those agents only; a skill another agent has stays registered for that agent.
 - Global vs. local scope (local config overrides global per-repository)
 - Auto-sync on agent startup — SKILL.md files are refreshed with the latest content from the platform each time Claude starts
 
@@ -1469,6 +1470,7 @@ codemie setup assistants [options]
 
 **Features:**
 - Assistants are registered **with their tools and MCP servers** (unlike platform skills)
+- Per agent: the list checks the assistants that the agents being set up (`--agent`) have. Checking or unchecking an assistant changes it for those agents only; an assistant another agent has stays registered for that agent.
 - Global vs. local scope (local config overrides global per-repository)
 - Re-registration on each run keeps assistant definitions up to date
 

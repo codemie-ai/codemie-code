@@ -9,7 +9,13 @@ import { MESSAGES, ACTIONS } from '@/cli/commands/assistants/constants.js';
 import { SHARED_MESSAGES } from '@/cli/commands/shared/constants.js';
 import { getAuthenticatedClient } from '@/utils/auth.js';
 import { promptAssistantSelection } from '@/cli/commands/assistants/setup/selection/index.js';
-import { determineChanges, registerAssistant, resolveMissingAssistants, unregisterAssistant } from '@/cli/commands/assistants/setup/helpers.js';
+import {
+  ASSISTANT_REGISTRATION_MERGE,
+  determineChanges,
+  registerAssistant,
+  resolveMissingAssistants,
+  unregisterAssistant,
+} from '@/cli/commands/assistants/setup/helpers.js';
 import { createDataFetcher } from '@/cli/commands/assistants/setup/data.js';
 import { promptModeSelection, CONFIGURATION_CHOICE } from '@/cli/commands/assistants/setup/configuration/index.js';
 import { promptManualConfiguration } from '@/cli/commands/assistants/setup/manualConfiguration/index.js';
@@ -40,6 +46,7 @@ import {
   resolveHeadlessAgentTarget,
 } from '@/cli/commands/shared/headless.js';
 import { resolveIdentifiers } from '@/cli/commands/shared/identifier-resolution.js';
+import { registeredFor, RegistrationList, sharedTargets } from '@/cli/commands/shared/registration-targets.js';
 
 export interface SetupCommandOptions {
   profile?: string;
@@ -54,7 +61,6 @@ export interface SetupCommandOptions {
 }
 
 interface ApplyChangesResult {
-  newRegistrations: CodemieAssistant[];
   registered: Assistant[];
   unregistered: CodemieAssistant[];
 }
@@ -99,7 +105,10 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
 
   const config = await ConfigLoader.load(workingDir, { name: profileName });
   const client = await getAuthenticatedClient(config);
-  const registeredAssistants = await loadRegisteredAssistants();
+  const target = await resolveAgentSetupTargets(options.agent, hostAgent);
+  // Only the agents being set up decide what counts as registered: an assistant another agent has
+  // is offered again, and deselecting it here leaves that agent's copy alone.
+  const registeredAssistants = registeredFor(await loadRegisteredAssistants(), target);
   config.codemieAssistants = registeredAssistants;
 
   const { selectedIds, action } = await promptAssistantSelection(config, options, client);
@@ -182,17 +191,15 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
     localNote: MESSAGES.SETUP.STORAGE_LOCAL_NOTE,
     notices: selectedAssistants.length > 0 ? [] : staleWarnings,
   });
-  const target = await resolveAgentSetupTargets(options.agent, hostAgent);
 
-  // The wizard drops every assistant the user deselected, so only the selected
-  // ones are carried over alongside whatever the write batch produced.
-  const selectedRegistered = registeredAssistants.filter(a => selectedIds.includes(a.id));
+  // The selection above spans both scopes; only the registrations of the scope being written are saved.
+  const scopeAssistants = await ConfigLoader.loadAssistantsByScope(storageScope, workingDir);
 
   const { registered, unregistered, saved } = await applyChangesAndSave({
     selectedIds: activeIds,
     allAssistants: selectedAssistants,
     registeredInScope: activeRegistered,
-    carryOver: (written) => withoutWritten(selectedRegistered, written),
+    list: new RegistrationList(scopeAssistants, ASSISTANT_REGISTRATION_MERGE),
     registrationModes,
     scope: storageScope,
     workingDir,
@@ -276,9 +283,9 @@ export async function setupAssistantsHeadless(options: SetupCommandOptions, host
     selectedIds,
     allAssistants: catalog,
     registeredInScope: inScope,
-    // Headless registration is purely additive: every already-registered
-    // assistant the request does not name survives the save untouched.
-    carryOver: (written) => withoutWritten(registeredAssistants, written),
+    // Headless registration is purely additive: every already-registered assistant the
+    // request does not name, and every agent it does not name, keeps its registration.
+    list: new RegistrationList(registeredAssistants, ASSISTANT_REGISTRATION_MERGE),
     registrationModes,
     scope: storageScope,
     workingDir,
@@ -293,17 +300,12 @@ export async function setupAssistantsHeadless(options: SetupCommandOptions, host
   displaySummary(registered, unregistered, profileName, saved, ConfigLoader.getConfigLocationLabel(storageScope, workingDir));
 }
 
-function withoutWritten(assistants: CodemieAssistant[], written: CodemieAssistant[]): CodemieAssistant[] {
-  const writtenIds = new Set(written.map(assistant => assistant.id));
-  return assistants.filter(assistant => !writtenIds.has(assistant.id));
-}
-
 interface ApplyAndSaveParams {
   selectedIds: string[];
   allAssistants: (Assistant | AssistantBase)[];
   registeredInScope: CodemieAssistant[];
-  /** Records that must survive the save, given whatever the batch wrote. */
-  carryOver: (written: CodemieAssistant[]) => CodemieAssistant[];
+  /** The saved registrations of the scope being written, kept in step with the batch. */
+  list: RegistrationList<CodemieAssistant>;
   registrationModes: Map<string, RegistrationMode>;
   scope: StorageScope;
   workingDir: string;
@@ -321,10 +323,9 @@ interface ApplyAndSaveResult extends ApplyChangesResult {
  * so the config never claims less than what exists.
  */
 async function applyChangesAndSave(params: ApplyAndSaveParams): Promise<ApplyAndSaveResult> {
-  const { scope, workingDir } = params;
+  const { scope, workingDir, list } = params;
   const save = (items: CodemieAssistant[]): Promise<void> =>
     ConfigLoader.saveAssistantsToProjectConfig(workingDir, scope, items);
-  const written: CodemieAssistant[] = [];
 
   try {
     const result = await applyChanges(
@@ -335,19 +336,19 @@ async function applyChangesAndSave(params: ApplyAndSaveParams): Promise<ApplyAnd
       scope,
       workingDir,
       params.target,
-      written
+      list
     );
 
     if (result.registered.length === 0 && result.unregistered.length === 0) {
       return { ...result, saved: null };
     }
 
-    const saved = [...params.carryOver(result.newRegistrations), ...result.newRegistrations];
+    const saved = list.items;
     await save(saved);
 
     return { ...result, saved };
   } catch (error) {
-    await persistPartialWrites(written, params.carryOver(written), save);
+    await persistPartialWrites(list, save);
     throw error;
   }
 }
@@ -367,11 +368,11 @@ async function applyChanges(
   allAssistants: (Assistant | AssistantBase)[],
   registeredAssistants: CodemieAssistant[],
   registrationModes: Map<string, RegistrationMode>,
-  scope: StorageScope = StorageScope.GLOBAL,
-  workingDir?: string,
-  target: AgentSetupTarget = ['claude'],
-  /** Collects each registration as it reaches disk, so a caller can record a partial batch. */
-  writeSink?: CodemieAssistant[]
+  scope: StorageScope,
+  workingDir: string | undefined,
+  target: AgentSetupTarget,
+  /** Records each write and removal as it reaches disk, so a caller can record a partial batch. */
+  list: RegistrationList<CodemieAssistant>
 ): Promise<ApplyChangesResult> {
   const { toRegister, toUnregister } = determineChanges(selectedIds, allAssistants, registeredAssistants);
   const selectedSet = new Set(selectedIds);
@@ -379,16 +380,18 @@ async function applyChanges(
 
   if (toRegister.length === 0 && toUnregister.length === 0 && toReregister.length === 0) {
     console.log(chalk.yellow(MESSAGES.SETUP.NO_CHANGES_TO_APPLY));
-    return { newRegistrations: registeredAssistants, registered: [], unregistered: [] };
+    return { registered: [], unregistered: [] };
   }
 
   for (const assistant of toUnregister) {
-    await unregisterAssistant(assistant, scope, workingDir, target);
+    const agents = sharedTargets(assistant, target);
+    await unregisterAssistant(assistant, scope, workingDir, agents);
+    list.removed(assistant, agents);
   }
 
   const allToRegister = [...toRegister, ...toReregister];
 
-  const newRegistrations = await registerAllOrAbort(
+  await registerAllOrAbort(
     allToRegister,
     (assistant) => assistant.name,
     (assistant) => writeOneAssistant(assistant, {
@@ -397,12 +400,11 @@ async function applyChanges(
       scope,
       workingDir,
       target,
-      writeSink,
+      list,
     })
   );
 
   return {
-    newRegistrations,
     registered: [...toRegister, ...getFullAssistants(toReregister, allAssistants)],
     unregistered: toUnregister,
   };
@@ -414,14 +416,14 @@ interface WriteAssistantContext {
   scope: StorageScope;
   workingDir?: string;
   target: AgentSetupTarget;
-  writeSink?: CodemieAssistant[];
+  list: RegistrationList<CodemieAssistant>;
 }
 
 async function writeOneAssistant(
   assistant: Assistant | CodemieAssistant,
   context: WriteAssistantContext
 ): Promise<CodemieAssistant> {
-  const { allAssistants, registrationModes, scope, workingDir, target, writeSink } = context;
+  const { allAssistants, registrationModes, scope, workingDir, target, list } = context;
   const fullAssistant = getFullAssistant(assistant, allAssistants);
 
   if (!fullAssistant) {
@@ -431,13 +433,15 @@ async function writeOneAssistant(
   // A re-registration removes its previous artifacts immediately before the
   // replacement is written, never up front for the whole batch: an earlier
   // failure would otherwise leave working registrations deleted and unwritten.
-  if ('registeredAt' in assistant) {
-    await unregisterAssistant(assistant, scope, workingDir, target);
+  const previousAgents = 'registeredAt' in assistant ? sharedTargets(assistant, target) : [];
+  if (previousAgents.length > 0) {
+    await unregisterAssistant(assistant as CodemieAssistant, scope, workingDir, previousAgents);
+    list.removed(assistant as CodemieAssistant, previousAgents);
   }
 
   const mode = registrationModes.get(fullAssistant.id) || REGISTRATION_MODE.AGENT;
   const registration = await registerAssistant(fullAssistant, mode, scope, workingDir, target);
-  writeSink?.push(registration);
+  list.added(registration);
 
   return registration;
 }

@@ -11,11 +11,11 @@ import { AgyExtensionInstaller } from './agy.extension-installer.js';
 import { AgyHookTransformer } from './agy.hook-transformer.js';
 import { resolveAgyGatewayModels } from './agy.models.js';
 import { installNativeAgent } from '../../../utils/native-installer.js';
-import { AgentInstallationError, createErrorContext, getErrorMessage } from '../../../utils/errors.js';
+import { AgentInstallationError, AgentUninstallationError, createErrorContext, getErrorMessage } from '../../../utils/errors.js';
 import { isValidSemanticVersion } from '../../../utils/version-utils.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
-import { commandExists, exec } from '../../../utils/processes.js';
+import { commandExists, exec, getCommandPath } from '../../../utils/processes.js';
 import { resolveHomeDir } from '../../../utils/paths.js';
 
 /**
@@ -283,11 +283,22 @@ export class AgyPlugin extends BaseAgentAdapter {
     return this.installNative();
   }
 
-  /** Removes only the binary: ~/.gemini also holds Gemini CLI's and the Antigravity app's data. */
+  /**
+   * Removes only the binary agy's installer wrote: ~/.gemini also holds Gemini CLI's and the
+   * Antigravity app's data. An agy still on PATH afterwards came from another installer, so it is
+   * left in place and reported, not counted as uninstalled.
+   */
   override async uninstall(): Promise<void> {
     const binaryPath = getAgyNativeBinaryPath();
     await rm(binaryPath, { force: true });
     logger.debug(`[agy-plugin] Removed binary (if present): ${binaryPath}`);
+    const remaining = await getCommandPath(AGY_CLI_COMMAND);
+    if (remaining) {
+      throw new AgentUninstallationError(
+        this.metadata.displayName,
+        `agy is still on PATH at ${remaining}. CodeMie did not install that copy; remove it the way it was installed.`,
+      );
+    }
   }
 
   private async installNative(): Promise<string | null> {

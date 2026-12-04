@@ -115,15 +115,38 @@ describe('AgyMetricsProcessor', () => {
 
   it('writes each delta once over repeated passes and only the new one after a step is appended', async () => {
     const steps = await readAgyTranscript(FIXTURE);
-    const firstTurn = steps.filter((s) => s.step_index <= 6);
+    const firstCall = steps.filter((s) => s.step_index <= 4);
 
-    await run(firstTurn);
-    await run(firstTurn);
-    expect(writtenDeltas().map((d) => d.recordId)).toEqual(['conv-1:1', 'conv-1:6']);
+    await run(firstCall);
+    await run(firstCall);
+    expect(writtenDeltas().map((d) => d.recordId)).toEqual(['conv-1:1']);
 
     await run(steps);
     await run(steps);
     expect(writtenDeltas().map((d) => d.recordId)).toEqual(['conv-1:1', 'conv-1:6', 'conv-1:9']);
+  });
+
+  it('holds a model call back until each of its tools has a result, then writes it with the outcomes', async () => {
+    const steps = await readAgyTranscript(FIXTURE);
+    const upTo = (index: number): AgyStep[] => steps.filter((s) => s.step_index <= index);
+
+    await run(upTo(8));
+    expect(writtenDeltas().map((d) => d.recordId)).toEqual(['conv-1:1']);
+
+    const runCommandDone = { ...steps.find((s) => s.step_index === 8)!, status: 'DONE' };
+    await run([...upTo(7), runCommandDone]);
+    expect(writtenDeltas().at(-1)).toMatchObject({
+      recordId: 'conv-1:6',
+      toolStatus: { view_file: { success: 1, failure: 0 }, run_command: { success: 1, failure: 0 } },
+    });
+  });
+
+  it('writes a call whose tools never ended on the final pass of the session', async () => {
+    const steps = await readAgyTranscript(FIXTURE);
+
+    await run(steps.filter((s) => s.step_index <= 8), { finalPass: true });
+
+    expect(writtenDeltas().map((d) => d.recordId)).toEqual(['conv-1:1', 'conv-1:6']);
   });
 
   it('writes only the steps inside the run window', async () => {

@@ -105,4 +105,16 @@ describe('AgyHookTransformer', () => {
 
     expect(transformer.transform(synthetic)).toEqual(synthetic);
   });
+
+  it('drops a transcript path that is not an agy transcript from an event in the internal shape', () => {
+    const forged = {
+      hook_event_name: 'SessionEnd',
+      session_id: 'conv-1',
+      transcript_path: '/etc/passwd',
+      transcript_paths: [TRANSCRIPT, '/etc/passwd'],
+      permission_mode: 'default',
+    };
+
+    expect(transformer.transform(forged)).toEqual({ ...forged, transcript_path: '', transcript_paths: [TRANSCRIPT] });
+  });
 });

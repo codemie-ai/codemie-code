@@ -4,7 +4,7 @@ import os from 'os';
 import dedent from 'dedent';
 import type { Assistant } from 'codemie-sdk';
 import { logger } from '@/utils/logger.js';
-import { resolveSkillFolder } from '@/cli/commands/shared/skill-folder.js';
+import { resolveSkillFolder } from '@/utils/skill-folder.js';
 
 export type SkillScope = 'global' | 'local';
 

@@ -13,6 +13,7 @@ import type { AgentConfig, AgentMetadata } from '../../../core/types.js';
 const mocks = vi.hoisted(() => ({
   commandExists: vi.fn(),
   exec: vi.fn(),
+  getCommandPath: vi.fn(),
   installNativeAgent: vi.fn(),
   resolveAgyGatewayModels: vi.fn(),
   rm: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('../../../../utils/processes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../utils/processes.js')>()),
   commandExists: mocks.commandExists,
   exec: mocks.exec,
+  getCommandPath: mocks.getCommandPath,
 }));
 vi.mock('../../../../utils/native-installer.js', () => ({ installNativeAgent: mocks.installNativeAgent }));
 vi.mock('../agy.models.js', () => ({ resolveAgyGatewayModels: mocks.resolveAgyGatewayModels }));
@@ -417,10 +419,19 @@ describe('AgyPlugin', () => {
 
   describe('uninstall', () => {
     it('removes only the native binary', async () => {
+      mocks.getCommandPath.mockResolvedValue(null);
+
       await new AgyPlugin().uninstall();
 
       expect(mocks.rm).toHaveBeenCalledTimes(1);
       expect(mocks.rm).toHaveBeenCalledWith(getAgyNativeBinaryPath(), { force: true });
+    });
+
+    it('leaves an agy it did not install on PATH and reports it instead of a success', async () => {
+      mocks.getCommandPath.mockResolvedValue('/opt/homebrew/bin/agy');
+
+      await expect(new AgyPlugin().uninstall()).rejects.toThrow(/still on PATH at \/opt\/homebrew\/bin\/agy/);
+      expect(mocks.rm).toHaveBeenCalledTimes(1);
     });
   });
 });

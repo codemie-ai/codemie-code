@@ -25,7 +25,7 @@ import { ProviderRegistry } from '../providers/index.js';
 import { getCodemieHome, getCodemiePath } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
-import { isAssistantInstalled, isSkillInstalled } from './skill-registrations.js';
+import { withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
 
 // Re-export for backward compatibility
 export type { CodeMieConfigOptions, CodeMieIntegrationInfo, ConfigWithSource, ConfigWithSources };
@@ -1452,8 +1452,8 @@ export class ConfigLoader {
   ): Promise<CodemieSkill[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const skills = config.codemieSkills ?? [];
-    const installed = await Promise.all(skills.map((skill) => isSkillInstalled(skill, scope, workingDir)));
-    return skills.filter((_, index) => installed[index]);
+    const installed = await Promise.all(skills.map((skill) => withInstalledSkillTargets(skill, scope, workingDir)));
+    return installed.filter((skill): skill is CodemieSkill => skill !== null);
   }
 
   static async loadAssistantsByScope(
@@ -1467,8 +1467,10 @@ export class ConfigLoader {
     const assistants = config.codemieAssistants ?? [];
     // One fs.access per assistant and agent — acceptable for small lists (<20) but may add
     // measurable latency on agent startup if the list grows large.
-    const installed = await Promise.all(assistants.map((assistant) => isAssistantInstalled(assistant, scope, workingDir)));
-    return assistants.filter((_, index) => installed[index]);
+    const installed = await Promise.all(
+      assistants.map((assistant) => withInstalledAssistantTargets(assistant, scope, workingDir)),
+    );
+    return installed.filter((assistant): assistant is CodemieAssistant => assistant !== null);
   }
 
   static async saveSkillsToProjectConfig(

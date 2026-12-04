@@ -22,6 +22,8 @@ import {
   targetsAgy,
   type AgentSetupTarget,
 } from '@/cli/commands/shared/agent-targets.js';
+import { unionTargets, type RegistrationMerge } from '@/cli/commands/shared/registration-targets.js';
+import { registrationTargetsOf } from '@/utils/skill-registrations.js';
 
 export { executeWithSpinner };
 
@@ -154,3 +156,23 @@ function formatInvocationSummary(slug: string, target: AgentSetupTarget): string
     .map(agent => formatAgentInvocation(slug, agent))
     .join(', ');
 }
+
+/**
+ * An assistant registration's agents. Only Claude Code tells a subagent from a skill, so the mode
+ * of a write that leaves Claude Code out does not change Claude Code's.
+ */
+export const ASSISTANT_REGISTRATION_MERGE: RegistrationMerge<CodemieAssistant> = {
+  add(previous, written) {
+    const keepsClaudeMode = registrationTargetsOf(previous).includes('claude')
+      && !registrationTargetsOf(written).includes('claude');
+    return {
+      ...written,
+      agentTargets: unionTargets(previous, written),
+      ...(keepsClaudeMode && { registrationMode: previous.registrationMode }),
+    };
+  },
+  remove(assistant, agents) {
+    const agentTargets = registrationTargetsOf(assistant).filter((agent) => !agents.includes(agent));
+    return agentTargets.length > 0 ? { ...assistant, agentTargets } : null;
+  },
+};
