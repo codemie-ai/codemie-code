@@ -14,11 +14,13 @@ import { answerRef, readAnswer, type ConsentAnswer } from './project-consent.js'
  * 1. The answers record (`project-consent.ts`): one yes or no per project + environment + owner, valid in every
  *    folder. An answer there always wins, and a stored no is checked before any entry below. An unreadable answers
  *    file is unknown, never a yes.
- * 2. This store (`work-consent.json`, the older CLIs' format), read only while the key has no answer: one entry per
- *    (owner, backend, canonical folder, project), or the all-folders entry. For the chosen project (`proxyProject`)
- *    only the all-folders entry counts; for any other project the entries count as they always did.
- * Unreadable or unknown-version store = no consent. This CLI never adds an entry (older CLIs wrote them); a revoke
- * removes them. The lookups never write either file.
+ * 2. This store (`work-consent.json`, the older CLIs' format): one entry per (owner, backend, canonical folder,
+ *    project), or the all-folders entry. A new session reads it only while the key has no answer: for the chosen
+ *    project (`proxyProject`) only the all-folders entry gives it consent, for any other project a folder entry of
+ *    that project does too. A running session keeps the entry it froze while that entry is stored (`consentStatus`).
+ * An unreadable or unknown-version store gives a new session no consent and leaves a running one unknown, which is
+ * never a stop. This CLI never adds an entry (older CLIs wrote them); a revoke removes them. The lookups never write
+ * either file.
  */
 
 const STORE_VERSION = 1;
@@ -52,8 +54,9 @@ export interface ConsentScope {
   project: string;
   /**
    * `project` is the proxy profile's analytics project (the record's `po: 'p'`, a `proxy`-origin pin), the destination
-   * the user chose with `codemie proxy connect`, not the folder's. Consent for it is per project: the answers record,
-   * else (no answer yet) the all-folders entry. Folder entries never count for it.
+   * the user chose with `codemie proxy connect`, not the folder's. A new session of it gets its consent per project:
+   * the answers record, else (no answer yet) the all-folders entry, never a folder entry. The flag decides that
+   * lookup alone; the re-check of a frozen reference does not read it.
    */
   proxyProject?: boolean;
 }
@@ -107,17 +110,14 @@ async function save(entries: ConsentEntry[]): Promise<void> {
 }
 
 /**
- * Whether the entry grants consent for the scope's project: a folder entry for its own project (never for a
- * proxy-profile project), or the all-folders entry for any project. The all-folders entry never covers a project whose
- * name cannot travel as a raw header (a frozen reference would stop the session at send time; a grant for such a
- * project is refused too).
+ * Whether the entry grants consent for the scope's project: a folder entry for its own project, or the all-folders
+ * entry for any project. The all-folders entry never covers a project whose name cannot travel as a raw header (a
+ * frozen reference would stop the session at send time; a grant for such a project is refused too).
  */
 const scopeMatches = (e: ConsentEntry, s: ConsentScope): boolean =>
   e.owner_hash === s.owner_hash &&
   e.api_identity === s.api_identity &&
-  (e.all_folders === true
-    ? rawProjectHeader(s.project) !== undefined
-    : s.proxyProject !== true && sameProject(e.project, s.project));
+  (e.all_folders === true ? rawProjectHeader(s.project) !== undefined : sameProject(e.project, s.project));
 
 /** The scope's answer in the answers record: an answer, `none`, or `unreadable`. */
 const answerFor = (s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadable'> =>
@@ -145,7 +145,10 @@ export async function lookupConsent(scope: ConsentScope, cwd: string | undefined
     if (store.kind !== 'ok') return { kind: 'unknown' };
     const canonicalCwd = cwd === undefined ? undefined : await canonicalizePath(cwd);
     const covering = store.entries.filter(
-      (e) => scopeMatches(e, scope) && (canonicalCwd === undefined ? e.all_folders === true : coversFolder(e, canonicalCwd))
+      (e) =>
+        scopeMatches(e, scope) &&
+        (e.all_folders === true || scope.proxyProject !== true) &&
+        (canonicalCwd === undefined ? e.all_folders === true : coversFolder(e, canonicalCwd))
     );
     // A folder-bound entry for the project wins, then the all-folders entry.
     const entry = covering.find((e) => e.all_folders !== true) ?? covering[0];
@@ -166,11 +169,13 @@ export async function resolveConsent(scope: ConsentScope, cwd: string): Promise<
 }
 
 /**
- * Whether the consent a record froze is still in force for this scope. With an answer in the answers record that
- * answer decides: a no revokes every reference; a yes holds for its own reference (any folder) and for the reference
- * of an all-folders entry that is still connected, so a session that froze the old agreement keeps publishing when the
- * yes is carried over to the project. Without an answer, whether the entry is still connected (and, with `cwd`, still
- * covers that folder). `holds`, `revoked`, or `unknown` when either store or the folder could not be read. Never throws.
+ * Whether the consent a record froze is still in force for this scope. A no revokes every reference; a yes holds for
+ * its own reference in any folder. Any other reference holds only while its entry is stored for the scope's owner and
+ * backend: an all-folders entry while it grants the project; a folder entry, whatever project it names and in any
+ * folder, under a yes or beside an all-folders entry that grants the project. With neither, a folder entry of the
+ * scope's own project holds inside its folder (and with no `cwd`) and is `revoked` outside it, and a folder entry of
+ * another project is `unknown`: it gives this project no consent, yet nothing was withdrawn, so the session waits for
+ * the project's answer. `unknown` too when either store could not be read. Never throws.
  */
 export async function consentStatus(ref: string, scope: ConsentScope, cwd?: string): Promise<'holds' | 'revoked' | 'unknown'> {
   if (!scope.project.trim()) return 'revoked';
@@ -181,14 +186,14 @@ export async function consentStatus(ref: string, scope: ConsentScope, cwd?: stri
     if (answer !== 'none' && answerRef(answer) === ref) return 'holds';
     const store = await load();
     if (store.kind !== 'ok') return 'unknown';
-    if (answer !== 'none') {
-      return store.entries.some((e) => e.all_folders === true && scopeMatches(e, scope) && consentRef(e) === ref) ? 'holds' : 'revoked';
-    }
-    const canonicalCwd = cwd === undefined ? undefined : await canonicalizePath(cwd);
-    const holds = store.entries.some(
-      (e) => scopeMatches(e, scope) && consentRef(e) === ref && (canonicalCwd === undefined || coversFolder(e, canonicalCwd))
-    );
-    return holds ? 'holds' : 'revoked';
+    const mine = store.entries.filter((e) => e.owner_hash === scope.owner_hash && e.api_identity === scope.api_identity);
+    const entry = mine.find((e) => consentRef(e) === ref);
+    if (!entry) return 'revoked';
+    if (entry.all_folders === true) return scopeMatches(entry, scope) ? 'holds' : 'revoked';
+    if (answer !== 'none') return 'holds';
+    if (mine.some((e) => e.all_folders === true && scopeMatches(e, scope))) return 'holds';
+    if (!sameProject(entry.project, scope.project)) return 'unknown';
+    return cwd === undefined || coversFolder(entry, await canonicalizePath(cwd)) ? 'holds' : 'revoked';
   } catch {
     return 'unknown';
   }
