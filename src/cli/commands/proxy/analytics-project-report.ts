@@ -181,7 +181,7 @@ async function recordFindings(explicitProfile: string | undefined, held: HeldCou
     notSaved,
   ];
   if (project) {
-    const identity = await currentEvidenceIdentity();
+    const identity = await currentEvidenceIdentity(null, { recordedProfile: true });
     findings.push(...(await consentFindings(project, identity, held)));
   }
   return findings;
