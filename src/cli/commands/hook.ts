@@ -900,6 +900,24 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
 }
 
 /**
+ * Claude announces a transcript_path it may not have flushed yet: wait briefly, and never mark the
+ * record matched from a path that is not on disk (the SessionEnd back-fill matches it later).
+ * Other agents and shared transcript stores are ready by definition.
+ */
+async function awaitClaudeTranscript(event: SessionStartEvent, agentName: string | undefined): Promise<boolean> {
+  if (agentName !== 'claude' || !event.transcript_path || isSharedTranscriptStore(event.transcript_path)) return true;
+  const { waitForTranscript } = await import('../../agents/core/session/no-transcript-correlation.js');
+  const ready = await waitForTranscript(event.transcript_path);
+  if (!ready) {
+    const { sanitizeLogArgs } = await import('../../utils/security.js');
+    logger.info(...(sanitizeLogArgs(
+      `[hook:SessionStart] Transcript ${event.transcript_path} is not written yet; correlation stays pending until SessionEnd`
+    ) as [string]));
+  }
+  return ready;
+}
+
+/**
  * The analytics project of a gated launch (see `Session.analyticsProject`): the one the session's OTLP record is stamped
  * with, pinned under the agent's native session id, and whether it is the proxy profile's. Never throws; undefined
  * leaves the legacy path on the launcher's project.
@@ -928,7 +946,12 @@ async function launchAnalyticsProject(
  * @param sessionId - The CodeMie session ID from logger context
  * @param config - Optional configuration object (if not provided, reads from environment variables)
  */
-async function createSessionRecord(event: SessionStartEvent, sessionId: string, config?: HookProcessingConfig): Promise<void> {
+async function createSessionRecord(
+  event: SessionStartEvent,
+  sessionId: string,
+  config?: HookProcessingConfig,
+  knownTranscriptReady?: boolean
+): Promise<void> {
   try {
     // Get metadata from config or environment
     const agentName = getConfigValue('CODEMIE_AGENT', config);
@@ -980,6 +1003,12 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
     // a new generation (`clear`, another native session) never reaches it over a live record, which is
     // closed and moved aside first.
     const existing = await sessionStore.loadSession(sessionId);
+
+    // A record already matched to a transcript file keeps that correlation: no wait on re-entry.
+    const alreadyMatched = existing?.status === 'active' && existing.endTime === undefined
+      && existing.correlation?.status === 'matched' && !!existing.correlation.agentSessionFile;
+    const transcriptReady = knownTranscriptReady ?? (alreadyMatched || await awaitClaudeTranscript(event, agentName));
+
     if (existing && existing.status === 'active' && existing.endTime === undefined) {
       const {
         writeOwnershipMarker: writeMarker,
@@ -996,9 +1025,9 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       }
       existing.correlation = {
         ...existing.correlation,
-        status: 'matched',
+        ...(transcriptReady && { status: 'matched' as const }),
         ...(event.session_id && { agentSessionId: event.session_id }),
-        ...(event.transcript_path && !isSharedTranscriptStore(event.transcript_path) && { agentSessionFile: event.transcript_path }),
+        ...(transcriptReady && event.transcript_path && !isSharedTranscriptStore(event.transcript_path) && { agentSessionFile: event.transcript_path }),
       };
       // Preserve an already-set origin; only derive from env for pre-existing records that
       // predate this field. An established origin must never flip on re-entry.
@@ -1006,7 +1035,7 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
         existing.origin = SESSION_ORIGIN.EXTERNAL_RESUME;
       }
       await sessionStore.saveSession(existing);
-      if (event.transcript_path && !isExternalOrigin(existing)) {
+      if (transcriptReady && event.transcript_path && !isExternalOrigin(existing)) {
         writeMarker(event.transcript_path, sessionId, agentName);
         writeAudit('transcript_marker_written', {
           codemieSessionId: sessionId,
@@ -1075,9 +1104,9 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       ...(continuesPriorSession && { continuesPriorSession: true as const }),
       ...frozenConsent,
       correlation: {
-        status: 'matched' as const,
+        status: transcriptReady ? 'matched' as const : 'pending' as const,
         agentSessionId: event.session_id,
-        agentSessionFile: isSharedTranscriptStore(event.transcript_path) ? undefined : event.transcript_path,
+        agentSessionFile: !transcriptReady || isSharedTranscriptStore(event.transcript_path) ? undefined : event.transcript_path,
         retryCount: 0
       },
       // A resumed Claude transcript already holds earlier records: the first processing run
@@ -1150,6 +1179,8 @@ export async function createSessionRecordOverUnclosed(
       await createSessionRecord(event, sessionId, config);
       return;
     }
+    // Wait for the announced transcript before taking the lock, not while holding it.
+    const transcriptReady = await awaitClaudeTranscript(event, getConfigValue('CODEMIE_AGENT', config));
     const lock = await waitReconcileLock(sessionId, options, lockDeadlineMs);
     if (!lock) {
       logger.warn(`[hook:SessionStart] ${event.source}: ${reconcileLockPath(sessionId)} is still held; the previous generation (${record.status}) of ${sessionId} left in place, the fresh record is not written`);
@@ -1161,7 +1192,7 @@ export async function createSessionRecordOverUnclosed(
       // A real SessionStart starts at its own time; only a synthesized start (its `startTime` set)
       // stands in for a SessionStart that could not write, so the previous end bounds it from below.
       const startTime = event.startTime !== undefined ? (aside.previousEnd ?? event.startTime) : undefined;
-      await createSessionRecord({ ...event, startTime }, sessionId, config);
+      await createSessionRecord({ ...event, startTime }, sessionId, config, transcriptReady);
     } finally {
       await lock.release();
     }
