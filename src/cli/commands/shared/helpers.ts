@@ -2,7 +2,8 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { logger } from '@/utils/logger.js';
 import { createErrorContext, formatErrorForUser, PartialRegistrationError } from '@/utils/errors.js';
-import type { AgentRegistration, RegistrationList } from './registration-targets.js';
+import type { AgentRegistration } from '@/utils/skill-registrations.js';
+import type { RegistrationList } from './registration-targets.js';
 
 export async function executeWithSpinner<T>(
   spinnerMessage: string,

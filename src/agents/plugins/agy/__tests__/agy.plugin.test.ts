@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { AgentConfig, AgentMetadata } from '../../../core/types.js';
+import { VERSION_PROBE_OPTIONS } from '../../../../utils/exec.js';
 
 const mocks = vi.hoisted(() => ({
   commandExists: vi.fn(),
@@ -298,7 +299,7 @@ describe('AgyPlugin', () => {
 
       await expect(new AgyPlugin().getVersion()).resolves.toBeNull();
       expect(mocks.exec).toHaveBeenCalledTimes(1);
-      expect(mocks.exec).toHaveBeenCalledWith('agy', ['--version']);
+      expect(mocks.exec).toHaveBeenCalledWith('agy', ['--version'], VERSION_PROBE_OPTIONS);
     });
   });
 
@@ -309,14 +310,14 @@ describe('AgyPlugin', () => {
       mocks.exec.mockResolvedValue({ code: 0, stdout: '1.5.24', stderr: '' });
 
       await expect(new AgyPlugin().getVersion()).resolves.toBe('1.5.24');
-      expect(mocks.exec).toHaveBeenCalledWith('agy', ['--version']);
+      expect(mocks.exec).toHaveBeenCalledWith('agy', ['--version'], VERSION_PROBE_OPTIONS);
     });
 
     it('falls back to the installer location when agy is not on PATH', async () => {
       mocks.exec.mockRejectedValueOnce(new Error('ENOENT')).mockResolvedValueOnce({ code: 0, stdout: '1.6.0', stderr: '' });
 
       await expect(new AgyPlugin().getVersion()).resolves.toBe('1.6.0');
-      expect(mocks.exec).toHaveBeenLastCalledWith(getAgyNativeBinaryPath(), ['--version']);
+      expect(mocks.exec).toHaveBeenLastCalledWith(getAgyNativeBinaryPath(), ['--version'], VERSION_PROBE_OPTIONS);
     });
 
     it('returns null when no agy runs', async () => {
@@ -341,7 +342,7 @@ describe('AgyPlugin', () => {
       mocks.exec.mockResolvedValue({ code: 0, stdout: '1.5.24', stderr: '' });
 
       await expect(new AgyPlugin().isInstalled()).resolves.toBe(true);
-      expect(mocks.exec).toHaveBeenCalledWith(getAgyNativeBinaryPath(), ['--version']);
+      expect(mocks.exec).toHaveBeenCalledWith(getAgyNativeBinaryPath(), ['--version'], VERSION_PROBE_OPTIONS);
     });
 
     it('is false when agy is nowhere', async () => {

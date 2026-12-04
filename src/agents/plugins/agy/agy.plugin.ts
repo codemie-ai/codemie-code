@@ -16,6 +16,8 @@ import { isValidSemanticVersion } from '../../../utils/version-utils.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { commandExists, exec, getCommandPath } from '../../../utils/processes.js';
+// Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
+import { VERSION_PROBE_OPTIONS } from '../../../utils/exec.js';
 import { resolveHomeDir } from '../../../utils/paths.js';
 
 /**
@@ -331,7 +333,7 @@ export class AgyPlugin extends BaseAgentAdapter {
 
 async function readVersion(command: string): Promise<string | null> {
   try {
-    const result = await exec(command, ['--version']);
+    const result = await exec(command, ['--version'], VERSION_PROBE_OPTIONS);
     return result.code === 0 ? parseAgyVersion(result.stdout) : null;
   } catch {
     return null;

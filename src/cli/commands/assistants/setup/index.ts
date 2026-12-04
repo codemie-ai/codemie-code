@@ -46,7 +46,8 @@ import {
   resolveHeadlessAgentTarget,
 } from '@/cli/commands/shared/headless.js';
 import { resolveIdentifiers } from '@/cli/commands/shared/identifier-resolution.js';
-import { registeredFor, RegistrationList, sharedTargets } from '@/cli/commands/shared/registration-targets.js';
+import { RegistrationList } from '@/cli/commands/shared/registration-targets.js';
+import { sharedTargets } from '@/utils/skill-registrations.js';
 
 export interface SetupCommandOptions {
   profile?: string;
@@ -108,7 +109,7 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
   const target = await resolveAgentSetupTargets(options.agent, hostAgent);
   // Only the agents being set up decide what counts as registered: an assistant another agent has
   // is offered again, and deselecting it here leaves that agent's copy alone.
-  const registeredAssistants = registeredFor(await loadRegisteredAssistants(), target);
+  const registeredAssistants = await loadRegisteredAssistants(target);
   config.codemieAssistants = registeredAssistants;
 
   const { selectedIds, action } = await promptAssistantSelection(config, options, client);

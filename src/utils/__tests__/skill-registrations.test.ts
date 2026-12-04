@@ -91,6 +91,13 @@ describe('skill-registrations', () => {
       await expect(withInstalledSkillTargets(skill, StorageScope.GLOBAL, project)).resolves.toBe(skill);
     });
 
+    it('finds a Claude Code folder named after a project with no Latin letters', async () => {
+      const skill = skillRecord({ slug: 'code-review-项目-global' });
+      touch(join(home, '.claude', 'skills', 'code-review-项目-global', 'SKILL.md'));
+
+      await expect(isSkillInstalled(skill, StorageScope.GLOBAL, project)).resolves.toBe(true);
+    });
+
     it('never looks outside the skills folder for a saved slug that is not one folder name', async () => {
       touch(join(project, '.agents', 'SKILL.md'));
       touch(join(project, '.claude', 'agents', 'outside.md'));

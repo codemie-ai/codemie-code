@@ -32,12 +32,8 @@ import {
   resolveHeadlessAgentTarget,
 } from '@/cli/commands/shared/headless.js';
 import { resolveIdentifiers } from '@/cli/commands/shared/identifier-resolution.js';
-import {
-  missingTargets,
-  registeredFor,
-  RegistrationList,
-  sharedTargets,
-} from '@/cli/commands/shared/registration-targets.js';
+import { missingTargets, RegistrationList } from '@/cli/commands/shared/registration-targets.js';
+import { registeredFor, sharedTargets } from '@/utils/skill-registrations.js';
 import { RegistrationItemNotFoundError } from '@/utils/errors.js';
 import { StorageScope, type CodemieSkill } from '@/env/types.js';
 

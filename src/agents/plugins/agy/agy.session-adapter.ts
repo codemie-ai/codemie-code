@@ -23,7 +23,14 @@ import { SessionStore } from '../../core/session/SessionStore.js';
 import { applyProcessingSyncUpdates } from '../../core/session/sync-state-utils.js';
 import { logger } from '../../../utils/logger.js';
 import { PathSecurityError } from '../../../utils/errors.js';
-import { agyConversationIdOf, getAgyBrainDir, getAgyTranscriptPath, isAgyConversationId, isAgyTranscriptPath } from './agy.paths.js';
+import {
+  agyConversationIdOf,
+  getAgyBrainDir,
+  getAgyTranscriptPath,
+  isAgyConversationId,
+  isAgyTranscriptPath,
+  resolveAgyTranscriptFile,
+} from './agy.paths.js';
 import {
   allToolInvocations,
   readAgyTranscript,
@@ -87,7 +94,7 @@ export class AgySessionAdapter implements SessionAdapter {
     const filePath = getAgyTranscriptPath(conversationId);
     let times: number[];
     try {
-      const steps = await readAgyTranscript(filePath);
+      const steps = await readAgyTranscript(await resolveAgyTranscriptFile(conversationId));
       if (steps.length === 0) return null;
       times = steps.map(stepTime).filter((time): time is number => time !== undefined);
     } catch (error) {
@@ -112,7 +119,7 @@ export class AgySessionAdapter implements SessionAdapter {
     if (!isAgyTranscriptPath(filePath)) {
       throw new PathSecurityError(filePath, 'not the transcript of an Antigravity CLI conversation');
     }
-    const steps = await readAgyTranscript(filePath);
+    const steps = await readAgyTranscript(await resolveAgyTranscriptFile(agyConversationIdOf(filePath)));
     const recordTimes = steps.map((step) => step.created_at);
     const parsed: AgyParsedSession = {
       sessionId,

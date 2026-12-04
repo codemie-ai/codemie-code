@@ -9,8 +9,11 @@ import path from 'path';
 import { PathSecurityError } from './errors.js';
 import { isPathWithinDirectory } from './paths.js';
 
-/** One folder name: no separators, and neither `.` nor `..`. */
-const SLUG = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
+/**
+ * One folder name: no path separator or NUL, and neither `.` nor `..`. Any other character is
+ * kept: the Claude Code writer keeps a project name that has no Latin letters as it is.
+ */
+const SLUG = /^(?!\.{1,2}$)[^/\\\0]+$/;
 
 /** Whether a slug names one folder inside the skills folder. */
 export function isSkillFolderName(slug: string): boolean {

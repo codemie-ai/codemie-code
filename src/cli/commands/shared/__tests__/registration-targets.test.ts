@@ -5,12 +5,8 @@
 
 import { describe, expect, it } from 'vitest';
 import type { CodemieAssistant, CodemieSkill } from '@/env/types.js';
-import {
-  missingTargets,
-  registeredFor,
-  RegistrationList,
-  sharedTargets,
-} from '../registration-targets.js';
+import { missingTargets, RegistrationList } from '../registration-targets.js';
+import { registeredFor, sharedTargets } from '@/utils/skill-registrations.js';
 import { SKILL_REGISTRATION_MERGE } from '../../skills/setup/helpers.js';
 import { ASSISTANT_REGISTRATION_MERGE } from '../../assistants/setup/helpers.js';
 
