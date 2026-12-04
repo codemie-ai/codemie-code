@@ -1,5 +1,4 @@
 import { logger } from '@/utils/logger.js';
-import { acquirePidLock } from '@/utils/pid-lock.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SSOAuth } from '../../../auth/index.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
@@ -9,7 +8,8 @@ import { holdsCheckpoint, owedStop, tryStop } from './stop-intent.js';
 import { advertisesContract } from './policy-cache.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus, writeStatus, type SessionStatus } from './session-status.js';
-import { OTEL_STREAMS, OTEL_JSON_STREAMS, statusFile } from './spool-paths.js';
+import { acquireForwardLock } from './forward-lock.js';
+import { OTEL_STREAMS, OTEL_JSON_STREAMS } from './spool-paths.js';
 import { hasPendingData, hooksGroupPresent, readSpoolState, type SpoolState } from './spool-state.js';
 import {
   applyProjectPolicyLocked,
@@ -260,7 +260,7 @@ export async function processSessionTick(
 ): Promise<void> {
   // The daemon and wrapper share the spool. Hold the lock across checkpoint recovery and
   // forwarding so a live send cannot be mistaken for an interrupted one by another tick.
-  const lock = await acquirePidLock(`${statusFile(sessionId)}.forward.lock`, { mode: 'try' });
+  const lock = await acquireForwardLock(sessionId, { mode: 'try' });
   if (!lock) return;
 
   try {
