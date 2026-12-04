@@ -7,7 +7,8 @@ import { apiIdentity, ownerHash } from './api-identity.js';
  * The signed-in owner and backend, as the stamp keys them; null when either cannot be established. A hook's
  * `destination` names the login as the stamp does (no daemon state for a session-proxy one). Never throws.
  *
- * `recordedProfile` is for the account commands (`consent grant|revoke|list`, `analytics resend`), not hooks: with no
+ * `recordedProfile` is for the account commands (`consent grant|revoke|list`, `analytics resend`) and the reports that
+ * name the same account (`analytics status`, the session list, `proxy doctor`), not hooks: with no
  * daemon state (a proxy stopped by `proxy stop`) and no stored destination, they name the login of the profile the next
  * start brings the daemon up on (the connection record's), as `backgroundDestination()` does (EPMCDME-17925).
  */

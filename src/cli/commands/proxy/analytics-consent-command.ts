@@ -12,10 +12,14 @@ import { resolveProjectRoot } from '@/utils/project-root.js';
 import { renderHint } from '@/utils/hint.js';
 import { canonicalizePath } from '@/agents/core/project-allowlist.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
+import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { consentStorePath, disconnectAllFolders, disconnectFolder, listConsents } from '@/agents/core/evidence/consent-store.js';
 import { listAnswers, projectConsentPath, writeAnswer, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { backgroundDestination, type AnalyticsDestination } from '../shared/analytics-collection/destination.js';
+import { readStoredDestination } from '../shared/analytics-collection/stored-destination.js';
+import { readConnectionRecord, readState } from './daemon-manager.js';
 import { printPlainNotice } from './session-analytics-notice.js';
 import { CONSENT_GRANT_COMMAND, refuseConsent } from './connect-consent.js';
 import { DEPRECATION_REMOVE_ON, deprecatedCommand } from '../../deprecation.js';
@@ -38,17 +42,61 @@ export function assertClaudeOnly(opts: ConnectorOptions): void {
   }
 }
 
+export interface Identity {
+  api_identity: string;
+  owner_hash: string;
+}
+
 /**
  * The signed-in owner and backend a consent is tied to, as the stamp keys them; with a `destination`, the login usable
  * for it. With the proxy stopped and no stored destination, the login of the recorded profile (the one the next start
- * uses). Throws a `ConfigurationError` asking to sign in when there is none.
+ * uses). Throws a `ConfigurationError` when there is none — naming the recorded profile when that is the one without a
+ * login — and when the login found is not the `destination`'s (it changed between the two lookups), so a consent key or
+ * a resend scope never mixes two selections.
  */
-export async function requireIdentity(destination?: AnalyticsDestination | null): Promise<{ api_identity: string; owner_hash: string }> {
+export async function requireIdentity(destination?: AnalyticsDestination | null): Promise<Identity> {
   const identity = await currentEvidenceIdentity(destination, { recordedProfile: true });
-  if (!identity) {
-    throw new ConfigurationError('Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.');
+  if (!identity) throw new ConfigurationError(await noLoginMessage());
+  if (destination && !boundTo(identity, destination)) {
+    throw new ConfigurationError('The background destination changed while this command ran. Nothing was changed: run it again.');
   }
   return identity;
+}
+
+/**
+ * Whether `identity` is the login of `destination`: same environment and same owner, each compared when the destination
+ * names it (a recorded-profile destination whose login carries its email only in the identity token names no owner).
+ */
+function boundTo(identity: Identity, destination: AnalyticsDestination): boolean {
+  const environment = destination.environmentUrl.trim();
+  const owner = destination.owner.trim();
+  try {
+    if (environment && apiIdentity(environment) !== identity.api_identity) return false;
+  } catch {
+    return false;
+  }
+  return !owner || ownerHash(owner) === identity.owner_hash;
+}
+
+/**
+ * The refusal when no login is found. With the proxy stopped and no stored destination the login looked up is the one
+ * of the profile proxy-connection.json records, which need not be the profile the last bare `proxy start` ran on: the
+ * message names that profile and the command that saves the destination of the profile the user works with.
+ */
+async function noLoginMessage(): Promise<string> {
+  const signIn = 'Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.';
+  try {
+    if ((await readStoredDestination()).kind !== 'none' || (await readState())) return signIn;
+    const record = await readConnectionRecord();
+    if (!record) return signIn;
+    return (
+      `No CodeMie login was found for profile "${sanitizeDisplayText(record.profile)}", the profile proxy-connection.json records: ` +
+      'with the proxy stopped and no saved background destination, consent and resend use its account. Nothing was changed.\n' +
+      renderHint({ reason: 'To use the profile you work with, save its destination', command: `${CONNECT_COMMAND} --profile <name>` })
+    );
+  } catch {
+    return signIn;
+  }
 }
 
 type GrantOptions = ConnectorOptions & { project?: string; yes?: boolean; all?: boolean };
