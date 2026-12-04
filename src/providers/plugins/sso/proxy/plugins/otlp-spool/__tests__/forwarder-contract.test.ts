@@ -330,6 +330,9 @@ describe('new-contract forwarding', () => {
     await run();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(writeStopMock).toHaveBeenCalledWith(expect.any(String), 'consent_revoked', 's1');
+    // Every consent read on this path is the send guard's: the frozen reference and its scope, no folder.
+    expect(consentStatusMock).toHaveBeenCalled();
+    for (const call of consentStatusMock.mock.calls) expect(call).toEqual(['abcdef0123456789', expect.objectContaining({ project: 'Proj A' })]);
   });
 
   it('no advertised contract: a new-contract session is never sent as legacy', async () => {

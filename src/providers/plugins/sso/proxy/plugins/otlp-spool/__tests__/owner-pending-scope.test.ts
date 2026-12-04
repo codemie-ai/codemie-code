@@ -89,7 +89,25 @@ describe('owner-pending replay scope', () => {
         fp: credentialFingerprint(credentials as never), fields: fields({ profile: activeProfile }),
       });
     };
-    return { sm, key, hold, capture, existing, hooksBytes, queued, run: () => processPendingOwner(credentials as never) };
+    return { sm, key, hold, capture, existing, hooksBytes, queued, run: (now?: number) => processPendingOwner(credentials as never, now) };
+  }
+
+  /** A recorded session with one held batch whose consent cannot be told: the store is unreadable. Returns the store as it was. */
+  async function untold(m: Awaited<ReturnType<typeof mods>>): Promise<string> {
+    const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
+    const { consentStorePath, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+    const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+    const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+    const scope = { api_identity: apiIdentity(API), owner_hash: ownerHash('a@example.com'), project: 'work' };
+    const folder = join(tmpdir(), 'folder');
+    await connectFolder(scope, folder);
+    const consent_ref = (await resolveConsent(scope, folder))!;
+    await writeAnswer(scope, 'yes');
+    await m.existing({ po: 'p', consent_ref });
+    await m.hold(1, 'work');
+    const stored = await readFile(consentStorePath(), 'utf8');
+    await writeFile(consentStorePath(), 'garbage');
+    return stored;
   }
 
   it('content held for another folder is dropped and stops the recorded session; nothing reaches the spool', async () => {
@@ -133,20 +151,9 @@ describe('owner-pending replay scope', () => {
 
   it('a consent that cannot be told leaves the held content queued and the session open; it is appended once the consent can be told', async () => {
     const m = await mods();
-    const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
-    const { consentStorePath, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
-    const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
-    const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
-    const scope = { api_identity: apiIdentity(API), owner_hash: ownerHash('a@example.com'), project: 'work' };
-    const folder = join(tmpdir(), 'folder');
-    await connectFolder(scope, folder);
-    const consent_ref = (await resolveConsent(scope, folder))!;
-    await writeAnswer(scope, 'yes');
-    await m.existing({ po: 'p', consent_ref });
-    await m.hold(1, 'work');
-    const stored = await readFile(consentStorePath(), 'utf8');
+    const { consentStorePath } = await import('@/agents/core/evidence/consent-store.js');
+    const stored = await untold(m);
 
-    await writeFile(consentStorePath(), 'garbage');
     await m.run();
     expect(await m.sm.isStopped(m.key)).toBe(false);
     expect(await m.queued()).toBe(1);
@@ -156,6 +163,22 @@ describe('owner-pending replay scope', () => {
     await m.run();
     expect(await m.queued()).toBe(0);
     expect(await m.hooksBytes()).toBeGreaterThan(0);
+  });
+
+  it('held content whose consent still cannot be told at the held retention expires as a named loss, with no stop', async () => {
+    const m = await mods();
+    const { heldRetentionMs } = await import('../spool-config.js');
+    const { readStatus } = await import('../session-status.js');
+    await untold(m);
+
+    await m.run();
+    expect(await m.queued()).toBe(1);
+
+    await m.run(Date.now() + heldRetentionMs() + 60_000);
+    expect(await m.queued()).toBe(0);
+    expect(await m.hooksBytes()).toBe(0);
+    expect((await readStatus(SESSION))?.stampLoss).toMatchObject({ reason: 'owner_unresolved_expired', events: 1 });
+    expect(await m.sm.isStopped(m.key)).toBe(false);
   });
 
   const legacy = { funding_route: undefined, negotiate_publication: undefined, collection_generation: undefined };

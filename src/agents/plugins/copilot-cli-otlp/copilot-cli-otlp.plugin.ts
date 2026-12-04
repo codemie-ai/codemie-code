@@ -124,9 +124,8 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   }
 
   /**
-   * A recorded session stops spooling when its stop marker exists or its project/generation no longer matches
-   * the record (same rule as Claude's gate). Unrecorded sessions are untouched; anything unreadable fails closed.
-   * A consent that cannot be told spools nothing for this hook and writes no stop marker.
+   * A recorded session stops spooling when its stop marker exists or its project/generation no longer matches the record (same rule as
+   * Claude's gate). Unrecorded sessions are untouched; anything unreadable fails closed; an untold consent spools nothing and writes no marker.
    */
   protected override async transitionGate(input: CopilotCliHookInput): Promise<'continue' | 'stop' | 'retry-after-proxy-start'> {
     try {
@@ -142,9 +141,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
         if (!readsDaemonState(this.destination)) return 'stop';
         // Credentials are resolved from daemon state. Start the proxy, then recheck the session before it can spool.
         const state = await readState();
-        return !state || (!isRestartableState(state) && !(await isDaemonAlive(state)))
-          ? 'retry-after-proxy-start'
-          : 'stop';
+        return !state || (!isRestartableState(state) && !(await isDaemonAlive(state))) ? 'retry-after-proxy-start' : 'stop';
       }
       const key = recordKey(id.api_identity, id.owner_hash, input.sessionId);
       const found = await readRecord(key);

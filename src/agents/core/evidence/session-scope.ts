@@ -39,8 +39,9 @@ export type ScopeVerdict = StopReason | 'unknown' | undefined;
  * A record without a frozen generation cannot prove privacy continuity (collection toggle, folder, consent): it suspends;
  * nothing is invented for it and it is never upgraded. A `proxy`-origin record skips the folder-project comparison; the
  * consent it froze is still re-checked for the folder, and the consent store says where it holds (a folder consent:
- * inside its folder while the project has no answer, in any folder under a yes). `unknown` on either consent read wins
- * over a stop the other read would give: an unreadable store, or a project not answered yet, withdraws nothing.
+ * in any folder under a yes or beside an all-folders entry that grants the project, else inside its folder). `unknown`
+ * on any consent read wins over a stop another read would give: an unreadable store, or a project not answered yet,
+ * withdraws nothing.
  */
 export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts): Promise<ScopeVerdict> {
   if (!hasScopeEvidence(record)) return 'scope_unproven';
@@ -55,7 +56,11 @@ export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts):
     if (inFolder === 'revoked') {
       const anywhere = await consentStatus(record.consent_ref, scope);
       if (anywhere === 'unknown') return 'unknown';
-      return anywhere === 'holds' ? 'folder_changed' : 'consent_revoked';
+      if (anywhere === 'revoked') return 'consent_revoked';
+      // The reads share no snapshot: a yes stored between them reads as "holds anywhere", so the folder is asked once more.
+      const again = await consentStatus(record.consent_ref, scope, facts.cwd);
+      if (again !== 'revoked') return again === 'unknown' ? 'unknown' : undefined;
+      return 'folder_changed';
     }
   }
   return undefined;

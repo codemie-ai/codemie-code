@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -351,10 +351,15 @@ describe('a consent that cannot be told', () => {
         project_source: 'profile', profile: 'p1', funding_route: 'api_based', negotiate_publication: true, collection_generation: 0,
         po: 'p', consent_ref,
       } as never);
+      const stored = readFileSync(consentStorePath(), 'utf8');
       writeFileSync(consentStorePath(), 'garbage');
       await hook('preToolUse', { toolName: 'bash', toolArgs: '{}', toolCallId: 't1' });
       expect(spooled).toHaveLength(0);
       expect(await isStopped(key)).toBe(false);
+      // The same hook spools once the store can be read: the consent alone kept it back.
+      writeFileSync(consentStorePath(), stored);
+      await hook('preToolUse', { toolName: 'bash', toolArgs: '{}', toolCallId: 't1' });
+      expect(spooled).toHaveLength(1);
     } finally {
       // The CodeMie home is shared by the file: the later tests start with no consent files.
       rmSync(consentStorePath(), { force: true });

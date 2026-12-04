@@ -32,8 +32,8 @@ const record = (over: Partial<EvidenceRecord> = {}): EvidenceRecord => ({
 });
 
 beforeEach(() => {
-  // The real store decides unless a test names the verdicts.
-  mocks.consentStatus.mockReset().mockImplementation((...args: Parameters<ConsentStatus>) => mocks.real!(...args));
+  // A test names the verdicts, or its describe routes the read to the real store under its own CodeMie home.
+  mocks.consentStatus.mockReset().mockRejectedValue(new Error('consentStatus: no verdict named for this test'));
 });
 
 describe('scopeViolation — proxy-origin records', () => {
@@ -84,6 +84,17 @@ describe('scopeViolation — a consent that cannot be told', () => {
     mocks.consentStatus.mockResolvedValue('revoked');
     expect(await scopeViolation(r, facts)).toBe('consent_revoked');
   });
+
+  it.each([
+    ['holds', undefined],
+    ['unknown', 'unknown'],
+    ['revoked', 'folder_changed'],
+  ] as const)('asks the folder again when the read without a folder holds: %s there is %s', async (again, verdict) => {
+    // The reads share no snapshot: a yes stored after the first one reads as "holds anywhere".
+    mocks.consentStatus.mockResolvedValueOnce('revoked').mockResolvedValueOnce('holds').mockResolvedValueOnce(again);
+    expect(await scopeViolation(r, facts)).toBe(verdict);
+    expect(mocks.consentStatus).toHaveBeenLastCalledWith('abcdef0123456789', expect.anything(), '/repo');
+  });
 });
 
 describe('scopeViolation — a frozen folder reference against the real store', () => {
@@ -98,6 +109,7 @@ describe('scopeViolation — a frozen folder reference against the real store', 
     process.env.CODEMIE_HOME = join(home, '.codemie');
     work = join(home, 'repo');
     mkdirSync(work);
+    mocks.consentStatus.mockImplementation((...args: Parameters<ConsentStatus>) => mocks.real!(...args));
   });
   afterEach(() => {
     if (prev === undefined) delete process.env.CODEMIE_HOME; else process.env.CODEMIE_HOME = prev;
