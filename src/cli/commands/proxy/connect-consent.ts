@@ -16,7 +16,9 @@ import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
 import type { RefusalResult } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js';
 import { backgroundDestination, spoolSegment } from '../shared/analytics-collection/destination.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { isDaemonAlive, isOlderDaemon, readState } from './daemon-manager.js';
+import { ToolExecutionError } from '@/utils/errors.js';
+import { isDaemonAlive, isOlderDaemon, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
+import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
 /** The label of the consent step in the connect summary. */
@@ -60,15 +62,52 @@ const FILES_LEFT_TEXT = `stopped, nothing of it is sent; its held data is still 
 const NOT_STOPPED_TEXT = `not stopped yet: run \`${REVOKE_COMMAND}\` again before granting consent`;
 
 /**
- * A live daemon started by an older CLI: it does not know a stored "no" and may still send. False with no daemon
- * alive, one of this CLI's version, or a state that cannot be read.
+ * The state of a live daemon that cannot enforce a stored "no": one started by an older CLI, or one of the same version
+ * without the consent protocol marker (`isOlderDaemon`). It may still send. Null with no daemon alive, one that
+ * enforces the answer, or a state that cannot be read.
  */
-async function olderDaemonAlive(): Promise<boolean> {
+async function olderDaemonState(): Promise<DaemonState | null> {
   try {
     const state = await readState();
-    return state !== null && (await isDaemonAlive(state)) && (await isOlderDaemon(state));
+    return state !== null && (await isDaemonAlive(state)) && (await isOlderDaemon(state)) ? state : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/**
+ * Stops a daemon that cannot enforce a stored "no". It is killed outright, not sent SIGTERM: on SIGTERM an older
+ * daemon runs a final spool flush that checks sessions only against `work-consent.json`, and an all-folders entry a
+ * plain `consent revoke` keeps would let it send sessions of the refused project before they are deleted here. Its
+ * other shutdown work is picked up by the daemon started after the refusal. Throws when a daemon is still alive
+ * afterwards: the withdrawal is not enforced while it runs.
+ */
+async function stopIncompatibleDaemon(): Promise<void> {
+  await stopDaemon({ graceful: false });
+  const after = await readState();
+  if (after !== null && (await isDaemonAlive(after))) {
+    throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the withdrawal is not enforced yet');
+  }
+}
+
+/**
+ * Starts the current daemon from the state of the one stopped for a refusal. A state without a target to start from
+ * leaves the daemon stopped and says how to start it; a start that fails throws.
+ */
+async function restartAfterRefusal(state: DaemonState): Promise<void> {
+  const { isRestartableState, startFromState } = await import('./otlp-cold-start.js');
+  if (!isRestartableState(state)) {
+    console.log(chalk.yellow(`  ${renderHint({
+      reason: 'The proxy daemon could not enforce this answer and was stopped',
+      command: 'codemie proxy start',
+    })}`));
+    return;
+  }
+  try {
+    await startFromState(state, state.port);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ToolExecutionError('proxy-daemon', `the refusal was applied but the proxy daemon did not start again: ${message}; run codemie proxy start`);
   }
 }
 
@@ -96,9 +135,10 @@ const sessionSubject = (sessionId: string): string =>
 /**
  * Applies a just-stored "no" for `key` to what is already held, before it returns and whatever daemon runs: the held
  * governed background sessions the answer covers are stopped, then deleted (`refuseProject`). It prints one line per
- * session that is not both, and one for a walk that did not run to its end. An older daemon keeps running without
- * knowing the answer, so the line that says how to replace it is printed. Answers whether every such session is
- * stopped: after a false a later yes may still release one. Never throws.
+ * session that is not both, and one for a walk that did not run to its end. A daemon that cannot enforce the answer
+ * and is still running (one that came up after `refuseConsent` checked) does not know it, so the line that says how to
+ * replace it is printed. Answers whether every such session is stopped: after a false a later yes may still release
+ * one. Never throws.
  */
 async function applyRefusal(key: AnswerKey): Promise<boolean> {
   let results: RefusalResult[] | undefined;
@@ -115,7 +155,7 @@ async function applyRefusal(key: AnswerKey): Promise<boolean> {
     console.log(chalk.yellow(`  ${sessionSubject(result.sessionId)}: ${result.outcome === 'files_left' ? FILES_LEFT_TEXT : NOT_STOPPED_TEXT}`));
   }
   if (!results) console.log(chalk.yellow(`  Held sessions of this project: ${NOT_STOPPED_TEXT}`));
-  if (await olderDaemonAlive()) {
+  if (await olderDaemonState()) {
     console.log(chalk.yellow(`  ${renderHint({
       reason: 'The running proxy daemon was started by an older CLI and does not know this answer: it may still send until it is replaced',
       command: 'codemie proxy restart',
@@ -125,20 +165,35 @@ async function applyRefusal(key: AnswerKey): Promise<boolean> {
 }
 
 /**
- * Stores the "no" for `key`, then stops and deletes what it refuses. Answers whether every held session the "no"
- * covers is stopped: after a false a later yes may still release one. Throws only when the answer cannot be written.
+ * Stores the "no" for `key`, then stops and deletes what it refuses. A live daemon that cannot enforce the answer
+ * (`olderDaemonState`) is killed under the daemon lock before the answer is stored, so no "no" is recorded while a
+ * daemon that ignores it can still send; the held sessions are then refused here and the current daemon is started
+ * from the old one's state before this returns. Answers whether every held session the "no" covers is stopped: after
+ * a false a later yes may still release one. Throws when the answer cannot be written, and on the replacement path when
+ * the daemon lock times out or the daemon cannot be stopped (nothing stored then) or started again.
  */
 export async function refuseConsent(key: AnswerKey): Promise<boolean> {
-  await writeAnswer(key, 'no');
-  return applyRefusal(key);
+  if (!(await olderDaemonState())) {
+    await writeAnswer(key, 'no');
+    return applyRefusal(key);
+  }
+  return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
+    const older = await olderDaemonState();
+    if (older) await stopIncompatibleDaemon();
+    await writeAnswer(key, 'no');
+    const stopped = await applyRefusal(key);
+    if (older) await restartAfterRefusal(older);
+    return stopped;
+  });
 }
 
 /**
  * Records `answer` for `key` (the destination connect saved). Runs once Claude Code settings are written. A "no" is the
  * decline of the consent question: the step itself stops and deletes what it refuses before it returns
  * (`refuseConsent`), and fails when a held session could not be stopped: the line that names the grant command is
- * then left out, since a grant could release that session. A failure is reported in the returned result rather than
- * thrown; one to write the answer names the command that records it afterwards.
+ * then left out, since a grant could release that session. A daemon that cannot enforce the "no" is replaced before
+ * the answer is stored; a replacement that fails is a failed result. A failure is reported in the returned result
+ * rather than thrown; one to write the answer names the command that records it afterwards.
  */
 export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no'): Promise<TargetResult> {
   try {
