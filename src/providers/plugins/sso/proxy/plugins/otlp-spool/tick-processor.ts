@@ -223,8 +223,10 @@ async function hooksSpoolHasEnd(sessionId: string): Promise<boolean> {
 
 /**
  * A background daemon's consent-refusal step, run each tick before the session walk and the owner-pending replay
- * (the hold release): the stored "no" answers of the forwarding login's owner and environment stop and delete the
- * held governed sessions they cover (`consent-refusal.ts`). No identity: nothing. Returns how many were deleted.
+ * (the hold release). The command that stores a "no" applies it itself; this pass repeats it while the "no" stands:
+ * the stored "no" answers of the forwarding login's owner and environment stop and delete the held governed sessions
+ * they cover (`consent-refusal.ts`), a session classified or written since the command among them. No identity:
+ * nothing. Returns how many were deleted.
  */
 export async function applyConsentRefusals(
   credentials: SSOAuth,

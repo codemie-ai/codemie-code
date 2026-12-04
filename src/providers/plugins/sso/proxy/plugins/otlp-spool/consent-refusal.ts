@@ -7,20 +7,22 @@ import { listAnswers } from '@/agents/core/evidence/project-consent.js';
 import { readRecord, recordKey, type EvidenceFields } from '@/agents/core/evidence/record-store.js';
 import { stopReason, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { entryFirstAt, fpDirName, pendingOwnerDir, type PendingOwnerEntry } from '@/agents/core/evidence/owner-pending.js';
+import { acquireForwardLock } from './forward-lock.js';
 import type { EvidenceIdentity } from './hold-release.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus } from './session-status.js';
-import { destinationRecordFile, listSessionIds, withSpoolSegment } from './spool-paths.js';
+import { destinationRecordFile, listSessionIds, listSessionIdsStrict, withSpoolSegment } from './spool-paths.js';
 import { deleteSession } from './sweep.js';
 import { readVerdictState } from './verdict-store.js';
 
 /*
  * A stored consent "no" (`evidence/project-consent.ts`) stops and deletes the held governed background sessions of
- * that project, environment and owner: the daemon on its tick, the CLI under the daemon lock when no daemon runs.
- * The unit removed is a session (by its evidence record, under the session lock), never a destination segment. The
- * stop marker outlives the deleted spool files, so a later write is deleted again while the "no" stands and a later
- * yes never restarts the session. Anything uncertain (unreadable answers, an unclassified session, a session whose
- * destination record cannot be ruled out) is left as it is: nothing is deleted on doubt.
+ * that project, environment and owner. The command that stores the "no" applies it before it returns
+ * (`refuseProject`); the daemon's pass repeats it on each tick while the "no" stands (`applyRefusals`). The unit
+ * removed is a session (by its evidence record), never a destination segment. The stop marker outlives the deleted
+ * spool files, so a later write is deleted again while the "no" stands and a later yes never restarts the session.
+ * Anything uncertain (unreadable answers, an unclassified session, a session whose destination record cannot be ruled
+ * out) is left as it is: nothing is deleted on doubt.
  */
 
 export interface RefusalOptions {
@@ -67,51 +69,62 @@ async function isGoverned(
   return verdict.state === 'ok' && verdict.verdict.class === 'personal';
 }
 
-/** Stops and deletes the refused governed sessions of the current spool scope (the root, or the segment). */
-async function refuseListed(identity: EvidenceIdentity, refused: Set<string>, inSegment: boolean, affected: Set<string>): Promise<void> {
-  for (const sessionId of await listSessionIds()) {
+/** One walk over the held governed sessions of the refused projects: how it lists, and what it does with each. */
+interface RefusalWalk {
+  refused: Set<string>;
+  /** The session ids of the current spool scope. */
+  listSessions(): Promise<string[]>;
+  /** The file names of an owner-pending directory. */
+  listPending(dir: string): Promise<string[]>;
+  /** Stops one selected session and deletes its data: the held batch at `pendingPath`, else its spool files. */
+  refuse(key: string, sessionId: string, pendingPath?: string): Promise<void>;
+}
+
+/** Refuses the governed sessions of the refused projects in the current spool scope (the root, or the segment). */
+async function refuseListed(identity: EvidenceIdentity, walk: RefusalWalk, inSegment: boolean): Promise<void> {
+  for (const sessionId of await walk.listSessions()) {
     try {
       if (inSegment && (await hasDestinationRecord(sessionId))) continue;
       const key = recordKey(identity.api_identity, identity.owner_hash, sessionId);
       const found = await readRecord(key);
       if (found?.kind !== 'existing' && found?.kind !== 'created') continue;
       const { record } = found;
-      if (!record.project || !refused.has(projectKey(record.project))) continue;
+      if (!record.project || !walk.refused.has(projectKey(record.project))) continue;
       if (!(await isGoverned(key, record, (await readStatus(sessionId))?.holds?.session?.reason))) continue;
-      await withSessionLock(sessionId, async () => {
-        await writeStop(key, 'consent_revoked', sessionId); // first: a stop that cannot be recorded deletes nothing
-        await deleteSession(sessionId);
-      });
-      affected.add(sessionId);
+      await walk.refuse(key, sessionId);
     } catch (err) {
       logger.debug('[consent-refusal] session skipped', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.name : 'error' }));
     }
   }
 }
 
-/** Stops and drops the refused governed batches held in owner-pending for the daemon's segment. */
-async function refusePending(identity: EvidenceIdentity, refused: Set<string>, segment: string, affected: Set<string>): Promise<void> {
+/** Refuses the governed batches of the refused projects held in owner-pending for the daemon's segment. */
+async function refusePending(identity: EvidenceIdentity, walk: RefusalWalk, segment: string): Promise<void> {
   const dir = join(pendingOwnerDir(), fpDirName(segment));
-  for (const file of (await readdir(dir).catch(() => [] as string[])).filter((f) => entryFirstAt(f) !== undefined)) {
+  for (const file of (await walk.listPending(dir)).filter((f) => entryFirstAt(f) !== undefined)) {
     const path = join(dir, file);
     try {
       const entry = JSON.parse(await readFile(path, 'utf-8')) as Partial<PendingOwnerEntry>;
       const sessionId = entry.session_id;
       const fields = entry.fields;
       if (entry.fp !== segment || entry.api_identity !== identity.api_identity || typeof sessionId !== 'string' || !isSafeSessionId(sessionId)) continue;
-      if (!fields || typeof fields !== 'object' || typeof fields.project !== 'string' || !refused.has(projectKey(fields.project))) continue;
+      if (!fields || typeof fields !== 'object' || typeof fields.project !== 'string' || !walk.refused.has(projectKey(fields.project))) continue;
       if (await hasDestinationRecord(sessionId)) continue; // a session proxy's batch
       const key = recordKey(identity.api_identity, identity.owner_hash, sessionId);
       if (!(await isGoverned(key, fields))) continue;
-      await withSessionLock(sessionId, async () => {
-        await writeStop(key, 'consent_revoked', sessionId);
-        await unlink(path);
-      });
-      affected.add(sessionId);
+      await walk.refuse(key, sessionId, path);
     } catch (err) {
       logger.debug('[consent-refusal] held batch skipped', ...sanitizeLogArgs({ err: err instanceof Error ? err.name : 'error' }));
     }
   }
+}
+
+/** The spool root, then `segment` (its sessions without a destination record) and its owner-pending batches. */
+async function walkRefusals(identity: EvidenceIdentity, walk: RefusalWalk, segment: string | undefined): Promise<void> {
+  await refuseListed(identity, walk, false);
+  if (!segment) return;
+  await withSpoolSegment(segment, () => refuseListed(identity, walk, true));
+  await refusePending(identity, walk, segment);
 }
 
 /**
@@ -126,16 +139,104 @@ export async function applyRefusals(identity: EvidenceIdentity, options: Refusal
     const refused = await refusedProjects(identity);
     if (refused.size === 0) return 0;
     const affected = new Set<string>();
-    await refuseListed(identity, refused, false, affected);
-    if (options.segment) {
-      const segment = options.segment;
-      await withSpoolSegment(segment, () => refuseListed(identity, refused, true, affected));
-      await refusePending(identity, refused, segment, affected);
-    }
+    await walkRefusals(identity, {
+      refused,
+      listSessions: listSessionIds,
+      listPending: (dir) => readdir(dir).catch(() => [] as string[]),
+      refuse: async (key, sessionId, pendingPath) => {
+        await withSessionLock(sessionId, async () => {
+          await writeStop(key, 'consent_revoked', sessionId); // first: a stop that cannot be recorded deletes nothing
+          await (pendingPath ? unlink(pendingPath) : deleteSession(sessionId));
+        });
+        affected.add(sessionId);
+      },
+    }, options.segment);
     if (affected.size > 0) logger.info(`[consent-refusal] ${affected.size} session(s) stopped and deleted after a consent refusal`);
     return affected.size;
   } catch (err) {
     logger.debug('[consent-refusal] pass failed', ...sanitizeLogArgs({ err: err instanceof Error ? err.name : 'error' }));
     return 0;
+  }
+}
+
+/** `deleted`: stopped, its held data gone; `files_left`: stopped, its data still there; `not_stopped`: nothing changed. */
+export type RefusalOutcome = 'deleted' | 'files_left' | 'not_stopped';
+
+export interface RefusalResult {
+  sessionId: string;
+  outcome: RefusalOutcome;
+}
+
+export interface ProjectRefusalOptions extends RefusalOptions {
+  /** How long the whole walk waits for forward locks a proxy pass holds (default `REFUSAL_LOCK_WAIT_MS`). */
+  lockWaitMs?: number;
+}
+
+export const REFUSAL_LOCK_WAIT_MS = 5_000;
+
+/** Worst first: a session met twice (at the root and in owner-pending) keeps the earlier of its outcomes here. */
+const OUTCOME_ORDER: readonly RefusalOutcome[] = ['not_stopped', 'files_left', 'deleted'];
+
+const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === 'ENOENT';
+
+/**
+ * Stops one session, then deletes its data. The stop waits for no forward lock and no daemon lock, so a proxy pass
+ * that holds the session cannot keep it releasable; the spool files go only under the forward lock, which excludes
+ * that pass and a release. Never throws.
+ */
+async function stopThenDelete(key: string, sessionId: string, pendingPath: string | undefined, lockWaitMs: number, deadlineMs: number): Promise<RefusalOutcome> {
+  try {
+    await writeStop(key, 'consent_revoked', sessionId);
+  } catch {
+    return 'not_stopped'; // a stop that cannot be recorded deletes nothing
+  }
+  try {
+    if (pendingPath) {
+      await unlink(pendingPath).catch((err: unknown) => {
+        if (!isMissing(err)) throw err;
+      });
+      return 'deleted';
+    }
+    const lock = await acquireForwardLock(sessionId, { mode: 'wait', budgetMs: lockWaitMs, deadlineMs });
+    if (!lock) return 'files_left';
+    try {
+      await withSessionLock(sessionId, () => deleteSession(sessionId));
+    } finally {
+      await lock.release();
+    }
+    return 'deleted';
+  } catch {
+    return 'files_left';
+  }
+}
+
+/**
+ * Applies a "no" for `project` at once, for the command that stores it: each held governed background session of the
+ * project under `identity` — selected as `applyRefusals` selects — gets the stop `consent_revoked`, then its data is
+ * deleted. The project is given, never read back from the answers file, which another command may have changed since.
+ * One result per session, its worst outcome. `undefined`: a listing failed, the walk did not run to its end. Never throws.
+ */
+export async function refuseProject(identity: EvidenceIdentity, project: string, options: ProjectRefusalOptions = {}): Promise<RefusalResult[] | undefined> {
+  const lockWaitMs = options.lockWaitMs ?? REFUSAL_LOCK_WAIT_MS;
+  const deadlineMs = Date.now() + lockWaitMs; // one deadline for the walk: a wait per session multiplies by the busy sessions
+  const outcomes = new Map<string, RefusalOutcome>();
+  try {
+    await walkRefusals(identity, {
+      refused: new Set([projectKey(project)]),
+      listSessions: listSessionIdsStrict,
+      listPending: (dir) => readdir(dir).catch((err: unknown) => {
+        if (isMissing(err)) return [] as string[];
+        throw err;
+      }),
+      refuse: async (key, sessionId, pendingPath) => {
+        const outcome = await stopThenDelete(key, sessionId, pendingPath, lockWaitMs, deadlineMs);
+        const prior = outcomes.get(sessionId);
+        if (!prior || OUTCOME_ORDER.indexOf(outcome) < OUTCOME_ORDER.indexOf(prior)) outcomes.set(sessionId, outcome);
+      },
+    }, options.segment);
+    return [...outcomes].map(([sessionId, outcome]) => ({ sessionId, outcome }));
+  } catch (err) {
+    logger.debug('[consent-refusal] walk failed', ...sanitizeLogArgs({ err: err instanceof Error ? err.name : 'error' }));
+    return undefined;
   }
 }

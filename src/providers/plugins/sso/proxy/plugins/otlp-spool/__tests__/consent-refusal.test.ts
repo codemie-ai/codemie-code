@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -243,6 +243,179 @@ describe('consent refusal (applyRefusals)', () => {
       expect(await t.spoolFiles('held-seg', true)).toEqual([]);
       expect(await t.pendingFiles('held-pend')).toBe(0);
       expect(await t.spoolFiles('other-project')).not.toEqual([]);
+    });
+  });
+
+  describe('refuseProject', () => {
+    const CONSENT_REF = '0123456789abcdef';
+    const outcomes = (results: { sessionId: string; outcome: string }[] | undefined): string[] | undefined =>
+      results?.map((r) => `${r.sessionId}:${r.outcome}`).sort();
+
+    afterEach(() => {
+      vi.doUnmock('../forward-lock.js');
+      vi.doUnmock('@/agents/core/evidence/stop-marker.js');
+    });
+
+    /** Replaces the forward lock with one that is always busy and records the options of each attempt. */
+    function busyForwardLock(): { deadlineMs?: number; mode: string }[] {
+      const attempts: { deadlineMs?: number; mode: string }[] = [];
+      vi.doMock('../forward-lock.js', () => ({
+        acquireForwardLock: async (_sessionId: string, options: { deadlineMs?: number; mode: string }) => {
+          attempts.push(options);
+          // The clock moves on between two attempts, so a deadline computed per session would differ.
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return null;
+        },
+      }));
+      return attempts;
+    }
+
+    it('stops and deletes the held governed sessions of the given project, whatever answer is stored; leaves the rest byte-identical', async () => {
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      const { releaseHeldSessions } = await import('../hold-release.js');
+      await t.session('held-root', { hold: 'work_consent_required', personal: true });
+      await t.sm.writeNotice(t.keyOf('held-root'), 'work_consent_required', 'held-root');
+      await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
+      await t.pending('held-pend', { consent_ref: CONSENT_REF });
+      await t.session('proxy-seg', { hold: 'work_consent_required', personal: true, inSegment: true, destinationRecord: true });
+      await t.session('proxy-pend', { destinationRecord: true });
+      await t.pending('proxy-pend', { consent_ref: CONSENT_REF });
+      await t.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required', personal: true });
+      await t.session('work-funded', { over: { funding_route: 'api_based' } });
+      await t.session('unresolved', { hold: 'classification_unresolved' });
+      await t.session('foreign-owner', { owner: OTHER_OWNER, hold: 'work_consent_required', personal: true });
+      await t.session('legacy', { over: { funding_route: undefined, negotiate_publication: undefined }, personal: true });
+      await t.agree();
+
+      const held = ['held-pend', 'held-root', 'held-seg'];
+      const untouched = ['proxy-seg', 'proxy-pend', 'other-project', 'work-funded', 'unresolved', 'foreign-owner', 'legacy'];
+      const before = await tree(home);
+
+      const results = await refuseProject(t.identity, '  WORK ', { segment: t.segment });
+
+      expect(outcomes(results)).toEqual(held.map((sid) => `${sid}:deleted`));
+      for (const sid of held) expect(await t.stopReasonOf(sid), sid).toBe('consent_revoked');
+      expect(await t.spoolFiles('held-root')).toEqual([]);
+      expect(await t.spoolFiles('held-seg', true)).toEqual([]);
+      expect(await t.pendingFiles('held-pend')).toBe(0);
+
+      const after = await tree(home);
+      const kept = [...before].filter(([path]) => untouched.some((sid) => path.includes(`${sid}.`)));
+      expect(kept.length).toBeGreaterThan(untouched.length);
+      for (const [path, bytes] of kept) expect(after.get(path), path).toBe(bytes);
+      expect(await t.pendingFiles('proxy-pend')).toBe(1);
+
+      const released = await releaseHeldSessions(t.identity, { segment: t.segment });
+      expect(released.filter((r) => held.includes(r.sessionId))).toEqual([]);
+    });
+
+    it('stops a session whose forward lock stays busy and leaves its files; a later yes does not release it', async () => {
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      const { acquireForwardLock } = await import('../forward-lock.js');
+      const { releaseHeldSessions } = await import('../hold-release.js');
+      const { readRecord } = await import('@/agents/core/evidence/record-store.js');
+      await t.session('held-root', { hold: 'work_consent_required', personal: true });
+      await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
+      const held = ['held-root', 'held-seg'];
+
+      const locks = [
+        await acquireForwardLock('held-root', { mode: 'try' }),
+        await t.paths.withSpoolSegment(t.segment, () => acquireForwardLock('held-seg', { mode: 'try' })),
+      ];
+      try {
+        expect(locks.every((lock) => lock !== null)).toBe(true);
+        const results = await refuseProject(t.identity, 'Work', { segment: t.segment, lockWaitMs: 50 });
+        expect(outcomes(results)).toEqual(held.map((sid) => `${sid}:files_left`));
+      } finally {
+        for (const lock of locks) await lock?.release();
+      }
+      expect(await t.spoolFiles('held-root')).not.toEqual([]);
+      expect(await t.spoolFiles('held-seg', true)).not.toEqual([]);
+      for (const sid of held) expect(await t.sm.isStopped(t.keyOf(sid)), sid).toBe(true);
+
+      await t.agree();
+      const released = await releaseHeldSessions(t.identity, { segment: t.segment });
+      expect(released.map((r) => `${r.sessionId}:${r.outcome}`).sort()).toEqual(held.map((sid) => `${sid}:stopped`));
+      for (const sid of held) {
+        const found = await readRecord(t.keyOf(sid));
+        expect(found?.kind, sid).toBe('existing');
+        expect(found?.kind === 'existing' ? found.record.consent_ref : 'unread', sid).toBeUndefined();
+      }
+    });
+
+    it('waits for the forward locks of the whole walk until one deadline', async () => {
+      const attempts = busyForwardLock();
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await t.session('held-root', { hold: 'work_consent_required', personal: true });
+      await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
+
+      const results = await refuseProject(t.identity, 'Work', { segment: t.segment });
+
+      expect(outcomes(results)).toEqual(['held-root:files_left', 'held-seg:files_left']);
+      expect(attempts.map((a) => a.mode)).toEqual(['wait', 'wait']);
+      expect(typeof attempts[0].deadlineMs).toBe('number');
+      expect(attempts[1].deadlineMs).toBe(attempts[0].deadlineMs);
+    });
+
+    it('reports a session whose stop cannot be recorded as not stopped and deletes nothing of it', async () => {
+      vi.doMock('@/agents/core/evidence/stop-marker.js', async (orig) => ({
+        ...(await orig<typeof import('@/agents/core/evidence/stop-marker.js')>()),
+        writeStop: async () => {
+          throw new Error('stop marker busy');
+        },
+      }));
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await t.session('held-root', { hold: 'work_consent_required', personal: true });
+
+      expect(await refuseProject(t.identity, 'Work', { segment: t.segment })).toEqual([{ sessionId: 'held-root', outcome: 'not_stopped' }]);
+
+      expect(await t.spoolFiles('held-root')).not.toEqual([]);
+      expect(await t.sm.isStopped(t.keyOf('held-root'))).toBe(false);
+    });
+
+    it('returns undefined when the spool cannot be listed', async () => {
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await mkdir(dirname(t.paths.spoolRoot()), { recursive: true });
+      await writeFile(t.paths.spoolRoot(), 'not a directory');
+
+      expect(await refuseProject(t.identity, 'Work', { segment: t.segment })).toBeUndefined();
+    });
+
+    it('returns no result when there is no spool yet', async () => {
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+
+      expect(await refuseProject(t.identity, 'Work', { segment: t.segment })).toEqual([]);
+    });
+
+    it('gives one result for a session held both at the root and in owner-pending', async () => {
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await t.session('both', { hold: 'work_consent_required', personal: true });
+      await t.pending('both', { consent_ref: CONSENT_REF });
+
+      expect(await refuseProject(t.identity, 'Work', { segment: t.segment })).toEqual([{ sessionId: 'both', outcome: 'deleted' }]);
+
+      expect(await t.spoolFiles('both')).toEqual([]);
+      expect(await t.pendingFiles('both')).toBe(0);
+    });
+
+    it('keeps the worst outcome of a session met twice', async () => {
+      busyForwardLock();
+      const t = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await t.session('both', { hold: 'work_consent_required', personal: true });
+      await t.pending('both', { consent_ref: CONSENT_REF });
+
+      expect(await refuseProject(t.identity, 'Work', { segment: t.segment })).toEqual([{ sessionId: 'both', outcome: 'files_left' }]);
+
+      expect(await t.spoolFiles('both')).not.toEqual([]);
+      expect(await t.pendingFiles('both')).toBe(0);
     });
   });
 });
