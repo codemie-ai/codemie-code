@@ -176,7 +176,7 @@ export function createInstallCommand(): Command {
           } else if (version) {
             versionToInstall = version;
             actualVersionToInstall = version;
-          } else if ((agent.name === 'claude' || agent.name === 'codex') && agent.checkVersionCompatibility) {
+          } else if ((agent.name === 'claude' || agent.name === 'codex' || agent.name === 'opencode') && agent.checkVersionCompatibility) {
             // Default to supported version for agents whose backend compatibility is version-sensitive
             versionToInstall = 'supported';
             const compat = await agent.checkVersionCompatibility();
