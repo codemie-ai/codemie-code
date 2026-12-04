@@ -47,7 +47,7 @@ import {
 } from '@/cli/commands/shared/headless.js';
 import { resolveIdentifiers } from '@/cli/commands/shared/identifier-resolution.js';
 import { RegistrationList } from '@/cli/commands/shared/registration-targets.js';
-import { sharedTargets } from '@/utils/skill-registrations.js';
+import { registeredFor, sharedTargets } from '@/utils/skill-registrations.js';
 
 export interface SetupCommandOptions {
   profile?: string;
@@ -131,7 +131,6 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
   };
   const staleIds = new Set(staleAssistants.map(a => a.id));
   const activeIds = selectedIds.filter(id => !staleIds.has(id));
-  const activeRegistered = registeredAssistants.filter(a => !staleIds.has(a.id));
 
   let registrationModes = new Map<string, RegistrationMode>();
 
@@ -193,13 +192,15 @@ async function setupAssistants(options: SetupCommandOptions, hostAgent?: TargetA
     notices: selectedAssistants.length > 0 ? [] : staleWarnings,
   });
 
-  // The selection above spans both scopes; only the registrations of the scope being written are saved.
+  // The selection above spans both scopes, where a project registration hides the global one.
+  // What is removed, rewritten and saved comes from the scope being written only.
   const scopeAssistants = await ConfigLoader.loadAssistantsByScope(storageScope, workingDir);
+  const registeredInScope = registeredFor(scopeAssistants, target).filter(a => !staleIds.has(a.id));
 
   const { registered, unregistered, saved } = await applyChangesAndSave({
     selectedIds: activeIds,
     allAssistants: selectedAssistants,
-    registeredInScope: activeRegistered,
+    registeredInScope,
     list: new RegistrationList(scopeAssistants, ASSISTANT_REGISTRATION_MERGE),
     registrationModes,
     scope: storageScope,

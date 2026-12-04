@@ -245,7 +245,7 @@ codemie-agy --reasoning-effort high --task "review the diff"  # becomes agy --ef
 
 CodeMie reads its own options (`--profile`, `--model`, `--task`, `--reasoning-effort`, `--resume`, …); every other flag and argument goes to agy unchanged and in the same order, wherever it is on the command line. `codemie-agy --help` lists the CodeMie options; `agy --help` lists agy's.
 
-`--resume <id>` (or agy's own `--conversation <id>` / `-r <id>`) continues a conversation. The id can be the agy conversation id or the CodeMie session id of an earlier launch. CodeMie asks before it resumes a conversation it did not start (and refuses without a terminal). CodeMie never uploads the turns of a resumed or continued (`--continue` / `-c`) conversation that are older than the current launch.
+`--resume <id>` continues a conversation. The id can be the agy conversation id or the CodeMie session id of an earlier launch. agy's own `--conversation <id>` / `-r <id>` also continue one, and go through the same ownership check, but they take only the agy conversation id: CodeMie rewrites the id of `--resume` alone. CodeMie asks before it resumes a conversation it did not start (and refuses without a terminal). CodeMie never uploads the turns of a resumed or continued (`--continue` / `-c`) conversation that are older than the current launch.
 
 ## Antigravity CLI ACP
 

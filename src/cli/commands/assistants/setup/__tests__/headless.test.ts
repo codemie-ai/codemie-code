@@ -5,7 +5,8 @@
  * identifier aborts before any write happens, every interactive prompt (and
  * agent auto-detection) stays unreachable, and both wiring sites
  * (`createAssistantsSetupCommand()` / `createAssistantsSetupCommand('claude')`)
- * expose the same flag surface.
+ * expose the same flag surface. The last block drives the interactive wizard with the same
+ * mocks, for which scope's registrations it changes.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -464,5 +465,54 @@ describe('setupAssistantsHeadless', () => {
     expect(defaultOptionNames).toEqual(
       expect.arrayContaining(['--assistant', '--scope', '--mode', '--yes', '--agent'])
     );
+  });
+});
+
+describe('setup assistants wizard, per scope', () => {
+  const projectAgy = {
+    id: 'id-1',
+    name: 'Assistant One',
+    slug: 'assistant-one',
+    registeredAt: '2025-01-01T00:00:00.000Z',
+    agentTargets: ['agy'],
+  };
+  const globalClaude = { ...projectAgy, registrationMode: 'agent', agentTargets: ['claude'] };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('default');
+    vi.mocked(ConfigLoader.load).mockResolvedValue({ codemieAssistants: [] } as any);
+    vi.mocked(ConfigLoader.saveAssistantsToProjectConfig).mockResolvedValue(undefined);
+    vi.mocked(ConfigLoader.getConfigLocationLabel).mockReturnValue('Global (~/.codemie/)');
+    vi.mocked(getAuthenticatedClient).mockResolvedValue({} as any);
+    vi.mocked(resolveAgentSetupTargets).mockResolvedValue(['claude', 'agy']);
+    // The merged view, where the project registration hides the global one of the same assistant
+    vi.mocked(loadRegisteredAssistants).mockResolvedValue([projectAgy] as any);
+    vi.mocked(ConfigLoader.loadAssistantsByScope).mockImplementation(async (scope) =>
+      (scope === StorageScope.GLOBAL ? [globalClaude] : [projectAgy]) as any);
+    vi.mocked(createDataFetcher).mockReturnValue({
+      fetchAssistants: vi.fn(),
+      fetchAssistantsByIds: vi.fn().mockResolvedValue({ found: [], missing: [] }),
+      fetchAllVisibleAssistants: vi.fn(),
+    });
+    vi.mocked(promptStorageScope).mockResolvedValue(StorageScope.GLOBAL);
+    vi.mocked(unregisterAssistant).mockResolvedValue(undefined);
+  });
+
+  it("removes a deselected assistant with the agents of the chosen scope's registration, not of the one the merged view shows", async () => {
+    vi.mocked(promptAssistantSelection).mockResolvedValue({ selectedIds: [], action: ACTIONS.UPDATE } as any);
+    const originalIsTty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+
+    try {
+      const { createAssistantsSetupCommand } = await import('../index.js');
+
+      await createAssistantsSetupCommand().parseAsync([], { from: 'user' });
+
+      expect(unregisterAssistant).toHaveBeenCalledWith(globalClaude, StorageScope.GLOBAL, expect.any(String), ['claude']);
+      expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, []);
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTty, configurable: true });
+    }
   });
 });
