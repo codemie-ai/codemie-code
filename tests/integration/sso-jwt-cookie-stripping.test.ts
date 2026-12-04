@@ -294,7 +294,9 @@ describe('SSO login behind a cookie-stripping reverse proxy (end-to-end, in-proc
       expect(stored?.type).toBe('jwt');
       expect(existsSync(jwtFile(upstream.origin))).toBe(true);
 
-      const start = new CodeMieProxy(proxyConfig(upstream)).start();
+      // Held in the shared variable so afterEach stops it if start() wrongly succeeds.
+      proxy = new CodeMieProxy(proxyConfig(upstream));
+      const start = proxy.start();
 
       await expect(start).rejects.toBeInstanceOf(AuthenticationError);
       await expect(start).rejects.toThrow(`SSO credentials not found for ${upstream.origin}`);

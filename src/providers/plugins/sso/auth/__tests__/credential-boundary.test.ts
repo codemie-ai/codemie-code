@@ -6,6 +6,9 @@
  * absence of any other code that builds paths to the encrypted credential files directly. The
  * Claude statusline is the one accepted exception: it runs as a standalone script outside the CLI
  * process and applies the shared `selectRecord`/`toSSOAuth` to what it reads.
+ *
+ * The scan covers TypeScript and the standalone JavaScript scripts (.ts, .js, .mjs, .cjs) and reads
+ * each file as a whole, so a path call split across lines is still found.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -40,13 +43,18 @@ const STORE_READ_SNIPPET = [
 const SSO_AUTH_MESSAGE =
   'Resolve SSO credentials via @/providers/plugins/sso/auth (resolveSSOAuth & co); do not inspect credential shape outside the SSO auth module.';
 
+const SOURCE_EXTENSION = /\.(?:ts|js|mjs|cjs)$/;
+const TEST_FILE = /\.(?:test|spec)\.(?:ts|js|mjs|cjs)$/;
+const EXCLUDED_DIRS = new Set(['__tests__', 'tests', 'node_modules']);
+
 function listSourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      return entry.name === '__tests__' ? [] : listSourceFiles(full);
+      return EXCLUDED_DIRS.has(entry.name) ? [] : listSourceFiles(full);
     }
-    return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') && !entry.name.endsWith('.d.ts') ? [full] : [];
+    const name = entry.name;
+    return SOURCE_EXTENSION.test(name) && !TEST_FILE.test(name) && !name.endsWith('.d.ts') ? [full] : [];
   });
 }
 
@@ -56,13 +64,15 @@ function isCommentLine(line: string): boolean {
 }
 
 /**
- * Code that names the credential store's files: the `credentials` directory itself (a path that ends
- * there), or an `.enc` file name built from the URL storage key or the `jwt-` / `sso-credentials` /
- * `jwt-credentials` names the store uses. Other files that merely live in that directory under their
- * own names (the owner records `owner-<hash>.enc`) are not credential-store files.
+ * Code that names the credential store's files: the `credentials` directory itself (a `join`,
+ * `resolve` or `getCodemiePath` call with a `'credentials'` segment, whose other arguments may be
+ * calls such as `getCodemieHome()` and may span lines), or an `.enc` file name built from the URL
+ * storage key or the `jwt-` / `sso-credentials` / `jwt-credentials` names the store uses. Other files
+ * that merely live in that directory under their own names (the owner records `owner-<hash>.enc`,
+ * named by a literal `owner-` segment right after `'credentials'`) are not credential-store files.
  */
 const CREDENTIAL_FILE_REFERENCE =
-  /(?:getCodemiePath|join)\([^)]*['"`]credentials['"`]\s*\)|(?:jwt-|sso-credentials|jwt-credentials)[^'"`\n]*\.enc|\$\{(?:jwtPrefix|derive(?:Legacy)?UrlStorageKey\([^)]*\)|storageKey)\}\.enc/;
+  /\b(?:getCodemiePath|join|resolve)\((?:[^()]|\([^()]*\))*?['"`]credentials['"`]\s*(?:\)|,(?!\s*['"`]owner-))|(?:jwt-|sso-credentials|jwt-credentials)[^'"`\n]*\.enc|\$\{(?:jwtPrefix|derive(?:Legacy)?UrlStorageKey\([^)]*\)|storageKey)\}\.enc/g;
 
 const ALLOWED = [
   'src/utils/security.ts',
@@ -71,8 +81,39 @@ const ALLOWED = [
   'src/agents/plugins/claude/plugin/statusline.ts',
 ];
 
+/**
+ * Files that read the credential store directly and are NOT accepted: each is a known defect, kept
+ * here so the scan stays green for everything else. The test fails when one stops reading the files,
+ * so the entry is removed (or moved to ALLOWED by decision) together with the fix.
+ */
+const KNOWN_DEFECT = [
+  // The JWT-only analytics-skill defect: reads only the cookie record, never the JWT record.
+  'src/agents/plugins/claude/plugin/skills/codemie-analytics/scripts/analytics-cli.js',
+];
+
 function isAllowed(file: string): boolean {
   return ALLOWED.some((allowed) => (allowed.endsWith('/') ? file.startsWith(allowed) : file === allowed));
+}
+
+/** File text with comment lines blanked; line breaks are kept so match offsets map to line numbers. */
+function codeText(file: string): string {
+  return readFileSync(file, 'utf-8')
+    .split('\n')
+    .map((line) => (isCommentLine(line) ? '' : line))
+    .join('\n');
+}
+
+/** `<repo-relative path>:<line>` of every credential-file reference outside comment lines. */
+function credentialReferences(file: string): string[] {
+  const rel = relative(REPO_ROOT, file).split(sep).join('/');
+  const text = codeText(file);
+  return [...text.matchAll(CREDENTIAL_FILE_REFERENCE)].map(
+    (match) => `${rel}:${text.slice(0, match.index).split('\n').length}`
+  );
+}
+
+function fileOf(match: string): string {
+  return match.slice(0, match.lastIndexOf(':'));
 }
 
 describe('SSO credential boundary', () => {
@@ -93,18 +134,25 @@ describe('SSO credential boundary', () => {
 
   // @case sso-plugin-authenticate-requests-with_TC_004
   it('only the credential store, the SSO auth module, the JWT provider and the statusline name the credential files', () => {
-    const matches = listSourceFiles(SRC_DIR).flatMap((file) => {
-      const rel = relative(REPO_ROOT, file).split(sep).join('/');
-      return readFileSync(file, 'utf-8')
-        .split('\n')
-        .map((line, index) => ({ rel, line, index }))
-        .filter(({ line }) => !isCommentLine(line) && CREDENTIAL_FILE_REFERENCE.test(line))
-        .map(({ rel: r, index }) => `${r}:${index + 1}`);
-    });
-    const files = [...new Set(matches.map((m) => m.slice(0, m.lastIndexOf(':'))))];
+    const matches = listSourceFiles(SRC_DIR).flatMap(credentialReferences);
+    const files = [...new Set(matches.map(fileOf))];
 
     // The scan must see the store itself, or it proves nothing.
     expect(files).toContain('src/utils/security.ts');
-    expect(matches.filter((m) => !isAllowed(m.slice(0, m.lastIndexOf(':'))))).toEqual([]);
+    // Nested calls and calls split across lines must be found, or those forms escape the scan.
+    for (const sample of [
+      "join(getCodemieHome(), 'credentials')",
+      "path.resolve(\n  getCodemieHome(),\n  'credentials',\n  name,\n)",
+      "getCodemiePath('credentials', `${key}.enc`)",
+    ]) {
+      expect([...sample.matchAll(CREDENTIAL_FILE_REFERENCE)], sample).toHaveLength(1);
+    }
+    expect([..."getCodemiePath('credentials', `owner-${key}.enc`)".matchAll(CREDENTIAL_FILE_REFERENCE)]).toHaveLength(0);
+
+    const violations = matches.filter((m) => !isAllowed(fileOf(m)));
+    // No file outside the boundary other than a known defect.
+    expect(violations.filter((m) => !KNOWN_DEFECT.includes(fileOf(m)))).toEqual([]);
+    // Every known defect is still violating: a fix must remove its entry above.
+    expect([...new Set(violations.map(fileOf))].sort()).toEqual([...KNOWN_DEFECT].sort());
   });
 });

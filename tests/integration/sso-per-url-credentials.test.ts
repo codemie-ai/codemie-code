@@ -523,6 +523,8 @@ describe('SSO Per-URL Credential Management', () => {
         expect(readState).toHaveBeenCalled();
       } finally {
         await clearSSOAuth(TEST_BASE_URL_1);
+        // Back to the module mock's default (no daemon state), so later tests do not depend on order.
+        vi.mocked(readState).mockReset();
       }
     });
   });
