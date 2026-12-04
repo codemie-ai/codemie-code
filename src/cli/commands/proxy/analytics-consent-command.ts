@@ -40,10 +40,11 @@ export function assertClaudeOnly(opts: ConnectorOptions): void {
 
 /**
  * The signed-in owner and backend a consent is tied to, as the stamp keys them; with a `destination`, the login usable
- * for it. Throws a `ConfigurationError` asking to sign in when there is none.
+ * for it. With the proxy stopped and no stored destination, the login of the recorded profile (the one the next start
+ * uses). Throws a `ConfigurationError` asking to sign in when there is none.
  */
 export async function requireIdentity(destination?: AnalyticsDestination | null): Promise<{ api_identity: string; owner_hash: string }> {
-  const identity = await currentEvidenceIdentity(destination);
+  const identity = await currentEvidenceIdentity(destination, { recordedProfile: true });
   if (!identity) {
     throw new ConfigurationError('Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.');
   }

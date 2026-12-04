@@ -184,6 +184,13 @@ describe('consent grant / revoke / list actions', () => {
       expect(await answerOf()).toBe('yes');
     });
 
+    it('asks for the recorded profile\'s login, so a proxy stopped by proxy stop still finds the signed-in account (EPMCDME-17925)', async () => {
+      await run(['consent', 'grant', '--yes']);
+      expect(identityMock).toHaveBeenCalledWith(expect.objectContaining({ source: 'background' }), { recordedProfile: true });
+      await run(['consent', 'revoke']);
+      expect(identityMock).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'background' }), { recordedProfile: true });
+    });
+
     it('without a signed-in identity it refuses and does not write', async () => {
       identityMock.mockResolvedValue(null);
       await run(['consent', 'grant', '--yes']);
