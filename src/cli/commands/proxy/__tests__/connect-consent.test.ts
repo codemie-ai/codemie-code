@@ -16,12 +16,17 @@ vi.mock('@/utils/paths.js', async () => {
   return { ...actual, getCodemiePath: (...p: string[]) => join(tempDir, ...p), resolveHomeDir: (r = '') => join(tempDir, 'home', r) };
 });
 
-const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn() }));
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn(), stopDaemon: vi.fn(), startFromState: vi.fn() }));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readState: daemon.readState,
   isDaemonAlive: daemon.isDaemonAlive,
   isOlderDaemon: daemon.isOlderDaemon,
+  stopDaemon: daemon.stopDaemon,
+}));
+vi.mock('../otlp-cold-start.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  startFromState: daemon.startFromState,
 }));
 
 const destination = { project: 'Secret-Project-Name', environmentUrl: 'https://api.example.com', owner: 'u@example.com' };
@@ -35,6 +40,9 @@ describe('connect consent step', () => {
     daemon.readState.mockReset().mockResolvedValue(null);
     daemon.isDaemonAlive.mockReset().mockResolvedValue(false);
     daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
+    // A stopped daemon reads as gone; the restarted one carries the consent protocol.
+    daemon.stopDaemon.mockReset().mockImplementation(async () => { daemon.isDaemonAlive.mockResolvedValue(false); });
+    daemon.startFromState.mockReset().mockImplementation(async (state: object) => ({ ...state, consentProtocol: 1 }));
   });
   afterEach(async () => {
     await (await import('@/utils/logger.js')).logger.close();
@@ -124,12 +132,11 @@ describe('connect consent step', () => {
       expect(await held()).toBe(true);
     });
 
-    it.each([
-      ['started by an older CLI', {}, true, true],
-    ])('a live daemon %s never applies the no: the held sessions are deleted here', async (_label, extra, older, hint) => {
-      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, ...extra });
+    it('a live daemon that cannot enforce the no is stopped, the held sessions deleted here, and the current daemon started from its state', async () => {
+      const state = { pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' };
+      daemon.readState.mockResolvedValue(state);
       daemon.isDaemonAlive.mockResolvedValue(true);
-      daemon.isOlderDaemon.mockResolvedValue(older);
+      daemon.isOlderDaemon.mockResolvedValue(true);
       const { recordConnectConsent } = await import('../connect-consent.js');
       const k = await key();
       const held = await seedHeld('held-1', 'Secret-Project-Name', k);
@@ -137,7 +144,39 @@ describe('connect consent step', () => {
       expect((await recordConnectConsent(k, 'no')).ok).toBe(true);
 
       expect(await held()).toBe(false);
-      expect(printed().some((line) => line.includes('codemie proxy restart'))).toBe(hint);
+      expect(daemon.stopDaemon).toHaveBeenCalledTimes(1);
+      expect(daemon.startFromState).toHaveBeenCalledWith(state, 1);
+      expect(daemon.stopDaemon.mock.invocationCallOrder[0]).toBeLessThan(daemon.startFromState.mock.invocationCallOrder[0]);
+      expect(printed().some((line) => line.includes('codemie proxy restart'))).toBe(false);
+    });
+
+    it('a daemon that cannot enforce the no and does not start again is a failed result with the reason', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(true);
+      daemon.startFromState.mockRejectedValue(new Error('spawn failed'));
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const k = await key();
+      await seedHeld('held-1', 'Secret-Project-Name', k);
+
+      const result = await recordConnectConsent(k, 'no');
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('spawn failed');
+    });
+
+    it('a daemon that cannot enforce the no and cannot be stopped is a failed result', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(true);
+      daemon.stopDaemon.mockResolvedValue(undefined);
+      const { recordConnectConsent } = await import('../connect-consent.js');
+
+      const result = await recordConnectConsent(await key(), 'no');
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('could not be stopped');
+      expect(daemon.startFromState).not.toHaveBeenCalled();
     });
 
     it('a write that fails (unreadable record) is a failed result naming the command, the file untouched', async () => {
