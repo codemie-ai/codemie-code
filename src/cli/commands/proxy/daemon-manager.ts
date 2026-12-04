@@ -6,8 +6,9 @@ import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { ToolExecutionError } from '../../../utils/errors.js';
 import { isOwnerAlive, processStartedAt, spawnDetached } from '../../../utils/processes.js';
-import { comparePrereleaseVersions } from '../../../utils/version-utils.js';
 import { fetchProxyHealth } from './health-check.js';
+
+export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon } from './daemon-compat.js';
 
 /** Poll interval `spawnDaemon` uses while waiting for the daemon to become ready. */
 const DAEMON_READY_POLL_INTERVAL_MS = 100;
@@ -22,12 +23,6 @@ export const DAEMON_READY_TIMEOUT_MS = 5_000;
 
 /** The gateway key a daemon is spawned with when the caller names none. */
 export const DEFAULT_GATEWAY_KEY = 'codemie-proxy';
-
-/**
- * The consent protocol a daemon of this CLI enforces, written into its state. Bumped when a daemon of an earlier
- * protocol cannot enforce what this CLI records (protocol 1: the project-level consent answer, a stored "no" included).
- */
-export const DAEMON_CONSENT_PROTOCOL = 1;
 
 export interface DaemonState {
   pid: number;
@@ -352,23 +347,6 @@ export async function readDaemonStatus(
 ): Promise<{ running: boolean; state: DaemonState | null }> {
   const state = await readState(stateFile);
   return state && (await isDaemonAlive(state)) ? { running: true, state } : { running: false, state: null };
-}
-
-/**
- * Whether the daemon was started by an older CLI than this one: a state without `version` is, and so is one whose
- * consent protocol is missing, not a number or below `DAEMON_CONSENT_PROTOCOL` (it cannot enforce the consent answers
- * this CLI records, even at the same version). Otherwise a state is not older when this CLI's own version is
- * unreadable or either version is not `x.y.z` with an optional pre-release suffix and build metadata; it is when its
- * version is lower by semantic-version precedence.
- */
-export async function isOlderDaemon(state: Pick<DaemonState, 'version' | 'consentProtocol'>): Promise<boolean> {
-  if (state.version === undefined) return true;
-  if (typeof state.consentProtocol !== 'number' || state.consentProtocol < DAEMON_CONSENT_PROTOCOL) return true;
-  // Loaded on first use: the many importers of this module need none of the updater's dependencies.
-  const { getCurrentCliVersion } = await import('../../../utils/cli-updater.js');
-  const own = await getCurrentCliVersion();
-  if (!own || typeof state.version !== 'string') return false;
-  return comparePrereleaseVersions(state.version, own) === -1;
 }
 
 export interface SpawnOptions {
