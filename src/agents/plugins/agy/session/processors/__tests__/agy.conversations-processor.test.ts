@@ -51,15 +51,16 @@ function queued(): ConversationPayloadRecord[] {
   return readFileSync(file, 'utf-8').trim().split('\n').map((line) => JSON.parse(line) as ConversationPayloadRecord);
 }
 
+function writeRecord(times: { startTime: number; ownerStartedAt?: number }): void {
+  writeFileSync(join(sessionsDir, `${SESSION_ID}.json`), JSON.stringify({ sessionId: SESSION_ID, agentName: 'agy', status: 'active', ...times }));
+}
+
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'agy-conversations-'));
   process.env.CODEMIE_HOME = home;
   sessionsDir = join(home, 'sessions');
   mkdirSync(sessionsDir, { recursive: true });
-  writeFileSync(
-    join(sessionsDir, `${SESSION_ID}.json`),
-    JSON.stringify({ sessionId: SESSION_ID, agentName: 'agy', startTime: Date.parse('2026-12-01T09:00:00Z'), status: 'active' })
-  );
+  writeRecord({ startTime: Date.parse('2026-12-01T09:00:00Z') });
 });
 
 afterEach(() => {
@@ -124,6 +125,32 @@ describe('AgyConversationsProcessor', () => {
       ['asked through CodeMie', 1],
       ['answered through CodeMie', 1],
     ]);
+  });
+
+  it('queues the first prompt of a launch whose record the hook created more than a second after it', async () => {
+    // As observed live: agy stamps the prompt at 10:00:00, the wrapper started at 09:59:58.4 and the
+    // SessionStart hook created the record at 10:00:01.2
+    writeRecord({ startTime: Date.parse('2026-12-01T10:00:01.200Z'), ownerStartedAt: Date.parse('2026-12-01T09:59:58.400Z') });
+
+    await pass([
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-01T10:00:00Z', content: '<USER_REQUEST>say pong</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T10:00:02Z', content: 'pong' },
+    ]);
+
+    expect(queued().map((p) => p.payloadId)).toEqual(['conv-1@1']);
+  });
+
+  it('still leaves out the turns of a resumed conversation written before the launch', async () => {
+    writeRecord({ startTime: Date.parse('2026-12-01T10:00:01.200Z'), ownerStartedAt: Date.parse('2026-12-01T09:59:58.400Z') });
+
+    await pass([
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-01T09:59:57Z', content: '<USER_REQUEST>asked by an earlier launch</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T09:59:57Z', content: 'answered' },
+      { step_index: 2, type: 'USER_INPUT', created_at: '2026-12-01T10:00:00Z', content: '<USER_REQUEST>asked by this launch</USER_REQUEST>' },
+      { step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T10:00:02Z', content: 'answered again' },
+    ]);
+
+    expect(queued().map((p) => p.payloadId)).toEqual(['conv-1@3']);
   });
 
   it('queues only the turns after the checkpoint of the previous pass, continuing its history index', async () => {
