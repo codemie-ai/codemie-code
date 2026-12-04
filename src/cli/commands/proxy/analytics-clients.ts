@@ -354,13 +354,12 @@ function row({ client, label, lookedUp, connected, aggregateFlag, otherGateway =
 }
 
 /**
- * Whether the extension's route in VS Code's settings (stable or Insiders) is this proxy's: a loopback route with a key
- * the proxy accepts, at the daemon's port while it runs. With no daemon the port is not known, the key still decides:
+ * Whether the extension's route in one edition's VS Code settings is this proxy's: a loopback route with a key the
+ * proxy accepts, at the daemon's port while it runs. With no daemon the port is not known, the key still decides:
  * a loopback gateway of another tool is not routed through this proxy.
  */
-function isExtensionRouted(routes: (ConnectorGateway | null)[], state: DaemonState | null): boolean {
-  return routes.some((route) =>
-    route !== null && route.key !== 'refused' && (state === null || route.port === state.port));
+function isExtensionRouted(route: ConnectorGateway | null, state: DaemonState | null): boolean {
+  return route !== null && route.key !== 'refused' && (state === null || route.port === state.port);
 }
 
 /**
@@ -411,9 +410,10 @@ export async function collectAnalyticsClients(state: DaemonState | null): Promis
     ? !isDesktopPointedAtLocalProxy(gateway, routeKey)
     : (await read('Claude Desktop route', 'route', () => decideDesktopRoute({ gatewayKey: routeKey }))) ===
       'skip-other-gateway');
-  const extensionRouted = isExtensionRouted([stableRoute, insidersRoute], state);
-  // The row names one edition (Insiders only when stable VS Code is not found); its settings decide, not the other's.
+  // The row names one edition (Insiders only when stable VS Code is not found); its settings decide, not the other's,
+  // so the row never names a disconnect or connect of an edition whose route is not the one it describes.
   const extensionInsiders = insidersDir && !stableDir;
+  const extensionRouted = isExtensionRouted(extensionInsiders ? insidersRoute : stableRoute, state);
   const extensionOtherGateway = !extensionRouted &&
     await usesOtherGatewayOrKey(extensionInsiders ? insidersState : stableState, hooks);
   return [

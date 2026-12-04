@@ -377,6 +377,17 @@ describe('collectAnalyticsClients', () => {
       .toMatchObject({ flag: '--claude-otlp', routed: false, otherGateway: false });
   });
 
+  it('judges the route by the edition the row names: stable VS Code on another gateway beside Insiders routed', async () => {
+    await stableDir();
+    await insidersDir();
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+    await route('Code', 8123, 'litellm-key');
+    await route('Code - Insiders', 4001);
+
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+      .toMatchObject({ flag: '--claude-otlp', routed: false, otherGateway: true });
+  });
+
   it('reads Insiders alone on another gateway as another gateway, on its --insiders row', async () => {
     await insidersDir();
     vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
