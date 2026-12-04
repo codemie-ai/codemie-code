@@ -315,13 +315,17 @@ describe('composeProxyDoctor', () => {
       expect(analyticsProjectOf).not.toHaveBeenCalled();
     });
 
-    it('folder consents for another project no longer cover the analytics project: a warning with the grant command (AC9)', async () => {
+    it('folder consents for another project no longer cover the analytics project for new sessions, which wait for consent: a warning with the grant command', async () => {
       coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
       analyticsProjectOf.mockResolvedValue('P');
       currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
       listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
       const consent = (await projectSections()).find((section) => section.message.startsWith('Consent for project P'));
-      expect(consent).toMatchObject({ status: 'warn', hint: expect.stringContaining('codemie proxy analytics consent grant') });
+      expect(consent).toMatchObject({
+        status: 'warn',
+        message: expect.stringContaining('folder consents no longer cover it for new sessions, which wait for consent'),
+        hint: expect.stringContaining('codemie proxy analytics consent grant'),
+      });
     });
   });
 

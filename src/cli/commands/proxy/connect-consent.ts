@@ -117,7 +117,7 @@ export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no')
   try {
     await writeAnswer(key, answer);
     if (answer === 'yes') {
-      console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder (applies to new sessions only).'));
+      console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder.'));
       console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     } else {
       printStoredNoLine();
