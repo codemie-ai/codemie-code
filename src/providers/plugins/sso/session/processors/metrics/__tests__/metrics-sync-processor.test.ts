@@ -13,7 +13,8 @@ import { MetricsSyncProcessor } from '../metrics-sync-processor.js';
 import * as metricsApiClient from '../metrics-api-client.js';
 import { logger } from '../../../../../../../utils/logger.js';
 import type { ParsedSession } from '../../../BaseSessionAdapter.js';
-import { connectFolder, disconnectFolder, resolveConsent } from '@/agents/core/evidence/consent-store.js';
+import { disconnectFolder, resolveConsent } from '@/agents/core/evidence/consent-store.js';
+import { connectFolder } from '@/agents/core/evidence/__tests__/work-consent-seed.js';
 import type { ProcessingContext } from '../../../BaseProcessor.js';
 
 const SESSION_ID = 'sync-model-session';

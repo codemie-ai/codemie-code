@@ -112,7 +112,9 @@ type FixedCodemieEnvKey = Exclude<
 //
 // A full Record, not Partial + `as` cast: a future key missing its value
 // here is now a compile error, not a silent runtime gap.
-const CODEMIE_ENV_FIXED_VALUES: Record<FixedCodemieEnvKey, string> = {
+//
+// Exported: a session-proxy launch's per-launch `--settings` env carries the same fixed set (exporters included).
+export const CODEMIE_ENV_FIXED_VALUES: Readonly<Record<FixedCodemieEnvKey, string>> = {
   CLAUDE_CODE_ENABLE_TELEMETRY: '1',
   CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
   OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',

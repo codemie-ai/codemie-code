@@ -56,9 +56,14 @@ export function isReleaseGate(env: Record<string, string | undefined>): boolean 
   );
 }
 
+/** True in a hook or the scheduled run: no notices there. Shared by every notice that must stay quiet in them. */
+export function isSilentInvocation(ctx: { json?: boolean } = {}): boolean {
+  return getInvocationContext({ json: ctx.json }).silent;
+}
+
 /** One stderr line, also under --json; silent in hooks and the scheduled run. */
 export function deprecate(entry: DeprecationEntry, ctx: { json?: boolean } = {}): void {
-  if (getInvocationContext({ json: ctx.json }).silent) return;
+  if (isSilentInvocation(ctx)) return;
   process.stderr.write(
     `Deprecated: ${entry.old} — use ${entry.replacement} instead (removal on ${dueDate(entry)})\n`
   );

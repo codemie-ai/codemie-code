@@ -383,20 +383,18 @@ describe('hook process stdout (codemie hook / codemie sound)', () => {
 
     // The only cases that take a real `codemie hook` process through spawnDaemon: a write to stdout or stderr
     // there (the record write, the status line) would reach the agent's protocol channel.
-    it('with no recorded connection the cold start starts the working directory profile, writes nothing to stdout or stderr, holds the port and records the profile and port', async () => {
+    it('after a dead daemon that named no upstream the cold start starts the recorded profile on that port, writes nothing to stdout or stderr, holds the port and records the profile and port', async () => {
       const port = await freeLoopbackPort();
-      const { home, res } = await runColdOtlpHook({ CODEMIE_DEBUG: '1' }, undefined, 'hook-stdout-test', true, port);
+      const { home, res } = await runColdOtlpHook({ CODEMIE_DEBUG: '1' }, 'hook-stdout-test', 'hook-stdout-test', true, port);
 
       expect(res.stdout).toBe('');
       expect(res.stderr).toBe('');
       expect(fileLog(home)).toContain('[daemon-manager] Spawning daemon');
       expect(fileLog(home)).toContain('Starting proxy (profile: hook-stdout-test)...');
-      expect(fileLog(home)).toContain('no recorded proxy connection');
       expect(existsSync(join(home, 'sso-login.lock'))).toBe(false);
       await expectPortHeldAwaitingLogin(home);
       const record = JSON.parse(readFileSync(join(home, 'proxy-connection.json'), 'utf-8')) as Record<string, unknown>;
       expect(record).toMatchObject({ version: 1, profile: 'hook-stdout-test', port });
-      expect(record).not.toHaveProperty('clientType');
     });
 
     it('with a recorded connection the cold start restarts the recorded profile, warns that it has no SSO credentials, writes nothing to stdout or stderr and holds the port', async () => {
@@ -425,11 +423,17 @@ describe('hook process stdout (codemie hook / codemie sound)', () => {
       expect(record.profile).toBe('hook-stdout-test');
     });
 
-    it('without a recorded connection the daemon still starts on the working directory profile', async () => {
-      const { home } = await runColdOtlpHook({}, undefined, 'hook-stdout-other');
+    // The working directory's profile is never a fallback: `proxy connect` names the profile a daemon starts on.
+    it('without a recorded connection nothing starts, whatever the working directory profile is', async () => {
+      const { home, res } = await runColdOtlpHook({ CODEMIE_DEBUG: '1' }, undefined, 'hook-stdout-other');
 
-      const state = JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8')) as { profile: string };
-      expect(state.profile).toBe('hook-stdout-other');
+      expect(res.code).toBe(0);
+      expect(res.stdout).toBe('');
+      expect(res.stderr).toBe('');
+      expect(existsSync(join(home, 'proxy-daemon.json'))).toBe(false);
+      expect(existsSync(join(home, 'proxy-connection.json'))).toBe(false);
+      expect(fileLog(home)).not.toContain('[daemon-manager] Spawning daemon');
+      expect(fileLog(home)).toContain('no proxy connection recorded; proxy not started');
     });
 
     it('without CODEMIE_DEBUG the proxy status line still reaches the file log, and nothing reaches stdout or stderr', async () => {

@@ -34,6 +34,7 @@ import {
   recoverMissingSessionEnds,
   resetScheduledForTests,
   scheduleCopilotUsageEnrichment,
+  settlePendingEnrichments,
 } from '../copilot-usage-enrichment.js';
 import { appendSpool } from '../spool-io.js';
 import { updateSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
@@ -123,6 +124,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // An enrichment still running would write into the next test's spool: CODEMIE_HOME is read at write time.
+  await settlePendingEnrichments();
   for (const [key, value] of [['CODEMIE_HOME', saved.home], ['COPILOT_HOME', saved.copilot], ['HOME', saved.userHome], ['USERPROFILE', saved.userProfile]] as const) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

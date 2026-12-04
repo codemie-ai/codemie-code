@@ -19,6 +19,7 @@ export const copilotHookLifecycle: OtlpHookLifecycle = {
   beforeSessionTicks: recoverMissingSessionEnds,
   skipAppend: lateSessionEndSkip,
   afterBatchAccepted: scheduleCopilotUsageEnrichment,
+  pendingWork: settlePendingEnrichments,
 };
 
 /**
@@ -45,9 +46,18 @@ const SUMMARY_TYPE = 'agent.session.summary';
 /** In-flight or completed enrichments keyed by session + sessionEnd timestamp (a resumed session ends again). */
 const scheduled = new Set<string>();
 
+/** Enrichments still running: a stopping proxy waits for them (bounded by its caller) before its final tick. */
+const inFlight = new Set<Promise<void>>();
+
 export function resetScheduledForTests(): void {
   scheduled.clear();
   inspected.clear();
+  inFlight.clear();
+}
+
+/** Resolves once every enrichment running now has settled (never rejects). */
+export async function settlePendingEnrichments(): Promise<void> {
+  await Promise.allSettled([...inFlight]);
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -402,10 +412,12 @@ function scheduleEnrichment(
     scheduled.delete(key);
     inspected.delete(sessionId);
   };
-  void enrich()
+  const running: Promise<void> = enrich()
     .then((outcome) => {
       if (outcome !== 'enriched' && outcome !== 'duplicate') retry();
       logger.debug('[otlp-ingest] copilot usage enrichment', ...sanitizeLogArgs({ sessionId, outcome }));
     })
-    .catch(retry);
+    .catch(retry)
+    .finally(() => inFlight.delete(running));
+  inFlight.add(running);
 }

@@ -25,3 +25,13 @@ export function canPromptForProject(options: { task?: unknown } = {}): boolean {
   if (process.env.CODEMIE_NO_PROMPTS === '1') return false;
   return Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
 }
+
+/**
+ * The one no-prompt rule for commands that may need a sign-in: false when stdin
+ * is not a TTY, CODEMIE_NO_PROMPTS=1, or an agent launched the run (CODEMIE_AGENT).
+ */
+export function canPromptUser(): boolean {
+  if (isNonInteractiveEnvironment()) return false;
+  if (process.env.CODEMIE_NO_PROMPTS === '1') return false;
+  return !process.env.CODEMIE_AGENT;
+}
