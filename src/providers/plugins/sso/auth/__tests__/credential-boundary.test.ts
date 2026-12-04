@@ -7,8 +7,10 @@
  * Claude statusline is the one accepted exception: it runs as a standalone script outside the CLI
  * process and applies the shared `selectRecord`/`toSSOAuth` to what it reads.
  *
- * The scan covers TypeScript and the standalone JavaScript scripts (.ts, .js, .mjs, .cjs) and reads
- * each file as a whole, so a path call split across lines is still found.
+ * The scan covers every non-test source file under src/ (.ts, .js, .mjs, .cjs), which includes the
+ * standalone scripts kept there (the statusline, the skill scripts). Comments are removed with the
+ * TypeScript parser, so a path in a comment is ignored while code on any line is scanned, and each
+ * file is matched as a whole, so a path built across lines is still found.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -16,6 +18,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
+import ts from 'typescript';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../../../..');
 const SRC_DIR = join(REPO_ROOT, 'src');
@@ -58,21 +61,71 @@ function listSourceFiles(dir: string): string[] {
   });
 }
 
-function isCommentLine(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
+/** The TypeScript parser's script kind for a source file name (JavaScript for .js, .mjs and .cjs). */
+function scriptKindOf(fileName: string): ts.ScriptKind {
+  return fileName.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS;
 }
 
 /**
- * Code that names the credential store's files: the `credentials` directory itself (a `join`,
- * `resolve` or `getCodemiePath` call with a `'credentials'` segment, whose other arguments may be
- * calls such as `getCodemieHome()` and may span lines), or an `.enc` file name built from the URL
- * storage key or the `jwt-` / `sso-credentials` / `jwt-credentials` names the store uses. Other files
- * that merely live in that directory under their own names (the owner records `owner-<hash>.enc`,
- * named by a literal `owner-` segment right after `'credentials'`) are not credential-store files.
+ * Every comment in `code`, found from the parsed syntax tree: the trivia in front of each token is
+ * read with `getLeadingCommentRanges` (comments after a line break) and `getTrailingCommentRanges`
+ * (comments before it). The parser decides what a `/` starts, so a `//` or `/*` inside a string,
+ * template literal or regular expression literal is never taken for a comment.
+ */
+function commentRanges(code: string, fileName: string): ts.CommentRange[] {
+  const sourceFile = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+  const ranges = new Map<number, ts.CommentRange>();
+  const collect = (pos: number): void => {
+    for (const range of [
+      ...(ts.getLeadingCommentRanges(code, pos) ?? []),
+      ...(ts.getTrailingCommentRanges(code, pos) ?? []),
+    ]) {
+      ranges.set(range.pos, range);
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    // JSDoc nodes describe a comment's inside; the comment itself is the trivia of the next token.
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    const children = node.getChildren(sourceFile);
+    if (children.length === 0) collect(node.pos);
+    else children.forEach(visit);
+  };
+  visit(sourceFile);
+  return [...ranges.values()];
+}
+
+/**
+ * `code` with every comment removed. Each comment is replaced by its own line breaks (the rest
+ * blanked to spaces), so a match offset in the result maps to the same line and column as before.
+ */
+function stripComments(code: string, fileName: string): string {
+  let result = code;
+  for (const { pos, end } of commentRanges(code, fileName)) {
+    result = result.slice(0, pos) + code.slice(pos, end).replace(/[^\r\n]/g, ' ') + result.slice(end);
+  }
+  return result;
+}
+
+/**
+ * Code that names the credential store's files:
+ * - a string or template literal with `credentials` as a whole path segment, between a quote, `/`
+ *   or `\` on both sides: `'credentials'`, `"/credentials/"`, `` `${home}/credentials/${key}.enc` ``,
+ *   however the surrounding call or concatenation is nested or split across lines; or
+ * - an `.enc` file name built from the URL storage key or the `jwt-` / `sso-credentials` /
+ *   `jwt-credentials` names the store uses.
+ * Other files that live in that directory under their own names (the owner records
+ * `owner-<hash>.enc` in src/providers/core/credential-owner.ts) are not credential-store files: a
+ * `credentials` segment directly followed by an `owner-` segment (the next path argument, or the
+ * next segment in the same literal) is skipped.
  */
 const CREDENTIAL_FILE_REFERENCE =
-  /\b(?:getCodemiePath|join|resolve)\((?:[^()]|\([^()]*\))*?['"`]credentials['"`]\s*(?:\)|,(?!\s*['"`]owner-))|(?:jwt-|sso-credentials|jwt-credentials)[^'"`\n]*\.enc|\$\{(?:jwtPrefix|derive(?:Legacy)?UrlStorageKey\([^)]*\)|storageKey)\}\.enc/g;
+  /(?<=['"`/\\])credentials(?=['"`/\\])(?![/\\]owner-|['"`]\s*,\s*['"`]owner-)|(?:jwt-|sso-credentials|jwt-credentials)[^'"`\n]*\.enc|\$\{(?:jwtPrefix|derive(?:Legacy)?UrlStorageKey\([^)]*\)|storageKey)\}\.enc/g;
+
+/** 1-based line number of every credential-file reference in `code`, outside comments. */
+function referenceLines(code: string, fileName: string): number[] {
+  const text = stripComments(code, fileName);
+  return [...text.matchAll(CREDENTIAL_FILE_REFERENCE)].map((match) => text.slice(0, match.index).split('\n').length);
+}
 
 const ALLOWED = [
   'src/utils/security.ts',
@@ -91,30 +144,43 @@ const KNOWN_DEFECT = [
   'src/agents/plugins/claude/plugin/skills/codemie-analytics/scripts/analytics-cli.js',
 ];
 
+/**
+ * Matches that are not paths at all, each pinned to its file and line text so nothing else in the
+ * file is exempt. The test fails when one stops matching, so a stale entry is removed.
+ */
+const NOT_A_PATH = [
+  {
+    file: 'src/agents/plugins/claude-code-otlp/event-fields/tool-fields.ts',
+    line: "'id_dsa', 'credentials', 'secrets.'",
+    // A file-name prefix in the sensitive-file list (`credentials.json`), compared to names of
+    // files the user reads; it builds no path into the credential store.
+    reason: 'sensitive file-name prefix, not a credential-store path',
+  },
+];
+
+interface Reference {
+  file: string;
+  line: number;
+  text: string;
+}
+
 function isAllowed(file: string): boolean {
   return ALLOWED.some((allowed) => (allowed.endsWith('/') ? file.startsWith(allowed) : file === allowed));
 }
 
-/** File text with comment lines blanked; line breaks are kept so match offsets map to line numbers. */
-function codeText(file: string): string {
-  return readFileSync(file, 'utf-8')
-    .split('\n')
-    .map((line) => (isCommentLine(line) ? '' : line))
-    .join('\n');
+function isNotAPath(ref: Reference): boolean {
+  return NOT_A_PATH.some((entry) => entry.file === ref.file && ref.text.includes(entry.line));
 }
 
-/** `<repo-relative path>:<line>` of every credential-file reference outside comment lines. */
-function credentialReferences(file: string): string[] {
+/** Every credential-file reference in a source file outside its comments. */
+function credentialReferences(file: string): Reference[] {
   const rel = relative(REPO_ROOT, file).split(sep).join('/');
-  const text = codeText(file);
-  return [...text.matchAll(CREDENTIAL_FILE_REFERENCE)].map(
-    (match) => `${rel}:${text.slice(0, match.index).split('\n').length}`
-  );
+  const code = readFileSync(file, 'utf-8');
+  const lines = code.split('\n');
+  return referenceLines(code, file).map((line) => ({ file: rel, line, text: lines[line - 1] }));
 }
 
-function fileOf(match: string): string {
-  return match.slice(0, match.lastIndexOf(':'));
-}
+const location = (ref: Reference): string => `${ref.file}:${ref.line}`;
 
 describe('SSO credential boundary', () => {
   // @case sso-plugin-authenticate-requests-with_TC_004
@@ -134,25 +200,55 @@ describe('SSO credential boundary', () => {
 
   // @case sso-plugin-authenticate-requests-with_TC_004
   it('only the credential store, the SSO auth module, the JWT provider and the statusline name the credential files', () => {
-    const matches = listSourceFiles(SRC_DIR).flatMap(credentialReferences);
-    const files = [...new Set(matches.map(fileOf))];
+    // Each sample is scanned as every source kind the scan reads; the value is the matched lines.
+    const samples: Array<[string, number[]]> = [
+      // Found: a path segment in a literal, however it is built.
+      ['const dir = home + "/credentials/" + key;', [1]],
+      ['const file = `${home}/credentials/${key}.enc`;', [1]],
+      ["const dir = join(getCodemieHome(), 'credentials');", [1]],
+      ['const dir = join(dirname(getCodemieHome(resolveHome(x))), "credentials");', [1]],
+      ["const dir = path.resolve(\n  getCodemieHome(),\n  'credentials',\n  name,\n);", [3]],
+      ["const file = getCodemiePath('credentials', `${key}.enc`);", [1]],
+      ['const file = `jwt-${key}.enc`;', [1]],
+      ['const file = `${storageKey}.enc`;', [1]],
+      // Found: code on a line that starts with `*` is code, not a comment.
+      ["const area = width\n  * height; const dir = join(home, 'credentials');", [2]],
+      // Found: `//` and `/*` inside strings, template literals and regex literals start no comment.
+      ["const url = 'https://host.example.com/x'; const dir = join(home, 'credentials');", [1]],
+      ["const url = `${base}//${p}/*`; const dir = join(home, 'credentials');", [1]],
+      ["const re = /[/*]/; const dir = join(home, 'credentials');", [1]],
+      ["const re = /\\/\\//g; const dir = join(home, 'credentials');", [1]],
+      // Not found: the owner records, which are not credential-store files.
+      ["const file = getCodemiePath('credentials', `owner-${key}.enc`);", []],
+      ['const file = `${home}/credentials/owner-${key}.enc`;', []],
+      // Not found: a path in a line comment, also after a division a lexer could misread as a regex.
+      ["const x = 1; // join(home, 'credentials')", []],
+      ["const r = a / b; // join(home, 'credentials')", []],
+      // Not found: a path in a block comment whose lines do not start with `*`.
+      ["/*\n  const dir = join(home, 'credentials');\n  old code\n*/\nconst x = 1;", []],
+      ["/** Reads `credentials` from join(home, 'credentials'). */\nconst x = 1;", []],
+      // Not found: the word outside a literal.
+      ["const opts = { credentials: 'include' }; const c = user.credentials;", []],
+    ];
+    for (const [code, lines] of samples) {
+      for (const fileName of ['sample.ts', 'sample.js', 'sample.mjs', 'sample.cjs']) {
+        expect(referenceLines(code, fileName), `${fileName}: ${code}`).toEqual(lines);
+      }
+    }
+
+    const references = listSourceFiles(SRC_DIR).flatMap(credentialReferences);
 
     // The scan must see the store itself, or it proves nothing.
-    expect(files).toContain('src/utils/security.ts');
-    // Nested calls and calls split across lines must be found, or those forms escape the scan.
-    for (const sample of [
-      "join(getCodemieHome(), 'credentials')",
-      "path.resolve(\n  getCodemieHome(),\n  'credentials',\n  name,\n)",
-      "getCodemiePath('credentials', `${key}.enc`)",
-    ]) {
-      expect([...sample.matchAll(CREDENTIAL_FILE_REFERENCE)], sample).toHaveLength(1);
+    expect(references.map((ref) => ref.file)).toContain('src/utils/security.ts');
+    // Every NOT_A_PATH entry still matches: a stale entry must be removed.
+    for (const entry of NOT_A_PATH) {
+      expect(references.some((ref) => isNotAPath(ref) && ref.file === entry.file), entry.file).toBe(true);
     }
-    expect([..."getCodemiePath('credentials', `owner-${key}.enc`)".matchAll(CREDENTIAL_FILE_REFERENCE)]).toHaveLength(0);
 
-    const violations = matches.filter((m) => !isAllowed(fileOf(m)));
+    const violations = references.filter((ref) => !isAllowed(ref.file) && !isNotAPath(ref));
     // No file outside the boundary other than a known defect.
-    expect(violations.filter((m) => !KNOWN_DEFECT.includes(fileOf(m)))).toEqual([]);
+    expect(violations.filter((ref) => !KNOWN_DEFECT.includes(ref.file)).map(location)).toEqual([]);
     // Every known defect is still violating: a fix must remove its entry above.
-    expect([...new Set(violations.map(fileOf))].sort()).toEqual([...KNOWN_DEFECT].sort());
+    expect([...new Set(violations.map((ref) => ref.file))].sort()).toEqual([...KNOWN_DEFECT].sort());
   });
 });

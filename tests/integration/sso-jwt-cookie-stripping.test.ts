@@ -170,17 +170,31 @@ describe('SSO login behind a cookie-stripping reverse proxy (end-to-end, in-proc
   });
 
   afterEach(async () => {
-    vi.useRealTimers();
-    await proxy?.stop();
+    // Every step runs even when an earlier one throws; the first error is rethrown at the end.
+    const errors: unknown[] = [];
+    const step = async (cleanup: () => unknown): Promise<void> => {
+      try {
+        await cleanup();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    const origin = upstream?.origin;
+    const server = upstream;
+    const running = proxy;
     proxy = undefined;
-    if (upstream) {
-      await clearSSOAuth(upstream.origin);
-      await upstream.close();
-      upstream = undefined;
-    }
-    if (previousHome === undefined) delete process.env.CODEMIE_HOME;
-    else process.env.CODEMIE_HOME = previousHome;
-    await rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    upstream = undefined;
+
+    await step(() => vi.useRealTimers());
+    await step(() => running?.stop());
+    if (origin) await step(() => clearSSOAuth(origin));
+    await step(() => server?.close());
+    await step(() => {
+      if (previousHome === undefined) delete process.env.CODEMIE_HOME;
+      else process.env.CODEMIE_HOME = previousHome;
+    });
+    await step(() => rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+    if (errors.length > 0) throw errors[0];
   });
 
   async function startProxy(): Promise<string> {
