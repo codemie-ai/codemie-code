@@ -151,4 +151,20 @@ describe('SessionsSource', () => {
 
     expect(result.rawSessions.map((s) => s.sessionId)).toEqual(['tracked-1']);
   });
+
+  it('replaces HEAD delta branches without changing the project and filters on resolved values', async () => {
+    const tracked = makeSession('tracked-head', 'native');
+    tracked.startEvent!.data.workingDirectory = '/definitely/not/a/dir';
+    tracked.deltas = [{ gitBranch: 'HEAD' } as never];
+    mockLoadSessions.mockReturnValue([tracked]);
+
+    const { SessionsSource } = await import('../sessions-source.js');
+    const filter = { branch: 'main', projectPattern: 'x' };
+    await new SessionsSource().load({ filter });
+
+    expect(mockLoadSessions).toHaveBeenCalledWith({ projectPattern: 'x' });
+    expect(tracked.deltas[0].gitBranch).toBeUndefined();
+    expect(tracked.startEvent!.data.workingDirectory).toBe('/definitely/not/a/dir');
+    expect(mockSessionMatchesFilter).toHaveBeenCalledWith(tracked, filter);
+  });
 });

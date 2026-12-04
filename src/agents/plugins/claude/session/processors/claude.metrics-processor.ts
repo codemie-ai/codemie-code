@@ -22,6 +22,7 @@ import type { ClaudeMessage } from '../../claude-message-types.js';
 import { resolveRunWindow } from '../../../../core/session/run-window.js';
 import { collectRunPromptsAndInvocations, PROMPTS_RECORD_SUFFIX } from './run-prompts.js';
 import { collectToolOutcomes } from '../claude-named-invocations.js';
+import { sanitizeBranch } from '@/utils/session-git-resolver.js';
 
 interface RunOptions {
   /** Lines stamped before it give the run no prompt or named invocation. */
@@ -349,7 +350,7 @@ export class MetricsProcessor implements SessionProcessor {
         sessionId,
         agentSessionId: completedMsg.sessionId || '',
         timestamp: completedMsg.timestamp || new Date().toISOString(),
-        gitBranch: completedMsg.gitBranch,
+        gitBranch: sanitizeBranch(completedMsg.gitBranch),
         ...(Object.keys(tools).length > 0 && { tools }),
         ...(Object.keys(toolStatus).length > 0 && { toolStatus }),
         ...(completedMsg.message?.model && { models: [completedMsg.message.model] }),

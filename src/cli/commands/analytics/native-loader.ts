@@ -25,6 +25,7 @@ import { logger } from '../../../utils/logger.js';
 import { stripClear } from '../../../agents/plugins/claude/session/strip-clear.js';
 import { SESSION_ORIGIN } from '../../../agents/core/session/types.js';
 import { isCodexFamilyAgent } from './cost/codex-agent.js';
+import { SessionGitResolver, isHeadLiteral, sanitizeBranch } from '../../../utils/session-git-resolver.js';
 import { isPiFamilyAgent, sessionAdapterKey } from './cost/pi-agent.js';
 import { firstCodexUserText } from '../../../agents/plugins/codex/session/codex-user-prompt.js';
 import { collectCodexChildThreadIds } from '../../../agents/plugins/codex/session/codex-collab-links.js';
@@ -379,7 +380,10 @@ function codexTimestamps(records: CodexRolloutLine[]): number[] {
  * native session is identical across agents and lives in {@link buildNativeRawSession}.
  */
 interface NativeSessionFacts {
+  /** Recorded directory, used as-is (no repo walk). */
   cwd: string;
+  /** Directory the agent itself reported; the only one resolved to a repo root. */
+  agentCwd?: string;
   branch?: string;
   startTime: number;
   endTime: number;
@@ -419,9 +423,16 @@ function buildNativeRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
   parsed: ParsedSession,
-  facts: NativeSessionFacts
+  facts: NativeSessionFacts,
+  resolver?: SessionGitResolver
 ): RawSessionData {
-  const { cwd, branch, startTime, endTime, turns, models, openingPrompt } = facts;
+  const { startTime, endTime, turns, models, openingPrompt } = facts;
+  // "HEAD" counts as no branch; the branch comes from the same record as the agent's directory.
+  const recordedBranch = sanitizeBranch(facts.branch) || undefined;
+  const resolved = resolver?.get(facts.agentCwd, descriptor.projectPath);
+  const cwd = resolved?.project ?? facts.cwd;
+  // Only a recorded "HEAD" is replaced; a session with no recorded branch (Pi) never gets today's.
+  const branch = recordedBranch ?? (isHeadLiteral(facts.branch) ? resolved?.branch : undefined);
 
   const metricsDelta: MetricDelta = {
     recordId: `${descriptor.sessionId}-native`,
@@ -488,7 +499,8 @@ function buildNativeRawSession(
 export function synthesizeCodexRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  resolver?: SessionGitResolver
 ): RawSessionData {
   const records = (parsed.messages ?? []) as CodexRolloutLine[];
   const timestamps = codexTimestamps(records);
@@ -496,13 +508,14 @@ export function synthesizeCodexRawSession(
 
   return buildNativeRawSession(agentName, descriptor, parsed, {
     cwd: meta?.projectPath ?? descriptor.projectPath ?? 'Unknown',
+    agentCwd: meta?.projectPath,
     branch: meta?.branch,
     startTime: timestamps.length ? Math.min(...timestamps) : descriptor.createdAt,
     endTime: timestamps.length ? Math.max(...timestamps) : descriptor.updatedAt ?? descriptor.createdAt,
     turns: countCodexTurns(records),
     models: meta?.model ? [meta.model] : [],
     openingPrompt: firstCodexUserText(records),
-  });
+  }, resolver);
 }
 
 /** A Pi v3 session-log line, narrowed to the fields native synthesis reads. */
@@ -606,7 +619,8 @@ function piFileOperations(entries: readonly unknown[], context: PiFileOperationC
 export function synthesizePiRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  resolver?: SessionGitResolver
 ): RawSessionData {
   const lines = piConversationEntries(parsed) as PiSessionLine[];
   const timestamps = lines.map(piEntryTimestamp).filter((n): n is number => n !== null);
@@ -647,12 +661,13 @@ export function synthesizePiRawSession(
     // The adapter reads cwd from the transcript's own session header, which is authoritative:
     // `--session <path>` can run Pi under a directory other than the one it was launched from.
     cwd: meta?.projectPath ?? descriptor.projectPath ?? 'Unknown',
+    agentCwd: meta?.projectPath,
     startTime: timestamps.length ? Math.min(...timestamps) : descriptor.createdAt,
     endTime: timestamps.length ? Math.max(...timestamps) : descriptor.updatedAt ?? descriptor.createdAt,
     turns: countPiTurns(lines),
     models,
     openingPrompt: firstPiUserText(lines),
-  });
+  }, resolver);
 }
 
 /**
@@ -667,13 +682,14 @@ export function synthesizePiRawSession(
 export function synthesizeRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  resolver?: SessionGitResolver
 ): RawSessionData {
   if (isCodexFamilyAgent(agentName)) {
-    return synthesizeCodexRawSession(agentName, descriptor, parsed);
+    return synthesizeCodexRawSession(agentName, descriptor, parsed, resolver);
   }
   if (isPiFamilyAgent(agentName)) {
-    return synthesizePiRawSession(agentName, descriptor, parsed);
+    return synthesizePiRawSession(agentName, descriptor, parsed, resolver);
   }
   const messages = stripClear((parsed.messages ?? []) as RawMessage[]) as RawMessage[];
   const assistantMsgs = messages.filter(isAssistant);
@@ -681,13 +697,23 @@ export function synthesizeRawSession(
 
   return buildNativeRawSession(agentName, descriptor, parsed, {
     cwd: messages.find((m) => m.cwd)?.cwd ?? descriptor.projectPath ?? 'Unknown',
+    agentCwd: messages.find((m) => m.cwd)?.cwd,
     branch: modal(messages.map((m) => m.gitBranch).filter((b): b is string => !!b)),
     startTime: familyBounds?.startTime ?? descriptor.createdAt,
     endTime: familyBounds?.endTime ?? descriptor.updatedAt ?? descriptor.createdAt,
     turns: Math.max(assistantMsgs.length, 1),
     models: assistantMsgs.map((m) => m.message?.model).filter((m): m is string => !!m),
     openingPrompt: firstUserText(messages),
-  });
+  }, resolver);
+}
+
+/** The directory a parsed native session's own transcript reports (never a descriptor fallback). */
+function agentReportedCwd(agentName: string, parsed: ParsedSession): string | undefined {
+  if (isCodexFamilyAgent(agentName) || isPiFamilyAgent(agentName)) {
+    return (parsed.metadata as { projectPath?: string } | undefined)?.projectPath;
+  }
+  const messages = stripClear((parsed.messages ?? []) as RawMessage[]) as RawMessage[];
+  return messages.find((m) => m.cwd)?.cwd;
 }
 
 /**
@@ -866,7 +892,7 @@ export async function loadNativeSessions(
   const piByRealPath = new Map(piTranscripts.map((t) => [t.realPath, t]));
   const piForkedChildren = foldPiForkFamilies(piTranscripts);
 
-  const out: RawSessionData[] = [];
+  const parsedSessions: { agentName: string; descriptor: SessionDescriptor; parsed: ParsedSession }[] = [];
   for (const { agentName, descriptor } of scoped) {
     if (isCodexFamilyAgent(agentName) && codexChildThreads.has(descriptor.sessionId)) {
       continue; // linked sub-agent rollout — already counted inside its parent
@@ -901,7 +927,21 @@ export async function loadNativeSessions(
     if (!parsed) {
       continue;
     }
-    const raw = synthesizeRawSession(agentName, descriptor, parsed);
+    parsedSessions.push({ agentName, descriptor, parsed });
+  }
+
+  // Resolve every agent-reported directory once, before the synchronous synthesis below.
+  const resolver = new SessionGitResolver();
+  await resolver.prepare(
+    parsedSessions.map(({ agentName, descriptor, parsed }) => ({
+      dir: agentReportedCwd(agentName, parsed),
+      bound: descriptor.projectPath,
+    }))
+  );
+
+  const out: RawSessionData[] = [];
+  for (const { agentName, descriptor, parsed } of parsedSessions) {
+    const raw = synthesizeRawSession(agentName, descriptor, parsed, resolver);
     if (raw.startEvent && !deps.hasOwnershipMarker(descriptor.filePath)) {
       // Truly analytics-only agents can never carry an ownership marker, so tagging them
       // 'native-external' would drop 100% of their sessions from the default report. They
