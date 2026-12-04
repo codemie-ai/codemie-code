@@ -6,8 +6,9 @@ import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { ToolExecutionError } from '../../../utils/errors.js';
 import { isOwnerAlive, processStartedAt, spawnDetached } from '../../../utils/processes.js';
-import { comparePrereleaseVersions } from '../../../utils/version-utils.js';
 import { fetchProxyHealth } from './health-check.js';
+
+export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon } from './daemon-compat.js';
 
 /** Poll interval `spawnDaemon` uses while waiting for the daemon to become ready. */
 const DAEMON_READY_POLL_INTERVAL_MS = 100;
@@ -39,6 +40,8 @@ export interface DaemonState {
   syncCodeMieUrl?: string;
   /** Version of the CLI that started the daemon (absent in state files from older CLIs). */
   version?: string;
+  /** Consent protocol the daemon enforces; absent in state files from older daemons. */
+  consentProtocol?: number;
   /** When the daemon noticed Claude Desktop connected to it; absent while it is not. Written by the daemon alone. */
   desktopConnectedSince?: string;
   startedAt: string;
@@ -346,20 +349,6 @@ export async function readDaemonStatus(
   return state && (await isDaemonAlive(state)) ? { running: true, state } : { running: false, state: null };
 }
 
-/**
- * Whether the daemon was started by an older CLI than this one: a state without `version` is; one with a
- * version is not when this CLI's own version is unreadable or either version is not `x.y.z` with an optional
- * pre-release suffix and build metadata; otherwise it is when its version is lower by semantic-version precedence.
- */
-export async function isOlderDaemon(state: Pick<DaemonState, 'version'>): Promise<boolean> {
-  if (state.version === undefined) return true;
-  // Loaded on first use: the many importers of this module need none of the updater's dependencies.
-  const { getCurrentCliVersion } = await import('../../../utils/cli-updater.js');
-  const own = await getCurrentCliVersion();
-  if (!own || typeof state.version !== 'string') return false;
-  return comparePrereleaseVersions(state.version, own) === -1;
-}
-
 export interface SpawnOptions {
   targetUrl: string;
   provider: string;
@@ -446,7 +435,12 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
   );
 }
 
-export async function stopDaemon(): Promise<void> {
+/**
+ * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. With `graceful: false` it sends SIGKILL at once, so the
+ * daemon runs none of its shutdown work (an older daemon's final spool flush would send under rules this CLI no
+ * longer applies).
+ */
+export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<void> {
   const stateFile = DEFAULT_STATE_FILE;
   const state = await readState(stateFile);
   if (!state) return;
@@ -456,30 +450,32 @@ export async function stopDaemon(): Promise<void> {
     return;
   }
 
-  // 1. Graceful: SIGTERM, wait up to 5s.
-  try {
-    process.kill(state.pid, 'SIGTERM');
-  } catch (error) {
-    // ESRCH: gone since the check; EPERM: the pid now belongs to another user — not our daemon either way
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ESRCH' && code !== 'EPERM') throw error;
-    await clearState(stateFile);
-    return;
-  }
-  // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
-  for (let i = 0; i < 50; i++) {
-    await new Promise<void>(r => setTimeout(r, 100));
-    if (!isDaemonPidAlive(state.pid)) {
+  if (options.graceful !== false) {
+    // 1. Graceful: SIGTERM, wait up to 5s.
+    try {
+      process.kill(state.pid, 'SIGTERM');
+    } catch (error) {
+      // ESRCH: gone since the check; EPERM: the pid now belongs to another user — not our daemon either way
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ESRCH' && code !== 'EPERM') throw error;
       await clearState(stateFile);
       return;
     }
-  }
+    // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
+    for (let i = 0; i < 50; i++) {
+      await new Promise<void>(r => setTimeout(r, 100));
+      if (!isDaemonPidAlive(state.pid)) {
+        await clearState(stateFile);
+        return;
+      }
+    }
 
-  // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
-  logger.warn(
-    '[daemon-manager] Daemon ignored SIGTERM; escalating to SIGKILL',
-    ...sanitizeLogArgs({ pid: state.pid })
-  );
+    // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
+    logger.warn(
+      '[daemon-manager] Daemon ignored SIGTERM; escalating to SIGKILL',
+      ...sanitizeLogArgs({ pid: state.pid })
+    );
+  }
   try {
     process.kill(state.pid, 'SIGKILL');
   } catch {
