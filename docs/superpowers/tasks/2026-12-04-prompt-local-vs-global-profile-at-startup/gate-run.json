@@ -1,1 +1,139 @@
-{"schema":1,"branch":"feat/EPMCDME-18028-profile-choice-at-startup","head":"bbd551f3d571fb41ce0d266fcd1cc0c7c0d5229e","runner":"npm","started_at":"2026-12-04T16:27:27Z","completed_at":"2026-12-04T16:31:38Z","status":"PASSED","drift_detected":false,"gates":[{"id":"ci","source":"guide","status":"PASS","duration_ms":239000,"command":"npm run ci","exit_code":0,"notes":"single gate per caller instruction; covers license-check, lint, build, unit and cli tests"}],"failures":{}}
+{
+  "schema": 1,
+  "branch": "feat/EPMCDME-18028-profile-choice-at-startup",
+  "head": "7439b36933f054579d36960570c6c3790cb082ce",
+  "runner": "npm",
+  "started_at": "2026-12-04T16:27:27Z",
+  "completed_at": "2026-12-04T16:42:06.599360Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1464,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4285,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4903,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9115,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 178979,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 52080,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 602,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output 'No staged changes to scan'; stage files (with Docker running) to enable locally; CI scans unconditionally"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 409,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9216,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 232893,
+      "command": "npm run ci",
+      "exit_code": 0
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 542,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Self-skip: 'lint-staged could not find any staged files'; runs on staged files in .husky/pre-commit"
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": null,
+      "exit_code": null,
+      "notes": "CI-only Gitleaks job; needs CI environment"
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": null,
+      "exit_code": null,
+      "notes": "CI-only windows-latest job; no Windows runner locally"
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": null,
+      "exit_code": null,
+      "notes": "CI-only PR title check; no PR exists yet"
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": null,
+      "exit_code": null,
+      "notes": "CI-only CodeQL analysis; runs on GitHub"
+    }
+  ],
+  "failures": {}
+}
