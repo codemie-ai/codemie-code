@@ -318,7 +318,7 @@ codemie-agy-acp --profile work
 
 ## Gemini CLI
 
-> **Deprecated:** `codemie-gemini` now runs [Antigravity CLI](#antigravity-cli) (`codemie-agy`) in its place, with the same arguments, and `codemie install gemini` installs Antigravity CLI. Both print a one-line notice on stderr. The launcher is removed on 2027-06-30. To run Gemini CLI itself, run `gemini`. Skills and assistants set up for Gemini CLI are not carried over: set them up again with `--agent agy`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
+> **Deprecated:** `codemie-gemini` now runs [Antigravity CLI](#antigravity-cli) (`codemie-agy`) in its place, with the same arguments, and `codemie install gemini` installs Antigravity CLI. Both print a one-line notice on stderr. The launcher is removed on 2027-06-30. To run Gemini CLI itself, or to continue a conversation it started before (`gemini --resume <id>`), run `gemini`. `codemie uninstall gemini` still removes Gemini CLI, and notes that Antigravity CLI stays installed (`codemie uninstall agy` removes it). Skills and assistants set up for Gemini CLI are not carried over: set them up again with `--agent agy`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
 
 Google's Gemini AI coding assistant with advanced code understanding.
 

@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '@/agents/registry.js';
 import { getAgentInstallCommand, getAgentLauncherCommand, getUserFacingAgentName, resolveAgentAlias } from '@/agents/core/agent-aliases.js';
-import { resolveAgentReplacement } from '@/agents/core/agent-replacement.js';
+import { resolveAgentReplacement } from '@/cli/commands/shared/agent-replacement.js';
 import { deprecateRunningReplacement } from '@/cli/deprecation.js';
 import { AgentInstallationError, getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
