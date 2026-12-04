@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Inject experimental.subagent_depth >= 2 into OpenCode session config for codemie-opencode, opencode-acp and codemie-code, resolving the user's effective experimental block by OpenCode 2.2.5 precedence, with notices, malformed-file handling and inline/temp-file dual channel.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "OpenCodePlugin (shared with OpenCodeAcpPlugin) and CodeMieCodePlugin beforeRun, a new user-config resolver (global, env, project ancestors, .opencode, inline), temp-config/print-config consumers; duplicated tail logic across two sites." },
+    { "dimension": "requirements_clarity", "reason": "ACs are detailed, but OpenCode 2.2.5 precedence and OPENCODE_CONFIG_DIR semantics are external and unverified in-repo; merge-vs-overwrite of user env config and the print-config interaction with inline+file are open design decisions." },
+    { "dimension": "technical_risk", "reason": "No precedent for reading user OpenCode config; jsonc-parser pattern exists (claude resolver) but precedence correctness depends on external behaviour. Both plugins currently overwrite user config env; dual-channel change affects print-config. Many edge cases (malformed, invalid depth, shadowed blocks) with no existing test template." },
+    { "dimension": "file_change_estimate", "reason": "About 8 modified (two plugins, print-config, temp-config or helper, existing tests, two docs) plus 2-3 new (resolver, resolver tests, notice helper) across src/agents, core, docs." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk held at L: edge-case enumerated ACs with no existing test template and external precedence unknown",
+    "Borderline at 20: not bumped to L since Technical Risk and Component Scope are not XL"
+  ],
+  "split_recommendation": null
+}

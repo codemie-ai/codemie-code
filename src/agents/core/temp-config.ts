@@ -63,7 +63,7 @@ export function writeConfigToTempFile(configJson: string, agentTag: string): str
     tmpdir(),
     `codemie-${agentTag}-config-${process.pid}-${Date.now()}.json`
   );
-  writeFileSync(configPath, configJson, 'utf-8');
+  writeFileSync(configPath, configJson, { encoding: 'utf-8', mode: 0o600 });
   tempConfigFiles.push(configPath);
   registerCleanupHandler(agentTag);
   return configPath;
