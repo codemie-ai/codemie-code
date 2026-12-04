@@ -13,6 +13,12 @@ import type { AgentAdapter } from '../types.js';
 import { ProviderRegistry } from '../../../providers/core/registry.js';
 import '../../../providers/index.js';
 import * as paths from '../../../utils/paths.js';
+import { ConfigLoader } from '../../../utils/config.js';
+import { offerGlobalProfileInsteadOfLocal } from '../global-profile-offer.js';
+
+vi.mock('../global-profile-offer.js', () => ({
+  offerGlobalProfileInsteadOfLocal: vi.fn().mockResolvedValue(undefined),
+}));
 
 let tmp: string;
 
@@ -91,5 +97,60 @@ describe('AgentCLI.handleRun — project exported by a managed launch (no preset
       undefined
     );
     expect(process.env.CODEMIE_SESSION_ID).toBeUndefined();
+  });
+
+  describe('choosing a global profile instead of the repository local one', () => {
+    async function launch(options: Record<string, unknown>) {
+      const run = vi.fn().mockResolvedValue(undefined);
+      const cli = new AgentCLI(adapter(run)) as unknown as {
+        handleRun: (args: string[], options: Record<string, unknown>) => Promise<void>;
+      };
+      await cli.handleRun([], { task: 'x', ...options });
+      return run;
+    }
+
+    afterEach(() => {
+      vi.mocked(offerGlobalProfileInsteadOfLocal).mockReset().mockResolvedValue(undefined);
+    });
+
+    it('loads the picked global profile with ignoreLocalConfig and exports CODEMIE_IGNORE_LOCAL_CONFIG=1', async () => {
+      vi.mocked(offerGlobalProfileInsteadOfLocal).mockResolvedValue('g');
+      const load = vi.spyOn(ConfigLoader, 'load');
+
+      const run = await launch({});
+
+      expect(load).toHaveBeenCalledWith(
+        expect.any(String), expect.objectContaining({ name: 'g' }), expect.any(String), { ignoreLocalConfig: true }
+      );
+      expect(run).toHaveBeenCalledWith(
+        expect.any(Array), expect.objectContaining({ CODEMIE_IGNORE_LOCAL_CONFIG: '1', CODEMIE_PROJECT: 'profile-project' }), undefined
+      );
+    });
+
+    it('never offers a choice when --profile is given', async () => {
+      await launch({ profile: 'g' });
+      expect(offerGlobalProfileInsteadOfLocal).not.toHaveBeenCalled();
+    });
+
+    it('loads without the option and exports an empty flag when the offer returns undefined', async () => {
+      // A complete local profile, so the launch can proceed with it.
+      await fs.writeFile(
+        path.join(tmp, 'folder', '.codemie', 'codemie-cli.config.json'),
+        JSON.stringify({
+          version: 2,
+          activeProfile: 'other',
+          profiles: { other: { name: 'other', provider: 'ai-run-sso', authMethod: 'sso', model: 'm', baseUrl: 'https://o.example.com/code-assistant-api' } },
+        })
+      );
+      const load = vi.spyOn(ConfigLoader, 'load');
+
+      const run = await launch({});
+
+      expect(offerGlobalProfileInsteadOfLocal).toHaveBeenCalledOnce();
+      expect(load.mock.calls[0][3]).toBeUndefined();
+      expect(run).toHaveBeenCalledWith(
+        expect.any(Array), expect.objectContaining({ CODEMIE_IGNORE_LOCAL_CONFIG: '' }), undefined
+      );
+    });
   });
 });
