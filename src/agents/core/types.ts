@@ -220,12 +220,12 @@ export interface AgentMetadata {
   description: string;
 
   /**
-   * Set when CodeMie is retiring this agent: its launcher prints a deprecation
-   * notice on every invocation, naming the launcher to use instead.
+   * Set when CodeMie is retiring this agent: its launcher runs the `replacedBy`
+   * agent in its place and says so on stderr on every invocation.
    */
   deprecation?: {
-    replacement: string;           // Launcher to use instead: 'codemie-agy'
-    removeOn: string;              // Removal date (YYYY-MM-DD)
+    replacedBy: string;            // Agent the launcher runs instead: 'agy'
+    removeOn: string;              // Removal date of the launcher (YYYY-MM-DD)
   };
 
   // === Installation ===
