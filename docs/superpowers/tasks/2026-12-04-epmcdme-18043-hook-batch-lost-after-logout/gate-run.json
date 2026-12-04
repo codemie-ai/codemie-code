@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "branch": "feature/EPMCDME-18043",
+  "head": "5f0ff378776a275038cf43678a78abeb4dcfdcce",
+  "runner": "npm",
+  "started_at": "2026-12-04T00:00:00Z",
+  "completed_at": "2026-12-04T00:01:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1158,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2076,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2776,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5714,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npx vitest run --project unit",
+      "notes": "tests only on explicit user request (AGENTS.md)"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npx vitest run --project cli",
+      "notes": "tests only on explicit user request (AGENTS.md)"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 768,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output 'No staged changes to scan' (scanner only inspects staged changes; nothing staged). To run locally: stage changes and ensure Docker/Gitleaks is available. CI runs the scan unconditionally."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 365,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Verifies HEAD~1..HEAD only."
+    },
+    {
+      "id": "lint-staged-vitest-related",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "vitest related --run (lint-staged)",
+      "notes": "tests only on explicit user request (AGENTS.md)"
+    }
+  ],
+  "failures": {}
+}
