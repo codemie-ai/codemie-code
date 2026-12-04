@@ -263,7 +263,7 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
       const provider = env.CODEMIE_PROVIDER;
       const baseUrl = env.CODEMIE_BASE_URL;
 
-      const sessionOpts = { agentTag: 'codemie-code' as const, silent: Boolean(CodeMieCodePluginMetadata.silentMode) };
+      const sessionOpts = { agentTag: 'codemie-code' as const, silent: Boolean((this as { metadata?: { silentMode?: boolean } } | undefined)?.metadata?.silentMode ?? CodeMieCodePluginMetadata.silentMode) };
 
       if (!baseUrl) {
         applyOpenCodeSessionConfig(env, undefined, sessionOpts);
