@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "task": "Finalize claude-acp sessions and count line metrics once when the wrapper is hard-killed, plus skip a Windows-EPERM symlink test.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "The task asks to choose between three approaches (signal/stdin handler, stale-active reconciliation, incremental processing). The Windows kill mechanism is unverified, so the design decision is open." },
+    { "dimension": "technical_risk", "reason": "Closest patterns are stale-session-reconciliation (stranded records) and the codex/opencode/pi incremental-sync modules. None is claude-acp specific. A mid-run pass followed by a finalPass is untested for double counting. Windows behaviour cannot be tested on macOS or Linux CI." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
