@@ -219,6 +219,15 @@ export interface AgentMetadata {
   displayName: string;             // 'Claude Code'
   description: string;
 
+  /**
+   * Set when CodeMie is retiring this agent: its launcher prints a deprecation
+   * notice on every invocation, naming the launcher to use instead.
+   */
+  deprecation?: {
+    replacement: string;           // Launcher to use instead: 'codemie-agy'
+    removeOn: string;              // Removal date (YYYY-MM-DD)
+  };
+
   // === Installation ===
   npmPackage: string | null;       // '@anthropic-ai/claude-code' or null for built-in
   cliCommand: string | null;       // 'claude' or null for built-in

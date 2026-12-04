@@ -19,6 +19,8 @@ import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
 import { CodeMieCodePluginMetadata } from '../plugins/codemie-code.plugin.js';
 import { GeminiPluginMetadata } from '../plugins/gemini/gemini.plugin.js';
 import { GeminiAcpPluginMetadata } from '../plugins/gemini/gemini-acp.plugin.js';
+import { AgyPluginMetadata } from '../plugins/agy/agy.plugin.js';
+import { AgyAcpPluginMetadata } from '../plugins/agy/agy-acp.plugin.js';
 import { OpenCodePluginMetadata } from '../plugins/opencode/opencode.plugin.js';
 import { OpenCodeAcpPluginMetadata } from '../plugins/opencode/opencode-acp.plugin.js';
 import {ClaudeAcpPluginMetadata} from "../plugins/claude/claude-acp.plugin.js";
@@ -34,7 +36,8 @@ import { formatNotOnPathHint, formatShadowWarning, type ShadowVerdict } from '..
 import { createAssistantsSetupCommand } from '../../cli/commands/assistants/setup/index.js';
 import { createSkillsSetupCommand } from '../../cli/commands/skills/setup/index.js';
 import { createClaudeModelsCommand } from '../../cli/commands/claude-models.js';
-import type { TargetAgent } from '../../cli/commands/shared/agent-targets.js';
+import { deprecate } from '../../cli/deprecation.js';
+import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
 
 /**
  * Universal CLI builder for any agent
@@ -127,7 +130,7 @@ export class AgentCLI {
         await this.handleHealthCheck();
       });
 
-    if (this.isSetupCapableAgent(this.adapter.name)) {
+    if (isTargetAgent(this.adapter.name)) {
       const setupCommand = new Command('setup')
         .description(`Setup ${this.adapter.displayName} integrations`);
 
@@ -754,6 +757,8 @@ export class AgentCLI {
       'codex': CodexPluginMetadata,
       'codex-acp': CodexAcpPluginMetadata,
       'gemini-acp': GeminiAcpPluginMetadata,
+      'agy': AgyPluginMetadata,
+      'agy-acp': AgyAcpPluginMetadata,
       'opencode-acp': OpenCodeAcpPluginMetadata,
       'kimi': KimiPluginMetadata,
       'kimi-acp': KimiAcpPluginMetadata,
@@ -762,10 +767,6 @@ export class AgentCLI {
       'copilot-cli': CopilotCliPluginMetadata,
     };
     return metadataMap[this.adapter.name];
-  }
-
-  private isSetupCapableAgent(agentName: string): agentName is TargetAgent {
-    return agentName === 'claude' || agentName === 'codex' || agentName === 'gemini';
   }
 
   /**
@@ -943,9 +944,22 @@ export class AgentCLI {
   }
 
   /**
+   * One stderr line on every invocation of a retiring agent's launcher, --help and
+   * --version included. stdout stays clean for callers that parse it.
+   */
+  private printDeprecationNotice(): void {
+    const deprecation = this.adapter.metadata.deprecation;
+    if (deprecation) {
+      deprecate({ kind: 'deprecated', old: this.program.name(), ...deprecation });
+    }
+  }
+
+  /**
    * Run the CLI
    */
   async run(argv: string[]): Promise<void> {
+    this.printDeprecationNotice();
+
     // Auth validation and SSO re-login use global fetch before the adapter runs.
     installSystemProxyDispatcher();
 

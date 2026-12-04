@@ -2,7 +2,8 @@
  * Unit tests for skills setup helpers
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { SkillDetail } from 'codemie-sdk';
 import type { CodemieSkill } from '@/env/types.js';
 
 vi.mock('@/utils/logger.js', () => ({
@@ -28,8 +29,74 @@ vi.mock('@/cli/commands/skills/setup/generators/gemini-skill-generator.js', () =
   unregisterGeminiSkill: vi.fn(),
 }));
 
-import { resolveMissingSkills } from '../helpers.js';
+vi.mock('@/cli/commands/skills/setup/generators/agy-skill-generator.js', () => ({
+  registerAgySkill: vi.fn(),
+  unregisterAgySkill: vi.fn(),
+}));
+
+vi.mock('ora', () => ({
+  default: vi.fn(() => ({
+    start: vi.fn().mockReturnThis(),
+    succeed: vi.fn().mockReturnThis(),
+    fail: vi.fn().mockReturnThis(),
+    clear: vi.fn().mockReturnThis(),
+    stop: vi.fn().mockReturnThis(),
+  })),
+}));
+
+import { registerSkill, resolveMissingSkills, unregisterSkill } from '../helpers.js';
 import { RegistrationItemNotFoundError } from '@/utils/errors.js';
+import { StorageScope } from '@/env/types.js';
+import { registerClaudeSkill, unregisterClaudeSkill } from '@/cli/commands/skills/setup/generators/claude-skill-generator.js';
+import { registerGeminiSkill, unregisterGeminiSkill } from '@/cli/commands/skills/setup/generators/gemini-skill-generator.js';
+import { registerAgySkill, unregisterAgySkill } from '@/cli/commands/skills/setup/generators/agy-skill-generator.js';
+
+describe('Antigravity CLI target', () => {
+  const skill = {
+    id: 'skill-1',
+    name: 'Code Review',
+    description: 'Reviews code',
+    project: 'proj',
+  } as SkillDetail;
+
+  const registered: CodemieSkill = {
+    id: 'skill-1',
+    name: 'Code Review',
+    slug: 'code-review',
+    description: 'Reviews code',
+    registeredAt: '2026-01-01T00:00:00.000Z',
+    agentTargets: ['agy'],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(registerGeminiSkill).mockResolvedValue('code-review');
+    vi.mocked(registerAgySkill).mockResolvedValue('code-review');
+  });
+
+  it('registers only the agy skill and records agy as the target', async () => {
+    const result = await registerSkill(skill, StorageScope.LOCAL, '/work/project', ['agy']);
+
+    expect(registerAgySkill).toHaveBeenCalledWith(skill, StorageScope.LOCAL, '/work/project');
+    expect(registerClaudeSkill).not.toHaveBeenCalled();
+    expect(result).toEqual(expect.objectContaining({ slug: 'code-review', agentTargets: ['agy'] }));
+  });
+
+  it('registers for Gemini CLI and Antigravity CLI together', async () => {
+    await registerSkill(skill, StorageScope.GLOBAL, undefined, ['gemini', 'agy']);
+
+    expect(registerGeminiSkill).toHaveBeenCalledWith(skill, StorageScope.GLOBAL, undefined);
+    expect(registerAgySkill).toHaveBeenCalledWith(skill, StorageScope.GLOBAL, undefined);
+  });
+
+  it('unregisters only the agy skill for an agy target', async () => {
+    await unregisterSkill(registered, StorageScope.LOCAL, '/work/project', ['agy']);
+
+    expect(unregisterAgySkill).toHaveBeenCalledWith('code-review', StorageScope.LOCAL, '/work/project');
+    expect(unregisterClaudeSkill).not.toHaveBeenCalled();
+    expect(unregisterGeminiSkill).not.toHaveBeenCalled();
+  });
+});
 
 describe('resolveMissingSkills', () => {
   const registered: CodemieSkill[] = [

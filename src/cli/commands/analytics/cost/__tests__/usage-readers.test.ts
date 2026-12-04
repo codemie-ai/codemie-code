@@ -708,6 +708,44 @@ const piParsed = {
   ],
 } as never;
 
+const agyParsed = {
+  sessionId: 's-agy',
+  agentName: 'Antigravity CLI',
+  metadata: {},
+  messages: [
+    { step_index: 0, type: 'USER_INPUT', content: 'hi' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gw-model', input_tokens: 60, cache_read_tokens: 40, output_tokens: 3 },
+    { step_index: 2, type: 'GENERIC', status: 'DONE' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', model: 'gw-model', input_tokens: 100, output_tokens: 7 },
+    { step_index: 4, type: 'PLANNER_RESPONSE', model: 'other-model', input_tokens: 5, cache_read_tokens: 0, output_tokens: 1 },
+    { step_index: 5, type: 'PLANNER_RESPONSE', input_tokens: 2, output_tokens: 2 },
+  ],
+} as never;
+
+describe('readUsageByModel — agy', () => {
+  it('sums the token usage of each model call per model, input and cache reads kept apart', () => {
+    const m = readUsageByModel('agy', agyParsed);
+
+    expect(m.get('gw-model')).toEqual({ input: 160, output: 10, cacheRead: 40, cacheCreation: 0, cacheCreation1h: 0, total: 210 });
+    expect(m.get('other-model')).toEqual({ input: 5, output: 1, cacheRead: 0, cacheCreation: 0, cacheCreation1h: 0, total: 6 });
+  });
+
+  it('counts a call whose model is unknown under the agent name, and skips steps without usage', () => {
+    const m = readUsageByModel('agy', agyParsed);
+
+    expect([...m.keys()]).toEqual(['gw-model', 'other-model', 'agy']);
+    expect(m.get('agy')?.total).toBe(4);
+  });
+
+  it('reads agy-acp sessions and the deduped path the same way', () => {
+    const expected = readUsageByModel('agy', agyParsed);
+
+    expect(readUsageByModel('agy-acp', agyParsed)).toEqual(expected);
+    expect(gatherUsageDeduped('agy', agyParsed, new Set())).toEqual(expected);
+    expect(gatherUsageDeduped('agy-acp', agyParsed, new Set())).toEqual(expected);
+  });
+});
+
 describe('readUsageByModel — pi pass-through', () => {
   it('maps Pi usage field-for-field without subtracting cached tokens', () => {
     const u = readUsageByModel('pi', piParsed).get('kimi-k2.7-code')!;

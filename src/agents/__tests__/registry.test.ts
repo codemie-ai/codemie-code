@@ -21,6 +21,8 @@ describe('AgentRegistry', () => {
           'claude-acp',
           'gemini',
           'gemini-acp',
+          'agy',
+          'agy-acp',
           'opencode',
           'opencode-acp',
           'codex',
@@ -102,6 +104,20 @@ describe('AgentRegistry', () => {
 
       expect(agent).toBeDefined();
       expect(agent?.name).toBe('kimi-acp');
+    });
+
+    it('should register Antigravity CLI plugin', () => {
+      const agent = AgentRegistry.getAgent('agy');
+
+      expect(agent).toBeDefined();
+      expect(agent?.name).toBe('agy');
+    });
+
+    it('should register Antigravity CLI ACP plugin', () => {
+      const agent = AgentRegistry.getAgent('agy-acp');
+
+      expect(agent).toBeDefined();
+      expect(agent?.name).toBe('agy-acp');
     });
   });
 

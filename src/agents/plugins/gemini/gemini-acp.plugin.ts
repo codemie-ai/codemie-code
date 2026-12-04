@@ -1,5 +1,5 @@
 import type { AgentMetadata } from '../../core/types.js';
-import { GeminiPlugin, GeminiPluginMetadata } from './gemini.plugin.js';
+import { GeminiPlugin, GeminiPluginMetadata, retiredInFavourOf } from './gemini.plugin.js';
 
 /**
  * Gemini CLI ACP Plugin Metadata
@@ -19,7 +19,7 @@ export const GeminiAcpPluginMetadata: AgentMetadata = {
   // ACP-specific overrides
   name: 'gemini-acp',
   displayName: 'Gemini CLI ACP',
-  description: 'Gemini CLI ACP mode for editor integration (Zed, JetBrains, etc.)',
+  ...retiredInFavourOf('Gemini CLI ACP mode for editor integration (Zed, JetBrains, etc.)', 'codemie-agy-acp'),
 
   // SSO config - separate clientType for analytics distinction
   ssoConfig: {

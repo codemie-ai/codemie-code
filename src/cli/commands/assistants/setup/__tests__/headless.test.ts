@@ -321,6 +321,25 @@ describe('setupAssistantsHeadless', () => {
     );
   });
 
+  it('passes an agy --agent target through to the writers and persists it', async () => {
+    const { setupAssistantsHeadless } = await import('../index.js');
+
+    await setupAssistantsHeadless({ ...fullOptions, assistant: 'id-1', agent: 'agy' });
+
+    expect(registerAssistant).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'id-1' }),
+      'agent',
+      StorageScope.GLOBAL,
+      expect.any(String),
+      ['agy']
+    );
+    expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(
+      expect.any(String),
+      StorageScope.GLOBAL,
+      [expect.objectContaining({ id: 'id-1', agentTargets: ['agy'] })]
+    );
+  });
+
   it('registers in skill mode and persists registrationMode: skill when --mode skill is given', async () => {
     const { setupAssistantsHeadless } = await import('../index.js');
 
