@@ -292,10 +292,20 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     }
   }
 
-  /** A fresh session's start/env batch carries the session's only start: held for the daemon when it cannot be reached. */
-  protected override holdsUntilDelivered(hookInput: HookInput): boolean {
+  /** A fresh session's start: `SessionStart` with `source` `startup` or `clear`. */
+  private isFreshStart(hookInput: HookInput): boolean {
     const source = readOptionalString(hookInput, 'source');
     return hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
+  }
+
+  /** A fresh session's start/env batch carries the session's only start: start-only recovery without daemon state and unresolved-start hold. */
+  protected override holdsUntilDelivered(hookInput: HookInput): boolean {
+    return this.isFreshStart(hookInput);
+  }
+
+  /** A fresh start, and a prompt: the first prompt waits for the sign-in and is sent inside the daemon's 401 window. */
+  protected override holdsWhenUndelivered(hookInput: HookInput): boolean {
+    return this.isFreshStart(hookInput) || hookInput.hook_event_name === 'UserPromptSubmit';
   }
 
   /** Why this hook's folder/generation/consent no longer fits the recorded session; 'unreadable' = preferences cannot be read. */
