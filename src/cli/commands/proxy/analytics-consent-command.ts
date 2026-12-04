@@ -123,8 +123,10 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
 
 /**
  * Stores the "no" for `key`: from now on governed sessions of that project, environment and owner are not sent, and
- * the held ones are stopped and deleted (here when no daemon runs, else by the daemon's next tick). The single place a
- * withdrawal is recorded.
+ * the held ones are stopped and deleted: here when no daemon runs; by the daemon's next tick when it enforces the
+ * answer; and when a running daemon cannot enforce it (an older one), that daemon is stopped, the held sessions are
+ * deleted here, and the current daemon is started in its place before this returns. The single place a withdrawal is
+ * recorded.
  */
 async function refuseConsent(key: AnswerKey): Promise<void> {
   await writeAnswer(key, 'no');

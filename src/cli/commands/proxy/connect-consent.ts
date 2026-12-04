@@ -70,11 +70,14 @@ async function daemonRefusalStep(): Promise<RefusalStep> {
 }
 
 /**
- * Stops a daemon that cannot enforce a stored "no". Throws when a daemon is still alive afterwards: the withdrawal is
- * not enforced while it runs.
+ * Stops a daemon that cannot enforce a stored "no". It is killed outright, not sent SIGTERM: on SIGTERM an older
+ * daemon runs a final spool flush that checks sessions only against `work-consent.json`, and an all-folders entry a
+ * plain `consent revoke` keeps would let it send sessions of the refused project before they are deleted here. Its
+ * other shutdown work is picked up by the daemon started after the refusal. Throws when a daemon is still alive
+ * afterwards: the withdrawal is not enforced while it runs.
  */
 async function stopIncompatibleDaemon(): Promise<void> {
-  await stopDaemon();
+  await stopDaemon({ graceful: false });
   const after = await readState();
   if (after !== null && (await isDaemonAlive(after))) {
     throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the withdrawal is not enforced yet');
