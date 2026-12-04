@@ -3,13 +3,13 @@ import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
-import { ensureCodeMieSsoAuth } from '@/providers/plugins/sso/sso.auth-gate.js';
+import { ensureCodeMieSsoAuth, type AuthGateResult } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin, type DetachedLoginOutcome } from '@/providers/plugins/sso/sso.detached-login.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { maskSecretsInText } from '@/utils/security.js';
 import { logger } from '@/utils/logger.js';
 import { detectGitBranch } from '@/utils/processes.js';
-import { evaluateCopilotAnalyticsGate } from '@/agents/core/copilot-analytics-gate.js';
+import { COPILOT_FILTER_REASONS, evaluateCopilotAnalyticsGate, type CopilotAnalyticsGateReason } from '@/agents/core/copilot-analytics-gate.js';
 import { getCopilotSessionStateRoot } from '@/agents/plugins/copilot-cli/copilot-cli.paths.js';
 import type { CopilotSessionStartData } from '@/agents/plugins/copilot-cli/copilot-cli-event-types.js';
 import { extractSlashCommand, normalizeUserPrompt, PINNED_NATIVE_SESSION_ENV, resolveCopilotAgentKey } from '@/agents/plugins/copilot-cli/copilot-cli.constants.js';
@@ -20,6 +20,7 @@ import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { currentGeneration, scopeViolation } from '@/agents/core/evidence/session-scope.js';
 import { hasPendingOwnerSession } from '@/agents/core/evidence/owner-pending.js';
 import { isDaemonAlive, readState } from '@/cli/commands/proxy/daemon-manager.js';
+import { readsDaemonState } from '@/agents/core/destination-source.js';
 import { isRestartableState } from '@/cli/commands/proxy/otlp-cold-start.js';
 import { resolveProjectAtCwd } from '@/agents/core/event-fields/identity-fields.js';
 import { COPILOT_CLI_OTLP_AGENT_NAME } from './copilot-cli-otlp.constants.js';
@@ -130,12 +131,14 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
     try {
       const proven = copilotRouteProof(isManagedSession(input.sessionId)) !== undefined;
       // Sticky attribution: a session the evidence store knows keeps its claim only while the route is still proven.
-      const id = await currentEvidenceIdentity();
+      const id = await currentEvidenceIdentity(this.destination);
       // A session-wide existence check is only a stop signal: it never authorizes anything.
       if (!id) {
         if (!(await isKnownSession(input.sessionId))) return 'continue';
         if (!proven) return 'stop';
         if (await hasPendingOwnerSession(input.sessionId)) return 'continue';
+        // A session-proxy hook names its login from its destination, not the daemon: no proxy start can change that.
+        if (!readsDaemonState(this.destination)) return 'stop';
         // Credentials are resolved from daemon state. Start the proxy, then recheck the session before it can spool.
         const state = await readState();
         return !state || (!isRestartableState(state) && !(await isDaemonAlive(state)))
@@ -172,7 +175,24 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   protected async isTracked(input: CopilotCliHookInput): Promise<boolean> {
     // The connector scope applies to managed and native sessions alike; both are labelled
     // through `entrypoint` and counted once, by Copilot's own session id.
-    return (await evaluateCopilotAnalyticsGate(this.name, input.cwd)).tracked;
+    const policy = this.trackingPolicy;
+    const decision = policy
+      ? await evaluateCopilotAnalyticsGate(this.name, input.cwd, policy)
+      : await evaluateCopilotAnalyticsGate(this.name, input.cwd);
+    this.gateReason = decision.tracked ? undefined : decision.reason;
+    return decision.tracked;
+  }
+
+  /** The reason of the last `isTracked` refusal. */
+  private gateReason?: CopilotAnalyticsGateReason;
+
+  protected override async untrackedByFilter(): Promise<boolean> {
+    return this.gateReason !== undefined && COPILOT_FILTER_REASONS.has(this.gateReason);
+  }
+
+  /** The root session's id: `parseHookInput` re-keys a sub-agent's hooks to it. */
+  protected override sessionIdOf(input: CopilotCliHookInput): string | undefined {
+    return input.sessionId;
   }
 
   protected async resolveAgentFields(input: CopilotCliHookInput): Promise<Record<string, unknown>> {
@@ -254,7 +274,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   };
 
   private async onPrompt(input: CopilotCliHookInput): Promise<CliForwardDecision> {
-    const authResult = await this.ensureProxyAuth();
+    const authResult = await this.policy.authorize<AuthGateResult>(() => this.ensureProxyAuth(), { ok: true });
     if (!authResult.ok) {
       return this.buildBlock('userPromptTransformed', authResult.reason, true, authResult.loginOutcome);
     }
@@ -268,7 +288,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
 
   /** Auth once for the whole batch; a denial denies every call and records nothing. */
   private async onToolStart(input: CopilotCliHookInput): Promise<CliForwardDecision> {
-    const authResult = await this.ensureProxyAuth();
+    const authResult = await this.policy.authorize<AuthGateResult>(() => this.ensureProxyAuth(), { ok: true });
     if (!authResult.ok) {
       return this.buildBlock('preToolUse', authResult.reason, true, authResult.loginOutcome);
     }

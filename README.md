@@ -592,7 +592,7 @@ codemie analytics --open   # Self-contained HTML dashboard (7 views, cost, date 
 codemie analytics --export json  # Same priced report data as JSON (--export html | json | both)
 codemie analytics view --input report.json  # Summary JSON, a session trace or HTML from an export
 codemie workflow <cmd>   # Manage CI/CD workflows
-codemie sdk <resource>   # Manage CodeMie platform assets (assistants, workflows, datasources, integrations, skills, users)
+codemie sdk <resource>   # Manage CodeMie platform assets (assistants, workflows, datasources, integrations, skills, users, hosted apps)
 codemie skill <cmd>      # Manage skills for CodeMie agents (list, validate, reload)
 codemie skills <cmd>     # Discover/install agent skills via skills.sh + EPAM catalog
 codemie plugin <cmd>     # Manage native plugins (Anthropic format)
@@ -697,6 +697,8 @@ codemie proxy analytics status
 # Show delivery health: unsent data, the next retry and the last dropped reason
 codemie proxy doctor
 ```
+
+`codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)).
 
 `disconnect` uninstalls the hooks and allowlist entirely; `analytics disable`/`exclude` turn collection off while keeping the hooks installed, so `analytics enable`/`include` turns it back on instantly.
 
