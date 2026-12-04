@@ -149,7 +149,7 @@ async function revokeConsent(path: string | undefined, opts: ConnectorOptions & 
       console.log(renderHint({ reason: 'Save one, then withdraw the consent for its project', command: CONNECT_COMMAND }));
       return;
     }
-    if ((await refuseConsent({ ...scope, project })) === 'not_stopped') {
+    if (!(await refuseConsent({ ...scope, project }))) {
       process.exitCode = 1;
       return;
     }

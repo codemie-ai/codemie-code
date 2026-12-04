@@ -56,7 +56,7 @@ export function printStoredNoLine(): void {
 }
 
 /** What a stored "no" did to a session it stopped but could not delete, and to one it could not stop. */
-const FILES_LEFT_TEXT = "stopped; its held data is removed on the proxy's next pass or expires within 24 hours";
+const FILES_LEFT_TEXT = `stopped, nothing of it is sent; its held data is still on disk: run \`${REVOKE_COMMAND}\` again to delete it`;
 const NOT_STOPPED_TEXT = `not stopped yet: run \`${REVOKE_COMMAND}\` again before granting consent`;
 
 /**
@@ -74,32 +74,33 @@ async function olderDaemonAlive(): Promise<boolean> {
 
 /**
  * The segment of the background destination when it is `key`'s environment and owner: its sessions without a
- * destination record and its held batches are background ones. Undefined otherwise (the spool root only).
+ * destination record and its held batches are background ones. Undefined when the destination names another
+ * environment or owner, or neither (the spool root only). Throws when the destination cannot be read or compared: its
+ * segment may hold sessions the answer covers.
  */
 async function refusalSegment(key: AnswerKey): Promise<string | undefined> {
   const destination = await backgroundDestination();
-  if (!destination?.environmentUrl.trim() || !destination.owner.trim()) return undefined;
-  try {
-    const same = apiIdentity(destination.environmentUrl) === key.api_identity && ownerHash(destination.owner) === key.owner_hash;
-    return same ? spoolSegment(destination) : undefined;
-  } catch {
-    return undefined;
-  }
+  if (!destination) throw new Error('The background destination cannot be read');
+  if (!destination.environmentUrl.trim() || !destination.owner.trim()) return undefined;
+  const same = apiIdentity(destination.environmentUrl) === key.api_identity && ownerHash(destination.owner) === key.owner_hash;
+  return same ? spoolSegment(destination) : undefined;
 }
 
 /**
- * `stopped`: every held session the "no" covers is stopped and its held data deleted; `files_left`: all are stopped,
- * the data of some is still there; `not_stopped`: some session may still be released by a later yes.
+ * A session id as a printed line names it. One the sanitizing would change is not shown: two such ids could print as
+ * one name.
  */
-export type RefusalReport = 'stopped' | 'files_left' | 'not_stopped';
+const sessionSubject = (sessionId: string): string =>
+  sanitizeDisplayText(sessionId) === sessionId ? sessionId : 'A held session with an unprintable id';
 
 /**
  * Applies a just-stored "no" for `key` to what is already held, before it returns and whatever daemon runs: the held
  * governed background sessions the answer covers are stopped, then deleted (`refuseProject`). It prints one line per
  * session that is not both, and one for a walk that did not run to its end. An older daemon keeps running without
- * knowing the answer, so the line that says how to replace it is printed. Never throws.
+ * knowing the answer, so the line that says how to replace it is printed. Answers whether every such session is
+ * stopped: after a false a later yes may still release one. Never throws.
  */
-async function applyRefusal(key: AnswerKey): Promise<RefusalReport> {
+async function applyRefusal(key: AnswerKey): Promise<boolean> {
   let results: RefusalResult[] | undefined;
   try {
     const segment = await refusalSegment(key);
@@ -109,9 +110,9 @@ async function applyRefusal(key: AnswerKey): Promise<RefusalReport> {
     logger.debug('[proxy] The held sessions of the refused project were not walked',
       ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
   }
-  const left = (results ?? []).filter((r) => r.outcome !== 'deleted');
-  for (const r of left) {
-    console.log(chalk.yellow(`  ${sanitizeDisplayText(r.sessionId)}: ${r.outcome === 'files_left' ? FILES_LEFT_TEXT : NOT_STOPPED_TEXT}`));
+  const left = (results ?? []).filter((result) => result.outcome !== 'deleted');
+  for (const result of left) {
+    console.log(chalk.yellow(`  ${sessionSubject(result.sessionId)}: ${result.outcome === 'files_left' ? FILES_LEFT_TEXT : NOT_STOPPED_TEXT}`));
   }
   if (!results) console.log(chalk.yellow(`  Held sessions of this project: ${NOT_STOPPED_TEXT}`));
   if (await olderDaemonAlive()) {
@@ -120,12 +121,14 @@ async function applyRefusal(key: AnswerKey): Promise<RefusalReport> {
       command: 'codemie proxy restart',
     })}`));
   }
-  if (!results || left.some((r) => r.outcome === 'not_stopped')) return 'not_stopped';
-  return left.length > 0 ? 'files_left' : 'stopped';
+  return results !== undefined && left.every((result) => result.outcome !== 'not_stopped');
 }
 
-/** Stores the "no" for `key`, then stops and deletes what it refuses. Throws only when the answer cannot be written. */
-export async function refuseConsent(key: AnswerKey): Promise<RefusalReport> {
+/**
+ * Stores the "no" for `key`, then stops and deletes what it refuses. Answers whether every held session the "no"
+ * covers is stopped: after a false a later yes may still release one. Throws only when the answer cannot be written.
+ */
+export async function refuseConsent(key: AnswerKey): Promise<boolean> {
   await writeAnswer(key, 'no');
   return applyRefusal(key);
 }
@@ -133,8 +136,9 @@ export async function refuseConsent(key: AnswerKey): Promise<RefusalReport> {
 /**
  * Records `answer` for `key` (the destination connect saved). Runs once Claude Code settings are written. A "no" is the
  * decline of the consent question: the step itself stops and deletes what it refuses before it returns
- * (`refuseConsent`), and fails when a held session could not be stopped. A failure is reported in the returned result
- * rather than thrown; one to write the answer names the command that records it afterwards.
+ * (`refuseConsent`), and fails when a held session could not be stopped: the line that names the grant command is
+ * then left out, since a grant could release that session. A failure is reported in the returned result rather than
+ * thrown; one to write the answer names the command that records it afterwards.
  */
 export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no'): Promise<TargetResult> {
   try {
@@ -143,9 +147,8 @@ export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no')
       console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder (applies to new sessions only).'));
       console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     } else {
-      const report = await refuseConsent(key);
+      if (!(await refuseConsent(key))) return { label: WORK_CONSENT_LABEL, ok: false, error: 'held sessions were not stopped' };
       printStoredNoLine();
-      if (report === 'not_stopped') return { label: WORK_CONSENT_LABEL, ok: false, error: 'held sessions were not stopped' };
     }
     return { label: WORK_CONSENT_LABEL, ok: true };
   } catch (error) {
