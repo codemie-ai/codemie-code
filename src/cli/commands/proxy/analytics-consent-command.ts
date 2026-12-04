@@ -17,7 +17,7 @@ import { listAnswers, projectConsentPath, writeAnswer, type AnswerKey } from '@/
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { backgroundDestination, type AnalyticsDestination } from '../shared/analytics-collection/destination.js';
 import { printPlainNotice } from './session-analytics-notice.js';
-import { CONSENT_GRANT_COMMAND, applyRefusalWithoutDaemon } from './connect-consent.js';
+import { CONSENT_GRANT_COMMAND, storeRefusal } from './connect-consent.js';
 import { DEPRECATION_REMOVE_ON, deprecatedCommand } from '../../deprecation.js';
 import {
   RESEND_COMMAND,
@@ -124,13 +124,12 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
 /**
  * Stores the "no" for `key`: from now on governed sessions of that project, environment and owner are not sent, and
  * the held ones are stopped and deleted: here when no daemon runs; by the daemon's next tick when it enforces the
- * answer; and when a running daemon cannot enforce it (an older one), that daemon is stopped, the held sessions are
- * deleted here, and the current daemon is started in its place before this returns. The single place a withdrawal is
- * recorded.
+ * answer; and when a running daemon cannot enforce it (an older one), that daemon is killed before the answer is
+ * stored, the held sessions are deleted here, and the current daemon is started in its place before this returns
+ * (`storeRefusal`). The single place a withdrawal is recorded.
  */
 async function refuseConsent(key: AnswerKey): Promise<void> {
-  await writeAnswer(key, 'no');
-  await applyRefusalWithoutDaemon(key);
+  await storeRefusal(key);
 }
 
 /**

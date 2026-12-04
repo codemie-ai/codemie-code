@@ -46,6 +46,7 @@ describe('connect consent step', () => {
   });
   afterEach(async () => {
     await (await import('@/utils/logger.js')).logger.close();
+    vi.doUnmock('../daemon-lock.js');
     vi.restoreAllMocks();
     vi.resetModules();
     await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -137,6 +138,11 @@ describe('connect consent step', () => {
       daemon.readState.mockResolvedValue(state);
       daemon.isDaemonAlive.mockResolvedValue(true);
       daemon.isOlderDaemon.mockResolvedValue(true);
+      let answersAtStop: Array<Record<string, unknown>> | undefined;
+      daemon.stopDaemon.mockImplementation(async () => {
+        answersAtStop = await answers();
+        daemon.isDaemonAlive.mockResolvedValue(false);
+      });
       const { recordConnectConsent } = await import('../connect-consent.js');
       const k = await key();
       const held = await seedHeld('held-1', 'Secret-Project-Name', k);
@@ -145,6 +151,11 @@ describe('connect consent step', () => {
 
       expect(await held()).toBe(false);
       expect(daemon.stopDaemon).toHaveBeenCalledTimes(1);
+      // Killed, not sent SIGTERM: an older daemon's shutdown flush would send under the kept all-folders consent.
+      expect(daemon.stopDaemon).toHaveBeenCalledWith({ graceful: false });
+      // The "no" is stored only once the daemon that ignores it is gone.
+      expect(answersAtStop).toEqual([]);
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
       expect(daemon.startFromState).toHaveBeenCalledWith(state, 1);
       expect(daemon.stopDaemon.mock.invocationCallOrder[0]).toBeLessThan(daemon.startFromState.mock.invocationCallOrder[0]);
       expect(printed().some((line) => line.includes('codemie proxy restart'))).toBe(false);
@@ -177,6 +188,28 @@ describe('connect consent step', () => {
       expect(result.ok).toBe(false);
       expect(result.error).toContain('could not be stopped');
       expect(daemon.startFromState).not.toHaveBeenCalled();
+      expect(await answers()).toEqual([]);
+    });
+
+    it('a daemon that cannot enforce the no and a daemon lock that times out: a failed result, no answer stored, the daemon untouched', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(true);
+      const { DaemonLockError } = await import('../daemon-lock.js');
+      vi.doMock('../daemon-lock.js', async (importOriginal) => ({
+        ...(await importOriginal<object>()),
+        withDaemonLock: async () => { throw new DaemonLockError(); },
+      }));
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const k = await key();
+      const held = await seedHeld('held-1', 'Secret-Project-Name', k);
+
+      const result = await recordConnectConsent(k, 'no');
+
+      expect(result.ok).toBe(false);
+      expect(await answers()).toEqual([]);
+      expect(await held()).toBe(true);
+      expect(daemon.stopDaemon).not.toHaveBeenCalled();
     });
 
     it('a write that fails (unreadable record) is a failed result naming the command, the file untouched', async () => {

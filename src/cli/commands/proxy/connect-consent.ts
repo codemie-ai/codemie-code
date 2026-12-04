@@ -121,24 +121,27 @@ async function refusalSegment(key: AnswerKey): Promise<string | undefined> {
 }
 
 /**
- * Applies a just-stored "no" for `key` to what is already held. A live daemon that enforces the answer itself is left
- * to do it on its next tick. With no daemon alive, the held governed background sessions the answer covers are stopped
- * and deleted here, under the daemon lock (so no daemon starts meanwhile) and each under its session lock — best
- * effort: a failure is logged, and the next tick of a daemon of this CLI applies the answer. A live daemon that cannot
- * enforce the answer (`isOlderDaemon`) is stopped first, the held sessions are deleted here, and the current daemon is
- * started from the old one's state before this returns. On that path nothing is swallowed: a daemon that cannot be
- * stopped or started again, or a daemon lock that times out, throws, so no withdrawal is confirmed while it is not
- * enforced.
+ * Stores the "no" for `key` and applies it to what is already held. A live daemon that enforces the answer itself is
+ * left to do it on its next tick. With no daemon alive, the answer is stored, then the held governed background
+ * sessions it covers are stopped and deleted here, under the daemon lock (so no daemon starts meanwhile) and each under
+ * its session lock — best effort: a failure is logged, and the next tick of a daemon of this CLI applies the answer.
+ * A live daemon that cannot enforce the answer (`isOlderDaemon`) is killed under the daemon lock before the answer is
+ * stored, so no "no" is recorded while a daemon that ignores it can still send; then the held sessions are deleted here
+ * and the current daemon is started from the old one's state before this returns. On that path nothing is swallowed: a
+ * daemon lock that times out or a daemon that cannot be stopped throws with no answer stored, and a daemon that cannot
+ * be started again throws after it, so no withdrawal is confirmed while it is not enforced.
  */
-export async function applyRefusalWithoutDaemon(key: AnswerKey): Promise<void> {
+export async function storeRefusal(key: AnswerKey): Promise<void> {
   const first = await daemonRefusalStep();
+  if (first.step !== 'older') await writeAnswer(key, 'no');
   if (first.step === 'applies') return;
   const run = async (): Promise<void> => {
     const segment = await refusalSegment(key);
     await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
       const current = await daemonRefusalStep();
-      if (current.step === 'applies') return;
       if (current.step === 'older') await stopIncompatibleDaemon();
+      if (first.step === 'older') await writeAnswer(key, 'no');
+      if (current.step === 'applies') return;
       const { applyRefusals } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js');
       await applyRefusals({ owner_hash: key.owner_hash, api_identity: key.api_identity }, segment ? { segment } : {});
       if (current.step === 'older') await restartAfterRefusal(current.state);
@@ -158,19 +161,19 @@ export async function applyRefusalWithoutDaemon(key: AnswerKey): Promise<void> {
 
 /**
  * Records `answer` for `key` (the destination connect saved). Runs once Claude Code settings are written. A "no" is the
- * decline of the consent question: what it refuses is stopped and deleted (`applyRefusalWithoutDaemon`), and a daemon
- * that cannot enforce it is replaced; a replacement that fails is a failed result.
+ * decline of the consent question, stored by `storeRefusal`: what it refuses is stopped and deleted, and a daemon that
+ * cannot enforce it is replaced before the answer is stored; a replacement that fails is a failed result.
  * A failure is reported in the returned result rather than thrown, with the command that records the answer afterwards.
  */
 export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no'): Promise<TargetResult> {
   try {
-    await writeAnswer(key, answer);
     if (answer === 'yes') {
+      await writeAnswer(key, 'yes');
       console.log(chalk.green('✓ Analytics from personal Claude subscriptions will be sent for this project, in every folder (applies to new sessions only).'));
       console.log(chalk.dim(`  Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     } else {
+      await storeRefusal(key);
       printStoredNoLine();
-      await applyRefusalWithoutDaemon(key);
     }
     return { label: WORK_CONSENT_LABEL, ok: true };
   } catch (error) {
