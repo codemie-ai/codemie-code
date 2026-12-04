@@ -435,7 +435,12 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
   );
 }
 
-export async function stopDaemon(): Promise<void> {
+/**
+ * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. With `graceful: false` it sends SIGKILL at once, so the
+ * daemon runs none of its shutdown work (an older daemon's final spool flush would send under rules this CLI no
+ * longer applies).
+ */
+export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<void> {
   const stateFile = DEFAULT_STATE_FILE;
   const state = await readState(stateFile);
   if (!state) return;
@@ -445,30 +450,32 @@ export async function stopDaemon(): Promise<void> {
     return;
   }
 
-  // 1. Graceful: SIGTERM, wait up to 5s.
-  try {
-    process.kill(state.pid, 'SIGTERM');
-  } catch (error) {
-    // ESRCH: gone since the check; EPERM: the pid now belongs to another user — not our daemon either way
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ESRCH' && code !== 'EPERM') throw error;
-    await clearState(stateFile);
-    return;
-  }
-  // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
-  for (let i = 0; i < 50; i++) {
-    await new Promise<void>(r => setTimeout(r, 100));
-    if (!isDaemonPidAlive(state.pid)) {
+  if (options.graceful !== false) {
+    // 1. Graceful: SIGTERM, wait up to 5s.
+    try {
+      process.kill(state.pid, 'SIGTERM');
+    } catch (error) {
+      // ESRCH: gone since the check; EPERM: the pid now belongs to another user — not our daemon either way
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ESRCH' && code !== 'EPERM') throw error;
       await clearState(stateFile);
       return;
     }
-  }
+    // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
+    for (let i = 0; i < 50; i++) {
+      await new Promise<void>(r => setTimeout(r, 100));
+      if (!isDaemonPidAlive(state.pid)) {
+        await clearState(stateFile);
+        return;
+      }
+    }
 
-  // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
-  logger.warn(
-    '[daemon-manager] Daemon ignored SIGTERM; escalating to SIGKILL',
-    ...sanitizeLogArgs({ pid: state.pid })
-  );
+    // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
+    logger.warn(
+      '[daemon-manager] Daemon ignored SIGTERM; escalating to SIGKILL',
+      ...sanitizeLogArgs({ pid: state.pid })
+    );
+  }
   try {
     process.kill(state.pid, 'SIGKILL');
   } catch {
