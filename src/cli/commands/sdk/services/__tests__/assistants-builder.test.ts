@@ -120,6 +120,31 @@ describe("updateAssistant with MCP servers", () => {
   });
 });
 
+describe("updateAssistant null handling", () => {
+  it("does not send null keys the update schema rejects", async () => {
+    const update = vi.fn().mockResolvedValue({ message: "ok" });
+    const client = {
+      assistants: {
+        get: vi.fn().mockResolvedValue({
+          id: "a1", name: "N", description: null, project: "p", system_prompt: "old",
+          headroom_config: null, skill_ids: null,
+          context: [], toolkits: [], conversation_starters: [], assistant_ids: [], mcp_servers: [],
+        }),
+        update,
+      },
+      llms: { list: vi.fn().mockResolvedValue([{ base_name: "m", default: true }]) },
+    } as unknown as CodeMieClient;
+
+    await updateAssistant(client, "a1", { system_prompt: "new" });
+
+    const sent = update.mock.calls[0][1] as Record<string, unknown>;
+    expect(sent).not.toHaveProperty("headroom_config");
+    expect(sent).not.toHaveProperty("skill_ids");
+    expect(sent).not.toHaveProperty("description");
+    expect(() => AssistantUpdateParamsSchema.parse(sent)).not.toThrow();
+  });
+});
+
 describe("updateAssistant integrity guard", () => {
   function clientReturning(before: Record<string, unknown>, after: Record<string, unknown>) {
     const get = vi.fn().mockResolvedValueOnce(before).mockResolvedValueOnce(after);

@@ -4,6 +4,8 @@
  * `--json` answer fails on any extra byte. The wrapper runs before commander parses the
  * command line, so argv is the only signal available.
  *
+ * `--format json` (SDK workflow commands) is matched the same way.
+ *
  * `--json <path>` (SDK commands take a file as input) is matched too: telling it apart
  * from the output switch needs the parsed command, and silent start-up only moves the
  * details to the log file.
@@ -19,12 +21,16 @@ export function isMachineOutputInvocation(argv: readonly string[]): boolean {
   if (argv[0] === 'analytics' && isViewBeforeDashDash(argv)) {
     return true;
   }
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     // Everything after `--` belongs to a spawned agent, not to this CLI.
     if (arg === '--') {
       return false;
     }
-    if (arg === '--json' || arg.startsWith('--json=')) {
+    if (arg === '--json' || arg.startsWith('--json=') || arg === '--format=json') {
+      return true;
+    }
+    if (arg === '--format' && argv[i + 1] === 'json') {
       return true;
     }
   }
