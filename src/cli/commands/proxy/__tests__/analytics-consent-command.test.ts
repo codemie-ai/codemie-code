@@ -118,6 +118,8 @@ describe('consent grant / revoke / list actions', () => {
       expect(await answers()).toEqual([expect.objectContaining({ ...id, project: 'Proj-A', answer: 'yes' })]);
       expect((await store()).entries).toHaveLength(0);
       expect(said(out)).toContain('Project: Proj-A');
+      expect(said(out)).toContain('Consent recorded for project Proj-A.');
+      expect(said(out)).not.toContain('start after');
       expect(notices()).toBe('');
     });
 

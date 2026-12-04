@@ -114,7 +114,7 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
     console.log(chalk.yellow('Conversation content (prompts, tool input and output, transcripts) of Claude Code sessions of this project that are billed to a personal subscription becomes visible to the project admins.'));
     if (!(await confirmGrant(opts, 'Send analytics from personal Claude subscriptions for this project?', 'Confirmation required: re-run with --yes to record the consent.'))) return;
     await writeAnswer(key, 'yes');
-    console.log(chalk.green(`✓ Consent recorded for project ${project}. Applies to sessions that start after this.`));
+    console.log(chalk.green(`✓ Consent recorded for project ${project}.`));
     console.log(chalk.dim(`Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     console.log(chalk.dim('Consenting does not turn collection on and does not change what is collected; it only authorizes sending analytics from personal Claude subscriptions.'));
     await reportEffectiveState(CLAUDE_CODE_OTLP_AGENT_NAME, resolveProjectRoot());

@@ -67,7 +67,7 @@ export function legacyMetricsProject(session: Pick<Session, 'project' | 'analyti
   return session?.analyticsProject?.trim() || session?.project;
 }
 
-/** Whether the legacy project is the proxy profile's analytics project, which any folder consent covers. */
+/** Whether the legacy project is the proxy profile's analytics project, for which a folder consent gives a new session no consent. */
 function legacyProjectFromProxy(session: Pick<Session, 'analyticsProject' | 'analyticsProjectOrigin'>): boolean {
   return session.analyticsProjectOrigin === 'proxy' && !!session.analyticsProject?.trim();
 }
