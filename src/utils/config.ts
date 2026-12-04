@@ -600,13 +600,25 @@ export class ConfigLoader {
     }
   }
 
+  /**
+   * The name of the profile defined in the repository's local config file that a launch applies as the
+   * profile in use, or undefined when the profile in use is a global one (or no local profile exists).
+   * This is the single answer to "would a launch silently use a local profile".
+   *
+   * @param profileName - Explicit profile name (e.g. `--profile`); else the one the local or global config names as active
+   */
+  static async getLocalProfileInUse(workingDir: string, profileName?: string): Promise<string | undefined> {
+    const selected = await this.resolveProfileName(workingDir, profileName);
+    const localName = await this.resolveLocalProfileName(workingDir, selected);
+    if (selected && localName && selected !== localName) return undefined;
+    const localProfile = await this.loadLocalConfigProfile(workingDir, localName);
+    return Object.keys(localProfile).length > 0 ? (localProfile.name ?? localName) : undefined;
+  }
+
   /** Whether the profile in use (explicit `profileName`, else the active one) is defined in the local config. */
   static async isLocalProfile(workingDir: string, profileName?: string, ignoreLocalConfig = false): Promise<boolean> {
     if (ignoreLocalConfig) return false;
-    const selected = await this.resolveProfileName(workingDir, profileName);
-    const localName = await this.resolveLocalProfileName(workingDir, selected);
-    if (selected && localName && selected !== localName) return false;
-    return Object.keys(await this.loadLocalConfigProfile(workingDir, localName)).length > 0;
+    return (await this.getLocalProfileInUse(workingDir, profileName)) !== undefined;
   }
 
   /**

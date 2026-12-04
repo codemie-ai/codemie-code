@@ -169,6 +169,40 @@ describe('ConfigLoader with a partial local config', () => {
     );
   });
 
+  describe('getLocalProfileInUse', () => {
+    const localProfile = { name: 'team', provider: 'litellm', baseUrl: 'http://localhost:4000', apiKey: 'k', model: 'team-model' };
+
+    it('returns the name of a local activeProfile that the local file defines', async () => {
+      await writeJson(localConfigPath, { version: 2, activeProfile: 'team', profiles: { team: localProfile } });
+      expect(await ConfigLoader.getLocalProfileInUse(projectDir)).toBe('team');
+    });
+
+    it('returns undefined when the local file has profiles but no activeProfile, because the loader applies no profile from it', async () => {
+      await writeJson(localConfigPath, { version: 2, activeProfile: '', profiles: { team: localProfile } });
+      expect(await ConfigLoader.getLocalProfileInUse(projectDir)).toBeUndefined();
+    });
+
+    it('returns undefined when activeProfile names a global-only profile and one other local profile exists', async () => {
+      await writeJson(localConfigPath, { version: 2, activeProfile: 'work', profiles: { team: localProfile } });
+      expect(await ConfigLoader.getLocalProfileInUse(projectDir)).toBeUndefined();
+    });
+
+    it('returns undefined when there is no local file', async () => {
+      expect(await ConfigLoader.getLocalProfileInUse(projectDir)).toBeUndefined();
+    });
+
+    it('returns undefined for an explicit global-only profile name', async () => {
+      await writeJson(localConfigPath, { version: 2, activeProfile: 'team', profiles: { team: localProfile } });
+      expect(await ConfigLoader.getLocalProfileInUse(projectDir, 'other')).toBeUndefined();
+    });
+
+    it('agrees with isLocalProfile', async () => {
+      await writeJson(localConfigPath, { version: 2, activeProfile: 'team', profiles: { team: localProfile } });
+      expect(await ConfigLoader.isLocalProfile(projectDir)).toBe(true);
+      expect(await ConfigLoader.isLocalProfile(projectDir, 'other')).toBe(false);
+    });
+  });
+
   describe('saving', () => {
     it('round-trips a partial file without adding profiles or activeProfile', async () => {
       const original = { version: 2, workspace: WORKSPACE, extra: 1 };
