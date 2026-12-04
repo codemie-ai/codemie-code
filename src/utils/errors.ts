@@ -12,6 +12,20 @@ export class ConfigurationError extends CodeMieError {
   }
 }
 
+/**
+ * There is no CodeMie session, or it expired: the user has to sign in. `reason` tells the two apart,
+ * so callers match on the class, never on the wording.
+ */
+export class SignInRequiredError extends ConfigurationError {
+  constructor(
+    message: string,
+    readonly reason: 'missing' | 'expired',
+  ) {
+    super(message);
+    this.name = 'SignInRequiredError';
+  }
+}
+
 /** A client application (e.g. VS Code Insiders) is not installed on this machine: its user data directory is missing. */
 export class ClientNotInstalledError extends ConfigurationError {
   constructor(message: string) {

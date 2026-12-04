@@ -45,6 +45,8 @@ Injected today by `src/providers/plugins/sso/proxy/plugins/header-injection.plug
 
 Exception: on `/v1/metrics` the plugin does not inject `X-CodeMie-Client`, `X-CodeMie-Repository`, `X-CodeMie-Branch` or `X-CodeMie-Project`. `MetricsApiClient` sets them, the client from its sender's client type, the other three from the metric's attributes.
 
+Exception: hosted-application writes. Both SDK client builders, `getCodemieClient()` in `src/utils/sdk-client.ts` and the JWT branch of `getAuthenticatedClient()` in `src/utils/auth.ts`, pass the SDK `clientMarker` option the fixed constant `HOSTED_WRITE_CLIENT_MARKER = 'codemie-cli'` (`src/utils/sdk-client.ts`). The codemie-sdk client then sends exactly one `X-CodeMie-Client: codemie-cli` on hosted-application write requests to the CodeMie API, and on nothing else: it is never a default header, never sent on reads, and never on LLM proxy traffic, which keeps getting `X-CodeMie-Client` from `header-injection.plugin.ts` unchanged. The value never comes from the agent client type (`CODEMIE_CLIENT_TYPE`) or any other source. The backend's SSO hosted-write check (EPMCDME-17230) requires it. A change to the constant, to which requests carry it, or to where its value comes from is a CRITICAL change under the rules below.
+
 Also in scope even though they are body fields, not headers: the Responses API `user` field, JWT `sub` / `email` overrides, and any other identifier the server treats as authoritative for attribution.
 
 ### Rules for changes that touch any of the above

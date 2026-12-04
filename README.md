@@ -592,7 +592,7 @@ codemie analytics --open   # Self-contained HTML dashboard (7 views, cost, date 
 codemie analytics --export json  # Same priced report data as JSON (--export html | json | both)
 codemie analytics view --input report.json  # Summary JSON, a session trace or HTML from an export
 codemie workflow <cmd>   # Manage CI/CD workflows
-codemie sdk <resource>   # Manage CodeMie platform assets (assistants, workflows, datasources, integrations, skills, users)
+codemie sdk <resource>   # Manage CodeMie platform assets (assistants, workflows, datasources, integrations, skills, users, hosted apps)
 codemie skill <cmd>      # Manage skills for CodeMie agents (list, validate, reload)
 codemie skills <cmd>     # Discover/install agent skills via skills.sh + EPAM catalog
 codemie plugin <cmd>     # Manage native plugins (Anthropic format)

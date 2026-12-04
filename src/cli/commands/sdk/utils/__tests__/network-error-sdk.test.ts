@@ -76,14 +76,14 @@ describe('SDK network failure reporting against a redirect loop', () => {
   });
 
   // Must run first: no factory has installed the capture yet.
-  it('control: without the capture the SDK reports only a generic HTTP 500', async () => {
+  it('control: without the capture the SDK reports only the bare transport message', async () => {
     const client = new CodeMieClient({
       codemie_api_domain: baseUrl,
       cookies: { _oauth2_proxy: 'cookie-value' },
       verify_ssl: true,
     });
     const out = printed(await failure(() => client.assistants.list()));
-    expect(out).toContain('HTTP 500');
+    expect(out).toContain('Maximum number of redirects exceeded');
     expect(out).not.toContain('ERR_FR_TOO_MANY_REDIRECTS');
   });
 
