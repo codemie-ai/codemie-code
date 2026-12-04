@@ -2,6 +2,7 @@
  * `codemie proxy analytics consent revoke` against a live daemon that reports this CLI's own version but cannot enforce
  * the project-level "no" (its state has no consent protocol marker). The real `readState` / `isDaemonAlive` /
  * `isOlderDaemon` path runs over a temp home; only the daemon replacement (`stopDaemon`, `startFromState`) is mocked.
+ * The daemon is killed (`graceful: false`) before the "no" is stored, so no refusal is recorded while it can still send.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,8 +116,16 @@ describe('consent revoke with a same-version daemon that has no consent protocol
 
   it('stops the daemon, deletes the held session, starts the current daemon from the old state, then confirms', async () => {
     const held = await seedHeld('held-1', 'Proj-A', id);
+    let answerAtStop: string | undefined = 'unset';
+    replace.stopDaemon.mockImplementation(async () => {
+      answerAtStop = await answerOf();
+      await unlink(join(tempDir as string, 'proxy-daemon.json')).catch(() => undefined);
+    });
     await run(['consent', 'revoke']);
     expect(replace.stopDaemon).toHaveBeenCalledTimes(1);
+    expect(replace.stopDaemon).toHaveBeenCalledWith({ graceful: false });
+    expect(answerAtStop).toBeUndefined();
+    expect(await answerOf()).toBe('no');
     expect(replace.startFromState).toHaveBeenCalledWith(expect.objectContaining({ version }), 1);
     expect(replace.stopDaemon.mock.invocationCallOrder[0]).toBeLessThan(replace.startFromState.mock.invocationCallOrder[0]);
     expect(await held()).toBe(false);

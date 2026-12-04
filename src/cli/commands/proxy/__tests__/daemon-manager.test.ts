@@ -398,6 +398,32 @@ describe('stopDaemon', () => {
     expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
+
+  it('with graceful: false sends SIGKILL at once and no SIGTERM, so the daemon runs no shutdown flush', async () => {
+    setPlatform('linux');
+    await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
+    vi.mocked(isOwnerAlive).mockResolvedValueOnce(true).mockResolvedValue(false);
+    const signals: Array<string | number | undefined> = [];
+    let killed = false;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        signals.push(signal);
+        killed = signal === 'SIGKILL';
+        return true;
+      }
+      if (killed) throw killError('ESRCH');
+      return true;
+    });
+
+    try {
+      await stopDaemon({ graceful: false });
+    } finally {
+      vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    }
+
+    expect(signals).toEqual(['SIGKILL']);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
 });
 
 describe('a live pid that fails the start check', () => {
