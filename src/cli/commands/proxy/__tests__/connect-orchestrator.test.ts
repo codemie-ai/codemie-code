@@ -80,14 +80,15 @@ vi.mock('../health-check.js', () => ({
   // No proxy answers: a daemon that fails its start check reads gone
   fetchProxyHealth: vi.fn(async () => { throw new TypeError('fetch failed'); }),
 }));
+vi.mock('../connectors/desktop-connect.js', () => ({
+  connectDesktop: vi.fn(),
+}));
 vi.mock('../connectors/desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/desktop.js')>()),
-  writeDesktopConfig: vi.fn(),
   getDesktopBaseDir: vi.fn().mockReturnValue('/mock/desktop/base'),
   getDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/applied.json'),
   getCodeMieDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/codemie.json'),
   mapCanonicalToDesktop: vi.fn().mockReturnValue([]),
-  summarizeManagedOauthShapes: vi.fn().mockReturnValue({ oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 }),
   describeManagedSettingsOverride: vi.fn().mockReturnValue(null),
   readDesktopGateway: vi.fn().mockResolvedValue(null),
 }));
@@ -119,6 +120,7 @@ vi.mock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
 vi.mock('../claude-client-config-state.js', () => ({
   decideVsCodeRoute: vi.fn(async () => 'route'),
   decideDesktopRoute: vi.fn(async () => 'route'),
+  unreadableDesktopConfigPath: vi.fn(async () => null),
 }));
 vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
@@ -895,12 +897,12 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     const { checkStatus, readConnectionRecord, writeConnectionRecord } = await import('../daemon-manager.js');
     const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const onFallback = matchingDesktopState({ port: 60122, url: 'http://127.0.0.1:60122' });
     vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', port: 52311 });
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: onFallback as Awaited<ReturnType<typeof checkStatus>>['state'] });
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     try {
@@ -910,7 +912,7 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     }
 
     expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(vi.mocked(writeDesktopConfig).mock.calls[0][0]).toBe('http://127.0.0.1:60122');
+    expect(vi.mocked(writeDesktopConfig).mock.calls[0][0].state.url).toBe('http://127.0.0.1:60122');
     expect(writeConnectionRecord).toHaveBeenCalledWith(onFallback, 'p', { port: 60122 });
   });
 
@@ -1228,9 +1230,9 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
   it('all targets succeed: exit code 0, daemon kept', async () => {
     await withFreshDaemon();
     const { stopDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -1241,24 +1243,67 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     expect(console_.log()).not.toHaveBeenCalledWith(expect.stringContaining('Targets configured'));
   });
 
-  it('writes the Claude Desktop config the provider-settings gate inspected', async () => {
+  it('a cancelled Desktop import prints "cancelled, nothing changed" and is not a failure', async () => {
     await withFreshDaemon();
-    const { writeDesktopConfig, getCodeMieDesktopConfigPath } = await import('../connectors/desktop.js');
+    const { connectDesktop } = await import('../connectors/desktop-connect.js');
+    vi.mocked(connectDesktop).mockResolvedValue({ status: 'cancelled', listing: [], report: [], warnings: [] });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    expect(console_.log()).toHaveBeenCalledWith(expect.stringContaining('cancelled, nothing changed'));
+    expect(process.exitCode).toBe(0);
+    expect(console_.log()).not.toHaveBeenCalledWith(expect.stringContaining('✓ Claude Desktop configured'));
+  });
+
+  it('passes --from and --import to the Desktop connect and prints its report', async () => {
+    await withFreshDaemon();
+    const { connectDesktop } = await import('../connectors/desktop-connect.js');
+    vi.mocked(connectDesktop).mockResolvedValue({
+      status: 'applied', profileId: 'p', listing: [], report: ['Applied Claude Desktop profile "CodeMie Proxy" (p).'], warnings: [],
+    });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true }, from: 'Work', import: ['mcp'] });
+
+    expect(vi.mocked(connectDesktop).mock.calls.at(-1)?.[0]).toMatchObject({ from: 'Work', import: ['mcp'] });
+    expect(console_.log()).toHaveBeenCalledWith(expect.stringContaining('Applied Claude Desktop profile "CodeMie Proxy"'));
+  });
+
+  it('a Desktop connect that throws (an unreadable profile) is a failed target naming the file', async () => {
+    await withFreshDaemon();
+    const { connectDesktop } = await import('../connectors/desktop-connect.js');
+    vi.mocked(connectDesktop).mockRejectedValue(new Error('Claude Desktop profile at /x/y.json is not valid JSON. No file was changed.'));
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    expect(process.exitCode).toBe(1);
+    expect(console_.log()).toHaveBeenCalledWith(expect.stringContaining('/x/y.json'));
+  });
+
+  it('hands the Claude Desktop config the provider-settings gate inspected to the Desktop connect', async () => {
+    await withFreshDaemon();
+    const { connectDesktop } = await import('../connectors/desktop-connect.js');
+    const { getCodeMieDesktopConfigPath } = await import('../connectors/desktop.js');
     vi.mocked(getCodeMieDesktopConfigPath).mockClear();
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    vi.mocked(connectDesktop).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: [], warnings: [] });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: { claudeDesktop: true } });
 
     expect(getCodeMieDesktopConfigPath).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(writeDesktopConfig).mock.calls[0][6]).toBe('/mock/desktop/base/configLibrary/codemie.json');
+    expect(vi.mocked(connectDesktop).mock.calls.at(-1)?.[0]).toMatchObject({
+      targetConfigPath: '/mock/desktop/base/configLibrary/codemie.json',
+    });
   });
 
   it('says when it switched Claude Desktop to the CodeMie configuration, before the restart line', async () => {
     await withFreshDaemon();
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({
-      configPath: '/desktop/config.json', activated: true, switchedFrom: 'QA Other Gateway',
+    const { connectDesktop } = await import('../connectors/desktop-connect.js');
+    vi.mocked(connectDesktop).mockResolvedValue({
+      status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [],
+      report: ['Restart Claude Desktop to apply changes.'], warnings: [], switchedFrom: 'QA Other Gateway',
     });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -1275,8 +1320,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
   it('prints no switch line when the CodeMie configuration was already active', async () => {
     await withFreshDaemon();
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectDesktop } = await import('../connectors/desktop-connect.js');
+    vi.mocked(connectDesktop).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: [], warnings: [] });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: { claudeDesktop: true } });
@@ -1291,8 +1336,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     const spawned = daemonState({ syncCodeMieUrl: 'https://x.example.com', gatewayKey: 'codemie-proxy' }) as Awaited<ReturnType<typeof spawnDaemon>>;
     vi.mocked(spawnDaemon).mockResolvedValue(spawned);
     vi.mocked(readState).mockResolvedValue(spawned);
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     const { logger } = await import('../../../../utils/logger.js');
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
     const { connectTargets } = await import('../connect-orchestrator.js');
@@ -1310,7 +1355,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
   it('partial failure: one target fails, another succeeds → exit 1, daemon kept', async () => {
     await withFreshDaemon();
     const { stopDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
     vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('disk full'));
     vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
@@ -1325,10 +1370,24 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     expect(console_.log()).toHaveBeenCalledWith(expect.stringContaining('✓ VS Code'));
   });
 
+  it('prints a Claude Desktop connect error once, as the failure line', async () => {
+    await withFreshDaemon();
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('disk full'));
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    const lines = console_.log().mock.calls.map((call) => String(call[0]));
+    expect(lines.filter((line) => line.includes('disk full'))).toHaveLength(1);
+    expect(lines.some((line) => line.includes('Could not configure Claude Desktop'))).toBe(false);
+    expect(lines.some((line) => line.includes('✗ Claude Desktop'))).toBe(true);
+  });
+
   it('all targets fail and daemon was started this run → rollback (stopDaemon) and exit 1', async () => {
     await withFreshDaemon();
     const { stopDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
     vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('boom'));
     vi.mocked(writeVsCodeLanguageModelsConfig).mockRejectedValue(new Error('boom'));
@@ -1343,7 +1402,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
   it('all targets fail after another run replaced the daemon this run started → the rollback stops nothing, exit 1', async () => {
     await withFreshDaemon();
     const { readState, stopDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('boom'));
     vi.mocked(readState).mockResolvedValue(daemonState({ pid: 4242 }) as Awaited<ReturnType<typeof readState>>);
     const { connectTargets } = await import('../connect-orchestrator.js');
@@ -1357,7 +1416,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
   it('all targets fail while another process holds the daemon lock → warns, leaves the daemon running, exit 1', async () => {
     await withFreshDaemon();
     const { stopDaemon } = await import('../daemon-manager.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
     let clock: { mockRestore: () => void } | undefined;
 
@@ -1384,7 +1443,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     await setupHappyMocks();
     const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matchingDesktopState() as Awaited<ReturnType<typeof checkStatus>>['state'] });
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
     vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('boom'));
@@ -1402,11 +1461,11 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
       const { spawnDaemon } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       const matching = matchingDesktopState();
       vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
-      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
       const { connectTargets } = await import('../connect-orchestrator.js');
 
       await connectTargets({ targets: { claudeDesktop: true } });
@@ -1420,11 +1479,11 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await setupHappyMocks();
       const { checkStatus } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       const matching = matchingDesktopState();
       vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
-      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const { connectTargets } = await import('../connect-orchestrator.js');
       // eslint-disable-next-line no-control-regex -- strips chalk colours
@@ -1441,8 +1500,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await withFreshDaemon();
       const { writeConnectionRecord } = await import('../daemon-manager.js');
       const { spawnDaemon } = await import('../daemon-manager.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
-      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
       const { connectTargets } = await import('../connect-orchestrator.js');
 
       await connectTargets({ targets: { claudeDesktop: true } });
@@ -1459,7 +1518,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     it('partial failure (one target fails, one succeeds) still records the connection', async () => {
       await withFreshDaemon();
       const { writeConnectionRecord } = await import('../daemon-manager.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
       vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('disk full'));
       vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
@@ -1475,7 +1534,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     it('all targets fail (daemon started this run, rolled back) writes no record', async () => {
       await withFreshDaemon();
       const { stopDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
       vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('boom'));
       vi.mocked(writeVsCodeLanguageModelsConfig).mockRejectedValue(new Error('boom'));
@@ -1491,7 +1550,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await setupHappyMocks();
       const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matchingDesktopState() as Awaited<ReturnType<typeof checkStatus>>['state'] });
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
       vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('boom'));
@@ -1506,8 +1565,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     it('a state the writer refuses (returns false) does not fail the connect', async () => {
       await withFreshDaemon();
       const { stopDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
-      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
       vi.mocked(writeConnectionRecord).mockResolvedValue(false);
       const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -1521,7 +1580,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
   it('standalone --vscode-claude-code writes only the extension (no desktop/vscode writers)', async () => {
     await withFreshDaemon();
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
     const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
     vi.mocked(writeVsCodeClaudeCodeConfig).mockResolvedValue({ written: true, path: '/vscode/settings.json' });
@@ -1946,12 +2005,12 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     }
 
     async function writers() {
-      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
       const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
       const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
       const { writeCopilotChatOtlpConfig } = await import('../connectors/copilot-chat-otlp.js');
       const { writeCopilotCliOtlpConfig } = await import('../connectors/copilot-cli-otlp.js');
-      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
       vi.mocked(writeVsCodeClaudeCodeConfig).mockResolvedValue({ written: true, path: '/vscode/settings.json' });
       return { writeDesktopConfig, writeVsCodeClaudeCodeConfig, writeClaudeCodeOtlpConfig, writeCopilotChatOtlpConfig, writeCopilotCliOtlpConfig };
     }
@@ -1973,7 +2032,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
 
-      expect(vi.mocked(w.writeDesktopConfig).mock.calls[0].slice(0, 2)).toEqual(['http://127.0.0.1:4001', 'gk']);
+      expect(vi.mocked(w.writeDesktopConfig).mock.calls[0][0].state).toMatchObject({ url: 'http://127.0.0.1:4001', gatewayKey: 'gk' });
       expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalledWith('http://127.0.0.1:4001', 'gk', false);
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalledWith({
         overwrite: false,
@@ -2021,15 +2080,54 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(0);
     });
 
+    describe('--from and --import without an active Claude Desktop route', () => {
+      const FROM_NOTE = 'Note: --from has no effect without an active Claude Desktop route.';
+      const IMPORT_NOTE = 'Note: --import has no effect without an active Claude Desktop route.';
+
+      it.each([
+        ['--vscode alone', { targets: { vscode: true } }],
+        ['a Desktop skip', { targets: CLAUDE, aggregates: ['claude-otlp' as const], yes: true, skipDesktop: true }],
+        ['a declined analytics prompt', { targets: { claudeDesktop: true, claudeCodeOtlp: true, vscode: true }, aggregates: ['claude-otlp' as const], declineAnalytics: true }],
+      ])('%s: both flags print a has-no-effect note', async (_case, { skipDesktop, declineAnalytics, ...rest }: Record<string, unknown>) => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+        vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
+        if (skipDesktop) {
+          const state = await import('../claude-client-config-state.js');
+          vi.mocked(state.decideDesktopRoute).mockResolvedValue('skip-other-gateway');
+        }
+        if (declineAnalytics) {
+          const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+          vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+        }
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ ...rest, from: 'Work', import: ['mcp'] } as Parameters<typeof connectTargets>[0]);
+
+        expect(printed()).toContain(FROM_NOTE);
+        expect(printed()).toContain(IMPORT_NOTE);
+      });
+
+      it('no note when the Desktop route is active', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop');
+        await writers();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: { claudeDesktop: true }, from: 'Work', import: ['mcp'] });
+
+        expect(printed().some((line) => line.includes('has no effect'))).toBe(false);
+      });
+    });
+
     describe('the route decision of --claude-otlp', () => {
       const EXTENSION_SKIP =
         '✓ VS Code Claude Code extension: analytics on (uses your Claude login; model routing unchanged)';
       const BILLING = '  Its model requests now go through the gateway, not your Claude login.';
-      const DESKTOP_SWITCH =
-        'Desktop analytics needs the gateway; to switch it: ' +
-        'codemie proxy connect --claude-desktop';
 
-      async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p') {
+      async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-unreadable' | 'skip-1p') {
         const state = await import('../claude-client-config-state.js');
         vi.mocked(state.decideVsCodeRoute).mockResolvedValue(vscode);
         vi.mocked(state.decideDesktopRoute).mockResolvedValue(desktop);
@@ -2146,9 +2244,10 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       });
 
       it.each([
-        ['skip-1p', '– Claude Desktop: skipped — uses your own Claude account. '],
-        ['skip-other-gateway', '– Claude Desktop: skipped — it uses another gateway. '],
-      ] as const)('Desktop %s: not written, skip line with the switch command, no billing line', async (decision, prefix) => {
+        ['skip-1p', '– Claude Desktop: skipped — uses your own Claude account.'],
+        ['skip-other-gateway', '– Claude Desktop: skipped — it uses another gateway.'],
+        ['skip-unreadable', '– Claude Desktop: skipped — its applied profile cannot be read; fix or remove it and run this again.'],
+      ] as const)('Desktop %s: not written, skip line without a switch command, no billing line', async (decision, line) => {
         await withFreshDaemon();
         await onMachine('desktop', 'vscode', 'claude');
         const w = await writers();
@@ -2158,8 +2257,21 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
 
         expect(w.writeDesktopConfig).not.toHaveBeenCalled();
-        expect(printed()).toContain(prefix + DESKTOP_SWITCH);
+        expect(printed()).toContain(line);
         expect(printed().some((line) => line.includes('Its model requests now'))).toBe(false);
+      });
+
+      it('Desktop skip-unreadable: the skip line names the file that cannot be read', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        const state = await decisions('skip', 'skip-unreadable');
+        vi.mocked(state.unreadableDesktopConfigPath).mockResolvedValue('/mock/Claude-3p/configLibrary/cfg-1.json');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(printed()).toContain('– Claude Desktop: skipped — /mock/Claude-3p/configLibrary/cfg-1.json cannot be read; fix or remove it and run this again.');
       });
 
       it('a skipped Desktop under a profile with no CodeMie URL is not a failure', async () => {
@@ -2877,8 +2989,8 @@ describe('connectTargets — the other clients moved off the shared key', () => 
     vi.mocked(daemon.readConnectionRecord).mockImplementation(() => actual.readConnectionRecord(recordPath()));
     vi.mocked(daemon.clearLegacyClientIdentity).mockImplementation(() => actual.clearLegacyClientIdentity(recordPath()));
     vi.mocked(daemon.hasLegacyClientIdentity).mockImplementation(() => actual.hasLegacyClientIdentity(recordPath()));
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     const { writeOmpExtension } = await import('../connectors/omp.js');
     vi.mocked(writeOmpExtension).mockResolvedValue({ path: '/omp/codemie-models.js', changed: true });
     // The Codex connect lists its models through the proxy.
@@ -2939,7 +3051,7 @@ describe('connectTargets — the other clients moved off the shared key', () => 
   });
 
   it('writes no config of another client when every target failed', async () => {
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
     vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('boom'));
     await writeAt(codexConfigPath(), codexConfig('Bearer gk'));
     await writeAt(await vscodeSettingsPath(), vscodeSettings('gk'));
@@ -3246,7 +3358,7 @@ describe('connectTargets — the other clients moved off the shared key', () => 
         { clientType: 'codex-desktop' }, { codexDesktop: true }, installOmpExtension],
       ['a claude-desktop record, --claude-desktop, Desktop\'s own write failed',
         DESKTOP_IDENTITY, { claudeDesktop: true }, async () => {
-          const { writeDesktopConfig } = await import('../connectors/desktop.js');
+          const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
           vi.mocked(writeDesktopConfig).mockRejectedValue(new Error('disk full'));
         }],
     ] as const)('is kept for %s', async (_case, identity, targets, arrange, desktopKey?: string) => {
@@ -4378,8 +4490,8 @@ describe('targets that once needed another identity, over one daemon', () => {
       selectCodexModel: vi.fn().mockReturnValue('gpt-5'),
       writeCodexDesktopConfig: vi.fn().mockResolvedValue(undefined),
     }));
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     try {
@@ -4602,8 +4714,8 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
 
   it('a connect naming Claude Desktop spawns with no identity on the port Desktop is configured with', async () => {
     const s = await arrange(4005, null);
-    const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectDesktop: writeDesktopConfig } = await import('../connectors/desktop-connect.js');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ status: 'applied', profileId: 'p', configPath: '/desktop/config.json', listing: [], report: ['Restart Claude Desktop to apply changes.'], warnings: [] });
     vi.mocked(s.spawner.spawnDaemon).mockResolvedValue(
       matchingDesktopState({ port: 4005, url: 'http://127.0.0.1:4005' }) as Awaited<ReturnType<typeof s.spawner.spawnDaemon>>
     );

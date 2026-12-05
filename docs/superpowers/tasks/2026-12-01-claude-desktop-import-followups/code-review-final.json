@@ -1,0 +1,104 @@
+{
+  "decision": "request-changes",
+  "rationale": "One blocking security finding: nameless, sealed-nameless and non-object MCP entries are printed as raw JSON text (80 chars) in the skipped list, which can echo tokens, headers or env values. 3 advisory (inside the findings total), 1 deferred (unconfirmed marketplace/switch keys, backlog in code-review-deferred.local.md), 15 dismissed; all lenses and standards ran, no reachability gap.",
+  "confidence": "high",
+  "risk_flags": ["public-api", "security"],
+  "business_review": [
+    { "kind": "story-ac", "item": "AC1: connect lists what it found by category with counts and names", "status": "pass", "notes": "listAndChoose/describeFound; diff adds named skips for nameless, non-object and unreadable MCP entries" },
+    { "kind": "story-ac", "item": "AC2: interactive terminal asks one category at a time", "status": "pass", "notes": "not touched by this diff" },
+    { "kind": "story-ac", "item": "AC3: several profiles and none applied: ask which, or --from selects", "status": "pass", "notes": "diff adds a no-effect note for --from without a Desktop route" },
+    { "kind": "story-ac", "item": "AC4: no terminal and no import option imports nothing, prints option", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC5: accepted MCP servers arrive with name and settings unchanged", "status": "pass", "notes": "nameless servers kept apart by JSON text; sealed-value servers skipped with a named reason" },
+    { "kind": "story-ac", "item": "AC5a: user server named like an org server: org kept, collision named", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC6: marketplaces and switches carried; plugins and sign-ins survive restart", "status": "partial", "notes": "switch/marketplace keys remain UNCONFIRMED_KEYS; merge-gate fixture absent (deferred, DF-001)" },
+    { "kind": "story-ac", "item": "AC7: accepted other settings carried unchanged", "status": "pass", "notes": "only shares the sealed-value reason constant" },
+    { "kind": "story-ac", "item": "AC7a: host limit kept, only gateway-needed hosts added", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC8: user profile file unchanged, CodeMie profile applied", "status": "pass", "notes": "connect resolves the target id before listing" },
+    { "kind": "story-ac", "item": "AC9: an existing CodeMie Proxy profile is reused, no duplicate", "status": "pass", "notes": "reuse requires record id equal to the resolved id; tests added" },
+    { "kind": "story-ac", "item": "AC10: no user gateway profile: both switches on, account-plugins note", "status": "partial", "notes": "switches now forced on; written under unconfirmed keys (deferred, DF-001)" },
+    { "kind": "story-ac", "item": "AC10a: --claude-otlp runs the same flow for a user gateway Desktop", "status": "pass", "notes": "decideDesktopRoute returns route" },
+    { "kind": "story-ac", "item": "AC11: disconnect re-applies the user's profile unchanged", "status": "pass", "notes": "restore read narrowed to applied/recorded/previous profiles" },
+    { "kind": "story-ac", "item": "AC17: profile holding CodeMie's gateway with no record is not a source", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC18: a different applied profile is left applied on disconnect", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC12: unreadable profile or index: connect changes nothing, names the file", "status": "partial", "notes": "connectDesktop names the file; the implicit --claude-otlp route skips a corrupt applied entry as another gateway (CR-002)" },
+    { "kind": "story-ac", "item": "AC13: projects statement printed, no project import", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC14: an item chosen but not carried is named with a reason", "status": "partial", "notes": "named, but nameless/non-object entries are named by raw JSON text (CR-001)" },
+    { "kind": "story-ac", "item": "AC14a: warn that declined marketplaces' plugins will be removed", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC15: declining every category leaves only CodeMie settings", "status": "pass", "notes": "unchanged" },
+    { "kind": "story-ac", "item": "AC16: output states applied profile, imports, restart notice", "status": "pass", "notes": "unchanged" },
+    { "kind": "spec", "item": "S-AC1: connect lists MCP/plugins/settings in either layout", "status": "pass", "notes": "normalizeProfile gains mcpUnreadable/mcpDropped" },
+    { "kind": "spec", "item": "S-AC5: servers arrive verbatim, collisions named", "status": "pass", "notes": "nameless and sealed handling verbatim" },
+    { "kind": "spec", "item": "S-AC6: marketplaces and both switches arrive together; keys from real fixtures", "status": "partial", "notes": "UNCONFIRMED_KEYS still guessed; fixture gate not met (DF-001)" },
+    { "kind": "spec", "item": "S-AC10: no user gateway profile: both switches on, note only", "status": "partial", "notes": "switches on and note present, but under unconfirmed keys (DF-001)" },
+    { "kind": "spec", "item": "S-AC11: disconnect re-points to previous profile, leaves another applied", "status": "pass", "notes": "restore read narrowed" },
+    { "kind": "spec", "item": "S-AC12: unreadable profile or index aborts connect and names the file", "status": "partial", "notes": "met by connectDesktop; --claude-otlp route skips with a generic line (CR-002)" },
+    { "kind": "spec", "item": "S-AC13: skipped items named with reasons; marketplace-loss warning", "status": "pass", "notes": "see CR-001 for what the naming prints" },
+    { "kind": "spec", "item": "S-AC14: connect and disconnect report applied profile and imports", "status": "pass", "notes": "unchanged" },
+    { "kind": "spec", "item": "Migration: namesGateway not true for an unreadable entry by accident", "status": "pass", "notes": "now true on purpose per task CR-021; spec line predates it" }
+  ],
+  "standards_review": [
+    { "kind": "commit-format", "status": "fail", "notes": "3 subjects use an allowed type and scope but embed the ticket key EPMCDME-17807 in the subject; git-workflow.md says to reference it in the body footer" },
+    { "kind": "code-quality", "status": "pass", "notes": "changed source files checked against code-quality.md: .js import extensions, explicit return types on new exports, import type, no console.log debug output, no commented-out code" },
+    { "kind": "security", "status": "partial", "notes": "no credential logging or path regression, but importMcp renders displayName(JSON.stringify(server)) and raw dropped entry text into the skipped list; displayName caps length only, does not redact" }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 126,
+      "title": "Raw MCP JSON printed in skipped list",
+      "problem": "importMcp names nameless dropped servers, nameless sealed servers (line 130) and non-object list entries (line 133, text stored raw in NormalizedProfile.mcpDropped) as displayName(JSON.stringify(...)) or displayName(text). displayName strips control characters and caps at 80 characters; it does not redact. The text goes into the skipped list printed to the terminal and the connect report.",
+      "impact": "A nameless server's url with a token, a header or env value inside the first 80 characters, or a bare string entry that is itself a secret, is echoed into terminal scrollback, CI logs and the report. Trigger: a Desktop profile with an MCP entry lacking a name or sealed/credential-bearing content, which is the exact case CR-013 and CR-014 target. The plan constraint says setting values are never printed.",
+      "recommendation": "Name nameless, sealed-nameless and non-object MCP entries by a non-secret label (the `(no name)` placeholder plus position, or url host only) instead of `displayName(JSON.stringify(...))`. Stop storing raw entry text in `NormalizedProfile.mcpDropped` (claude-desktop.profile.ts); keep a count or index instead."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 235,
+      "title": "Corrupt applied entry skip names no file",
+      "problem": "With namesGateway now true for an unreadable applied entry (task CR-021), decideDesktopRoute returns skip-other-gateway and the implicit --claude-otlp route prints 'it uses another gateway', naming no file. The explicit connect path still aborts and names the file.",
+      "impact": "Only the implicit route on a corrupt applied profile is affected; the message is misleading but the user can run --claude-desktop to get the file named. The change is the stated intent of CR-021, so only the wording is open.",
+      "recommendation": "Give the unreadable case its own skip line that says the applied Desktop entry could not be read, or document the generic line as intended."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-library.ts",
+      "line": 390,
+      "title": "Corrupt previous profile still blocks disconnect",
+      "problem": "readLibraryForRestore includes record.previousAppliedId unconditionally, so a corrupt previously-applied profile file throws a ConfigurationError even when CodeMie's profile is not the applied one and no restore will happen.",
+      "impact": "Narrow trigger: the previous profile file is corrupt and CodeMie is not applied; the user can repair or remove that file. An unrelated corrupt profile no longer blocks, which was the goal of CR-018.",
+      "recommendation": "Include previousAppliedId only when appliedConfigId(meta) equals record.codemieProfileId, and degrade to clearing appliedId when the previous profile is unreadable."
+    },
+    {
+      "id": "CR-004",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "unknown",
+      "title": "Ticket key in commit subjects",
+      "problem": "The three commits in the range (64b66f9d, 65ef6496, 036352bd) put EPMCDME-17807 in the subject; git-workflow.md Anti-Patterns says to reference the ticket in the body footer when the scope conveys context. Commitlint accepts them and earlier commits on the branch use the same form.",
+      "impact": "Noise in history only; no behavior consequence. Fixing it means rewriting commit messages, which is left to the author at squash-merge time.",
+      "recommendation": "Use `fix(proxy): <subject>` with the ticket in the body footer, or fix the subject when squash-merging."
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/telemetry/clients/claude-desktop/claude-desktop.profile.ts",
+      "line": 105,
+      "title": "Marketplace and switch keys unconfirmed",
+      "problem": "AC6, AC10, S-AC6 and S-AC10 rely on UNCONFIRMED_KEYS; the spec merge gate (real profile fixture per layout) is not met, so carry-over of marketplaces and switches is unproven.",
+      "preexisting": "Keys came with the profile module (17026193); original review recorded them as accepted context."
+    }
+  ]
+}
