@@ -170,7 +170,7 @@ export function createInstallCommand(): Command {
           } else if (version) {
             versionToInstall = version;
             actualVersionToInstall = version;
-          } else if ((agent.name === 'claude' || agent.name === 'codex') && agent.checkVersionCompatibility) {
+          } else if ((agent.name === 'claude' || agent.name === 'codex' || agent.name === 'opencode') && agent.checkVersionCompatibility) {
             // Default to supported version for agents whose backend compatibility is version-sensitive
             versionToInstall = 'supported';
             const compat = await agent.checkVersionCompatibility();
@@ -198,19 +198,23 @@ export function createInstallCommand(): Command {
                 const versionDisplay = options?.supported ? `${actualVersionToInstall} (supported)` : actualVersionToInstall;
                 console.log(chalk.yellow(`${agent.displayName} v${installedVersion} is already installed (requested: ${versionDisplay})`));
                 await printPathShadowAdvice(agent);
-                const inquirer = (await import('inquirer')).default;
-                const { confirm } = await inquirer.prompt([
-                  {
-                    type: 'confirm',
-                    name: 'confirm',
-                    message: `Reinstall with version ${versionDisplay}?`,
-                    default: false,
-                  },
-                ]);
 
-                if (!confirm) {
-                  console.log(chalk.gray('Installation cancelled'));
-                  return;
+                // OpenCode moves between incompatible major lines, so it switches without asking
+                if (agent.name !== 'opencode') {
+                  const inquirer = (await import('inquirer')).default;
+                  const { confirm } = await inquirer.prompt([
+                    {
+                      type: 'confirm',
+                      name: 'confirm',
+                      message: `Reinstall with version ${versionDisplay}?`,
+                      default: false,
+                    },
+                  ]);
+
+                  if (!confirm) {
+                    console.log(chalk.gray('Installation cancelled'));
+                    return;
+                  }
                 }
               }
             } else if (!actualVersionToInstall) {
