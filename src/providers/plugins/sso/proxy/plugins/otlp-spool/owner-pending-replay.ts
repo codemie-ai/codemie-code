@@ -123,12 +123,14 @@ async function replayEntry(
 
   // An already-recorded session was not scope-checked at hook time (no owner then). Its held content must still fit the
   // record's project, generation and consent-covered folder; otherwise the session stops and the content is dropped, never published.
+  // While the consent cannot be told nothing is decided: the entry stays queued and is asked again on a later tick.
   if (created.kind === 'existing') {
     const violation = await scopeViolation(created.record, {
       cwd: entry.cwd,
       projectAtCwd: entry.project_at_cwd ?? '',
       generation: entry.fields.collection_generation ?? 0,
     });
+    if (violation === 'unknown') return false;
     if (violation) {
       await writeStop(key, violation, entry.session_id);
       await unlink(path);
