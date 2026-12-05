@@ -69,6 +69,14 @@ export function deprecate(entry: DeprecationEntry, ctx: { json?: boolean } = {})
   );
 }
 
+/** One stderr line when a deprecated form runs its replacement in its place; as quiet as deprecate(). */
+export function deprecateRunningReplacement(entry: DeprecationEntry): void {
+  if (isSilentInvocation()) return;
+  process.stderr.write(
+    `Deprecated: ${entry.old} — running ${entry.replacement} instead (removal on ${dueDate(entry)})\n`
+  );
+}
+
 function fail(entry: DeprecationEntry): void {
   process.stderr.write(`Removed: ${entry.old} — use ${entry.replacement} instead\n`);
   process.exitCode = 1;

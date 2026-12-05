@@ -65,7 +65,7 @@
   {
     "id": "cmd-install",
     "category": "Getting Started",
-    "message": "You are not limited to one agent — `codemie install <agent>` adds claude, gemini, codex, kimi and friends.",
+    "message": "You are not limited to one agent — `codemie install <agent>` adds claude, agy, codex, kimi and friends.",
     "command": "install",
     "commands": [
       "codemie install <agent>"
@@ -130,11 +130,31 @@
   {
     "id": "bin-agent-shortcuts",
     "category": "Getting Started",
-    "message": "Every installed agent gets its own binary — `codemie-claude`, `codemie-gemini`, `codemie-codex` — same flags as the native tool, CodeMie wiring included.",
+    "message": "Every installed agent gets its own binary — `codemie-claude`, `codemie-agy`, `codemie-codex` — same flags as the native tool, CodeMie wiring included.",
     "commands": [
       "codemie-claude",
-      "codemie-gemini",
+      "codemie-agy",
       "codemie-codex"
+    ]
+  },
+  {
+    "id": "bin-agy",
+    "category": "Getting Started",
+    "message": "Moving off Gemini CLI? `codemie install agy` sets up Google's Antigravity CLI, and `codemie-agy` runs it through CodeMie with any catalog model — Gemini, Claude or GPT.",
+    "command": "install",
+    "commands": [
+      "codemie install agy",
+      "codemie-agy"
+    ]
+  },
+  {
+    "id": "bin-agy-acp",
+    "category": "Proxy & IDE",
+    "message": "Antigravity CLI in Zed or JetBrains? `codemie install agy-acp`, then set the IDE's agent server command to `codemie-agy-acp`.",
+    "command": "install",
+    "commands": [
+      "codemie install agy-acp",
+      "codemie-agy-acp"
     ]
   },
   {
@@ -179,10 +199,10 @@
   {
     "id": "cmd-agent-overrides",
     "category": "Getting Started",
-    "message": "One-off override? `codemie-claude --profile work \"review this PR\"` or `codemie-gemini -m gemini-2.5-flash \"explain this\"` — no config surgery needed.",
+    "message": "One-off override? `codemie-claude --profile work \"review this PR\"` or `codemie-agy -m gemini-2.5-flash --task \"explain this\"` — no config surgery needed.",
     "commands": [
       "codemie-claude --profile work \"review this PR\"",
-      "codemie-gemini -m gemini-2.5-flash \"explain this\""
+      "codemie-agy -m gemini-2.5-flash --task \"explain this\""
     ]
   },
   {

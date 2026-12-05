@@ -500,21 +500,25 @@ All external agents share the same command pattern:
 codemie-claude "message"         # Claude Code agent
 codemie-claude-acp               # Claude Code ACP (invoked by IDEs)
 codemie-codex-acp                # Codex ACP (invoked by IDEs)
-codemie-gemini "message"         # Gemini CLI agent
-codemie-gemini-acp               # Gemini CLI ACP (invoked by IDEs)
+codemie-agy --task "message"     # Antigravity CLI agent
+codemie-agy-acp                  # Antigravity CLI ACP (invoked by IDEs)
+codemie-gemini "message"         # Deprecated: runs codemie-agy
+codemie-gemini-acp               # Deprecated: runs codemie-agy-acp
 codemie-opencode-acp             # OpenCode ACP (invoked by IDEs)
 
 # Health checks
 codemie-claude health
+codemie-agy health
 codemie-gemini health
 
-# Note: codemie-claude-acp, codemie-codex-acp, codemie-gemini-acp, and
-# codemie-opencode-acp don't have interactive mode or health check — they're
+# Note: codemie-claude-acp, codemie-codex-acp, codemie-agy-acp, codemie-gemini-acp,
+# and codemie-opencode-acp don't have interactive mode or health check — they're
 # designed to be invoked by IDEs via ACP protocol
 
 # With configuration overrides
 codemie-claude --model claude-sonnet-4-6 --api-key sk-... "review code"
 codemie-gemini -m gemini-2.5-flash --api-key key "optimize performance"
+codemie-agy -m claude-sonnet-4-6 --task "optimize performance"   # any CodeMie catalog model
 # With profile selection
 codemie-claude --profile personal-openai "review PR"
 codemie-gemini --profile google-direct "analyze code"
@@ -522,6 +526,7 @@ codemie-gemini --profile google-direct "analyze code"
 # Agent-specific options (pass-through to underlying CLI)
 codemie-claude --context large -p "review code"      # -p = print mode (non-interactive)
 codemie-gemini -p "your prompt"                      # -p for gemini's non-interactive mode
+codemie-agy --output-format json -p "your prompt"    # agy flags pass through unchanged
 
 # Implement planned task without asking any questions (silent mode)
 codemie-claude --task "Implement task 1" --silent --dangerously-skip-permissions --output-format stream-json --verbose
@@ -576,6 +581,7 @@ Each agent maps `--task` to its own non-interactive mechanism:
 |-------|------------------------|-----------|
 | `codemie-claude` | `-p <prompt>` (print mode) | Runs prompt, prints output, exits |
 | `codemie-codex` | `codex exec <prompt>` | Runs task via `exec` subcommand, exits |
+| `codemie-agy` | `-p <prompt>` | Runs prompt, prints output, exits |
 | `codemie-gemini` | `-p <prompt>` | Runs prompt, prints output, exits |
 | `codemie-opencode` | `opencode run <prompt>` | Runs task via `run` subcommand, exits |
 
@@ -584,6 +590,9 @@ Each agent maps `--task` to its own non-interactive mechanism:
 ```bash
 # Claude
 codemie-claude --task "Summarize the recent changes in this repo"
+
+# Antigravity CLI
+codemie-agy --task "Explain the architecture of this project"
 
 # Gemini
 codemie-gemini --task "Explain the architecture of this project"
@@ -597,6 +606,7 @@ codemie-opencode --task "Review the code in src/ for security issues"
 ```bash
 codemie-claude --profile work --task "Fix the failing tests"
 codemie-gemini --model gemini-2.5-flash --task "Generate a changelog for this release"
+codemie-agy --model claude-sonnet-4-6 --task "Generate a changelog for this release"
 ```
 
 ### Reasoning Effort (`--reasoning-effort`)
@@ -614,6 +624,7 @@ A level outside an agent's supported range is **clamped to the nearest supported
 | `codemie-claude` | `--effort <level>` | low, medium, high, xhigh, max | `minimal` → `low` |
 | `codemie-codex` | `--config model_reasoning_effort=<level>` | minimal, low, medium, high, xhigh | `max` → `xhigh` |
 | `codemie-opencode` | model variant (`provider/model#<level>`) | Responses API models: minimal, low, medium, high, xhigh; other models: low, medium, high | clamped to the model's list (`max` → `xhigh` or `high`, `minimal` → `low`) |
+| `codemie-agy` | — (not supported; pass agy's own `--effort <level>`) | — | flag ignored, warns on stderr |
 | `codemie-gemini` | — (not supported) | — | flag ignored, warns on stderr |
 
 ```bash
@@ -644,6 +655,7 @@ Each agent maps `--resume` to its native resume mechanism (headless forms shown)
 | `codemie-claude` | `claude -r <id> -p <prompt>` |
 | `codemie-codex` | `codex exec resume <id> <prompt>` |
 | `codemie-opencode` | `opencode run <prompt> -s <id>` |
+| `codemie-agy` | `agy --conversation <id> -p <prompt>` |
 
 Omit `--task` to resume in interactive mode instead.
 
@@ -656,6 +668,7 @@ For `codemie-claude` you can pass either the CodeMie session id (the one `codemi
 | `codemie-claude` | the CodeMie id from `codemie log list-sessions`, or Claude's session filename in `~/.claude/projects/<project>/<id>.jsonl` |
 | `codemie-codex` | the `<id>` in the rollout filename under `~/.codex/codemie/home/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl` |
 | `codemie-opencode` | the `id` field from `opencode session list --format json` (e.g. `ses_…`) |
+| `codemie-agy` | the conversation id: the folder name in `~/.gemini/antigravity-cli/brain/<id>/` |
 
 An unknown or expired session id is passed straight through to the underlying CLI, which reports the error and exits with a non-zero status.
 
@@ -834,7 +847,7 @@ preset), per-agent toggles, and a project selector. A **light/dark theme switch*
 in the bottom-left and persists your choice (defaults to dark).
 
 **Cost estimation** is computed at report time: for each session the native agent log
-(Claude, Claude Desktop, Gemini, …) is re-parsed for token usage and priced against
+(Claude, Claude Desktop, Gemini, Antigravity CLI, …) is re-parsed for token usage and priced against
 `src/utils/pricing.json`. Claude Desktop (the native Anthropic
 subscription app, local-agent mode) is included — its `audit.jsonl` carries an
 authoritative per-model usage rollup that is matched against the pricing table. The
@@ -846,7 +859,7 @@ agent has no usage reader yet (codex/opencode degrade gracefully), are shown as
 activity and no token usage is dropped and counted in neither.
 
 **Native session discovery (always on).** `codemie analytics` (terminal and `--export`)
-scans native agent logs (Claude Code, Codex, Gemini, GitHub Copilot CLI, Pi and oh-my-pi — see
+scans native agent logs (Claude Code, Codex, Gemini, Antigravity CLI, GitHub Copilot CLI, Pi and oh-my-pi — see
 [`docs/ANALYTICS-REPORT.md#session-provenance`](ANALYTICS-REPORT.md#session-provenance)) and deduplicates them by path against
 tracked sessions. By default only sessions CodeMie launched are counted; pass
 `--include-external` to also count sessions from agents run directly — e.g. the plain
@@ -1410,6 +1423,7 @@ codemie setup skills [options]
 
 **Options:**
 - `--profile <name>` - Profile to use (defaults to active profile)
+- `--agent <agents>` - Target agent(s), comma-separated: claude, codex, gemini, agy (`agy` writes to `.agents/skills` locally or `~/.agents/skills` globally)
 - `-v, --verbose` - Enable verbose debug output
 
 **Workflow:**
@@ -1421,6 +1435,7 @@ codemie setup skills [options]
 - Browse all skills available in your CodeMie account
 - Register selected skills as Claude Code `/skill-name` slash commands
 - Unregister skills you no longer need
+- Per agent: the list checks the skills that the agents being set up (`--agent`) have. Checking or unchecking a skill changes it for those agents only; a skill another agent has stays registered for that agent.
 - Global vs. local scope (local config overrides global per-repository)
 - Auto-sync on agent startup — SKILL.md files are refreshed with the latest content from the platform each time Claude starts
 
@@ -1440,6 +1455,7 @@ codemie setup assistants [options]
 
 **Options:**
 - `--profile <name>` - Profile to use (defaults to active profile)
+- `--agent <agents>` - Target agent(s), comma-separated: claude, codex, gemini, agy (`agy` writes to `.agents/skills` locally or `~/.agents/skills` globally)
 - `--project <project>` - Filter assistants by project name
 - `--all-projects` - Show assistants from all projects
 - `-v, --verbose` - Enable verbose debug output
@@ -1454,6 +1470,7 @@ codemie setup assistants [options]
 
 **Features:**
 - Assistants are registered **with their tools and MCP servers** (unlike platform skills)
+- Per agent: the list checks the assistants that the agents being set up (`--agent`) have. Checking or unchecking an assistant changes it for those agents only; an assistant another agent has stays registered for that agent.
 - Global vs. local scope (local config overrides global per-repository)
 - Re-registration on each run keeps assistant definitions up to date
 
@@ -1496,8 +1513,10 @@ codemie install <agent>
 - `claude` - Claude Code (npm-based)
 - `claude-acp` - Claude Code ACP adapter for IDE integration (npm-based)
 - `codex-acp` - Codex ACP adapter for IDE integration (npm-based)
-- `gemini` - Gemini CLI (npm-based)
-- `gemini-acp` - Gemini CLI ACP mode for IDE integration (same `gemini` install)
+- `agy` - Antigravity CLI (native binary; runs Google's `install.sh` / `install.ps1`, always the latest version)
+- `agy-acp` - Antigravity CLI ACP mode for IDE integration (same `agy` install)
+- `gemini` - deprecated: installs and runs `agy` in place of Gemini CLI
+- `gemini-acp` - deprecated: installs and runs `agy-acp` in place of Gemini CLI ACP
 - `opencode` - OpenCode AI assistant (npm-based)
 - `opencode-acp` - OpenCode ACP mode for IDE integration (same `opencode` install)
 
@@ -1551,7 +1570,7 @@ codemie update gemini --check
 codemie update
 ```
 
-**Note:** This command updates external agents (Claude Code, Gemini, etc.). To update the CodeMie CLI itself, use `codemie self-update`.
+**Note:** This command updates external agents (Claude Code, Gemini, etc.). To update the CodeMie CLI itself, use `codemie self-update`. Antigravity CLI is not npm-based and updates itself (`agy update`), so `codemie update` does not manage it.
 
 ### `codemie self-update`
 

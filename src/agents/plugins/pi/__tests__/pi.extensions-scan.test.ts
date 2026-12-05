@@ -4,7 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { PiPluginMetadata } from '../pi.plugin.js';
 import { getExtensionsScanSummary } from '@/utils/extensions-scan.js';
-import { redirectHomeDir } from './home-redirect.js';
+import { redirectHomeDir } from '../../../../../tests/helpers/home-redirect.js';
 
 /**
  * Pi's resource directories are named differently from the scanner's defaults, and a

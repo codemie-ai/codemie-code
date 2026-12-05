@@ -12,6 +12,7 @@
 | Azure OpenAI | GPT via Azure | API Key + Endpoint | `AZURE_OPENAI_*` |
 | LiteLLM | 100+ provider proxy | Provider-specific | `LITELLM_BASE_URL` |
 | OpenCode | Open-source AI assistant | SSO/API Key | Via CodeMie proxy |
+| Antigravity CLI (`agy`) | Google's coding agent, successor to Gemini CLI | SSO/API Key | Via CodeMie proxy (`AGY_LLM_GATEWAY_*`) |
 | MCP Servers | Remote MCP tool servers | OAuth 2.0 (auto) | `codemie-mcp-proxy` |
 | Enterprise SSO | Corporate auth | SAML/OAuth | `SSO_BASE_URL` |
 | OTLP hook ingestion | Coding tool's own native hook/telemetry events → analytics pipeline | Via CodeMie proxy daemon | `codemie hook --agent <adapter-name>` |
@@ -166,6 +167,41 @@ CodeMie injects model config via env vars before spawning OpenCode:
 ### Metrics Processor
 
 `file:src/agents/plugins/opencode/session/processors/opencode.metrics-processor.ts` — priority 1; extracts tokens, duration, cost; hands its deltas to the shared `MetricsWriter`, which dedupes them by `recordId`, applies the run window and appends them to the JSONL.
+
+---
+
+## Antigravity CLI (`agy`) Integration
+
+`codemie-agy` / `codemie-agy-acp` replace the deprecated `codemie-gemini` / `codemie-gemini-acp`, which run and install them in their place (`AgentMetadata.deprecation.replacedBy`, resolved by `resolveAgentReplacement` in `src/cli/commands/shared/` for `AgentCLI` and `codemie install`; `codemie uninstall gemini` still removes Gemini CLI and only notes that agy stays; removal 2027-06-30). agy is a native binary: `npmPackage: null`, installed by Google's `install.sh` / `install.ps1` (no version pin; agy updates itself, so `codemie install agy <version>` is refused). For the same reason it sets `acceptsSupportedMajor` and `upgradeCommand: 'agy update'`, which the version notices and `codemie doctor` name instead of `codemie install <agent> --supported`.
+
+### Gateway Routing
+
+agy runs in its enterprise model gateway mode, environment only (no Google sign-in): `AGY_LLM_GATEWAY_URL` (trailing `/v1` stripped; agy appends it), `AGY_LLM_GATEWAY_API_KEY` (Bearer), `AGY_LLM_GATEWAY_WIRE_PROTOCOL=openai` → `GET /v1/models`, `POST /v1/chat/completions` on the CodeMie proxy. Plain `http://` is accepted only for localhost. MDM-managed agy admin settings override these variables.
+
+`file:src/agents/plugins/agy/agy.plugin.ts:85` (`configureAgyGateway`)
+
+### Model List and Effort
+
+- `AGY_LLM_GATEWAY_MODELS` replaces discovery; its first entry is the default in CLI and ACP (`agy acp` has no `--model`). Value: profile model, then the enabled catalog ids. `file:src/agents/plugins/agy/agy.models.ts:52`
+- CLI mode also passes `--model <profile model>` unless argv starts with an agy subcommand. `file:src/agents/plugins/agy/agy.plugin.ts:108`
+- agy changes effort only between ids that differ by a level suffix, so `/effort` is "not adjustable" for plain catalog ids. Each Gemini 4 id is listed as `-medium`, `-low`, `-high`; agy sends the base id with `reasoning_effort`. Other ids reach the gateway unchanged, so they get no variants (use `--effort` at launch). Transcripts name the variant; the reader maps it back to the catalog id. `file:src/agents/plugins/agy/agy.model-variants.ts`
+- `--reasoning-effort` is a `cli-flag` mapping to agy's `--effort`, prepended because agy stops reading flags at the first prompt argument; a native `--effort` wins. `agy acp` has no `--effort`, so `agy-acp` declares no mapping. Every flag CodeMie does not define passes through to agy unchanged.
+- Resume: `--resume`/`--conversation`/`-r` go through the ownership gate (`resolveResumeOwnership` → `resolveResumeSession` over agy records), and only `--resume` has a CodeMie session id rewritten to the conversation id (`AgentCLI`); `--continue`/`-c` names no conversation, so the conversations processor queues only turns whose prompt is in the record's run window (`agy-run-window.ts`), for every resume form including ACP `session/load`. agy 1.5.24 fires no SessionStart on a `--conversation` resume (seen in print mode), so such a launch gets no record and its Stop is deferred.
+- Backend LiteLLM below v1.104.0 turns `reasoning_effort` for gemini-4 into a thinking budget → HTTP 400 "Thinking budget is not supported". agy always sends an effort for Gemini 4, so those models fail on such a backend.
+
+### Hooks
+
+A plugin in `~/.gemini/config/plugins/codemie` (loaded at startup, no `agy plugin install`): `plugin.json` and a **root-level** `hooks.json` (`hooks/hooks.json` is not read). Non-tool events are flat entries (`{"type":"command","command":"codemie hook","timeout":60}`, seconds); only tool events nest `matcher`/`hooks`. Events used: SessionStart, Stop. UserPromptSubmit does not fire and there is no SessionEnd. Payloads are camelCase (`conversationId`, `rootConversationId`, `transcriptPath`, `hookEventName`), so `codemie hook` runs the transformer before it checks the required fields; an event of a subagent (`rootConversationId` ≠ `conversationId`) becomes an unsupported event and is ignored.
+
+`file:src/agents/plugins/agy/agy.hook-transformer.ts:48`, `file:src/agents/plugins/agy/agy.extension-installer.ts:16`
+
+### Session Analytics
+
+Transcript: `~/.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`, one step per line (`step_index`, `type` USER_INPUT / PLANNER_RESPONSE / GENERIC / …, `status`, `created_at` with second precision, `model`, token counts, `tool_calls`). Tool results are the GENERIC steps after a call, in call order (no call id). Undocumented format: parsed defensively. `file:src/agents/plugins/agy/session/agy-transcript.ts:139`
+
+- Metrics: one delta per PLANNER_RESPONSE; run-window bounds floored to whole seconds. `file:src/agents/plugins/agy/session/processors/agy.metrics-processor.ts:32`
+- Conversations: checkpoint `<conversationId>@<step_index>`; a trailing RUNNING model reply waits for the next pass. `file:src/agents/plugins/agy/session/processors/agy.conversations-processor.ts:63`
+- Native analytics and cost: `agy` is in `NATIVE_AGENTS` (`native-loader.ts`); `readAgy` in `cost/usage-readers.ts`.
 
 ---
 

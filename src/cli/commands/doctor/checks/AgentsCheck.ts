@@ -9,6 +9,7 @@
 
 import { AgentRegistry } from '../../../../agents/registry.js';
 import { AgentAdapter } from '../../../../agents/core/types.js';
+import { getAgentUpgradeCommand } from '../../../../agents/core/agent-aliases.js';
 import { ItemWiseHealthCheck, HealthCheckResult, HealthCheckDetail } from '../types.js';
 import { formatNotOnPathHint, formatNotOnPathShort, type ShadowVerdict } from '../../../../utils/path-shadow.js';
 import { formatPutAheadLine } from '../../../../utils/active-cli.js';
@@ -127,7 +128,7 @@ export class AgentsCheck implements ItemWiseHealthCheck {
       return {
         status: 'error',
         message: `${agent.displayName}${versionStr} - below minimum supported v${compat.minimumSupportedVersion}`,
-        hint: `codemie install ${agent.name} --supported`
+        hint: getAgentUpgradeCommand(agent.metadata)
       };
     }
 
@@ -135,7 +136,7 @@ export class AgentsCheck implements ItemWiseHealthCheck {
       return {
         status: 'warn',
         message: `${agent.displayName}${versionStr} - CodeMie recommends v${compat.supportedVersion}`,
-        hint: `codemie install ${agent.name} --supported`
+        hint: getAgentUpgradeCommand(agent.metadata)
       };
     }
 

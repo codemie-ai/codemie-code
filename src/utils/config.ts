@@ -1,6 +1,5 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as os from 'os';
 import dotenv from 'dotenv';
 import chalk from 'chalk';
 import {
@@ -13,6 +12,7 @@ import {
   ConfigWithSources,
   CodemieAssistant,
   CodemieSkill,
+  RegistrationTarget,
   StorageScope,
   StoredIdentity,
   IDENTITY_KEYS,
@@ -26,6 +26,7 @@ import { ProviderRegistry } from '../providers/index.js';
 import { getCodemieHome, getCodemiePath } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
+import { registeredFor, withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
 
 // Re-export for backward compatibility
 export type { CodeMieConfigOptions, CodeMieIntegrationInfo, ConfigWithSource, ConfigWithSources };
@@ -1452,21 +1453,8 @@ export class ConfigLoader {
   ): Promise<CodemieSkill[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const skills = config.codemieSkills ?? [];
-
-    const skillsDir = scope === StorageScope.GLOBAL
-      ? path.join(os.homedir(), '.claude', 'skills')
-      : path.join(workingDir, '.claude', 'skills');
-
-    const verified = await Promise.all(skills.map(async (skill) => {
-      try {
-        await fs.access(path.join(skillsDir, skill.slug, 'SKILL.md'));
-        return skill;
-      } catch {
-        return null;
-      }
-    }));
-
-    return verified.filter((s): s is CodemieSkill => s !== null);
+    const installed = await Promise.all(skills.map((skill) => withInstalledSkillTargets(skill, scope, workingDir)));
+    return installed.filter((skill): skill is CodemieSkill => skill !== null);
   }
 
   static async loadAssistantsByScope(
@@ -1478,24 +1466,12 @@ export class ConfigLoader {
   ): Promise<CodemieAssistant[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const assistants = config.codemieAssistants ?? [];
-    const baseDir = scope === StorageScope.GLOBAL ? os.homedir() : workingDir;
-
-    // One fs.access per assistant — acceptable for small lists (<20) but may add
+    // One fs.access per assistant and agent — acceptable for small lists (<20) but may add
     // measurable latency on agent startup if the list grows large.
-    const verified = await Promise.all(assistants.map(async (assistant) => {
-      try {
-        const isSkill = assistant.registrationMode === 'skill';
-        const filePath = isSkill
-          ? path.join(baseDir, '.claude', 'skills', assistant.slug, 'SKILL.md')
-          : path.join(baseDir, '.claude', 'agents', `${assistant.slug}.md`);
-        await fs.access(filePath);
-        return assistant;
-      } catch {
-        return null;
-      }
-    }));
-
-    return verified.filter((a): a is CodemieAssistant => a !== null);
+    const installed = await Promise.all(
+      assistants.map((assistant) => withInstalledAssistantTargets(assistant, scope, workingDir)),
+    );
+    return installed.filter((assistant): assistant is CodemieAssistant => assistant !== null);
   }
 
   static async saveSkillsToProjectConfig(
@@ -1934,18 +1910,23 @@ export async function getInstallationId(): Promise<string> {
 }
 
 /**
- * Load registered CodeMie assistants from configuration
+ * Load registered CodeMie assistants from configuration; a project registration hides the global
+ * one of the same assistant.
+ * @param target - Only the registrations these agents have. Each scope is filtered before the
+ *   project one can hide the global one, which another agent may have.
  * @returns Array of registered assistants, or empty array if none configured
  */
-export async function loadRegisteredAssistants(): Promise<CodemieAssistant[]> {
+export async function loadRegisteredAssistants(target?: RegistrationTarget[]): Promise<CodemieAssistant[]> {
   try {
     const workingDir = process.cwd();
     const [globalAssistants, localAssistants] = await Promise.all([
       ConfigLoader.loadAssistantsByScope(StorageScope.GLOBAL, workingDir).catch(() => [] as CodemieAssistant[]),
       ConfigLoader.loadAssistantsByScope(StorageScope.LOCAL, workingDir).catch(() => [] as CodemieAssistant[]),
     ]);
+    const ofTarget = (assistants: CodemieAssistant[]): CodemieAssistant[] =>
+      target ? registeredFor(assistants, target) : assistants;
     const seen = new Set<string>();
-    return [...localAssistants, ...globalAssistants].filter(a => {
+    return [...ofTarget(localAssistants), ...ofTarget(globalAssistants)].filter(a => {
       if (seen.has(a.id)) return false;
       seen.add(a.id);
       return true;
