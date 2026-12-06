@@ -219,6 +219,15 @@ export interface AgentMetadata {
   displayName: string;             // 'Claude Code'
   description: string;
 
+  /**
+   * Set when CodeMie is retiring this agent: its launcher runs the `replacedBy`
+   * agent in its place and says so on stderr on every invocation.
+   */
+  deprecation?: {
+    replacedBy: string;            // Agent the launcher runs instead: 'agy'
+    removeOn: string;              // Removal date of the launcher (YYYY-MM-DD)
+  };
+
   // === Installation ===
   npmPackage: string | null;       // '@anthropic-ai/claude-code' or null for built-in
   cliCommand: string | null;       // 'claude' or null for built-in
@@ -244,6 +253,13 @@ export interface AgentMetadata {
    * flags it. Default: only an exact match is supported.
    */
   acceptsSupportedMajor?: boolean;
+
+  /**
+   * Command the version notices and `codemie doctor` name to reach a supported version.
+   * Default: `codemie install <name> --supported`. An agent CodeMie cannot pin to a
+   * version names its own updater instead, and `codemie update <name>` names it too.
+   */
+  upgradeCommand?: string;
 
   /**
    * Oldest version that still works with CodeMie. Versions below this are
@@ -879,6 +895,12 @@ export interface AgentAdapter {
   checkPathShadow?(opts?: { resolvePrefix?: boolean }): Promise<ShadowVerdict>;
   run(args: string[], env?: Record<string, string>, options?: { dryRun?: boolean }): Promise<void>;
   getVersion(): Promise<string | null>;
+  /**
+   * The upgrade command for this installation, when the agent resolves it itself (e.g. through its
+   * binary's path when the command is not on PATH). Default: `metadata.upgradeCommand` or
+   * `codemie install <name> --supported`; read it through `resolveAgentUpgradeCommand`.
+   */
+  getUpgradeCommand?(): Promise<string>;
   getMetricsConfig(): AgentMetricsConfig | undefined;
   readonly ownedSubcommands?: string[];
 

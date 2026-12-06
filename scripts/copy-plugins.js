@@ -30,6 +30,11 @@ const copyConfigs = [
     dest: join(rootDir, 'dist/agents/plugins/gemini/extension')
   },
   {
+    name: 'Antigravity CLI extension',
+    src: join(rootDir, 'src/agents/plugins/agy/extension'),
+    dest: join(rootDir, 'dist/agents/plugins/agy/extension')
+  },
+  {
     name: 'Kimi extension',
     src: join(rootDir, 'src/agents/plugins/kimi/extension'),
     dest: join(rootDir, 'dist/agents/plugins/kimi/extension')

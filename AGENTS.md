@@ -128,7 +128,7 @@ Ask the user when:
 | Keywords | P0 Guide | P1 Guide |
 |---|---|---|
 | `plugin`, `registry`, `agent`, `adapter` | architecture | external-integrations |
-| `claude`, `codex`, `gemini`, `opencode`, `pi`, `kimi`, `copilot`, `acp` | architecture | external-integrations |
+| `claude`, `codex`, `gemini`, `agy`, `opencode`, `pi`, `kimi`, `copilot`, `acp` | architecture | external-integrations |
 | `session`, `metrics`, `analytics`, `transcript`, `sync` | architecture | external-integrations |
 | `otel`, `otlp`, `hook`, `telemetry` | architecture | external-integrations |
 | `architecture`, `layer`, `structure`, `pattern` | architecture | development-practices |
@@ -218,7 +218,8 @@ See `package.json` for exact dependency versions and `.ai-run/guides/architectur
 | `codemie-code` | `codemie-code.plugin.ts` | `@codemieai/codemie-opencode` | Built-in (`isBuiltIn`); native binary resolved by `codemie-code-binary.ts`, OpenCode-derived (`.opencode` home, `run`/`chat`/`config`/`init` subcommands). |
 | `claude` / `claude-acp` | `claude/` | `@anthropic-ai/claude-code`, `@agentclientprotocol/claude-agent-acp` | Ships the CodeMie Claude plugin (`claude/plugin/`) |
 | `codex` / `codex-acp` | `codex/` | `@openai/codex`, `@agentclientprotocol/codex-acp` | Responses API; reasoning state handled by proxy plugins. ACP variant wraps `@openai/codex` via a separate JSON-RPC adapter package, configured through an injected `CODEX_CONFIG` env var (no `--config` flags) |
-| `gemini` / `gemini-acp` | `gemini/` | `@google/gemini-cli` | ACP variant prepends `--acp` to argv (native Gemini CLI mode, no extra package) |
+| `agy` / `agy-acp` | `agy/` | `agy` native binary (Google's `install.sh` / `install.ps1`; `npmPackage: null`, self-updates via `agy update`) | Routes agy through the CodeMie proxy in its enterprise model gateway mode (`AGY_LLM_GATEWAY_*` env, OpenAI wire protocol, any catalog model; the profile model is the first entry of `AGY_LLM_GATEWAY_MODELS`; Gemini 4 models are listed as `-low`/`-medium`/`-high` variants so `/effort` works, and transcripts are read back to the catalog id, see `agy.model-variants.ts`); hooks via a plugin in `~/.gemini/config/plugins/codemie` (root-level `hooks.json`, SessionStart/Stop); metrics and conversation sync from `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`. ACP variant prepends `acp` (no `--model` flag) |
+| `gemini` / `gemini-acp` | `gemini/` | `@google/gemini-cli` | Deprecated: `codemie-gemini` / `codemie-gemini-acp` and `codemie install gemini` / `gemini-acp` run and install `agy` / `agy-acp` in their place, and `codemie update gemini` names `agy update` (`AgentMetadata.deprecation.replacedBy`, resolved by `resolveAgentReplacement`; removal 2027-06-30). ACP variant prepends `--acp` to argv (native Gemini CLI mode, no extra package) |
 | `opencode` / `opencode-acp` | `opencode/` | `opencode-ai` | Session metrics via `codemie opencode-metrics`. ACP variant prepends `acp` subcommand (native OpenCode mode, no extra package) |
 | `pi` | `pi/` | `@earendil-works/pi-coding-agent` | Redirects `PI_CODING_AGENT_DIR` to `<cwd>/.pi/codemie/agent`; metrics via injected extension + run ledger; analytics also discovers oh-my-pi transcripts in `~/.omp/agent/sessions` via this adapter and reports them as the separate `omp` agent (`cost/pi-agent.ts` maps `omp` back to the `pi` adapter and readers) |
 | `kimi` / `kimi-acp` | `kimi/` | `@moonshot-ai/kimi-code` | ACP variant prepends `acp` to argv |
