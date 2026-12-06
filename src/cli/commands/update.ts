@@ -1,6 +1,8 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '../../agents/registry.js';
-import { getAgentInstallCommand, getUserFacingAgentName, resolveAgentAlias } from '../../agents/core/agent-aliases.js';
+import { getAgentInstallCommand, getAgentUpdateCommand, getUserFacingAgentName, resolveAgentAlias } from '../../agents/core/agent-aliases.js';
+import { resolveAgentReplacement } from './shared/agent-replacement.js';
+import { deprecateRunningReplacement } from '../deprecation.js';
 import { AgentAdapter } from '../../agents/core/types.js';
 import { AgentNotFoundError, AgentInstallationError, getErrorMessage } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
@@ -275,11 +277,15 @@ export function createUpdateCommand(): Command {
         // Case 1: Update specific agent
         if (name) {
           const canonicalName = resolveAgentAlias(name) || name;
-          const agent = AgentRegistry.getAgent(canonicalName);
+          const requestedAgent = AgentRegistry.getAgent(canonicalName);
 
-          if (!agent) {
+          if (!requestedAgent) {
             throw new AgentNotFoundError(name);
           }
+
+          // A retired agent's update is the update of the agent its launcher runs instead
+          const { adapter: agent, notice } = resolveAgentReplacement(requestedAgent, getAgentUpdateCommand);
+          if (notice) deprecateRunningReplacement(notice);
 
           // Built-in agents are updated via 'codemie self-update' (CLI package update)
           if (agent.metadata.isBuiltIn) {
@@ -292,6 +298,12 @@ export function createUpdateCommand(): Command {
           if (!installed) {
             console.log(chalk.yellow(`${agent.displayName} is not installed`));
             console.log(chalk.cyan(`💡 Install it with: ${getAgentInstallCommand(agent.name)}`));
+            return;
+          }
+
+          // An agent with its own updater (agy update) is not updated through CodeMie
+          if (agent.metadata.upgradeCommand) {
+            console.log(chalk.cyan(`💡 ${agent.displayName} updates itself: run ${agent.metadata.upgradeCommand}`));
             return;
           }
 

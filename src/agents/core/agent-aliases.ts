@@ -48,6 +48,11 @@ export function getAgentUpgradeCommand(metadata: Pick<AgentMetadata, 'name' | 'u
   return metadata.upgradeCommand ?? `codemie install ${metadata.name} --supported`;
 }
 
+/** Convenience for update-command hints. */
+export function getAgentUpdateCommand(name: string): string {
+  return `codemie update ${getUserFacingAgentName(name)}`;
+}
+
 /** Convenience for uninstall-command hints. */
 export function getAgentUninstallCommand(name: string): string {
   return `codemie uninstall ${getUserFacingAgentName(name)}`;

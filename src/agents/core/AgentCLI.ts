@@ -57,7 +57,7 @@ export class AgentCLI {
     this.retiredLauncherNotice = notice;
     this.program = new Command();
     this.loadVersion();
-    this.setupProgram();
+    this.setupProgram(launched.name);
 
     // Set agent name in logger for consistent log formatting
     logger.setAgentName(adapter.name);
@@ -82,16 +82,18 @@ export class AgentCLI {
    * (codex: --sandbox <mode>, gemini: --sandbox, opencode: -s = --session)
    * keep only the long form so `-s` is forwarded to the agent untouched.
    * `opencode-acp` is a different adapter name and keeps `-s` as silent.
+   * The launcher run decides, not the agent it runs: `codemie-gemini -s` still asks for Gemini's
+   * sandbox, so it reaches agy, which refuses the unknown flag rather than run without a sandbox.
    */
-  private getSilentFlags(): string {
+  private getSilentFlags(launchedName: string): string {
     const agentsWithNativeShortS = ['codex', 'gemini', 'opencode'];
-    return agentsWithNativeShortS.includes(this.adapter.name) ? '--silent' : '-s, --silent';
+    return agentsWithNativeShortS.includes(launchedName) ? '--silent' : '-s, --silent';
   }
 
   /**
    * Setup commander program
    */
-  private setupProgram(): void {
+  private setupProgram(launchedName: string): void {
     // Handle special case where adapter name already includes 'codemie-' prefix (built-in agent)
     const programName = this.adapter.name.startsWith('codemie-')
       ? this.adapter.name
@@ -100,7 +102,7 @@ export class AgentCLI {
     this.program
       .name(programName)
       .description(`CodeMie ${this.adapter.displayName} - ${this.adapter.description}`)
-      .option(this.getSilentFlags(), 'Enable silent mode')
+      .option(this.getSilentFlags(launchedName), 'Enable silent mode')
       .option('--status', 'Enable status bar (shows model, context usage, git branch, and cost)')
       .option('--profile <name>', 'Use specific provider profile')
       .option('--provider <provider>', 'Override provider (ai-run-sso, litellm, ollama)')

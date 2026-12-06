@@ -257,7 +257,7 @@ export interface AgentMetadata {
   /**
    * Command the version notices and `codemie doctor` name to reach a supported version.
    * Default: `codemie install <name> --supported`. An agent CodeMie cannot pin to a
-   * version names its own updater instead.
+   * version names its own updater instead, and `codemie update <name>` names it too.
    */
   upgradeCommand?: string;
 

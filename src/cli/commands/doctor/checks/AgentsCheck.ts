@@ -4,12 +4,13 @@
  * Reports each installed agent's version against the version CodeMie
  * recommends: a supported version is `ok`, any other is a `warn` carrying the
  * recommendation, and a version below the minimum supported one is an `error`
- * (that is the only version state that actually blocks the agent).
+ * (that is the only version state that actually blocks the agent). A retired agent, whose
+ * launcher runs another agent, is `info` and its version is not checked.
  */
 
 import { AgentRegistry } from '../../../../agents/registry.js';
 import { AgentAdapter } from '../../../../agents/core/types.js';
-import { getAgentUpgradeCommand } from '../../../../agents/core/agent-aliases.js';
+import { getAgentLauncherCommand, getAgentUpgradeCommand } from '../../../../agents/core/agent-aliases.js';
 import { ItemWiseHealthCheck, HealthCheckResult, HealthCheckDetail } from '../types.js';
 import { formatNotOnPathHint, formatNotOnPathShort, type ShadowVerdict } from '../../../../utils/path-shadow.js';
 import { formatPutAheadLine } from '../../../../utils/active-cli.js';
@@ -120,6 +121,15 @@ export class AgentsCheck implements ItemWiseHealthCheck {
 
     if (!version || !agent.checkVersionCompatibility) {
       return { status: 'ok', message: `${agent.displayName}${versionStr}` };
+    }
+
+    // A retired agent's launcher runs another agent, so this agent's version needs no upgrade
+    const deprecation = agent.metadata.deprecation;
+    if (deprecation) {
+      return {
+        status: 'info',
+        message: `${agent.displayName}${versionStr} - retired: ${getAgentLauncherCommand(agent.name)} runs ${getAgentLauncherCommand(deprecation.replacedBy)}`
+      };
     }
 
     const compat = await agent.checkVersionCompatibility();

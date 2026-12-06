@@ -1563,14 +1563,14 @@ codemie update --check
 # Update Claude Code to latest verified version
 codemie update claude
 
-# Check if Gemini has updates
-codemie update gemini --check
+# Check if Codex has updates
+codemie update codex --check
 
 # Interactive: select which agents to update
 codemie update
 ```
 
-**Note:** This command updates external agents (Claude Code, Gemini, etc.). To update the CodeMie CLI itself, use `codemie self-update`. Antigravity CLI is not npm-based and updates itself (`agy update`), so `codemie update` does not manage it.
+**Note:** This command updates external agents (Claude Code, Codex, etc.). To update the CodeMie CLI itself, use `codemie self-update`. Antigravity CLI is not npm-based and updates itself: `codemie update agy` names `agy update`, and so does `codemie update gemini` (`codemie-gemini` runs Antigravity CLI).
 
 ### `codemie self-update`
 

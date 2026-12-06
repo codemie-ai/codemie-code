@@ -371,6 +371,23 @@ describe('AgentsCheck', () => {
       expect(result.details[0].hint).toBe('agy update');
     });
 
+    it('reports a retired agent as retired, with no version advice', async () => {
+      const checkVersionCompatibility = vi.fn();
+      h.getInstalledAgentsMock.mockResolvedValue([
+        {
+          ...agent('gemini', { status: 'clear' }),
+          displayName: 'Gemini CLI',
+          metadata: { name: 'gemini', deprecation: { replacedBy: 'agy', removeOn: '2027-06-30' } },
+          checkVersionCompatibility,
+        },
+      ]);
+      const result = await new AgentsCheck().run();
+      expect(result.details).toEqual([
+        { status: 'info', message: 'Gemini CLI (1.0.0) - retired: codemie-gemini runs codemie-agy' },
+      ]);
+      expect(checkVersionCompatibility).not.toHaveBeenCalled();
+    });
+
     it('warns with the add-to-PATH hint for a missing-on-path agent that is not installed', async () => {
       h.getInstalledAgentsMock.mockResolvedValue([]);
       h.getManageableAgentsMock.mockReturnValue([agent('codex', missingOnPath)]);
