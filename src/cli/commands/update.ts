@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '../../agents/registry.js';
-import { getAgentInstallCommand, getAgentUpdateCommand, getUserFacingAgentName, resolveAgentAlias } from '../../agents/core/agent-aliases.js';
+import { getAgentInstallCommand, getAgentUpdateCommand, getUserFacingAgentName, resolveAgentAlias, resolveAgentUpgradeCommand } from '../../agents/core/agent-aliases.js';
 import { resolveAgentReplacement } from './shared/agent-replacement.js';
 import { deprecateRunningReplacement } from '../deprecation.js';
 import { AgentAdapter } from '../../agents/core/types.js';
@@ -161,7 +161,8 @@ async function checkAgentForUpdate(agent: AgentAdapter): Promise<UpdateCheckResu
  * Check all installed agents for updates
  */
 async function checkAllAgentsForUpdates(): Promise<UpdateCheckResult[]> {
-  const agents = AgentRegistry.getManageableAgents();
+  // A retired agent's launcher runs another agent, so updating the retired one changes nothing it runs
+  const agents = AgentRegistry.getManageableAgents().filter((agent) => !agent.metadata.deprecation);
   const results: UpdateCheckResult[] = [];
 
   // Check all agents in parallel
@@ -176,6 +177,27 @@ async function checkAllAgentsForUpdates(): Promise<UpdateCheckResult[]> {
   }
 
   return results;
+}
+
+/** An agent with its own updater (agy update) is not updated through CodeMie: the line that names it. */
+async function selfUpdateHint(agent: AgentAdapter): Promise<string> {
+  return `💡 ${agent.displayName} updates itself: run ${await resolveAgentUpgradeCommand(agent)}`;
+}
+
+/** The self-update line of each installed agent that has its own updater. */
+async function selfUpdateHintsOfInstalledAgents(): Promise<string[]> {
+  const selfUpdating = AgentRegistry.getManageableAgents().filter(
+    (agent) => agent.metadata.upgradeCommand && !agent.metadata.deprecation
+  );
+  const installed = await Promise.all(selfUpdating.map((agent) => agent.isInstalled()));
+  return Promise.all(selfUpdating.filter((_, i) => installed[i]).map(selfUpdateHint));
+}
+
+function printSelfUpdateHints(hints: string[]): void {
+  for (const hint of hints) {
+    console.log(chalk.cyan(hint));
+  }
+  if (hints.length > 0) console.log();
 }
 
 /**
@@ -301,9 +323,8 @@ export function createUpdateCommand(): Command {
             return;
           }
 
-          // An agent with its own updater (agy update) is not updated through CodeMie
           if (agent.metadata.upgradeCommand) {
-            console.log(chalk.cyan(`💡 ${agent.displayName} updates itself: run ${agent.metadata.upgradeCommand}`));
+            console.log(chalk.cyan(await selfUpdateHint(agent)));
             return;
           }
 
@@ -353,12 +374,19 @@ export function createUpdateCommand(): Command {
         // Case 2: Check/update all agents
         const spinner = ora('Checking for updates...').start();
 
-        const results = await checkAllAgentsForUpdates();
+        const [results, selfUpdateHints] = await Promise.all([
+          checkAllAgentsForUpdates(),
+          selfUpdateHintsOfInstalledAgents(),
+        ]);
 
         if (results.length === 0) {
           spinner.info('No updatable agents installed');
           console.log();
-          console.log(chalk.cyan('💡 Install an agent with: codemie install <agent>'));
+          if (selfUpdateHints.length > 0) {
+            printSelfUpdateHints(selfUpdateHints);
+          } else {
+            console.log(chalk.cyan('💡 Install an agent with: codemie install <agent>'));
+          }
           return;
         }
 
@@ -366,6 +394,7 @@ export function createUpdateCommand(): Command {
 
         // Display status
         displayUpdateStatus(results);
+        printSelfUpdateHints(selfUpdateHints);
 
         // Filter to agents with updates
         const outdated = results.filter(r => r.hasUpdate);

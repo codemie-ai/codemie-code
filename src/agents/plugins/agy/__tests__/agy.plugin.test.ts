@@ -353,6 +353,22 @@ describe('AgyPlugin', () => {
     });
   });
 
+  describe('getUpgradeCommand on Linux and macOS', () => {
+    runEachTestOn('linux');
+
+    it('is agy update when agy is on PATH', async () => {
+      mocks.commandExists.mockResolvedValue(true);
+
+      await expect(new AgyPlugin().getUpgradeCommand()).resolves.toBe('agy update');
+    });
+
+    it('names the installer location when agy is not on PATH, where the launch finds it', async () => {
+      mocks.commandExists.mockResolvedValue(false);
+
+      await expect(new AgyPlugin().getUpgradeCommand()).resolves.toBe(`${NATIVE_BINARY} update`);
+    });
+  });
+
   describe('installVersion', () => {
     beforeEach(() => {
       mocks.installNativeAgent.mockResolvedValue({ success: true, installedVersion: '1.5.24', output: '' });

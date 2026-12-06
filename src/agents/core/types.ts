@@ -895,6 +895,12 @@ export interface AgentAdapter {
   checkPathShadow?(opts?: { resolvePrefix?: boolean }): Promise<ShadowVerdict>;
   run(args: string[], env?: Record<string, string>, options?: { dryRun?: boolean }): Promise<void>;
   getVersion(): Promise<string | null>;
+  /**
+   * The upgrade command for this installation, when the agent resolves it itself (e.g. through its
+   * binary's path when the command is not on PATH). Default: `metadata.upgradeCommand` or
+   * `codemie install <name> --supported`; read it through `resolveAgentUpgradeCommand`.
+   */
+  getUpgradeCommand?(): Promise<string>;
   getMetricsConfig(): AgentMetricsConfig | undefined;
   readonly ownedSubcommands?: string[];
 

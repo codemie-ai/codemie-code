@@ -40,6 +40,8 @@ const AGY_SUPPORTED_VERSION = '1.5.24';
 const AGY_MINIMUM_SUPPORTED_VERSION = '1.5.24';
 
 const AGY_CLI_COMMAND = 'agy';
+/** agy's own updater: `agy update`. */
+const AGY_UPDATE_SUBCOMMAND = 'update';
 const AGY_INSTALL_TIMEOUT_MS = 300000;
 
 /** The installers take no version argument: they always install the latest build. */
@@ -154,7 +156,7 @@ export const AgyPluginMetadata: AgentMetadata = {
   // agy updates itself and its installer cannot pin a version: a newer 1.x is expected,
   // and agy's own updater is the way up from an older one.
   acceptsSupportedMajor: true,
-  upgradeCommand: 'agy update',
+  upgradeCommand: `${AGY_CLI_COMMAND} ${AGY_UPDATE_SUBCOMMAND}`,
 
   envMapping: {
     baseUrl: ['AGY_LLM_GATEWAY_URL'],
@@ -268,6 +270,16 @@ export class AgyPlugin extends BaseAgentAdapter {
         ...(match.codemieSessionId && { codemieSessionId: match.codemieSessionId }),
       },
     };
+  }
+
+  /**
+   * `agy update`, through the installer's binary when agy is not on PATH: the launch falls back to
+   * that binary too (Linux and macOS), so a bare `agy` would not be found.
+   */
+  async getUpgradeCommand(): Promise<string> {
+    if (await commandExists(AGY_CLI_COMMAND)) return `${AGY_CLI_COMMAND} ${AGY_UPDATE_SUBCOMMAND}`;
+    const binaryPath = getAgyNativeBinaryPath();
+    return `${/\s/.test(binaryPath) ? `"${binaryPath}"` : binaryPath} ${AGY_UPDATE_SUBCOMMAND}`;
   }
 
   override async isInstalled(): Promise<boolean> {

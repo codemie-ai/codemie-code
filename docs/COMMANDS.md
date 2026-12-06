@@ -1570,7 +1570,7 @@ codemie update codex --check
 codemie update
 ```
 
-**Note:** This command updates external agents (Claude Code, Codex, etc.). To update the CodeMie CLI itself, use `codemie self-update`. Antigravity CLI is not npm-based and updates itself: `codemie update agy` names `agy update`, and so does `codemie update gemini` (`codemie-gemini` runs Antigravity CLI).
+**Note:** This command updates external agents (Claude Code, Codex, etc.). To update the CodeMie CLI itself, use `codemie self-update`. Antigravity CLI is not npm-based and updates itself: `codemie update agy` names `agy update` (with the binary's path when agy is not on PATH), and so does `codemie update gemini` (`codemie-gemini` runs Antigravity CLI). `codemie update` for all agents skips Gemini CLI for the same reason, and names `agy update` when agy is installed.
 
 ### `codemie self-update`
 

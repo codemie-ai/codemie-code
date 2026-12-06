@@ -216,7 +216,7 @@ Google's Antigravity CLI (`agy`), the successor of Gemini CLI.
 
 **Installation:** `codemie install agy`
 
-`agy` is a native binary, not an npm package. `codemie install agy` runs Google's installer — `curl -fsSL https://antigravity.google/cli/install.sh | bash` on Linux/macOS (installs `~/.local/bin/agy`), `install.ps1` on Windows (installs `%LOCALAPPDATA%\agy\bin\agy.exe`) — and always installs the latest version. agy updates itself (`agy update`), so `codemie update agy` names that command instead of updating it. CodeMie accepts any agy 1.x from 1.5.24 on; an older agy does not start, and the message names `agy update`.
+`agy` is a native binary, not an npm package. `codemie install agy` runs Google's installer — `curl -fsSL https://antigravity.google/cli/install.sh | bash` on Linux/macOS (installs `~/.local/bin/agy`), `install.ps1` on Windows (installs `%LOCALAPPDATA%\agy\bin\agy.exe`) — and always installs the latest version. agy updates itself (`agy update`), so `codemie update agy` names that command instead of updating it (as `~/.local/bin/agy update` when agy is not on PATH, which is also where `codemie-agy` then finds agy), and `codemie update` for all agents skips Gemini CLI. CodeMie accepts any agy 1.x from 1.5.24 on; an older agy does not start, and the message names `agy update`.
 
 **Requirements:**
 - Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth

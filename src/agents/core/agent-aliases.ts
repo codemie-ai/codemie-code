@@ -1,4 +1,4 @@
-import type { AgentMetadata } from './types.js';
+import type { AgentAdapter, AgentMetadata } from './types.js';
 
 /**
  * User-facing aliases for agent-management and launcher commands.
@@ -46,6 +46,11 @@ export function getAgentInstallCommand(name: string): string {
 /** The command the version notices and `codemie doctor` name to reach a supported version. */
 export function getAgentUpgradeCommand(metadata: Pick<AgentMetadata, 'name' | 'upgradeCommand'>): string {
   return metadata.upgradeCommand ?? `codemie install ${metadata.name} --supported`;
+}
+
+/** The upgrade command for an installed agent: its own resolution when it has one, else its metadata's. */
+export async function resolveAgentUpgradeCommand(agent: Pick<AgentAdapter, 'metadata' | 'getUpgradeCommand'>): Promise<string> {
+  return (await agent.getUpgradeCommand?.()) ?? getAgentUpgradeCommand(agent.metadata);
 }
 
 /** Convenience for update-command hints. */

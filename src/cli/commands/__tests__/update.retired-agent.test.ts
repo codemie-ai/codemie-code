@@ -1,6 +1,7 @@
 /**
  * `codemie update` of a retired agent updates the agent its launcher runs instead, and an agent
- * with its own updater (agy) is pointed at it rather than updated through CodeMie.
+ * with its own updater (agy) is pointed at it rather than updated through CodeMie. Updating every
+ * agent skips a retired one.
  *
  * @group unit
  */
@@ -8,11 +9,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getAgentMock = vi.fn();
+const getManageableAgentsMock = vi.fn();
 
 vi.mock('../../../agents/registry.js', () => ({
   AgentRegistry: {
     getAgent: getAgentMock,
-    getManageableAgents: vi.fn(() => []),
+    getManageableAgents: getManageableAgentsMock,
   },
 }));
 
@@ -21,7 +23,7 @@ vi.mock('../../../utils/logger.js', () => ({
 }));
 
 vi.mock('ora', () => ({
-  default: vi.fn(() => ({ start: vi.fn(() => ({ succeed: vi.fn(), fail: vi.fn(), warn: vi.fn() })) })),
+  default: vi.fn(() => ({ start: vi.fn(() => ({ succeed: vi.fn(), fail: vi.fn(), warn: vi.fn(), info: vi.fn(), stop: vi.fn() })) })),
 }));
 
 function adapter(name: string, displayName: string, metadata: object) {
@@ -48,15 +50,16 @@ describe('update a retired agent', () => {
     consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     getAgentMock.mockImplementation((name: string) => ({ gemini, agy })[name]);
+    getManageableAgentsMock.mockReturnValue([gemini, agy]);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  async function update(name: string): Promise<void> {
+  async function update(...args: string[]): Promise<void> {
     const { createUpdateCommand } = await import('../update.js');
-    await createUpdateCommand().parseAsync(['node', 'codemie', name]);
+    await createUpdateCommand().parseAsync(['node', 'codemie', ...args]);
   }
 
   it('points at the updater of the agent its launcher runs, and says so', async () => {
@@ -74,5 +77,13 @@ describe('update a retired agent', () => {
 
     expect(consoleLog).toHaveBeenCalledWith(expect.stringContaining('Antigravity CLI updates itself: run agy update'));
     expect(stderrWrite).not.toHaveBeenCalled();
+  });
+
+  it('updating every agent skips the retired one and names the updater of the one it runs', async () => {
+    await update();
+
+    expect(gemini.isInstalled).not.toHaveBeenCalled();
+    expect(consoleLog).toHaveBeenCalledWith(expect.stringContaining('Antigravity CLI updates itself: run agy update'));
+    expect(consoleLog).not.toHaveBeenCalledWith(expect.stringContaining('Install an agent with'));
   });
 });
