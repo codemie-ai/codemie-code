@@ -115,6 +115,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const project =
     named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(pending?.fields.project) ?? null;
 
+  const pendingBinding = pending ? bindingOf(pending, storedSegment) : undefined;
   const atRoot = spool !== undefined && spool.segment === undefined;
   let environment: string | null = record?.environmentUrl ?? null;
   let environmentIsCurrent = false;
@@ -122,13 +123,17 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     if (atRoot) {
       environment = stored.environmentUrl;
       environmentIsCurrent = true;
-    } else if (pending || (spool?.segment !== undefined && spool.segment === storedSegment)) {
+    } else if (
+      // An earlier destination's environment is unknown without a record: never borrow the current one.
+      (pendingBinding !== undefined && pendingBinding !== 'earlier_destination') ||
+      (spool?.segment !== undefined && spool.segment === storedSegment)
+    ) {
       environment = stored.environmentUrl;
     }
   }
 
   const verdict = sessionState({
-    ...(pending && { pending: { binding: bindingOf(pending, storedSegment) } }),
+    ...(pendingBinding !== undefined && { pending: { binding: pendingBinding } }),
     ...(facts?.holdReason && { holdReason: facts.holdReason }),
     ...(stopCode !== undefined && { stopCode }),
     ...(facts?.endingDiscardReason !== undefined && { endingDiscardReason: facts.endingDiscardReason }),
