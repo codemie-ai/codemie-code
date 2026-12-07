@@ -184,7 +184,8 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
  * it needs only the signed-in account, so it also happens with no background destination (then no "no" is stored, and
  * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice. The "no" is
  * applied before the command returns (`refuseConsent`); a held session that could not be stopped fails the command,
- * which then prints no closing line.
+ * which then prints no closing line. A running daemon that cannot enforce the "no" is killed before it is stored and
+ * started again from its state afterwards.
  */
 async function revokeConsent(path: string | undefined, opts: ConnectorOptions & { all?: boolean }): Promise<void> {
   await withErrorHandling(async () => {

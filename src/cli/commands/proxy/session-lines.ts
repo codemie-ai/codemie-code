@@ -16,7 +16,7 @@ import { readSessionDestination } from '@/providers/plugins/sso/proxy/plugins/ot
 import { listSessionIds, listSpoolSegments, withSpoolSegment } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
 import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { isOlderDaemon, readDaemonStatus } from './daemon-manager.js';
+import { isOlderVersionDaemon, readDaemonStatus } from './daemon-manager.js';
 import { isoTime, sessionState, type SessionFacts, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
 
 /** Text output prints at most this many session lines, then how many more there are. */
@@ -61,10 +61,14 @@ async function spoolSessions(): Promise<Map<string, SpoolSession>> {
   return sessions;
 }
 
+/**
+ * Whether the running daemon is of an older CLI version, whose delivery times this CLI does not read. By version only:
+ * a same-version daemon without the consent protocol marker records deliveries as this CLI reads them.
+ */
 async function olderDaemonRunning(): Promise<boolean> {
   try {
     const { running, state } = await readDaemonStatus();
-    return Boolean(running && state && (await isOlderDaemon(state)));
+    return Boolean(running && state && (await isOlderVersionDaemon(state)));
   } catch {
     return false;
   }

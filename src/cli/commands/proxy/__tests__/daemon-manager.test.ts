@@ -54,6 +54,9 @@ import {
   daemonStartedAt,
   isDaemonAlive,
   isOlderDaemon,
+  isOlderVersionDaemon,
+  lacksConsentProtocol,
+  DAEMON_CONSENT_PROTOCOL,
   spawnDaemon,
   stopDaemon,
   readConnectionRecord,
@@ -358,7 +361,7 @@ describe('stopDaemon', () => {
       throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
     });
 
-    await expect(stopDaemon()).resolves.toBeUndefined();
+    await expect(stopDaemon()).resolves.toBe(true);
 
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
@@ -396,6 +399,62 @@ describe('stopDaemon', () => {
 
     expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('with graceful: false sends SIGKILL at once and no SIGTERM, so the daemon runs no shutdown flush', async () => {
+    setPlatform('linux');
+    await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
+    vi.mocked(isOwnerAlive).mockResolvedValueOnce(true).mockResolvedValue(false);
+    const signals: Array<string | number | undefined> = [];
+    let killed = false;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        signals.push(signal);
+        killed = signal === 'SIGKILL';
+        return true;
+      }
+      if (killed) throw killError('ESRCH');
+      return true;
+    });
+
+    let gone: boolean | undefined;
+    try {
+      gone = await stopDaemon({ graceful: false });
+    } finally {
+      vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    }
+
+    expect(signals).toEqual(['SIGKILL']);
+    expect(gone).toBe(true);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('answers false when the pid is still alive after the SIGKILL wait, and keeps the state so a retry finds the daemon', async () => {
+    setPlatform('linux');
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
+    vi.mocked(isOwnerAlive).mockResolvedValueOnce(true).mockResolvedValue(false);
+    // Every signal is accepted and the pid never dies.
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+
+    try {
+      let done = false;
+      const stopping = stopDaemon({ graceful: false }).finally(() => { done = true; });
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(await stopping).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    }
+
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('answers true with no daemon state', async () => {
+    await expect(stopDaemon()).resolves.toBe(true);
   });
 });
 
@@ -1107,6 +1166,46 @@ describe('isOlderDaemon', () => {
   ] as const)('a state version %s beside an own version %s is older: %s', async (version, own, older) => {
     vi.mocked(getCurrentCliVersion).mockResolvedValue(own);
 
-    expect(await isOlderDaemon({ version } as unknown as Pick<DaemonState, 'version'>)).toBe(older);
+    expect(await isOlderDaemon({ version, consentProtocol: DAEMON_CONSENT_PROTOCOL } as unknown as Pick<DaemonState, 'version' | 'consentProtocol'>)).toBe(older);
+  });
+
+  it.each([
+    ['no consent protocol marker', {}, true],
+    ['a lower consent protocol', { consentProtocol: 0 }, true],
+    ['a consent protocol that is not a number', { consentProtocol: '1' }, true],
+    ['the current consent protocol', { consentProtocol: 1 }, false],
+  ] as const)('a state of the own version with %s is older: %s', async (_label, marker, older) => {
+    vi.mocked(getCurrentCliVersion).mockResolvedValue('0.17.0');
+
+    expect(await isOlderDaemon({ version: '0.17.0', ...marker } as unknown as Pick<DaemonState, 'version' | 'consentProtocol'>)).toBe(older);
+  });
+});
+
+describe('lacksConsentProtocol', () => {
+  it.each([
+    ['no marker', {}, true],
+    ['a lower protocol', { consentProtocol: 0 }, true],
+    ['a protocol that is not a number', { consentProtocol: '1' }, true],
+    ['the current protocol', { consentProtocol: DAEMON_CONSENT_PROTOCOL }, false],
+    ['a higher protocol', { consentProtocol: DAEMON_CONSENT_PROTOCOL + 1 }, false],
+  ] as const)('a state with %s lacks it: %s, whatever its version', (_label, marker, lacks) => {
+    for (const version of [undefined, '0.0.1', '99.0.0']) {
+      expect(lacksConsentProtocol({ version, ...marker } as unknown as Pick<DaemonState, 'consentProtocol'>)).toBe(lacks);
+    }
+  });
+});
+
+describe('isOlderVersionDaemon', () => {
+  it.each([
+    [undefined, true],
+    ['0.16.9', true],
+    ['0.17.0', false],
+    ['0.18.0', false],
+  ] as const)('a state version %s beside the own 0.17.0 is older: %s, whatever its consent protocol marker', async (version, older) => {
+    vi.mocked(getCurrentCliVersion).mockResolvedValue('0.17.0');
+
+    for (const marker of [{}, { consentProtocol: 0 }, { consentProtocol: DAEMON_CONSENT_PROTOCOL }]) {
+      expect(await isOlderVersionDaemon({ version, ...marker } as unknown as Pick<DaemonState, 'version'>)).toBe(older);
+    }
   });
 });
