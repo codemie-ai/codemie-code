@@ -30,16 +30,26 @@ export interface GateContext {
 
 /**
  * Case A (HOOKS and OTEL groups both present) -> 'send'
- * Case B (hooks only, waited long enough)     -> 'hooks-only-force'
+ * Case B (hooks only, OTEL not expected)      -> 'hooks-only-force' at once
+ *        (hooks only, waited long enough)     -> 'hooks-only-force'
  *        (hooks only, ended, on the final flush) -> 'hooks-only-force' (no OTEL will come: no wait)
- *        (hooks only, not waited enough)      -> 'wait'
+ *        (hooks only, OTEL expected, not waited enough) -> 'wait'
+ *        (hooks only, forwarding disabled)    -> 'wait'
  * Case C (OTEL only, not waited enough)       -> 'wait'
  *        (OTEL only, waited long enough)      -> 'skip' (cursors advanced, never sent)
  * Case D (neither group)                      -> 'noop'
  *
+ * The other no-wait route to a hooks-only forward is the sealed prefix, handled in tick-processor
+ * before this gate (see `policy.sealed`).
+ *
  * 'send' and 'hooks-only-force' are reachable ONLY with hooks data present.
  */
-export function gateDecision(spool: SpoolState, status: SessionStatus, context: GateContext = {}): GateDecision {
+export function gateDecision(
+  spool: SpoolState,
+  status: SessionStatus,
+  otelExpected: boolean,
+  context: GateContext = {}
+): GateDecision {
   const hooks = hooksGroupPresent(spool);
   const otel = otelGroupPresent(spool);
 
@@ -52,7 +62,8 @@ export function gateDecision(spool: SpoolState, status: SessionStatus, context: 
   }
 
   if (hooks) {
-    const waited = status.waitTicks >= hooksOnlyWaitTicks() || (context.final === true && context.ended === true);
+    const waited =
+      !otelExpected || status.waitTicks >= hooksOnlyWaitTicks() || (context.final === true && context.ended === true);
     return waited && hooksOnlyForwardAllowed()
       ? 'hooks-only-force'
       : 'wait';
