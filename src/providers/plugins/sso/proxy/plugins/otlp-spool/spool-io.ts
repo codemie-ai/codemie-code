@@ -17,6 +17,7 @@ import {
   type StreamPolicy,
 } from './session-project.js';
 import { readOrCreateEpoch } from './epoch.js';
+import { rebindPendingLocked, type HookRebind } from './destination-rebind.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readRange } from './spool-files.js';
 
@@ -263,6 +264,8 @@ interface AppendSpoolOptions {
   carriedSince?: number;
   /** Skip the append if this check, evaluated under the session lock, returns true. */
   skipIf?: () => Promise<boolean>;
+  /** Hooks only: the session's stored destination moved; applied before the batch is appended (see destination-rebind.ts). */
+  rebind?: HookRebind;
 }
 
 /**
@@ -276,7 +279,7 @@ export async function appendSpool(
   stream: SpoolStream,
   data: string | Buffer,
   projectNames?: string[],
-  { carriedSince, skipIf }: AppendSpoolOptions = {}
+  { carriedSince, skipIf, rebind }: AppendSpoolOptions = {}
 ): Promise<boolean> {
   let appended = true;
   await withSessionLock(sessionId, async () => {
@@ -315,6 +318,10 @@ export async function appendSpool(
       if (live.length > 0) status.carriedAge = { ...status.carriedAge, hooks: live };
       else if (status.carriedAge) delete status.carriedAge.hooks;
       if (status.carriedAge && Object.keys(status.carriedAge).length === 0) delete status.carriedAge;
+      if (rebind) {
+        const { NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+        await rebindPendingLocked(sessionId, status, sizeBefore, rebind, projectNames, NO_DESTINATION_HOLD);
+      }
       if (!status.projectScanned) {
         if (exists) {
           await resolveLegacyProjectLocked(sessionId, status);

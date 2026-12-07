@@ -117,6 +117,13 @@ async function applySessionEvidenceLocked(
     retentionMs: heldRetentionMs(),
   });
 
+  // The bytes ahead were bound to another project than this login's record names: a previous destination's, spooled before
+  // the stored destination moved. Held (never a project conflict, never sent here) until the hook's rebind moves them to
+  // that destination's hold, and lost at the retention bound if none arrives.
+  if (decision.action === 'send_evidence' && boundElsewhere(status, decision.record.project)) {
+    decision = holdOrLose('stamp_invalid', heldSince, now, heldRetentionMs());
+  }
+
   let result: ClassResult | undefined;
   if (decision.action === 'send_evidence' && key) {
     const cls = await classifySession(key, decision.record, policy ?? { policy: null, capability: 'unknown' });
@@ -170,6 +177,12 @@ async function applySessionEvidenceLocked(
     await writeStatus(sessionId, status);
   }
   return { decision, result };
+}
+
+/** A bound, unconflicted session project that differs from the record's non-blank project (compared case-insensitively). */
+function boundElsewhere(status: SessionStatus, recordProject: string | undefined): boolean {
+  const project = recordProject?.trim();
+  return Boolean(project && status.project && !status.projectConflict && status.project.toLowerCase() !== project.toLowerCase());
 }
 
 /**

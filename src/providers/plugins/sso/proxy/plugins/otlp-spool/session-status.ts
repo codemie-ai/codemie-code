@@ -79,6 +79,11 @@ export interface SessionStatus {
   project?: string;
   /** Distinct project names seen once the session became ambiguous. Sticky: nothing is sent. */
   projectConflict?: string[];
+  /**
+   * The previous destination's spool segment this session was rebound from after its stored destination moved: the
+   * pending bytes from before were held for that destination once (destination-rebind.ts), so a retried rebind is a no-op.
+   */
+  rebound?: string;
   /** Only with `projectConflict` and a bound `project`: the hooks prefix that is still provably that project's. */
   projectSeal?: ProjectSeal;
   /** The on-disk hooks were scanned for a project (legacy recovery) or there was nothing to scan. */
@@ -377,6 +382,9 @@ function normalizeStatus(raw: unknown): SessionStatus {
   const seal = parseProjectSeal(source['projectSeal'], status.projectConflict);
   if (seal) {
     status.projectSeal = seal;
+  }
+  if (typeof source['rebound'] === 'string' && /^dest-[0-9a-f]{32}$/.test(source['rebound'])) {
+    status.rebound = source['rebound'];
   }
   if (source['projectScanned'] === true) {
     status.projectScanned = true;
