@@ -14,7 +14,8 @@ import { stopReason } from '@/agents/core/evidence/stop-marker.js';
 import { sessionDeliveryFacts, type SessionDeliveryFacts } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
 import { readSessionDestination } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.js';
 import { listSessionIds, listSpoolSegments, withSpoolSegment } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
-import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
+import { NO_DESTINATION_HOLD, isSpoolSegmentBinding, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isOlderVersionDaemon, readDaemonStatus } from './daemon-manager.js';
 import { isoTime, sessionState, type SessionFacts, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
@@ -77,6 +78,8 @@ async function olderDaemonRunning(): Promise<boolean> {
 function bindingOf(entry: { binding: string }, storedSegment: string | undefined): NonNullable<SessionFacts['pending']>['binding'] {
   if (entry.binding === fpDirName(NO_DESTINATION_HOLD)) return 'no_destination';
   if (storedSegment !== undefined && entry.binding === fpDirName(storedSegment)) return 'stored_segment';
+  // Only with a readable stored destination: an unreadable one must not mislabel its own segment as an earlier one.
+  if (storedSegment !== undefined && isSpoolSegmentBinding(entry.binding)) return 'earlier_destination';
   return 'other';
 }
 
@@ -133,6 +136,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     hasUnsent: (facts?.unsentBytes ?? 0) > 0,
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
+    heldRetentionMs: heldRetentionMs(),
   });
   const lastDeliveryAt = (!input.olderDaemon && facts?.lastDeliveryAt !== undefined ? isoTime(facts.lastDeliveryAt) : undefined) ?? null;
   const line: SessionLine = {
@@ -145,6 +149,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     state: verdict.state,
     ...(verdict.reason !== undefined && { reason: verdict.reason }),
     ...(verdict.command !== undefined && { command: verdict.command }),
+    ...(verdict.action !== undefined && { action: verdict.action }),
   };
   return { line, ...(verdict.doctorDetail !== undefined && { doctorDetail: verdict.doctorDetail }) };
 }
@@ -218,7 +223,8 @@ function lastDeliveryText(line: SessionLine, olderDaemon: boolean): string {
 function stateText(line: SessionLine, doctorDetail: string | undefined): string {
   let text = line.state ? STATE_TEXT[line.state] : 'no state';
   if (line.state === 'rejected' && line.reason) text += ` (${sanitizeDisplayText(line.reason)})`;
-  text = line.command ? renderHint({ reason: text, command: sanitizeDisplayText(line.command) }) : text;
+  if (line.command) text = renderHint({ reason: text, command: sanitizeDisplayText(line.command) });
+  else if (line.action) text = renderHint({ reason: text, action: sanitizeDisplayText(line.action) });
   return doctorDetail ? `${text} (${sanitizeDisplayText(doctorDetail)})` : text;
 }
 

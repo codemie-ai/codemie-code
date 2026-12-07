@@ -29,6 +29,25 @@ describe('sessionState', () => {
     expect(sessionState({ ...base, pending: { binding: 'other' } })).toEqual({ state: 'waiting_login', command: CONNECT });
   });
 
+  it('pending, earlier destination: not sent, a prose action naming the retention window and no command', () => {
+    const v = sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldRetentionMs: 86_400_000, storedLoginUrl: 'https://x.example' });
+    expect(v).toMatchObject({ state: 'not_sent', reason: 'earlier_destination' });
+    expect(v.command).toBeUndefined();
+    expect(v.action).toContain('earlier account or destination');
+    expect(v.action).toContain('24h');
+    expect(v.action).toContain('restored');
+  });
+
+  it('pending, earlier destination: a retention that is not whole hours reads in minutes', () => {
+    const v = sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldRetentionMs: 90 * 60_000 });
+    expect(v.action).toContain('90m');
+  });
+
+  it('pending, other binding keeps connect and carries no action', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other' }, heldRetentionMs: 86_400_000 });
+    expect(v).toEqual({ state: 'waiting_login', command: CONNECT });
+  });
+
   it('pending beats a hold', () => {
     const v = sessionState({ ...base, pending: { binding: 'other' }, holdReason: 'work_consent_required' });
     expect(v.state).toBe('waiting_login');

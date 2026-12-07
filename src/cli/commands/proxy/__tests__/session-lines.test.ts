@@ -157,6 +157,38 @@ describe('projectSessionLines', () => {
     expect(line).toMatchObject({ state: 'waiting_login', command: `codemie profile login --url ${STORED.loginUrl}`, environment: STORED.environmentUrl });
   });
 
+  it('a pending entry held for an earlier destination: not sent, no connect command, the retention action (EPMCDME-18451)', async () => {
+    const { projectSessionLines, renderSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('earlier', spoolSegment({ environmentUrl: STORED.environmentUrl, owner: 'a@example.com' }));
+    const report = await projectSessionLines();
+    const [line] = report.lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination' });
+    expect(line.command).toBeUndefined();
+    expect(line.action).toContain('earlier account or destination');
+    expect(line.action).toContain('24h');
+    const [text] = renderSessionLines(report, { doctor: false });
+    expect(text).not.toContain('codemie proxy connect');
+    expect(text).toContain('Not sent yet — held for an earlier account or destination');
+  });
+
+  it('a pending entry bound to a login fingerprint keeps the connect command', async () => {
+    const { projectSessionLines, renderSessionLines } = await mod();
+    await storeDestination();
+    await pending('fp-held', 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90');
+    const report = await projectSessionLines();
+    expect(report.lines[0]).toMatchObject({ state: 'waiting_login', command: 'codemie proxy connect' });
+    expect(renderSessionLines(report, { doctor: false })[0]).toContain('Waiting for login — run: codemie proxy connect');
+  });
+
+  it('without a stored destination a segment-bound pending entry keeps the connect command', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await pending('no-stored', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'waiting_login', command: 'codemie proxy connect' });
+    expect(line.action).toBeUndefined();
+  });
+
   it('falls back record, status project, evidence record, pending project, then unknown', async () => {
     const { projectSessionLines, recordKey, NO_DESTINATION_HOLD } = await mod();
     await spoolSession('a', { status: { project: 'Status A' }, record: OTHER });
