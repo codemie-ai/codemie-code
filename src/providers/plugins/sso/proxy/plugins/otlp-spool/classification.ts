@@ -4,6 +4,7 @@ import { forwarderIdentity } from './spool-io.js';
 import { ORG_ENCODING_V1, organizationSendable } from '@/agents/core/evidence/org-encoding.js';
 import { classify, decide, workConsentNeed, type ClassResult, type Consumer, type Evidence } from '@/agents/core/evidence/classify.js';
 import type { EvidenceRecord } from '@/agents/core/evidence/record-store.js';
+import { consentInForce } from '@/agents/core/evidence/session-scope.js';
 import { authMaterial } from '../../../auth/material.js';
 import type { SSOAuth } from '../../../auth/types.js';
 import { buildAuthHeaders, ensureApiBase } from '../../../../../core/codemie-auth-helpers.js';
@@ -102,9 +103,12 @@ export async function classifySession(
       ...(verdict.policy_version ? { policy_version: verdict.policy_version } : {}),
     };
   }
-  // No explicit work consent frozen on the record (a consent that was later revoked is stopped by sendGuard before
-  // any send): Personal / Unknown+subscription never leaves the machine, and an unresolved classification waits.
-  if (!record.consent_ref) {
+  // No explicit work consent in force (none frozen, or an API-key session's revoked one; any other revoked consent is
+  // stopped by sendGuard before any send): Personal / Unknown+subscription never leaves the machine, and an unresolved
+  // classification waits.
+  const consented = await consentInForce(record);
+  if (consented === 'unknown') return { action: 'hold', reason: 'classification_unresolved' };
+  if (!consented) {
     const need = workConsentNeed(result, record.funding_route);
     if (need === 'required') return { action: 'hold', reason: 'work_consent_required' };
     if (need === 'unresolved') return { action: 'hold', reason: 'classification_unresolved' };
