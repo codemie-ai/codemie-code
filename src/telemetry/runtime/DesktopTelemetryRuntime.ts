@@ -151,7 +151,8 @@ export class DesktopTelemetryRuntime {
       const collecting = await this.analyticsSwitch.check();
       const connected = await this.connection.check(now);
       if (!collecting) {
-        // Analytics off: only the Cowork producer runs, which applies the switch itself. What Desktop writes meanwhile is sent after enable
+        // Analytics off: only the Cowork producer runs, which applies the switch itself and skips what Cowork writes meanwhile.
+        // What Desktop chats write meanwhile is sent after enable
         this.reopenLockFailed = true;
         if (!this.stopped) this.cowork?.startIfIdle(now, connected);
         return;
