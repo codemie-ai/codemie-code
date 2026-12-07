@@ -429,7 +429,7 @@ describe('stopDaemon', () => {
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
 
-  it('answers false when the pid is still alive after the SIGKILL wait, and clears the state either way', async () => {
+  it('answers false when the pid is still alive after the SIGKILL wait, and keeps the state so a retry finds the daemon', async () => {
     setPlatform('linux');
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
@@ -450,7 +450,7 @@ describe('stopDaemon', () => {
       vi.mocked(isOwnerAlive).mockImplementation(async () => true);
     }
 
-    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
   });
 
   it('answers true with no daemon state', async () => {

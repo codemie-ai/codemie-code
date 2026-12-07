@@ -439,7 +439,8 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
  * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. With `graceful: false` it sends SIGKILL at once, so the
  * daemon runs none of its shutdown work (an older daemon's final spool flush would send under rules this CLI no
  * longer applies). Answers whether no daemon process of the state is left: false only when its pid is still alive after
- * the SIGKILL wait (the state is cleared either way).
+ * the SIGKILL wait. The state is cleared once the daemon is gone; when it is not, a graceful stop clears it anyway (a
+ * wedged daemon never blocks the next connect) and `graceful: false` keeps it, so a retry still finds that daemon.
  */
 export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<boolean> {
   const stateFile = DEFAULT_STATE_FILE;
@@ -488,7 +489,17 @@ export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<
     gone = !isDaemonPidAlive(state.pid);
   }
 
-  // 3. Always clear state — the SIGKILL'd process won't run its own cleanup.
+  if (!gone && options.graceful === false) {
+    // Exit is not established: the state is kept, so the next command still finds this daemon and does not take its
+    // absence for a stop (a consent refusal stored then would be ignored by a daemon that can still send).
+    logger.warn(
+      '[daemon-manager] Daemon still alive after SIGKILL; its state is kept',
+      ...sanitizeLogArgs({ pid: state.pid })
+    );
+    return false;
+  }
+
+  // 3. Clear state — the SIGKILL'd process won't run its own cleanup.
   await clearState(stateFile);
   return gone;
 }

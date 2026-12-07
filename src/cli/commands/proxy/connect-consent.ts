@@ -16,7 +16,7 @@ import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
 import type { RefusalResult } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.js';
 import { backgroundDestination, spoolSegment } from '../shared/analytics-collection/destination.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { ToolExecutionError } from '@/utils/errors.js';
+import { ToolExecutionError, createErrorContext } from '@/utils/errors.js';
 import { isDaemonAlive, lacksConsentProtocol, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
@@ -104,6 +104,8 @@ async function restartAfterRefusal(state: DaemonState): Promise<void> {
   try {
     await startFromState(state, state.port);
   } catch (error) {
+    // The error thrown below carries only the message: the original type, stack and context go to the log here.
+    logger.error('[proxy] The proxy daemon did not start again after a consent refusal', ...sanitizeLogArgs(createErrorContext(error)));
     const message = error instanceof Error ? error.message : String(error);
     throw new ToolExecutionError('proxy-daemon', `the proxy daemon did not start again after the refusal was applied: ${message}; run codemie proxy start`);
   }
