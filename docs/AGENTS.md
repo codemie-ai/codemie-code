@@ -480,7 +480,7 @@ Open-source AI coding assistant with comprehensive session analytics.
 **Requirements:**
 - Node.js 20.0.0 or higher
 - Supported providers: LiteLLM, AI/Run SSO, or direct API access
-- OpenCode CLI installed globally (`opencode-ai` npm package)
+- OpenCode CLI installed globally (`@opencode/cli` npm package)
 
 **Features:**
 - Modern open-source AI assistant
@@ -546,7 +546,7 @@ OpenCode adapter for IDE integration via ACP (Agent Communication Protocol).
 **Installation:** `codemie install opencode-acp`
 
 **What is ACP?**
-Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and Codex, OpenCode has **native** ACP support built into the same binary — the `opencode acp` subcommand — so no separate npm package is installed; `opencode-acp` reuses the exact `opencode-ai` install as the regular `opencode` agent.
+Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and Codex, OpenCode has **native** ACP support built into the same binary — the `opencode acp` subcommand — so no separate npm package is installed; `opencode-acp` reuses the exact `@opencode/cli` install as the regular `opencode` agent.
 
 **Requirements:**
 - Node.js 20.0.0 or higher
