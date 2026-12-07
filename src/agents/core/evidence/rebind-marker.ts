@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { logger } from '@/utils/logger.js';
 import { readPinBinding } from '@/agents/core/session-project-pin.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/spool-segment.js';
 import { apiIdentity, ownerHash } from './api-identity.js';
 import { evidenceDir, publish, readRecord, rebindFileName, recordKey, type EvidenceRecord } from './record-store.js';
 
