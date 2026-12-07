@@ -126,7 +126,7 @@ Supported via proxy: OpenAI, Anthropic, Gemini, Cohere, Azure, AWS, GCP, Ollama,
 | Mode | Package | Install | Use case |
 |------|---------|---------|----------|
 | Built-in (`codemie-code`) | `@codemieai/codemie-opencode` binary | Bundled — no install | Default experience |
-| Standalone (`opencode`) | `opencode-ai` npm (global) | `codemie install opencode` | Users who prefer standalone |
+| Standalone (`opencode`) | `@opencode/cli` npm (global) | `codemie install opencode` | Users who prefer standalone |
 
 Both share: SSO/proxy routing, session analytics, model config injection.
 

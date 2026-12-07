@@ -49,6 +49,7 @@ vi.mock('../daemon-manager.js', async (importOriginal) => {
   return {
     isDaemonAlive: actual.isDaemonAlive,
     isOlderDaemon: actual.isOlderDaemon,
+    lacksConsentProtocol: actual.lacksConsentProtocol,
     checkStatus: vi.fn(),
     readState: vi.fn(),
     writeState: vi.fn(),
@@ -287,6 +288,7 @@ function daemonState(extra: Record<string, unknown> = {}): Record<string, unknow
     profile: 'p',
     gatewayKey: 'gk',
     version: '0.17.0',
+    consentProtocol: 1,
     startedAt: new Date().toISOString(),
     ...extra,
   };
@@ -1735,6 +1737,81 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(record).toHaveBeenCalledTimes(1);
       expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
       expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
+    });
+
+    /**
+     * A daemon of an older CLI without the consent protocol marker runs (`extra`: more of its state): connect replaces
+     * it before the targets are written.
+     */
+    async function withOlderDaemon(extra: Record<string, unknown> = {}): Promise<void> {
+      await withFreshDaemon();
+      const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+      vi.mocked(stopDaemon).mockResolvedValue(true);
+      vi.mocked(checkStatus).mockResolvedValue({
+        running: true,
+        state: daemonState({ syncCodeMieUrl: 'https://x.example.com', version: '0.0.0', consentProtocol: undefined, ...extra }) as Awaited<ReturnType<typeof checkStatus>>['state'],
+      });
+    }
+
+    it('Decline with a daemon of an earlier version at the current consent protocol: it enforces the no, so it is stopped gracefully', async () => {
+      await withOlderDaemon({ consentProtocol: 1 });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(stopDaemon).toHaveBeenCalledWith();
+      expect(stopDaemon).not.toHaveBeenCalledWith({ graceful: false });
+    });
+
+    it('Decline with a daemon that cannot enforce the no running: it is killed, not sent SIGTERM, before the no is recorded', async () => {
+      await withOlderDaemon();
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(stopDaemon).toHaveBeenCalledWith({ graceful: false });
+      expect(vi.mocked(stopDaemon).mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
+    });
+
+    it('Decline with a daemon that cannot enforce the no and survives the kill: nothing is started and no no is recorded', async () => {
+      await withOlderDaemon();
+      const { stopDaemon, spawnDaemon } = await import('../daemon-manager.js');
+      vi.mocked(stopDaemon).mockResolvedValueOnce(false);
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } }).catch(() => undefined);
+      const { record } = await mocks();
+
+      expect(stopDaemon).toHaveBeenCalledWith({ graceful: false });
+      expect(spawnDaemon).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+      expect(printedLines()).not.toContain(NOT_REPORTED);
+    });
+
+    it('a stored no with a daemon that cannot enforce it running: it is killed, not sent SIGTERM', async () => {
+      await storeAnswer('no');
+      await withOlderDaemon();
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+
+      expect(stopDaemon).toHaveBeenCalledWith({ graceful: false });
+    });
+
+    it('Confirm with a daemon of an older CLI running: it is replaced with a graceful stop', async () => {
+      await withOlderDaemon();
+      const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+      vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('enable-with-consent');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+      expect(stopDaemon).toHaveBeenCalledWith();
     });
 
     it('a stored no: an interactive connect does not ask, wires the hooks and prints the not-reported line with grant (AC6)', async () => {
@@ -3711,7 +3788,7 @@ describe('ensureOtlpProxy', () => {
 
     it.each([
       ['a live daemon of an older CLI', {}],
-      ['a daemon that is no longer alive', { pid: 9999999, version: '0.17.0' }],
+      ['a daemon that is no longer alive', { pid: 9999999, version: '0.17.0', consentProtocol: 1 }],
     ])('brings back %s with every value of its state on the recorded port, never the directory\'s project', async (_label, extra) => {
       const s = await arrangeState({ ...OLDER, ...extra }, { version: 1, profile: 'p', updatedAt: '', port: 52400 });
       const { refreshClaudeCodeOtlpEndpoint } = await import('../connectors/claude-code-otlp-endpoint.js');
