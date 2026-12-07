@@ -21,13 +21,18 @@ vi.mock('@/utils/paths.js', async () => {
 vi.mock('@/utils/project-root.js', () => ({ resolveProjectRoot: () => work }));
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
-const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn(), readConnectionRecord: vi.fn() }));
+const daemon = vi.hoisted(() => ({ readState: vi.fn(), isDaemonAlive: vi.fn(), isOlderDaemon: vi.fn(), readConnectionRecord: vi.fn(), stopDaemon: vi.fn(), startFromState: vi.fn() }));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readState: daemon.readState,
   isDaemonAlive: daemon.isDaemonAlive,
   isOlderDaemon: daemon.isOlderDaemon,
   readConnectionRecord: daemon.readConnectionRecord,
+  stopDaemon: daemon.stopDaemon,
+}));
+vi.mock('../otlp-cold-start.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  startFromState: daemon.startFromState,
 }));
 
 type WalkResult = Array<{ sessionId: string; outcome: 'deleted' | 'files_left' | 'not_stopped' }> | undefined;
@@ -67,6 +72,9 @@ describe('consent grant / revoke / list actions', () => {
     daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
     refusal.walk = undefined;
     daemon.readConnectionRecord.mockReset().mockResolvedValue(null);
+    // A stopped daemon reads as gone; the restarted one carries the consent protocol.
+    daemon.stopDaemon.mockReset().mockImplementation(async () => { daemon.isDaemonAlive.mockResolvedValue(false); return true; });
+    daemon.startFromState.mockReset().mockImplementation(async (state: object) => ({ ...state, consentProtocol: 1 }));
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});
     stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -390,8 +398,9 @@ describe('consent grant / revoke / list actions', () => {
       expect(said(out)).toContain('Consent withdrawn');
     });
 
-    it('with a daemon of an older CLI alive it deletes here and says the daemon must be restarted', async () => {
-      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1 });
+    it('with a daemon that cannot enforce the no alive it replaces the daemon, deletes here, then confirms', async () => {
+      const state = { pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' };
+      daemon.readState.mockResolvedValue(state);
       daemon.isDaemonAlive.mockResolvedValue(true);
       daemon.isOlderDaemon.mockResolvedValue(true);
       const held = await seedHeld('held-1', 'Proj-A', id);
@@ -399,7 +408,22 @@ describe('consent grant / revoke / list actions', () => {
       expect(process.exitCode).toBe(0);
       expect(await answerOf()).toBe('no');
       expect(await held()).toBe(false);
-      expect(said(out)).toContain('codemie proxy restart');
+      expect(daemon.stopDaemon).toHaveBeenCalledTimes(1);
+      expect(daemon.startFromState).toHaveBeenCalledWith(state, 1);
+      expect(said(out)).toContain('Consent withdrawn');
+      expect(said(out)).not.toContain('codemie proxy restart');
+    });
+
+    it('with a daemon that cannot enforce the no and does not start again it fails without the success line', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(true);
+      daemon.startFromState.mockRejectedValue(new Error('spawn failed'));
+      await seedHeld('held-1', 'Proj-A', id);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).not.toBe(0);
+      expect(await answerOf()).toBe('no');
+      expect(said(out)).not.toContain('Consent withdrawn');
     });
 
     it.each([
