@@ -73,7 +73,8 @@ export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination
  * The background daemon's destination. The stored destination (`proxy connect`) answers by value, whatever the profile,
  * the daemon or the folder say now; an unreadable one is none (never the fallback below). With none stored and a
  * connection record (a home upgraded from before the stored destination), it is built as before from the profile
- * `coldStartTarget` names: its analytics project, the environment of its stored login and that login's owner. `null`
+ * `coldStartTarget` names: its analytics project, the environment of its stored login and that login's owner (its
+ * identity token's email, else the verified one: `resolveEmailFromCredentials`, as the stamp keys it). `null`
  * with neither (no working-directory fallback), when there is no profile or the lookup fails — a failed
  * lookup is not an absent destination, so it is only logged.
  */
@@ -89,6 +90,7 @@ export async function backgroundDestination(): Promise<AnalyticsDestination | nu
     const target = await coldStartTarget();
     if (!target?.profile) return null;
     const { resolveHookCredentials } = await import('@/agents/core/hook-credentials.js');
+    const { resolveEmailFromCredentials } = await import('@/agents/core/identity-resolver.js');
     const [project, credentials] = await Promise.all([
       ConfigLoader.analyticsProjectOf(target.profile),
       resolveHookCredentials({ recordedProfile: true }),
@@ -96,7 +98,8 @@ export async function backgroundDestination(): Promise<AnalyticsDestination | nu
     return {
       project: project ?? '',
       environmentUrl: credentials?.apiUrl ?? '',
-      owner: credentials?.email ?? '',
+      // The owner as the stamp and `proxy connect` name it: the identity token's email, else the verified one.
+      owner: resolveEmailFromCredentials(credentials),
       source: 'background',
     };
   } catch (error) {

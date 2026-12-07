@@ -297,14 +297,14 @@ describe('proxy analytics resend', () => {
     expect(releaseMock).not.toHaveBeenCalled();
   });
 
-  it('a destination naming no owner (its login carries the email only in the identity token) is bound by its environment alone', async () => {
-    const noOwner = { ...SIGNED_IN, owner: '' };
-    backgroundDestinationMock.mockResolvedValue(noOwner);
-    identityMock.mockResolvedValue({ ...(await identityOf(SIGNED_IN)), owner_hash: 'b'.repeat(64) });
+  it('a destination naming no owner cannot be confirmed as the account\'s: exits 1, nothing released', async () => {
+    backgroundDestinationMock.mockResolvedValue({ ...SIGNED_IN, owner: '' });
+    identityMock.mockResolvedValue(await identityOf(SIGNED_IN));
     holding(() => TWO);
     await run(['--yes']);
-    expect(process.exitCode ?? 0).toBe(0);
-    expect(realRuns()).toHaveLength(1);
+    expect(process.exitCode).toBe(1);
+    expect(said(err)).toContain('Nothing was changed');
+    expect(releaseMock).not.toHaveBeenCalled();
   });
 
   it('the account or segment changed while the question was open: releases nothing and says so (EPMCDME-17925)', async () => {

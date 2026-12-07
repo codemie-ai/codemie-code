@@ -66,18 +66,21 @@ export async function requireIdentity(destination?: AnalyticsDestination | null)
 }
 
 /**
- * Whether `identity` is the login of `destination`: same environment and same owner, each compared when the destination
- * names it (a recorded-profile destination whose login carries its email only in the identity token names no owner).
+ * Whether `identity` is the login of `destination`: same owner, required, and same environment when the destination
+ * names one (one without is named by the daemon's sync API URL, as resend does). Every destination names its owner
+ * when a login is found (`proxy connect` saves none without one, and the recorded-profile one takes the owner the
+ * identity is keyed by), so one that names none cannot be confirmed as this account's and is refused.
  */
 function boundTo(identity: Identity, destination: AnalyticsDestination): boolean {
   const environment = destination.environmentUrl.trim();
   const owner = destination.owner.trim();
+  if (!owner) return false;
   try {
     if (environment && apiIdentity(environment) !== identity.api_identity) return false;
+    return ownerHash(owner) === identity.owner_hash;
   } catch {
     return false;
   }
-  return !owner || ownerHash(owner) === identity.owner_hash;
 }
 
 /**
