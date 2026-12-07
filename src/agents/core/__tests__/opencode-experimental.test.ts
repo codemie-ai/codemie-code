@@ -22,6 +22,14 @@ describe('normalizeDepth', () => {
 });
 
 describe('resolveExperimental', () => {
+  it.each([null, true, 'on', 5, ['x']])('a non-object experimental (%j) in the top layer contributes no options and falls back to depth 2', (bad) => {
+    const r = resolveExperimental([
+      layer('global', { experimental: { foo: true, subagent_depth: 4 } }),
+      layer('inline', { experimental: bad })
+    ]);
+    expect(r.experimental).toEqual({ subagent_depth: 2 });
+  });
+
   it('supplies depth 2 with no layers', () => {
     expect(resolveExperimental([])).toEqual({ experimental: { subagent_depth: 2 } });
   });
