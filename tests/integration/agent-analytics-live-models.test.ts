@@ -203,7 +203,14 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent-analytics-live-mode
     const allModels = fetchLiveCatalog(codeMieUrl, 'catalog-fetch');
     // Routers dispatch to other models and carry no `deployment_name`; only concrete models are driven.
     // Image-only models cannot run the tool-calling text prompt, so they are not driven.
-    const enabledModels = allModels.filter((m) => m.enabled && !isRouterModel(m) && !isImageOnlyModel(m));
+    // CI_LIVE_MODELS=id1,id2,... limits the sweep to those catalog ids (unset = every enabled model).
+    const modelFilter = (process.env.CI_LIVE_MODELS ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    const enabledModels = allModels
+      .filter((m) => m.enabled && !isRouterModel(m) && !isImageOnlyModel(m))
+      .filter((m) => modelFilter.length === 0 || modelFilter.includes(m.deployment_name));
 
     for (const model of enabledModels) {
       const binName = mapModelToBin(model.deployment_name);

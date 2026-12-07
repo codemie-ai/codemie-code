@@ -28,6 +28,7 @@ import {
   getTempDir,
   jwtCleanEnv,
   getTestEnvFlagOrDefault,
+  withTestProject,
   getCodemieTestUrl,
 } from '../helpers/index.js';
 
@@ -61,6 +62,7 @@ function writeTwoProfileConfig(testHome: string): void {
         model: process.env.CI_CODEMIE_MODEL ?? 'claude-sonnet-4-6',
         timeout: 300,
         debug: false,
+        ...withTestProject(),
       },
       'profile-jwt-override': {
         name: 'profile-jwt-override',
@@ -71,6 +73,7 @@ function writeTwoProfileConfig(testHome: string): void {
         model: process.env.CI_CODEMIE_MODEL ?? 'claude-sonnet-4-6',
         authServerUrl: authBase,
         authRealm: 'codemie-prod',
+        ...withTestProject(),
       },
     },
   };

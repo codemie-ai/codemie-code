@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel } from './test-env.js';
+import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel, getCodemieTestProject } from './test-env.js';
 
 // Slug used for the test assistant agent file
 const CI_ASSISTANT_SLUG = 'ci-assistant';
@@ -107,7 +107,8 @@ export function writeJwtProfile(codemieHome: string, overrides: JwtProfileOverri
     authRealm: overrides.authRealm ?? 'codemie-prod',
   };
   if (overrides.jwtToken) profile.jwtToken = overrides.jwtToken;
-  if (overrides.codeMieProject) profile.codeMieProject = overrides.codeMieProject;
+  const codeMieProject = overrides.codeMieProject ?? getCodemieTestProject();
+  if (codeMieProject) profile.codeMieProject = codeMieProject;
 
   const config: Record<string, unknown> = { version: 2, activeProfile: profileName, profiles: { [profileName]: profile } };
   mkdirSync(codemieHome, { recursive: true });

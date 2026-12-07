@@ -27,6 +27,7 @@ import {
   jwtCleanEnv,
   ssoCleanEnv,
   getLatestMetricsRecord,
+  withTestProject,
   getTestEnvFlagOrDefault,
 } from '../helpers/index.js';
 
@@ -54,6 +55,7 @@ function writeProfileWithModel(codemieHome: string, profileName: string, model: 
         model,
         timeout: 300,
         debug: false,
+        ...withTestProject(),
       }
     : {
         name: profileName,
@@ -62,6 +64,7 @@ function writeProfileWithModel(codemieHome: string, profileName: string, model: 
         codeMieUrl: process.env.CI_CODEMIE_URL ?? '',
         baseUrl: `${ciCodemieUrl}/code-assistant-api`,
         model,
+        ...withTestProject(),
       };
   mkdirSync(codemieHome, { recursive: true });
   writeFileSync(

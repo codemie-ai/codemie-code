@@ -8,7 +8,8 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { delimiter, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 
 function parseDotEnvFile(filePath: string): Record<string, string> {
   try {
@@ -138,4 +139,34 @@ export function getCodemieTestUrl(): string {
  */
 export function getCodemieTestModel(): string {
   return getTestEnvValue('CI_CODEMIE_MODEL', DEFAULT_CODEMIE_TEST_MODEL, ['CODEMIE_MODEL']);
+}
+
+/**
+ * Shared project that `codemie setup` last saved (`workspace.codeMieProject`) in the
+ * developer's real ~/.codemie config, or undefined when there is none.
+ */
+function readSharedCodemieProject(): string | undefined {
+  try {
+    const config = JSON.parse(
+      readFileSync(join(homedir(), '.codemie', 'codemie-cli.config.json'), 'utf-8'),
+    ) as { workspace?: { codeMieProject?: unknown } };
+    const project = config.workspace?.codeMieProject;
+    return typeof project === 'string' && project.trim() ? project.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the CodeMie project written into generated test profiles.
+ *
+ * Since every global profile owns its project (EPMCDME-16519), a profile without
+ * one makes an interactive launch stop at the "CodeMie project for profile" picker
+ * and a task launch warn on stderr. Test profiles therefore carry a project:
+ * CI_CODEMIE_PROJECT / CODEMIE_PROJECT when set, else the shared project setup
+ * last saved — the one these tests used before profiles had their own.
+ * Undefined when nothing supplies one (the profile is then written without it).
+ */
+export function getCodemieTestProject(): string | undefined {
+  return getTestEnvValue('CI_CODEMIE_PROJECT', '', ['CODEMIE_PROJECT']) || readSharedCodemieProject();
 }

@@ -1,12 +1,25 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel } from './test-env.js';
+import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel, getCodemieTestProject } from './test-env.js';
 
 const SSO_PROFILE_NAME = 'sso-autotest';
 
 function getCodemieConfigDir(): string {
   return join(homedir(), '.codemie');
+}
+
+/**
+ * Write-temp-then-rename so a concurrent reader of this shared, real config file (another
+ * `agent` project worker running setupSsoAutotestProfile()/teardownSsoAutotestProfile() in
+ * parallel against the same ~/.codemie/codemie-cli.config.json — vitest's agent project
+ * defaults to 2 workers) always sees either the complete old file or the complete new one,
+ * never a truncated/partial write from writeFileSync's open-with-truncate step.
+ */
+function writeConfigAtomic(configFilePath: string, config: unknown): void {
+  const tmpPath = `${configFilePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(config, null, 2));
+  renameSync(tmpPath, configFilePath);
 }
 
 function buildSsoProfile(): Record<string, unknown> {
@@ -21,7 +34,17 @@ function buildSsoProfile(): Record<string, unknown> {
     model: getCodemieTestModel(),
     timeout: 300,
     debug: false,
+    ...withTestProject(),
   };
+}
+
+/**
+ * `{ codeMieProject }` for a generated test profile, or `{}` when no project is
+ * known — see getCodemieTestProject(). Spread into every SSO test profile.
+ */
+export function withTestProject(): { codeMieProject?: string } {
+  const project = getCodemieTestProject();
+  return project ? { codeMieProject: project } : {};
 }
 
 /**
@@ -34,6 +57,9 @@ export function writeSsoProfile(codemieHome: string): void {
     version: 2,
     activeProfile: SSO_PROFILE_NAME,
     profiles: { [SSO_PROFILE_NAME]: buildSsoProfile() },
+    // An undefined workspace makes migration 007 treat this fresh home as a legacy config and move
+    // the profile's CodeMie project out of it, reopening the interactive project picker.
+    workspace: {},
   };
   mkdirSync(codemieHome, { recursive: true });
   writeFileSync(join(codemieHome, 'codemie-cli.config.json'), JSON.stringify(config, null, 2), 'utf-8');
@@ -68,10 +94,15 @@ export function setupSsoAutotestProfile(): string | undefined {
   const configFilePath = join(configDir, 'codemie-cli.config.json');
 
   let originalActiveProfile: string | undefined;
+  let existingProject: string | undefined;
   if (existsSync(configFilePath)) {
     try {
       const existing = JSON.parse(readFileSync(configFilePath, 'utf-8')) as Record<string, unknown>;
       originalActiveProfile = existing.activeProfile as string | undefined;
+      const existingProfile = (existing.profiles as Record<string, Record<string, unknown>> | undefined)?.[
+        SSO_PROFILE_NAME
+      ];
+      if (typeof existingProfile?.codeMieProject === 'string') existingProject = existingProfile.codeMieProject;
     } catch { /* ignore parse errors */ }
   }
 
@@ -81,9 +112,15 @@ export function setupSsoAutotestProfile(): string | undefined {
   if (existsSync(configFilePath)) {
     try { config = JSON.parse(readFileSync(configFilePath, 'utf-8')) as Record<string, unknown>; } catch { /* use defaults */ }
   }
-  (config.profiles as Record<string, unknown>)[SSO_PROFILE_NAME] = buildSsoProfile();
+  const profile = buildSsoProfile();
+  // Profiles own their project (EPMCDME-16519) and that binding is meant to stick across
+  // relaunches. withTestProject() only supplies one when CI_CODEMIE_PROJECT/CODEMIE_PROJECT is
+  // set or the legacy workspace.codeMieProject fallback resolves — when neither does, don't
+  // reset an already-bound project back to none and reopen the interactive project picker.
+  if (!('codeMieProject' in profile) && existingProject) profile.codeMieProject = existingProject;
+  (config.profiles as Record<string, unknown>)[SSO_PROFILE_NAME] = profile;
   config.activeProfile = SSO_PROFILE_NAME;
-  writeFileSync(configFilePath, JSON.stringify(config, null, 2));
+  writeConfigAtomic(configFilePath, config);
 
   return originalActiveProfile;
 }
@@ -98,7 +135,7 @@ export function teardownSsoAutotestProfile(originalActiveProfile: string | undef
     try {
       const config = JSON.parse(readFileSync(configFilePath, 'utf-8')) as Record<string, unknown>;
       config.activeProfile = originalActiveProfile;
-      writeFileSync(configFilePath, JSON.stringify(config, null, 2));
+      writeConfigAtomic(configFilePath, config);
     } catch { /* ignore restore errors */ }
   }
 }
