@@ -311,6 +311,65 @@ describe('privacy continuity and stop durability', () => {
       expect(after.holds?.session).toBeUndefined(); // not held publication_stopped: status cannot read "Rejected by backend"
     });
 
+    it('a daemon that died during an auth retry: the first answer does not count, the range is re-sent and the session goes on', async () => {
+      const d = await daemon();
+      await seed(d, newContract);
+      fetchMock
+        .mockImplementationOnce(async () => new Response('', { status: 401 })) // answered: the token expired
+        .mockImplementationOnce(() => new Promise<Response>(() => undefined)); // the retry hangs: the daemon is killed mid-flight
+      void send(d);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+      const restarted = await daemon();
+      fetchMock.mockImplementation(async () => json(200, {}, echoed));
+      await restarted.processSessionTick(SESSION, credentials as never);
+      await send(restarted);
+
+      expect(fetchMock).toHaveBeenCalledTimes(3); // the 401, the hung retry and exactly one re-send
+      expect(await markerReason(restarted)).toBeUndefined();
+      expect(await restarted.sm.isStopped(restarted.key)).toBe(false);
+      const after = (await restarted.status.readStatus(SESSION))!;
+      expect(after.cursors.hooks).toBe(LINE.length);
+      expect(after.sendCheckpoint).toBeUndefined();
+    });
+
+    it('an interrupted OTel window is re-sent as exactly the checkpointed range, never with bytes appended after it', async () => {
+      const { readFileSync } = await import('node:fs');
+      const OTEL_SESSION = 'sess-0001-fixture'; // the id and project the protobuf fixture carries
+      const window = readFileSync(new URL('./fixtures/logs-ok-session-id-and-project.bin', import.meta.url));
+      const d = await daemon();
+      const key = d.rs.recordKey(d.id.api_identity, d.id.owner_hash, OTEL_SESSION);
+      await d.rs.createOrRead(key, {
+        session_id: OTEL_SESSION, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', organization: 'Acme',
+        project: 'proj-alpha', project_source: 'none', api_identity: d.id.api_identity, owner_hash: d.id.owner_hash, ...newContract,
+      } as never);
+      await d.spool.appendSpool(OTEL_SESSION, 'hooks', LINE.replace(SESSION, OTEL_SESSION).replace('Proj A', 'proj-alpha'), ['proj-alpha']);
+      await d.spool.appendSpool(OTEL_SESSION, 'logs', window);
+      const seeded = (await d.status.readStatus(OTEL_SESSION))!;
+      await d.status.writeStatus(OTEL_SESSION, { ...seeded, sendMode: 'evidence', evidenceMarked: true });
+
+      fetchMock
+        .mockImplementationOnce(async () => json(200, {}, echoed)) // the hooks request
+        .mockImplementationOnce(() => new Promise<Response>(() => undefined)); // the logs request: the daemon is killed mid-flight
+      void d.forwardSession(OTEL_SESSION, false, credentials as never);
+      await vi.waitFor(async () => expect((await d.status.readStatus(OTEL_SESSION))?.sendRange?.stream).toBe('logs'));
+      expect((await d.status.readStatus(OTEL_SESSION))!.sendRange).toEqual({ stream: 'logs', cursor: 0, end: window.length });
+      await d.spool.appendSpool(OTEL_SESSION, 'logs', window); // written after the interrupted send began
+
+      const restarted = await daemon();
+      fetchMock.mockImplementation(async () => json(200, {}, echoed));
+      await restarted.processSessionTick(OTEL_SESSION, credentials as never);
+      await restarted.forwardSession(OTEL_SESSION, false, credentials as never);
+
+      const logCalls = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/logs'));
+      expect(logCalls.length).toBeGreaterThanOrEqual(2);
+      expect(Buffer.compare(Buffer.from(logCalls[1][1].body as Uint8Array), window)).toBe(0); // exactly [cursor, end)
+      expect(await restarted.sm.isStopped(key)).toBe(false);
+      const after = (await restarted.status.readStatus(OTEL_SESSION))!;
+      expect(after.cursors.logs).toBeGreaterThanOrEqual(window.length);
+      expect(after.sendCheckpoint).toBeUndefined();
+    });
+
     it('a checkpoint that cannot be written means no request at all', async () => {
       const d = await daemon();
       await seed(d, newContract);

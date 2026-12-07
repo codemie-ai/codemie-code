@@ -70,7 +70,12 @@ export async function owedStop(key: string, sessionId: string, status: SessionSt
  * POST leaves it for `owedStop` / `interruptedRange`.
  */
 export async function beginSend(key: string, sessionId: string, range: SendRange): Promise<boolean> {
-  if (inflight.has(key)) return true; // an auth / stale-policy retry of the same send: already durable
+  if (inflight.has(key)) {
+    // An auth / stale-policy / contract-refresh retry of the same send: the checkpoint is already durable, but the first
+    // response's answer must go, or a death during the retry would read as an answer that could not be processed.
+    await clearAnswered(sessionId);
+    return true;
+  }
   try {
     await withSessionLock(sessionId, async () => {
       const status = await readStatus(sessionId);
