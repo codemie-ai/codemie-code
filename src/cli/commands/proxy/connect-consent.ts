@@ -17,7 +17,7 @@ import type { RefusalResult } from '@/providers/plugins/sso/proxy/plugins/otlp-s
 import { backgroundDestination, spoolSegment } from '../shared/analytics-collection/destination.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { ToolExecutionError } from '@/utils/errors.js';
-import { isDaemonAlive, isOlderDaemon, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
+import { isDaemonAlive, lacksConsentProtocol, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
@@ -62,14 +62,14 @@ const FILES_LEFT_TEXT = `stopped, nothing of it is sent; its held data is still 
 const NOT_STOPPED_TEXT = `not stopped yet: run \`${REVOKE_COMMAND}\` again before granting consent`;
 
 /**
- * The state of a live daemon that cannot enforce a stored "no": one started by an older CLI, or one of the same version
- * without the consent protocol marker (`isOlderDaemon`). It may still send. Null with no daemon alive, one that
- * enforces the answer, or a state that cannot be read.
+ * The state of a live daemon that cannot enforce a stored "no": its consent protocol is missing or below this CLI's
+ * (`lacksConsentProtocol`), whatever its version. It may still send. Null with no daemon alive, one that enforces the
+ * answer (an earlier version at the current protocol included: it is not interrupted), or a state that cannot be read.
  */
 async function olderDaemonState(): Promise<DaemonState | null> {
   try {
     const state = await readState();
-    return state !== null && (await isDaemonAlive(state)) && (await isOlderDaemon(state)) ? state : null;
+    return state !== null && (await isDaemonAlive(state)) && lacksConsentProtocol(state) ? state : null;
   } catch {
     return null;
   }

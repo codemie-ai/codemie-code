@@ -24,12 +24,22 @@ export async function isOlderVersionDaemon(state: Pick<DaemonState, 'version'>):
 }
 
 /**
+ * Whether the daemon cannot enforce the consent answers this CLI records: its consent protocol is missing, not a number
+ * or below `DAEMON_CONSENT_PROTOCOL`. Its version does not count: a daemon of an earlier version at the current protocol
+ * enforces a stored "no" itself. What depends on consent enforcement (killing a daemon instead of letting it run its
+ * final spool flush, replacing it before a refusal is stored) uses this.
+ */
+export function lacksConsentProtocol(state: Pick<DaemonState, 'consentProtocol'>): boolean {
+  return typeof state.consentProtocol !== 'number' || state.consentProtocol < DAEMON_CONSENT_PROTOCOL;
+}
+
+/**
  * Whether the daemon cannot do what this CLI's daemon does and is replaced: one started by an older CLI version
  * (`isOlderVersionDaemon`), or one whose consent protocol is missing, not a number or below `DAEMON_CONSENT_PROTOCOL`
  * (it cannot enforce the consent answers this CLI records, even at the same version).
  */
 export async function isOlderDaemon(state: Pick<DaemonState, 'version' | 'consentProtocol'>): Promise<boolean> {
   if (state.version === undefined) return true;
-  if (typeof state.consentProtocol !== 'number' || state.consentProtocol < DAEMON_CONSENT_PROTOCOL) return true;
+  if (lacksConsentProtocol(state)) return true;
   return isOlderVersionDaemon(state);
 }

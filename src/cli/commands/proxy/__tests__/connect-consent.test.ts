@@ -263,6 +263,22 @@ describe('connect consent step', () => {
       expect(printed().some((line) => line.includes('codemie proxy restart'))).toBe(false);
     });
 
+    it('a live daemon of an earlier version at the current consent protocol enforces the no itself: it is not stopped', async () => {
+      daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso', version: '0.0.1', consentProtocol: 1 });
+      daemon.isDaemonAlive.mockResolvedValue(true);
+      daemon.isOlderDaemon.mockResolvedValue(true);
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      const k = await key();
+      const held = await seedHeld('held-1', 'Secret-Project-Name', k);
+
+      expect((await recordConnectConsent(k, 'no')).ok).toBe(true);
+
+      expect(daemon.stopDaemon).not.toHaveBeenCalled();
+      expect(daemon.startFromState).not.toHaveBeenCalled();
+      expect(await held()).toBe(false);
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+    });
+
     it('a daemon that cannot enforce the no and does not start again is a failed result with the reason', async () => {
       daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' });
       daemon.isDaemonAlive.mockResolvedValue(true);

@@ -49,6 +49,7 @@ vi.mock('../daemon-manager.js', async (importOriginal) => {
   return {
     isDaemonAlive: actual.isDaemonAlive,
     isOlderDaemon: actual.isOlderDaemon,
+    lacksConsentProtocol: actual.lacksConsentProtocol,
     checkStatus: vi.fn(),
     readState: vi.fn(),
     writeState: vi.fn(),
@@ -1738,16 +1739,31 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
     });
 
-    /** A daemon of an older CLI runs: connect replaces it before the targets are written. */
-    async function withOlderDaemon(): Promise<void> {
+    /**
+     * A daemon of an older CLI without the consent protocol marker runs (`extra`: more of its state): connect replaces
+     * it before the targets are written.
+     */
+    async function withOlderDaemon(extra: Record<string, unknown> = {}): Promise<void> {
       await withFreshDaemon();
       const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
       vi.mocked(stopDaemon).mockResolvedValue(true);
       vi.mocked(checkStatus).mockResolvedValue({
         running: true,
-        state: daemonState({ syncCodeMieUrl: 'https://x.example.com', version: '0.0.0' }) as Awaited<ReturnType<typeof checkStatus>>['state'],
+        state: daemonState({ syncCodeMieUrl: 'https://x.example.com', version: '0.0.0', consentProtocol: undefined, ...extra }) as Awaited<ReturnType<typeof checkStatus>>['state'],
       });
     }
+
+    it('Decline with a daemon of an earlier version at the current consent protocol: it enforces the no, so it is stopped gracefully', async () => {
+      await withOlderDaemon({ consentProtocol: 1 });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(stopDaemon).toHaveBeenCalledWith();
+      expect(stopDaemon).not.toHaveBeenCalledWith({ graceful: false });
+    });
 
     it('Decline with a daemon that cannot enforce the no running: it is killed, not sent SIGTERM, before the no is recorded', async () => {
       await withOlderDaemon();

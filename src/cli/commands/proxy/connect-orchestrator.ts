@@ -27,6 +27,7 @@ import {
   clearLegacyClientIdentity,
   hasLegacyClientIdentity,
   isOlderDaemon,
+  lacksConsentProtocol,
   readConnectionRecord,
   readState,
   spawnDaemon,
@@ -594,7 +595,8 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * check, or `restartDaemon` is replaced; `adoptLive` takes any running daemon as it is.
  * `writeRecord: false` writes nothing into the connection record. With
  * `killOlder` (a consent "no" is being recorded or already stands), a daemon
- * that cannot enforce the answer (`isOlderDaemon`) is killed, not sent SIGTERM:
+ * that cannot enforce the answer (`lacksConsentProtocol`; an earlier version at
+ * the current protocol enforces it and is stopped gracefully) is killed, not sent SIGTERM:
  * its final spool flush would send under rules this CLI no longer applies; its
  * spool stays for the daemon started here. One that is still alive afterwards
  * throws, so nothing is started and no answer is confirmed while it can send.
@@ -644,7 +646,7 @@ export async function ensureDaemon(
     } else if (!matches) {
       logger.status('Restarting proxy to match the requested profile, port, project, provider, target URL and model...');
     }
-    if (older && killOlder) {
+    if (killOlder && state && lacksConsentProtocol(state)) {
       // A "no" is at stake: a daemon that survives the kill can still send under the old rules, so nothing goes on.
       if (!(await stopDaemon({ graceful: false }))) {
         throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the consent answer is not enforced yet; stop it and run connect again');
