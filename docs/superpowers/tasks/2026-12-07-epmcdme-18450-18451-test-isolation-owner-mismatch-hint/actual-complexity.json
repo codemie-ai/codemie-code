@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-07T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 11 files (maps to XL), but only 4 are production modules (analytics-project-report, session-lines, session-state, shared analytics-collection destination); 5 are existing proxy test files and 2 are docs (COMMANDS.md, PROXY-AND-ANALYTICS.md). No new files and no manifest changes. The file count overstates the effort." },
+    { "dimension": "component_scope", "reason": "Remediation-hint and earlier-destination binding logic spans the proxy command reporting modules (doctor, session lines/state, analytics project report) and the shared analytics-collection destination resolver: 3-4 components across 2 areas, all following existing patterns." },
+    { "dimension": "technical_risk", "reason": "The changes are hint text and state-classification fixes that reuse the existing profile login --url remediation and the earlier_destination binding, plus home-directory isolation for one test. Rollback is trivial and there are no auth or data-path changes." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

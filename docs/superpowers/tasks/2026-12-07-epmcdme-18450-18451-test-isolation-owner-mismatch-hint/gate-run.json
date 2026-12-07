@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18450_test-isolation-owner-mismatch-hint",
+  "head": "fcc3f314e99efe2152ce6c14d76e38d17ce63843",
+  "runner": "npm",
+  "started_at": "2026-12-07T18:08:40Z",
+  "completed_at": "2026-12-07T18:23:32Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1984,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5100,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6795,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 12036,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 206800,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "790 files / 14963 tests passed"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 199224,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "3 failed: codemie-code-global-config-isolation.test.ts (stderr: package manager failed to install codemie-opencode-darwin-arm64; package is present in symlinked node_modules) and 2 in hook-stdout.test.ts (codemie list did not exit within 20000ms; passed in the full-ci rerun, likely timing). Neither test file is in the branch diff."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 837,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\". The script scans only staged changes; CI Security job (reusable-secrets-detection) runs the scan for real. Stage the branch changes to run it locally."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1141,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 13442,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 411084,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "license/lint/build/unit passed; cli project failed 1 test: codemie-code-global-config-isolation.test.ts (same native-binary failure). Hook gates (lint-staged eslint + adjacent vitest, typecheck, validate:secrets, commitlint) and CI steps (license, lint, build, unit, cli, secrets-detection) are all covered by guide gates; no extra hook/ci gates added."
+    }
+  ],
+  "failures": {
+    "integration": "+\n+ [010-clear-cloned-profile-identity] Clear CodeMie identity cloned onto every global profile by the reverted #701 migration\n+ ⊘ Skipped: pr701-not-applied\n+\n+ [011-localize-otlp-hook-commands] Rewrite installed claude-code-otlp hook commands to the absolute codemie path\n+ ⊘ Skipped: no-settings\n+\n+ [012-heal-gemini-hook-cmd-shim] Rewrite installed Gemini hook commands to the codemie .cmd shim on Windows\n+ ⊘ Skipped: not-windows\n+\n+\n+ It seems that your package manager failed to install the right version of the codemie CLI for your platform. You can try manually installing the \"codemie-opencode-darwin-arm64\" package\n+\n+ ✗ Failed to run CodeMie Code\n+\n+ CodeMie Code exited with code 1\n+\n+\n\n ❯ tests/integration/codemie-code-global-config-isolation.test.ts:94:41\n     92|     expect(result.error, describeRun(result)).toBeUndefined();\n     93|     // The engine started a session with the requested model, so it re…\n     94|     expect(output, describeRun(result)).toContain(`build · ${MODEL}`);…\n       |                                         ^\n     95|\n     96|     expect(output, describeRun(result)).not.toMatch(BROKEN_TOOL_LOAD_E…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯\n\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > a piped command prints no notice and keeps the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal the notice shows the installed version's own entry and writes the marker\nError: codemie list did not exit within 20000ms\nstderr: \n ❯ Timeout._onTimeout tests/integration/hook-stdout.test.ts:140:14\n    138|       const timer = setTimeout(() => {\n    139|         child.kill('SIGKILL');\n    140|         fail(new Error(`codemie ${args.join(' ')} did not exit within …\n       |              ^\n    141|       }, RUN_TIMEOUT_MS);\n    142|       child.on('error', fail);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯\n\n\n Test Files  2 failed | 61 passed | 2 skipped (65)\n      Tests  3 failed | 522 passed | 1 expected fail | 14 skipped (540)\n   Start at  20:12:35\n   Duration  196.25s (transform 22.81s, setup 1.10s, import 75.04s, tests 941.13s, environment 26ms)\n\n",
+    "full-ci": "+ [005-skill-slug-format] Update skill directory slugs to include project/scope suffix for uniqueness\n+ ⊘ Skipped: undefined\n+\n+ [006-resolve-hook-command-paths] Rewrite installed Claude/Gemini hook commands to the absolute codemie path\n+ ⊘ Skipped: nothing-to-rewrite\n+\n+ [007-decouple-provider-workspace-config] Decouple repo/tooling-context fields from ProviderProfile into a scope-level WorkspaceConfig\n+ ⊘ Skipped: undefined\n+\n+ [008-repair-hook-shell-and-stale-paths] Repair installed hook commands: missing codemie paths and PowerShell call operator\n+ ⊘ Skipped: nothing-to-rewrite\n+\n+ [009-raise-otlp-prompt-hook-timeout] Raise the installed claude-code-otlp UserPromptSubmit hook timeout for the SSO sign-in wait\n+ ⊘ Skipped: no-settings\n+\n+ [010-clear-cloned-profile-identity] Clear CodeMie identity cloned onto every global profile by the reverted #701 migration\n+ ⊘ Skipped: pr701-not-applied\n+\n+ [011-localize-otlp-hook-commands] Rewrite installed claude-code-otlp hook commands to the absolute codemie path\n+ ⊘ Skipped: no-settings\n+\n+ [012-heal-gemini-hook-cmd-shim] Rewrite installed Gemini hook commands to the codemie .cmd shim on Windows\n+ ⊘ Skipped: not-windows\n+\n+\n+ It seems that your package manager failed to install the right version of the codemie CLI for your platform. You can try manually installing the \"codemie-opencode-darwin-arm64\" package\n+\n+ ✗ Failed to run CodeMie Code\n+\n+ CodeMie Code exited with code 1\n+\n+\n\n ❯ tests/integration/codemie-code-global-config-isolation.test.ts:94:41\n     92|     expect(result.error, describeRun(result)).toBeUndefined();\n     93|     // The engine started a session with the requested model, so it re…\n     94|     expect(output, describeRun(result)).toContain(`build · ${MODEL}`);…\n       |                                         ^\n     95|\n     96|     expect(output, describeRun(result)).not.toMatch(BROKEN_TOOL_LOAD_E…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\n\n\n Test Files  1 failed | 62 passed | 2 skipped (65)\n      Tests  1 failed | 524 passed | 1 expected fail | 14 skipped (540)\n   Start at  20:21:02\n   Duration  149.17s (transform 21.10s, setup 1.03s, import 69.70s, tests 686.41s, environment 9ms)\n\n"
+  }
+}
