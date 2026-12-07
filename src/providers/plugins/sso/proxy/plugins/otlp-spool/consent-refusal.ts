@@ -6,6 +6,7 @@ import { isSafeSessionId } from '@/agents/core/session-id.js';
 import { listAnswers } from '@/agents/core/evidence/project-consent.js';
 import { readRecord, recordKey, type EvidenceFields } from '@/agents/core/evidence/record-store.js';
 import { stopReason, writeStop } from '@/agents/core/evidence/stop-marker.js';
+import { revocationStops } from '@/agents/core/evidence/session-scope.js';
 import { entryFirstAt, fpDirName, pendingOwnerDir, type PendingOwnerEntry } from '@/agents/core/evidence/owner-pending.js';
 import { acquireForwardLock } from './forward-lock.js';
 import type { EvidenceIdentity } from './hold-release.js';
@@ -66,7 +67,8 @@ async function isGoverned(
   holdReason?: string
 ): Promise<boolean> {
   if (fields.funding_route === undefined || fields.agent !== undefined) return false;
-  if (fields.consent_ref || holdReason === 'work_consent_required') return true;
+  // An API-key session's consent does not make it governed: only a Personal classification or a consent hold does.
+  if ((fields.consent_ref && revocationStops(fields)) || holdReason === 'work_consent_required') return true;
   if ((await stopReason(key)) === 'consent_revoked') return true;
   const verdict = await readVerdictState(key);
   if (verdict.state === 'unreadable') throw new Error('The verdict cannot be read');

@@ -2,12 +2,12 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { logger } from '@/utils/logger.js';
 import { buildAttributionHeaders } from '../header-injection.plugin.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
-import { isProxyOrigin, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
+import { readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 import type { SSOAuth } from '../../../auth/index.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { consentStatus } from '@/agents/core/evidence/consent-store.js';
-import { currentGeneration, hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
+import { consentScope, currentGeneration, hasScopeEvidence, revocationStops } from '@/agents/core/evidence/session-scope.js';
 import { stopIntentPending } from './stop-intent.js';
 import { classifySession, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import { publicationMode, type PublicationMode } from './publication-mode.js';
@@ -58,9 +58,11 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
       return false;
     }
     if (record.consent_ref) {
-      const consent = await consentStatus(record.consent_ref, scopeOf(record));
+      const consent = await consentStatus(record.consent_ref, consentScope(record));
       if (consent === 'unknown') return false;
       if (consent === 'revoked') {
+        // An API-key session is not stopped: its classification holds it if it needs a consent (`consentInForce`).
+        if (!revocationStops(record)) return true;
         await writeStop(key, 'consent_revoked', record.session_id);
         return false;
       }
@@ -70,8 +72,6 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
     return false;
   }
 }
-
-const scopeOf = (r: EvidenceRecord) => ({ owner_hash: r.owner_hash, api_identity: r.api_identity, project: r.project ?? '', proxyProject: isProxyOrigin(r) });
 
 /**
  * Evidence headers (spec item 6; backend `EVIDENCE_HEADERS`), from the record's frozen values and

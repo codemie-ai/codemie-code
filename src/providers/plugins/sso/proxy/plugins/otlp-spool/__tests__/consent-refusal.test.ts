@@ -499,4 +499,71 @@ describe('consent refusal (applyRefusals)', () => {
       expect(await fixture.pendingFiles('both')).toBe(0);
     });
   });
+
+  describe('an API-key session that froze a consent (EPMCDME-18447)', () => {
+    const CONSENT_REF = '0123456789abcdef';
+    const apiKey = { funding_route: 'api_based', consent_ref: CONSENT_REF };
+
+    /** Work sessions of project Work: API-key ones (one Personal) and a subscription one, all with a frozen consent. */
+    async function seed(fixture: Awaited<ReturnType<typeof setup>>): Promise<void> {
+      await fixture.session('api-work', { over: apiKey });
+      await fixture.session('api-work-seg', { over: apiKey, inSegment: true });
+      await fixture.pending('api-work-pend', apiKey);
+      await fixture.session('api-personal', { over: apiKey, personal: true });
+      await fixture.session('subscription', { over: { consent_ref: CONSENT_REF } });
+    }
+
+    async function expectWorkSessionsKept(fixture: Awaited<ReturnType<typeof setup>>, before: Map<string, string>): Promise<void> {
+      const kept = ['api-work', 'api-work-seg', 'api-work-pend'];
+      for (const sid of kept) expect(await fixture.stopReasonOf(sid), sid).toBeUndefined();
+      expect(await fixture.spoolFiles('api-work')).not.toEqual([]);
+      expect(await fixture.spoolFiles('api-work-seg', true)).not.toEqual([]);
+      expect(await fixture.pendingFiles('api-work-pend')).toBe(1);
+      const after = await tree(home);
+      const files = [...before].filter(([path]) => kept.some((sid) => path.includes(`${sid}.`)));
+      expect(files.length).toBeGreaterThan(kept.length);
+      for (const [path, bytes] of files) expect(after.get(path), path).toBe(bytes);
+    }
+
+    it('refuseProject keeps an API-key work session and stops the subscription and Personal ones', async () => {
+      const fixture = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await seed(fixture);
+      const before = await tree(home);
+
+      const results = await refuseProject(fixture.identity, 'Work', { segment: fixture.segment });
+
+      expect(results?.map((r) => `${r.sessionId}:${r.outcome}`).sort()).toEqual(['api-personal:deleted', 'subscription:deleted']);
+      expect(await fixture.stopReasonOf('subscription')).toBe('consent_revoked');
+      expect(await fixture.stopReasonOf('api-personal')).toBe('consent_revoked');
+      expect(await fixture.spoolFiles('subscription')).toEqual([]);
+      expect(await fixture.spoolFiles('api-personal')).toEqual([]);
+      await expectWorkSessionsKept(fixture, before);
+    });
+
+    it('applyRefusals under a stored "no" keeps an API-key work session and stops the subscription and Personal ones', async () => {
+      const fixture = await setup();
+      await seed(fixture);
+      await fixture.refuse();
+      const before = await tree(home);
+
+      expect(await fixture.applyRefusals(fixture.identity, { segment: fixture.segment })).toBe(2);
+
+      expect(await fixture.stopReasonOf('subscription')).toBe('consent_revoked');
+      expect(await fixture.stopReasonOf('api-personal')).toBe('consent_revoked');
+      expect(await fixture.spoolFiles('subscription')).toEqual([]);
+      expect(await fixture.spoolFiles('api-personal')).toEqual([]);
+      await expectWorkSessionsKept(fixture, before);
+    });
+
+    it('an API-key session held for a work consent is still stopped and deleted', async () => {
+      const fixture = await setup();
+      const { refuseProject } = await import('../consent-refusal.js');
+      await fixture.session('api-held', { over: apiKey, hold: 'work_consent_required' });
+
+      expect(await refuseProject(fixture.identity, 'Work', { segment: fixture.segment })).toEqual([{ sessionId: 'api-held', outcome: 'deleted' }]);
+      expect(await fixture.stopReasonOf('api-held')).toBe('consent_revoked');
+      expect(await fixture.spoolFiles('api-held')).toEqual([]);
+    });
+  });
 });
