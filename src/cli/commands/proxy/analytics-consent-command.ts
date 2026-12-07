@@ -12,12 +12,16 @@ import { resolveProjectRoot } from '@/utils/project-root.js';
 import { renderHint } from '@/utils/hint.js';
 import { canonicalizePath } from '@/agents/core/project-allowlist.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
+import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { consentStorePath, disconnectAllFolders, disconnectFolder, listConsents } from '@/agents/core/evidence/consent-store.js';
 import { listAnswers, projectConsentPath, writeAnswer, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { backgroundDestination, type AnalyticsDestination } from '../shared/analytics-collection/destination.js';
+import { readStoredDestination } from '../shared/analytics-collection/stored-destination.js';
+import { readConnectionRecord, readState } from './daemon-manager.js';
 import { printPlainNotice } from './session-analytics-notice.js';
-import { CONSENT_GRANT_COMMAND, applyRefusalWithoutDaemon } from './connect-consent.js';
+import { CONSENT_GRANT_COMMAND, refuseConsent } from './connect-consent.js';
 import { DEPRECATION_REMOVE_ON, deprecatedCommand } from '../../deprecation.js';
 import {
   RESEND_COMMAND,
@@ -30,6 +34,8 @@ import {
 
 /** The bare connect command a hint names: it saves the background destination. */
 const CONNECT_COMMAND = 'codemie proxy connect';
+/** The bare start command a hint names: with `--profile` it records that profile in proxy-connection.json. */
+const START_COMMAND = 'codemie proxy start';
 
 /** The folder-management actions apply to Claude Code only; the Copilot connectors have no work consent. */
 export function assertClaudeOnly(opts: ConnectorOptions): void {
@@ -38,16 +44,67 @@ export function assertClaudeOnly(opts: ConnectorOptions): void {
   }
 }
 
+export interface Identity {
+  api_identity: string;
+  owner_hash: string;
+}
+
 /**
  * The signed-in owner and backend a consent is tied to, as the stamp keys them; with a `destination`, the login usable
- * for it. Throws a `ConfigurationError` asking to sign in when there is none.
+ * for it. With the proxy stopped and no stored destination, the login of the recorded profile (the one the next start
+ * uses). Throws a `ConfigurationError` when there is none — naming the recorded profile when that is the one without a
+ * login — and when the login found is not the `destination`'s (it changed between the two lookups), so a consent key or
+ * a resend scope never mixes two selections.
  */
-export async function requireIdentity(destination?: AnalyticsDestination | null): Promise<{ api_identity: string; owner_hash: string }> {
-  const identity = await currentEvidenceIdentity(destination);
-  if (!identity) {
-    throw new ConfigurationError('Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.');
+export async function requireIdentity(destination?: AnalyticsDestination | null): Promise<Identity> {
+  const identity = await currentEvidenceIdentity(destination, { recordedProfile: true });
+  if (!identity) throw new ConfigurationError(await noLoginMessage());
+  if (destination && !boundTo(identity, destination)) {
+    throw new ConfigurationError('The background destination changed while this command ran. Nothing was changed: run it again.');
   }
   return identity;
+}
+
+/**
+ * Whether `identity` is the login of `destination`: same owner, required, and same environment when the destination
+ * names one (one without is named by the daemon's sync API URL, as resend does). Every destination names its owner
+ * when a login is found (`proxy connect` saves none without one, and the recorded-profile one takes the owner the
+ * identity is keyed by), so one that names none cannot be confirmed as this account's and is refused.
+ */
+function boundTo(identity: Identity, destination: AnalyticsDestination): boolean {
+  const environment = destination.environmentUrl.trim();
+  const owner = destination.owner.trim();
+  if (!owner) return false;
+  try {
+    if (environment && apiIdentity(environment) !== identity.api_identity) return false;
+    return ownerHash(owner) === identity.owner_hash;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The refusal when no login is found. With the proxy stopped and no stored destination the login looked up is the one
+ * of the profile proxy-connection.json records, which need not be the profile the last bare `proxy start` ran on: the
+ * message names that profile and the two commands that make the profile the user works with the one these commands use,
+ * also after a later `proxy stop`: `proxy start --profile` (it records that profile in proxy-connection.json) and
+ * `proxy connect --profile` (it saves that profile's destination).
+ */
+async function noLoginMessage(): Promise<string> {
+  const signIn = 'Sign in to CodeMie first (codemie profile login): the consent is tied to your account and backend.';
+  try {
+    if ((await readStoredDestination()).kind !== 'none' || (await readState())) return signIn;
+    const record = await readConnectionRecord();
+    if (!record) return signIn;
+    return (
+      `No CodeMie login was found for profile "${sanitizeDisplayText(record.profile)}", the profile proxy-connection.json records: ` +
+      'with the proxy stopped and no saved background destination, consent and resend use its account. Nothing was changed.\n' +
+      renderHint({ reason: 'To use the profile you work with, start the proxy on it', command: `${START_COMMAND} --profile <name>` }) + '\n' +
+      renderHint({ reason: 'Or save its destination', command: `${CONNECT_COMMAND} --profile <name>` })
+    );
+  } catch {
+    return signIn;
+  }
 }
 
 type GrantOptions = ConnectorOptions & { project?: string; yes?: boolean; all?: boolean };
@@ -114,7 +171,7 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
     console.log(chalk.yellow('Conversation content (prompts, tool input and output, transcripts) of Claude Code sessions of this project that are billed to a personal subscription becomes visible to the project admins.'));
     if (!(await confirmGrant(opts, 'Send analytics from personal Claude subscriptions for this project?', 'Confirmation required: re-run with --yes to record the consent.'))) return;
     await writeAnswer(key, 'yes');
-    console.log(chalk.green(`✓ Consent recorded for project ${project}. Applies to sessions that start after this.`));
+    console.log(chalk.green(`✓ Consent recorded for project ${project}.`));
     console.log(chalk.dim(`Sessions already held for lack of consent: ${RESEND_COMMAND}`));
     console.log(chalk.dim('Consenting does not turn collection on and does not change what is collected; it only authorizes sending analytics from personal Claude subscriptions.'));
     await reportEffectiveState(CLAUDE_CODE_OTLP_AGENT_NAME, resolveProjectRoot());
@@ -122,20 +179,12 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
 }
 
 /**
- * Stores the "no" for `key`: from now on governed sessions of that project, environment and owner are not sent, and
- * the held ones are stopped and deleted (here when no daemon runs, else by the daemon's next tick). The single place a
- * withdrawal is recorded.
- */
-async function refuseConsent(key: AnswerKey): Promise<void> {
-  await writeAnswer(key, 'no');
-  await applyRefusalWithoutDaemon(key);
-}
-
-/**
  * `consent revoke [path] [--all]`: removes the `work-consent.json` entries it removed before (the folder's, or the
  * all-folders one for `--all`), then stores a "no" for the whole chosen project. The removal runs first and on its own:
  * it needs only the signed-in account, so it also happens with no background destination (then no "no" is stored, and
- * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice.
+ * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice. The "no" is
+ * applied before the command returns (`refuseConsent`); a held session that could not be stopped fails the command,
+ * which then prints no closing line.
  */
 async function revokeConsent(path: string | undefined, opts: ConnectorOptions & { all?: boolean }): Promise<void> {
   await withErrorHandling(async () => {
@@ -157,7 +206,10 @@ async function revokeConsent(path: string | undefined, opts: ConnectorOptions & 
       console.log(renderHint({ reason: 'Save one, then withdraw the consent for its project', command: CONNECT_COMMAND }));
       return;
     }
-    await refuseConsent({ ...scope, project });
+    if (!(await refuseConsent({ ...scope, project }))) {
+      process.exitCode = 1;
+      return;
+    }
     console.log(chalk.green(`✓ Consent withdrawn for project ${project}: analytics from personal Claude subscriptions are not reported for it. Sessions that rely on the consent stop publishing, including queued data.`));
     console.log(chalk.dim(`To send them again: ${CONSENT_GRANT_COMMAND}`));
   });

@@ -48,6 +48,13 @@ export class AgentInstallationError extends CodeMieError {
   }
 }
 
+export class AgentUninstallationError extends CodeMieError {
+  constructor(agentName: string, reason: string) {
+    super(`Failed to uninstall agent ${agentName}: ${reason}`);
+    this.name = 'AgentUninstallationError';
+  }
+}
+
 export class ToolExecutionError extends CodeMieError {
   constructor(toolName: string, reason: string) {
     super(`Tool ${toolName} failed: ${reason}`);

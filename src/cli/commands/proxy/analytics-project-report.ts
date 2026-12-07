@@ -181,7 +181,7 @@ async function recordFindings(explicitProfile: string | undefined, held: HeldCou
     notSaved,
   ];
   if (project) {
-    const identity = await currentEvidenceIdentity();
+    const identity = await currentEvidenceIdentity(null, { recordedProfile: true });
     findings.push(...(await consentFindings(project, identity, held)));
   }
   return findings;
@@ -268,8 +268,8 @@ function noProjectWarning(profile: string | undefined): string {
 
 /**
  * The consent of `project` for one owner and environment: its answer (`yes` / `no`); with none, an earlier "all
- * folders" agreement in `work-consent.json` still counts, while folder-only entries no longer cover the project, so its
- * governed sessions wait for consent. Then the governed sessions held for consent, with the command that moves them:
+ * folders" agreement in `work-consent.json` still counts, while folder-only entries no longer cover the project for
+ * new sessions, which wait for consent. Then the governed sessions held for consent, with the command that moves them:
  * `consent grant` while the project has no yes (no answer, or a no), `analytics resend` once a yes stands (a stored
  * yes, or the earlier "all folders" agreement), since granting again changes nothing for them. None of the answer lines
  * without an identity (signed out); a warning instead when the project is not a Latin-1 header value, which no consent
@@ -318,7 +318,7 @@ async function answerFindings(
   if (listed.entries.length > 0) {
     return said({
       level: 'warn',
-      message: `Consent for project ${project}: not answered; folder consents no longer cover it, so its governed sessions wait for consent`,
+      message: `Consent for project ${project}: not answered; folder consents no longer cover it for new sessions, which wait for consent`,
       fix: grant,
     });
   }

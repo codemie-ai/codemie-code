@@ -164,6 +164,16 @@ export abstract class BaseExtensionInstaller {
    */
   protected abstract getCriticalFiles(): string[];
 
+  /**
+   * Get the hooks file path (relative to base directory)
+   * Override for agents that read their hooks file from another place
+   *
+   * @returns Relative path to the hooks file from base directory
+   */
+  protected getHooksFileRelativePath(): string {
+    return join('hooks', 'hooks.json');
+  }
+
   // ==========================================
   // Common logic (shared across all agents)
   // ==========================================
@@ -525,12 +535,13 @@ export abstract class BaseExtensionInstaller {
   protected async localizeInstalledHooks(targetPath: string): Promise<void> {
     try {
       const { resolveCodemieBinary, rewriteHooksCommandTree } = await import('../../../utils/hook-command.js');
-      const hooksFile = join(targetPath, 'hooks', 'hooks.json');
+      const hooksFile = join(targetPath, this.getHooksFileRelativePath());
       const raw = await readFile(hooksFile, 'utf-8');
-      const parsed = JSON.parse(raw) as { hooks?: unknown };
+      // The whole document is walked: hooks sit under `hooks` for most agents, under a named group for agy.
+      const parsed: unknown = JSON.parse(raw);
       const binary = await resolveCodemieBinary();
       const powershell = this.hookHost === 'claude' && process.platform === 'win32';
-      if (rewriteHooksCommandTree(parsed.hooks, binary, powershell)) {
+      if (rewriteHooksCommandTree(parsed, binary, powershell)) {
         await writeFile(hooksFile, JSON.stringify(parsed, null, 2), 'utf-8');
         logger.info(`[${this.agentName}] Localized hook commands to ${binary}`);
       }
@@ -562,7 +573,7 @@ export abstract class BaseExtensionInstaller {
       await access(manifestPath, constants.R_OK);
 
       // Verify hooks exist (critical for extension functionality)
-      const hooksPath = join(targetPath, 'hooks', 'hooks.json');
+      const hooksPath = join(targetPath, this.getHooksFileRelativePath());
       await access(hooksPath, constants.R_OK);
 
       // Get installed version

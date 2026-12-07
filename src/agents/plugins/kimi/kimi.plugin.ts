@@ -29,6 +29,11 @@ const KIMI_SUPPORTED_VERSION = '0.42.0';
 const KIMI_MINIMUM_SUPPORTED_VERSION = '0.16.0';
 const KIMI_NATIVE_BINARY_PATH = '.kimi-code/bin/kimi';
 
+// What a Windows install.ps1 run that failed half way may leave behind
+const KIMI_WINDOWS_RUN_FAILURE_HINT =
+  'kimi.exe may already be copied to %USERPROFILE%\\.kimi-code\\bin, a kimi.exe.bak backup may exist, ' +
+  'and the user PATH may have been modified. To remove, delete that folder and its PATH entry, or restore the .bak.';
+
 const KIMI_INSTALLER_URLS = {
   macOS: 'https://code.kimi.com/kimi-code/install.sh',
   windows: 'https://code.kimi.com/kimi-code/install.ps1',
@@ -196,6 +201,8 @@ export class KimiPlugin extends BaseAgentAdapter {
           timeout: 300000,
           verifyCommand: this.metadata.cliCommand || undefined,
           versionEnvVar: 'KIMI_VERSION',
+          runFailureHint: KIMI_WINDOWS_RUN_FAILURE_HINT,
+          displayName: this.metadata.displayName,
           verifyPath:
             process.platform === 'win32'
               ? join(homedir(), '.kimi-code', 'bin', 'kimi.exe')

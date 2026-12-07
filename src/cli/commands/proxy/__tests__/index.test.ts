@@ -1871,7 +1871,7 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.includes('run codemie proxy connect'))).toBe(true);
     });
 
-    it('folder consents for another project no longer cover the analytics project: governed sessions wait, with the grant command', async () => {
+    it('folder consents for another project no longer cover the analytics project for new sessions, which wait for consent: the grant command is named', async () => {
       const { currentEvidenceIdentity } = await import('@/agents/core/evidence/hook-identity.js');
       const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
       vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
@@ -1880,7 +1880,7 @@ describe('proxy status', () => {
       vi.mocked(daemon.readConnectionRecord).mockResolvedValue({ version: 1, profile: 'work', updatedAt: '', port: 4001 });
       await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
       const lines = (await runStatus(['status'])).map(plain);
-      expect(lines.some((line) => line.includes('Consent for project P: not answered') && line.includes('folder consents no longer cover it'))).toBe(true);
+      expect(lines.some((line) => line.includes('Consent for project P: not answered') && line.includes('folder consents no longer cover it for new sessions, which wait for consent'))).toBe(true);
       expect(lines.some((line) => line.includes('codemie proxy analytics consent grant'))).toBe(true);
     });
   });
