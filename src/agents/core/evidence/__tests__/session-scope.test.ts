@@ -18,7 +18,7 @@ vi.mock('../consent-store.js', async (importOriginal) => {
 });
 vi.mock('@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js', () => ({ readClaudeAnalyticsPreferences: vi.fn() }));
 
-const { scopeViolation } = await import('../session-scope.js');
+const { consentInForce, revocationStops, scopeViolation } = await import('../session-scope.js');
 const { consentStorePath, resolveConsent } = await import('../consent-store.js');
 const { writeAnswer } = await import('../project-consent.js');
 const { apiIdentity, ownerHash } = await import('../api-identity.js');
@@ -142,5 +142,65 @@ describe('scopeViolation — a frozen folder reference against the real store', 
     writeFileSync(consentStorePath(), 'garbage');
     expect(await scopeViolation(r, facts())).toBe('folder_changed');
     expect(mocks.consentStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('scopeViolation — an API-key session with a revoked consent (EPMCDME-18447)', () => {
+  const facts = { cwd: '/repo', projectAtCwd: 'epm-cdme', generation: 0 };
+
+  it('is no stop: the session goes on with no consent', async () => {
+    mocks.consentStatus.mockResolvedValue('revoked');
+    const r = record({ po: 'p', consent_ref: 'abcdef0123456789', funding_route: 'api_based' });
+    expect(await scopeViolation(r, facts)).toBeUndefined();
+  });
+
+  it('a subscription session with the same revoked consent is still consent_revoked', async () => {
+    mocks.consentStatus.mockResolvedValue('revoked');
+    const r = record({ po: 'p', consent_ref: 'abcdef0123456789', funding_route: 'subscription' });
+    expect(await scopeViolation(r, facts)).toBe('consent_revoked');
+  });
+
+  it('an API-key session whose consent cannot be told is still unknown', async () => {
+    mocks.consentStatus.mockResolvedValueOnce('revoked').mockResolvedValueOnce('unknown');
+    const r = record({ po: 'p', consent_ref: 'abcdef0123456789', funding_route: 'api_based' });
+    expect(await scopeViolation(r, facts)).toBe('unknown');
+  });
+});
+
+describe('revocationStops', () => {
+  it.each([
+    ['api_based', false],
+    ['subscription', true],
+    ['unknown', true],
+    [undefined, true],
+  ] as const)('funding_route %s: %s', (route, stops) => {
+    expect(revocationStops({ funding_route: route as EvidenceRecord['funding_route'] })).toBe(stops);
+  });
+});
+
+describe('consentInForce', () => {
+  it('is false with no consent, without reading the store', async () => {
+    expect(await consentInForce(record({ funding_route: 'api_based' }))).toBe(false);
+    expect(await consentInForce(record())).toBe(false);
+    expect(mocks.consentStatus).not.toHaveBeenCalled();
+  });
+
+  it("is true for a subscription session's consent without reading it (the send guard stops a revoked one)", async () => {
+    expect(await consentInForce(record({ consent_ref: 'abcdef0123456789' }))).toBe(true);
+    expect(mocks.consentStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['holds', true],
+    ['revoked', false],
+    ['unknown', 'unknown'],
+  ] as const)("reads an API-key session's consent: %s is %s", async (status, inForce) => {
+    mocks.consentStatus.mockResolvedValue(status);
+    const r = record({ po: 'p', consent_ref: 'abcdef0123456789', funding_route: 'api_based' });
+    expect(await consentInForce(r)).toBe(inForce);
+    expect(mocks.consentStatus).toHaveBeenCalledWith(
+      'abcdef0123456789',
+      { owner_hash: r.owner_hash, api_identity: r.api_identity, project: 'P', proxyProject: true }
+    );
   });
 });
