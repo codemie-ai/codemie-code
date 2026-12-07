@@ -28,6 +28,7 @@ import {
 } from '@/agents/plugins/claude-code-otlp/transcript/orchestrator.js';
 import { findSubagentFiles, readForkedSkillMarker, readSubagentMeta } from '@/agents/plugins/claude-code-otlp/transcript/subagent-usage.js';
 import { readNewLines } from '@/agents/plugins/claude-code-otlp/transcript/transcript-reader.js';
+import { skipParseStateToEnd } from '@/agents/plugins/claude-code-otlp/transcript/parse-state.js';
 import { hooksOnlyForwardAllowed } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
 import { appendSpool } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js';
 import { withSessionLock } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-lock.js';
@@ -137,7 +138,11 @@ export class CoworkEventProducer {
         return;
       }
       this.corruptPreferencesWarned = false;
-      if (!preferences.value.enabled) return;
+      if (!preferences.value.enabled) {
+        // What Cowork writes while analytics are off is never collected: each run moves every session to the end of its files.
+        for (const session of this.sessions) await this.skipToEndOrWarn(session);
+        return;
+      }
       if (!hooksOnlyForwardAllowed()) {
         if (!this.hooksOnlyWarned) {
           this.hooksOnlyWarned = true;
@@ -148,7 +153,11 @@ export class CoworkEventProducer {
       for (const session of this.sessions) {
         const progress: Progress = { step: 'exclusion' };
         try {
-          if (await isProjectExcluded(session.discovered.workingDirectory, preferences.value.excludedProjects)) continue;
+          if (await isProjectExcluded(session.discovered.workingDirectory, preferences.value.excludedProjects)) {
+            // Excluded: nothing written meanwhile is collected, also not once the folder is included again.
+            await this.skipToEndOrWarn(session);
+            continue;
+          }
           await this.runSession(session, now, connected, progress);
           this.lastFailure.delete(session.cliSessionId);
         } catch (error) {
@@ -160,6 +169,38 @@ export class CoworkEventProducer {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  private async skipToEndOrWarn(session: CoworkSession): Promise<void> {
+    try {
+      await this.skipToEnd(session);
+    } catch (error) {
+      this.warnFailure(session.cliSessionId, 'skip', error);
+    }
+  }
+
+  /**
+   * Moves the session's cursor and the transcript parse state to the end of its files without reading anything into an
+   * event, so lines written while collection is off are never sent. A session first seen now gets a cursor there (its
+   * event state empty); a known one keeps its event state. The same newline rule as a read: a partial last line stays.
+   */
+  private async skipToEnd(session: CoworkSession): Promise<void> {
+    const { cliSessionId, innerTranscript, subagentsDir } = session;
+    const fingerprints = await this.fingerprint(session);
+    const cursor = (await loadCoworkCursor(cliSessionId)) ?? emptyCoworkCursor();
+    if (existsSync(coworkCursorPath(cliSessionId)) && JSON.stringify(cursor.fingerprints) === JSON.stringify(fingerprints)) return;
+    const mainName = basename(innerTranscript);
+    const next: CoworkCursor = { ...cursor, offsets: { ...cursor.offsets }, fingerprints };
+    next.offsets[mainName] = (await readNewLines(innerTranscript, cursor.offsets[mainName] ?? 0)).nextOffset;
+    const subagentOffsets: Record<string, number> = {};
+    for (const name of Object.keys(fingerprints)) {
+      if (name === mainName) continue;
+      next.offsets[name] = (await readNewLines(join(subagentsDir, name), cursor.offsets[name] ?? 0)).nextOffset;
+      subagentOffsets[name.replace(/^agent-/, '').replace(/\.jsonl$/, '')] = next.offsets[name];
+    }
+    // The parse state first: a cursor saved ahead of it would let a later pass read what this skip passed over.
+    await skipParseStateToEnd(cliSessionId, { mainOffset: next.offsets[mainName], subagentOffsets });
+    await saveCoworkCursor(cliSessionId, next);
   }
 
   /**

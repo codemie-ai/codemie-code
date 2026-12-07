@@ -217,3 +217,23 @@ export async function withParseStateLock<T>(sessionId: string, fn: () => Promise
     await release();
   }
 }
+
+/**
+ * Moves a session's read offsets forward to `offsets` (never back) and drops its open usage requests, under the
+ * parse-state lock the transcript passes take: what was written up to there is never read, and no request opened in it
+ * is counted by a later response. For a producer that observed the lines while collection was off.
+ */
+export async function skipParseStateToEnd(
+  sessionId: string,
+  offsets: { mainOffset: number; subagentOffsets: Record<string, number> }
+): Promise<void> {
+  await withParseStateLock(sessionId, async () => {
+    const state = await loadParseState(sessionId);
+    state.mainOffset = Math.max(state.mainOffset, offsets.mainOffset);
+    for (const [agentId, offset] of Object.entries(offsets.subagentOffsets)) {
+      state.subagentOffsets[agentId] = Math.max(state.subagentOffsets[agentId] ?? 0, offset);
+    }
+    state.openRequests = {};
+    await saveParseState(sessionId, state);
+  });
+}

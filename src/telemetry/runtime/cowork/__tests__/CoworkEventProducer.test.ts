@@ -1875,3 +1875,74 @@ describe('desktopAnalyticsBackfillDays', () => {
     expect(desktopAnalyticsBackfillDays()).toBe(days);
   });
 });
+
+describe('CoworkEventProducer skips what was written while collection was off (EPMCDME-18475)', () => {
+  const preferencesPath = (): string => join(codemieHome, 'claude-analytics.json');
+  const OFF_USER = '00000000-0000-4000-8000-0000000000e1';
+  const ON_USER = '00000000-0000-4000-8000-0000000000f1';
+  const writeOffTurn = (): void => {
+    appendFileSync(mainPath(), userLine(OFF_USER, '2026-11-10T10:00:40.000Z', 'Asked while off'));
+    appendFileSync(mainPath(), assistantLine('00000000-0000-4000-8000-0000000000e2', '2026-11-10T10:00:42.000Z', 'msg_synthetic_OFF', [{ type: 'text', text: 'Off.' }]));
+  };
+  const writeOnTurn = (): void => {
+    appendFileSync(mainPath(), userLine(ON_USER, '2026-11-10T10:01:10.000Z', 'Asked after enable'));
+    appendFileSync(mainPath(), assistantLine('00000000-0000-4000-8000-0000000000f2', '2026-11-10T10:01:12.000Z', 'msg_synthetic_ON', [{ type: 'text', text: 'On.' }]));
+  };
+  const mentions = (written: WireEvent[], marker: string): WireEvent[] => written.filter((event) => JSON.stringify(event).includes(marker));
+
+  it.each([
+    ['disabled, then enabled', { enabled: false }],
+    ['excluded, then included', { excludedProjects: [] as string[] }],
+  ])('%s: the lines written meanwhile are never sent, the lines written after are', async (_case, off) => {
+    const offPreferences = 'excludedProjects' in off ? { excludedProjects: [home] } : off;
+    const producer = newProducer();
+    await settle(producer, LAST_LINE_MS + 20_000);
+    const before = spooled().length;
+    expect(before).toBeGreaterThan(0);
+
+    writeFileSync(preferencesPath(), JSON.stringify(offPreferences));
+    writeOffTurn();
+    await settle(producer, LAST_LINE_MS + 40_000);
+    expect(spooled().length).toBe(before);
+
+    writeFileSync(preferencesPath(), JSON.stringify({ enabled: true, excludedProjects: [] }));
+    await settle(producer, LAST_LINE_MS + 60_000);
+    expect(mentions(events(), 'msg_synthetic_OFF')).toEqual([]);
+    expect(mentions(events(), OFF_USER)).toEqual([]);
+
+    writeOnTurn();
+    await settle(producer, LAST_LINE_MS + 90_000);
+    const written = events();
+    expect(mentions(written, 'msg_synthetic_ON').length).toBeGreaterThan(0);
+    expect(mentions(written, ON_USER).length).toBeGreaterThan(0);
+    expect(mentions(written, 'msg_synthetic_OFF')).toEqual([]);
+    expect(mentions(written, OFF_USER)).toEqual([]);
+  });
+
+  it('a session first seen while disabled starts at the end of its files', async () => {
+    writeFileSync(preferencesPath(), JSON.stringify({ enabled: false }));
+    const producer = newProducer();
+    await settle(producer, LAST_LINE_MS + 20_000);
+    expect(existsSync(spoolPath())).toBe(false);
+
+    writeFileSync(preferencesPath(), JSON.stringify({ enabled: true }));
+    await settle(producer, LAST_LINE_MS + 40_000);
+    expect(mentions(events(), 'msg_synthetic_A')).toEqual([]);
+
+    writeOnTurn();
+    await settle(producer, LAST_LINE_MS + 90_000);
+    expect(mentions(events(), 'msg_synthetic_ON').length).toBeGreaterThan(0);
+    expect(mentions(events(), 'msg_synthetic_A')).toEqual([]);
+  });
+
+  it('control: a corrupt preferences file keeps the back-fill once it is fixed', async () => {
+    writeFileSync(preferencesPath(), '{not json');
+    const producer = newProducer();
+    await settle(producer, LAST_LINE_MS + 20_000);
+    expect(existsSync(spoolPath())).toBe(false);
+
+    writeFileSync(preferencesPath(), JSON.stringify({ enabled: true }));
+    await settle(producer, LAST_LINE_MS + 40_000);
+    expect(events().map((event) => event['type'])).toEqual(FIRST_PROCESSING_TYPES);
+  });
+});
