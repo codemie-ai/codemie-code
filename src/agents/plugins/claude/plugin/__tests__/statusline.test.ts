@@ -499,7 +499,7 @@ describe('resolveBudget', () => {
   };
 
   it('returns the fresh cached value without touching the network when cache is fresh', async () => {
-    const readFile = readFileFor(CONFIG, { schema: 3, profile: 'default', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
+    const readFile = readFileFor(CONFIG, { schema: 4, profile: 'default', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
     const fetchImpl = vi.fn();
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl, getAuthHeadersImpl: vi.fn() });
     expect(result).toEqual({ budget: { text: 'cached', pct: 5 }, budgetError: null });
@@ -509,7 +509,7 @@ describe('resolveBudget', () => {
   it('ignores a cache entry written for a different profile', async () => {
     // Budgets are per-profile and every session shares one cache file, so an entry from another
     // profile must not be shown here — it would report someone else's budget for up to the TTL.
-    const readFile = readFileFor(CONFIG, { schema: 3, profile: 'other-profile', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
+    const readFile = readFileFor(CONFIG, { schema: 4, profile: 'other-profile', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
     const getAuthHeadersImpl = vi.fn().mockResolvedValue(null);
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl: vi.fn(), getAuthHeadersImpl });
     expect(result).toEqual({ budget: null, budgetError: 'reauthenticate' }); // fell through to a live lookup
@@ -616,7 +616,7 @@ describe('resolveBudget', () => {
         profiles: { default: { baseUrl: 'https://x/api', codeMieProject: null } },
       },
       // Fresh cache with matching project:''; would hit if the guard didn't fire first.
-      { schema: 3, profile: 'default', project: '', ts: Date.now(), value: { text: 'stale budget', pct: 5 } }
+      { schema: 4, profile: 'default', project: '', ts: Date.now(), value: { text: 'stale budget', pct: 5 } }
     );
     const fetchImpl = vi.fn();
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl, getAuthHeadersImpl: vi.fn() });
@@ -755,7 +755,7 @@ describe('resolveBudget', () => {
         profiles: { default: { baseUrl: 'https://x/api' } },
       },
       // Cache entry written for 'proj-a'
-      { schema: 3, profile: 'default', project: 'proj-a', ts: Date.now(), value: { text: 'stale', pct: 5 } }
+      { schema: 4, profile: 'default', project: 'proj-a', ts: Date.now(), value: { text: 'stale', pct: 5 } }
     );
     const getAuthHeadersImpl = vi.fn().mockResolvedValue(null); // force reauthenticate on cache miss
     const prevProject = process.env.CODEMIE_PROJECT;
