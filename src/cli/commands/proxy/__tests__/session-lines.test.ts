@@ -172,6 +172,15 @@ describe('projectSessionLines', () => {
     expect(text).toContain('Not sent yet — held for an earlier account or destination');
   });
 
+  it('an earlier-destination pending entry without a record names no environment, not the current one', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('earlier-env', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination', environment: null });
+    expect(line.environmentIsCurrent).toBeUndefined();
+  });
+
   it('a pending entry bound to a login fingerprint keeps the connect command', async () => {
     const { projectSessionLines, renderSessionLines } = await mod();
     await storeDestination();
