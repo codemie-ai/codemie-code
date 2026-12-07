@@ -38,6 +38,9 @@ vi.mock('../otlp-spool/spool-walk.js', () => ({
   walkSpool: walkSpoolMock,
   ownSpoolSegment: vi.fn(async () => undefined),
   forwardingLogin: vi.fn(async (_config: unknown, creds: unknown) => creds),
+  noDestinationReplay: vi.fn(async () => undefined),
+  segmentDestination: vi.fn(async () => undefined),
+  recordMissingDestinations: vi.fn(async () => {}),
 }));
 vi.mock('../otlp-spool/owner-pending-replay.js', () => ({ processPendingOwner: vi.fn(async () => {}) }));
 vi.mock('../../../../../core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn(async (creds: unknown) => creds) }));

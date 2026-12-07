@@ -10,7 +10,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3%2B-blue.svg)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-> **Unified AI Coding Assistant CLI** - Manage Claude Code, OpenAI Codex, GitHub Copilot CLI, Google Gemini, OpenCode, Pi, Kimi Code, and custom AI agents from one powerful command-line interface. Multi-provider support (CodeMie SSO, Bearer Auth, LiteLLM, AWS Bedrock, Ollama, Anthropic Subscription, Moonshot Subscription). Built-in native agent with file operations, command execution, planning mode, and plugins. Cross-platform support for Windows, Linux, and macOS.
+> **Unified AI Coding Assistant CLI** - Manage Claude Code, OpenAI Codex, GitHub Copilot CLI, Google Antigravity CLI, Google Gemini, OpenCode, Pi, Kimi Code, and custom AI agents from one powerful command-line interface. Multi-provider support (CodeMie SSO, Bearer Auth, LiteLLM, AWS Bedrock, Ollama, Anthropic Subscription, Moonshot Subscription). Built-in native agent with file operations, command execution, planning mode, and plugins. Cross-platform support for Windows, Linux, and macOS.
 
 ---
 
@@ -22,7 +22,7 @@
 
 CodeMie CLI is the all-in-one AI coding assistant for developers.
 
-- ✨ **One CLI, Multiple AI Agents** - Switch between Claude Code, OpenAI Codex, GitHub Copilot CLI, Gemini, OpenCode, Pi, Kimi Code, and built-in agent.
+- ✨ **One CLI, Multiple AI Agents** - Switch between Claude Code, OpenAI Codex, GitHub Copilot CLI, Antigravity CLI, Gemini, OpenCode, Pi, Kimi Code, and built-in agent.
 - 🔄 **Multi-Provider Support** - CodeMie SSO, Bearer Authorization, LiteLLM, AWS Bedrock, Ollama, Anthropic Subscription, and Moonshot Subscription.
 - 🚀 **Built-in Agent** - `codemie-code` ships with the CLI: file operations, command execution, planning mode, and native plugins.
 - 🖥️ **Cross-Platform** - Full support for Windows, Linux, and macOS with platform-specific optimizations.
@@ -236,10 +236,12 @@ CodeMie installs external agents, routes them through the CodeMie proxy, and tra
 | Claude Code ACP | `codemie install claude-acp` | `codemie-claude-acp` | `@agentclientprotocol/claude-agent-acp` |
 | OpenAI Codex | `codemie install codex --supported` | `codemie-codex` | `@openai/codex` |
 | Codex ACP | `codemie install codex-acp` | `codemie-codex-acp` | `@agentclientprotocol/codex-acp` |
-| Gemini CLI | `codemie install gemini` | `codemie-gemini` | `@google/gemini-cli` |
-| Gemini CLI ACP | `codemie install gemini-acp` | `codemie-gemini-acp` | `@google/gemini-cli` (`--acp` mode) |
-| OpenCode | `codemie install opencode` | `codemie-opencode` | `opencode-ai` |
-| OpenCode ACP | `codemie install opencode-acp` | `codemie-opencode-acp` | `opencode-ai` (`acp` mode) |
+| Antigravity CLI | `codemie install agy` | `codemie-agy` | `agy` native binary (Google installer) |
+| Antigravity CLI ACP | `codemie install agy-acp` | `codemie-agy-acp` | `agy` (`acp` mode) |
+| Gemini CLI (deprecated, runs Antigravity CLI) | `codemie install gemini` | `codemie-gemini` | `agy` native binary |
+| Gemini CLI ACP (deprecated, runs Antigravity CLI ACP) | `codemie install gemini-acp` | `codemie-gemini-acp` | `agy` (`acp` mode) |
+| OpenCode | `codemie install opencode` | `codemie-opencode` | `@opencode/cli` |
+| OpenCode ACP | `codemie install opencode-acp` | `codemie-opencode-acp` | `@opencode/cli` (`acp` mode) |
 | Pi | `codemie install pi` | `codemie-pi` | `@earendil-works/pi-coding-agent` |
 | Kimi Code | `codemie install kimi` | `codemie-kimi` | `@moonshot-ai/kimi-code` |
 | Kimi Code ACP | `codemie install kimi-acp` | `codemie-kimi-acp` | `@moonshot-ai/kimi-code` (`acp` mode) |
@@ -247,6 +249,8 @@ CodeMie installs external agents, routes them through the CodeMie proxy, and tra
 | GitHub Copilot CLI | `codemie install copilot` | `codemie-copilot` | `@github/copilot` |
 
 ACP agents are launched by your IDE, not directly — see [ACP Agent usage](#acp-agent-usage-in-ides-and-editors) below.
+
+`codemie-gemini` and `codemie-gemini-acp` are deprecated: they now run `codemie-agy` and `codemie-agy-acp` in their place, with the same arguments, `codemie install gemini` / `gemini-acp` install Antigravity CLI, `codemie update gemini` names `agy update`, and each prints a one-line notice (the launchers are removed on 2027-06-30). `codemie uninstall gemini` still removes Gemini CLI and leaves agy installed, and `codemie doctor` shows an installed Gemini CLI as retired. Gemini's `-s` (sandbox) reaches agy unchanged, and agy refuses it: use `--sandbox`. Skills, assistants and conversations of Gemini CLI are not carried over: set skills and assistants up again with `--agent agy`, and continue an old conversation with `gemini --resume <id>`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist. See [Antigravity CLI](#antigravity-cli-codemie-agy).
 
 ### Documentation & Knowledge Tools
 
@@ -302,7 +306,7 @@ Requirements and behavior:
 
 #### ACP Agent usage in IDEs and Editors
 
-Four agents ship an ACP (Agent Client Protocol) variant: `claude-acp`, `codex-acp`, `gemini-acp`, `opencode-acp`. Each is launched by the IDE via its own `codemie-<agent>-acp` shortcut — install with `codemie install <agent>-acp`, then point your editor at the matching command below.
+Six agents ship an ACP (Agent Client Protocol) variant: `claude-acp`, `codex-acp`, `agy-acp`, `gemini-acp` (deprecated), `opencode-acp`, `kimi-acp`. Each is launched by the IDE via its own `codemie-<agent>-acp` shortcut — install with `codemie install <agent>-acp`, then point your editor at the matching command below.
 
 **Zed** (`~/.config/zed/settings.json`):
 ```json
@@ -314,6 +318,10 @@ Four agents ship an ACP (Agent Client Protocol) variant: `claude-acp`, `codex-ac
     },
     "codex": {
       "command": "codemie-codex-acp",
+      "args": ["--profile", "work"]
+    },
+    "agy": {
+      "command": "codemie-agy-acp",
       "args": ["--profile", "work"]
     },
     "gemini": {
@@ -339,6 +347,9 @@ Four agents ship an ACP (Agent Client Protocol) variant: `claude-acp`, `codex-ac
     "Codex via CodeMie": {
       "command": "codemie-codex-acp"
     },
+    "Antigravity CLI via CodeMie": {
+      "command": "codemie-agy-acp"
+    },
     "Gemini CLI via CodeMie": {
       "command": "codemie-gemini-acp"
     },
@@ -358,6 +369,9 @@ Four agents ship an ACP (Agent Client Protocol) variant: `claude-acp`, `codex-ac
     },
     "Codex via CodeMie": {
       "command": "codemie-codex-acp"
+    },
+    "Antigravity CLI via CodeMie": {
+      "command": "codemie-agy-acp"
     },
     "Gemini CLI via CodeMie": {
       "command": "codemie-gemini-acp"
@@ -548,6 +562,33 @@ codemie-pi --resume <session-id>              # open a specific session
 | **Required packages** | `pi-subagents`, `superpowers` — installed at setup. MCP uses Pi's built-in support (`mcp.json`, `/mcp`). Installs that still have the legacy `pi-mcp-adapter` keep built-in MCP disabled; remove it with `pi remove npm:pi-mcp-adapter` (and, for a project copy, `PI_CODING_AGENT_DIR=<project>/.pi/codemie/agent pi remove npm:pi-mcp-adapter`). |
 | **Session analytics** | An injected extension records tokens, tools, and models per session and syncs at session end; visible in `codemie analytics`. |
 | **Native sessions** | Bare `pi` runs (`~/.pi/agent/sessions`) are discovered by `codemie analytics --include-external always`. Oh-my-pi `omp` runs (`~/.omp/agent/sessions`) are discovered the same way but reported as a separate **Oh My Pi** agent (`--agent omp`). |
+
+Providers: CodeMie SSO, Bearer Auth, LiteLLM.
+
+### Antigravity CLI (`codemie-agy`)
+
+Antigravity CLI (`agy`) is Google's terminal coding agent and the successor of Gemini CLI. It is a native binary, not an npm package.
+
+```bash
+codemie install agy                           # runs Google's native installer
+codemie-agy                                   # interactive session
+codemie-agy --task "Explain the auth flow"    # headless, maps to agy -p
+codemie-agy -m claude-sonnet-4-6              # pick a model from the CodeMie catalog
+```
+
+agy's own flags (`--continue`, `--mode`, `--output-format`, …) pass through unchanged.
+
+**What CodeMie configures for you:**
+
+| What | How |
+|---|---|
+| **Install and updates** | `codemie install agy` runs Google's installer (`install.sh` on Linux/macOS → `~/.local/bin/agy`, `install.ps1` on Windows → `%LOCALAPPDATA%\agy\bin`) and always installs the latest version. agy updates itself (`agy update`), so `codemie update agy` names that command instead of updating it (as `~/.local/bin/agy update` when agy is not on PATH), and `codemie update` for all agents skips Gemini CLI. Any agy 1.x from 1.5.24 on is accepted; an older one does not start, and the message names `agy update`. |
+| **Model routing** | CodeMie runs agy in its enterprise model gateway mode (OpenAI-compatible) through the CodeMie proxy, so any model in the CodeMie catalog works (Gemini, Claude, GPT). No Google sign-in is needed. The profile model is the default; the other catalog models are listed in `/model`. |
+| **Session analytics** | A small agy plugin in `~/.gemini/config/plugins/codemie` calls `codemie hook` on SessionStart and Stop. CodeMie reads agy transcripts (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`) for metrics, conversation sync and `codemie analytics` cost. |
+| **Skills and assistants** | `codemie setup skills --agent agy` and `codemie setup assistants --agent agy` write to `.agents/skills` (local) or `~/.agents/skills` (global). |
+| **MCP** | agy reads `~/.gemini/config/mcp_config.json` and `<workspace>/.agents/mcp_config.json`. |
+
+An organisation's MDM-managed agy admin settings override the environment variables CodeMie sets. For IDEs, use `codemie-agy-acp` — see [ACP Agent usage](#acp-agent-usage-in-ides-and-editors).
 
 Providers: CodeMie SSO, Bearer Auth, LiteLLM.
 
@@ -890,7 +931,7 @@ Comprehensive guides are available in the `docs/` directory:
 - **[Shell Completions](docs/SHELL-COMPLETIONS.md)** - Tab completion for bash, zsh and fish
 - **[Proxy and Analytics Commands](docs/PROXY-AND-ANALYTICS.md)** - Command groups, worked use cases (setup, diagnosis, scopes, consent, disconnect, team sync) and the deprecation table
 - **[Analytics Report](docs/ANALYTICS-REPORT.md)** - HTML dashboard: all 8 views, filters, session drill-down, cost and efficiency metrics
-- **[Agents](docs/AGENTS.md)** - Per-agent detail (built-in, Claude Code, Claude Code ACP, Gemini, OpenCode; Pi and Kimi are documented in this README)
+- **[Agents](docs/AGENTS.md)** - Per-agent detail (built-in, Claude Code, Claude Code ACP, Antigravity CLI, Gemini, OpenCode; Pi and Kimi are documented in this README)
 - **[Authentication](docs/AUTHENTICATION.md)** - SSO setup, token management, enterprise authentication
 - **[Plugins](docs/PLUGINS.md)** - Reusable packages of skills, commands, agents, hooks, and MCP servers (`.claude-plugin/plugin.json` format)
 - **[Skills](docs/SKILLS.md)** - Injecting custom knowledge into agents via markdown + YAML frontmatter

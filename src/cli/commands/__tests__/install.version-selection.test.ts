@@ -185,4 +185,31 @@ describe('install command version selection', () => {
     expect(getVersion).toHaveBeenCalled(); // fallback path exercised
     expect(spinnerSucceedMock).toHaveBeenCalledWith('Claude Code v2.1.34 installed successfully');
   });
+
+  it('installs the agent a retired agent is replaced by, and says so', async () => {
+    const agyInstall = vi.fn().mockResolvedValue(undefined);
+    const gemini = { name: 'gemini', displayName: 'Gemini CLI', metadata: { deprecation: { replacedBy: 'agy', removeOn: '2027-06-30' } }, install: vi.fn() };
+    const agy = {
+      name: 'agy',
+      displayName: 'Antigravity CLI',
+      metadata: {},
+      isInstalled: vi.fn().mockResolvedValue(false),
+      install: agyInstall,
+      getVersion: vi.fn().mockResolvedValue('1.5.24'),
+      warnOnceIfUntested: vi.fn().mockResolvedValue(undefined),
+    };
+    getAgentMock.mockImplementation((name: string) => ({ gemini, agy })[name]);
+    const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    const { createInstallCommand } = await import('../install.js');
+    await createInstallCommand().parseAsync(['node', 'codemie', 'gemini']);
+
+    expect(agyInstall).toHaveBeenCalledOnce();
+    expect(gemini.install).not.toHaveBeenCalled();
+    expect(stderrWrite).toHaveBeenCalledWith(
+      'Deprecated: codemie install gemini — running codemie install agy instead (removal on 2027-06-30)\n'
+    );
+    expect(spinnerSucceedMock).toHaveBeenCalledWith('Antigravity CLI v1.5.24 installed successfully');
+    stderrWrite.mockRestore();
+  });
 });

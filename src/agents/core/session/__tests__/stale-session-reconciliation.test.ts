@@ -1632,6 +1632,17 @@ describe('nextRecordStart', () => {
     expect(await nextRecordStart(stranded)).toBe(t0 + HOUR);
   });
 
+  it('gives an agy-acp record the start of the later agy record over the same conversation transcript', async () => {
+    const t0 = Date.now() - 3 * HOUR;
+    const transcript = '/brain/conv-1/.system_generated/logs/transcript_full.jsonl';
+    const acp = { ...claudeRecord(t0, transcript), agentName: 'agy-acp' };
+    const later = { ...claudeRecord(t0 + HOUR, transcript), agentName: 'agy' };
+    save(acp);
+    save(later);
+
+    expect(await nextRecordStart(acp)).toBe(t0 + HOUR);
+  });
+
   it('never stats or parses a marker file', async () => {
     const earlier = claudeRecord(Date.now() - HOUR, '/transcripts/c.jsonl');
     save(earlier);
