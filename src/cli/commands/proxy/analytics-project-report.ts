@@ -11,6 +11,7 @@ import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { renderHint } from '@/utils/hint.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { answerKeyOf, projectConsentPath, readAnswer } from '@/agents/core/evidence/project-consent.js';
@@ -28,7 +29,6 @@ import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { listSsoProfileNames } from './connect-destination.js';
 import { projectSessionLines } from './session-lines.js';
 import type { SessionLine, SessionReport, SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
@@ -86,7 +86,7 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
     if (stored.kind === 'unreadable') {
       findings = [await unreadableFinding(held)];
     } else if (stored.kind === 'stored') {
-      findings = await storedFindings(stored.value, record?.profile, held);
+      findings = await storedFindings(stored.value, held);
     } else if (record || opts.profile) {
       findings = await recordFindings(opts.profile, held);
     } else {
@@ -124,7 +124,7 @@ async function noDestinationFinding(held: HeldCount): Promise<AnalyticsProjectFi
 }
 
 /** The stored destination by value, a login not usable for it, then its consent. */
-async function storedFindings(stored: StoredDestination, profile: string | undefined, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
+async function storedFindings(stored: StoredDestination, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
   const findings: AnalyticsProjectFinding[] = [
     { level: 'ok', message: `Analytics project: ${stored.project} (environment ${stored.environmentUrl})` },
   ];
@@ -133,7 +133,8 @@ async function storedFindings(stored: StoredDestination, profile: string | undef
     findings.push({
       level: 'warn',
       message: `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
-      fix: { reason: 'sign in and confirm the destination', command: `${CONNECT_COMMAND} --profile ${await connectableProfile(profile)}` },
+      // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
+      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${sanitizeDisplayText(stored.loginUrl)}` },
     });
   }
   let identity: Identity | null = null;
@@ -145,21 +146,6 @@ async function storedFindings(stored: StoredDestination, profile: string | undef
   }
   findings.push(...(await consentFindings(stored.project, identity, held)));
   return findings;
-}
-
-/**
- * The profile the held-sessions fix names: one that still exists and is SSO-backed, since connect refuses any other. The
- * recorded profile when it is one of them (a deleted or re-typed profile is not), else the only SSO-backed profile,
- * else the `<profile>` placeholder — also when the profiles cannot be listed.
- */
-async function connectableProfile(recorded: string | undefined): Promise<string> {
-  try {
-    const names = await listSsoProfileNames();
-    if (recorded && names.includes(recorded)) return recorded;
-    return names.length === 1 ? names[0] : '<profile>';
-  } catch {
-    return '<profile>';
-  }
 }
 
 /** A connection record and no stored destination (an upgraded home): the profile's project, as before, not saved yet. */

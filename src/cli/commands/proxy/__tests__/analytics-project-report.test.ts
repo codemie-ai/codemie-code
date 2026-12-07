@@ -22,11 +22,9 @@ const mocks = vi.hoisted(() => ({
   resolveHookCredentials: vi.fn(),
   readAnswer: vi.fn(),
   summarizeSpoolDelivery: vi.fn(),
-  listSsoProfileNames: vi.fn(),
   projectSessionLines: vi.fn(),
 }));
 vi.mock('../session-lines.js', () => ({ projectSessionLines: mocks.projectSessionLines }));
-vi.mock('../connect-destination.js', () => ({ listSsoProfileNames: mocks.listSsoProfileNames }));
 vi.mock('@/agents/core/evidence/unresolved-start.js', () => ({ countUnresolvedStarts: mocks.countUnresolvedStarts }));
 vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
 vi.mock('../cold-start-target.js', () => ({ coldStartTarget: mocks.coldStartTarget }));
@@ -207,7 +205,6 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.readAnswer.mockResolvedValue({ ...own, project: 'S', answer: 'yes', id: '0'.repeat(16), answered_at: 1 });
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 0 });
     mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
-    mocks.listSsoProfileNames.mockResolvedValue(['work']);
   });
 
   it('shows the stored project and environment, whatever profile is passed (AC1, AC18)', async () => {
@@ -228,12 +225,16 @@ describe('analyticsProjectFindings: a stored destination', () => {
     expect(findings.find((f) => f.message.startsWith('Consent for project S'))).toMatchObject({ level: 'warn' });
   });
 
-  it('a login not usable for the destination: sessions are held, with the connect --profile fix (AC1)', async () => {
+  it("a login not usable for the destination: sessions are held, with the sign-in fix for the stored login address (AC1, EPMCDME-18451)", async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login'))));
     const findings = await analyticsProjectFindings();
     const held = findings.find((f) => /held/.test(f.message));
-    expect(held).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy connect --profile work' } });
+    expect(held).toMatchObject({
+      level: 'warn',
+      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${STORED.loginUrl}` },
+    });
+    expect(held?.fix?.command).not.toContain('proxy connect');
     expect(held?.message).toContain('4 session(s)');
   });
 
@@ -252,23 +253,11 @@ describe('analyticsProjectFindings: a stored destination', () => {
     expect(findings.find((f) => /waiting for consent$/.test(f.message))?.message).toBe('2 governed session(s) waiting for consent');
   });
 
-  it.each([
-    ['the recorded profile was deleted and one SSO-backed profile is left: that one', ['other'], 'other'],
-    ['the recorded profile was deleted and several are left: the placeholder', ['a', 'b'], '<profile>'],
-    ['the recorded profile still exists among several: the recorded one', ['a', 'work'], 'work'],
-    ['no SSO-backed profile is left: the placeholder', [], '<profile>'],
-  ])('the held-sessions fix never names a profile that is gone — %s (AC1)', async (_label, names, expected) => {
+  it('the held-sessions fix strips control characters from the stored login address', async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
-    mocks.listSsoProfileNames.mockResolvedValue(names);
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: { ...STORED, loginUrl: 'https://codemie.example.com/\u001b[31mx' } });
     const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
-    expect(held?.fix?.command).toBe(`codemie proxy connect --profile ${expected}`);
-  });
-
-  it('the held-sessions fix falls back to the placeholder when the profiles cannot be listed', async () => {
-    mocks.resolveHookCredentials.mockResolvedValue(null);
-    mocks.listSsoProfileNames.mockRejectedValue(new Error('config unreadable'));
-    const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
-    expect(held?.fix?.command).toBe('codemie proxy connect --profile <profile>');
+    expect(held?.fix?.command).toBe('codemie profile login --url https://codemie.example.com/[31mx');
   });
 
   it('sessions waiting for consent after a stored yes are pointed at resend, not at grant (AC9)', async () => {
