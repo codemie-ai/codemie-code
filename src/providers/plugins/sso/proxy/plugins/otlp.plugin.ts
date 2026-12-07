@@ -67,6 +67,12 @@ export interface OtlpHookBatchRequest {
    * are held for the destination's owner, bound by the proxy to the destination it recorded, and never spooled unstamped.
    */
   owner_pending?: { fields: Record<string, unknown>; cwd: string; project_at_cwd: string };
+  /**
+   * The session's stored destination moved: its record and project are now the new destination's. `from` is the previous
+   * destination's spool segment and `fields` its record; the hook bytes still pending from before are held for that
+   * destination only (owner-pending, 24 h) and never sent here. Carried until a batch is answered 2xx.
+   */
+  rebind?: { from: string; fields: Record<string, unknown> };
   hookEvents: Record<string, unknown>[];
 }
 

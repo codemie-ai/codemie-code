@@ -829,6 +829,8 @@ export interface OtlpAdapterDeps {
       destination?: AnalyticsDestination | null;
       /** A session-proxy batch the hook could not stamp: its session proxy holds it for the destination's owner. */
       ownerPending?: { fields: PendingFields; cwd: string; project_at_cwd: string };
+      /** The session moved here from another destination: `from` is that destination's spool segment, `fields` its record. */
+      rebind?: { from: string; fields: Record<string, unknown> };
     }
   ) => Promise<boolean>;
 }

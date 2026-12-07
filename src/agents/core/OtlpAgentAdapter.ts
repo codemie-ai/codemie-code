@@ -7,7 +7,7 @@ import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.j
 import { resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
 import { PROJECT_UNRESOLVED, stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
-import { frozenProfileOf, isProxyOrigin, type EvidenceRecord } from './evidence/record-store.js';
+import { clearRebind, frozenProfileOf, isProxyOrigin, readRebind, recordKey, type EvidenceRecord } from './evidence/record-store.js';
 import { enqueuePendingOwner, type PendingFields } from './evidence/owner-pending.js';
 import { markOwnerlessSessionStart } from './evidence/ownerless-session.js';
 import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from './evidence/unresolved-start.js';
@@ -57,6 +57,8 @@ interface PreparedForward {
   stamped?: { record: EvidenceRecord; fp: string };
   /** The batch carries this session's held start (`unresolved-start.ts`): released once the batch is accepted. */
   releasesHeldStart?: string;
+  /** The record key whose rebind marker this batch carries: cleared once the daemon answered the batch 2xx. */
+  rebindKey?: string;
   /** A session-proxy batch with no usable login: the session proxy holds `events` for the destination's owner. */
   ownerPending?: NonNullable<NonNullable<Parameters<OtlpAdapterDeps['forwardOtlpEventsToSpool']>[2]>['ownerPending']>;
 }
@@ -270,6 +272,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     };
     let accepted = await send();
     if (!accepted && retryOnce) accepted = await send();
+    if (accepted && batch.rebindKey) await clearRebind(batch.rebindKey);
     if (!accepted && hold && !maybeReceived) accepted = await this.holdUndelivered(context, batch.events, hold);
     return accepted;
   }
@@ -327,10 +330,13 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(), commonFields, agentFields };
     const events = decision.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
     const heldStart = record ? await this.heldStartEvents(context, record, stampedCredentials) : [];
+    const rebindKey = record ? recordKey(record.api_identity, record.owner_hash, record.session_id) : undefined;
+    const rebind = rebindKey ? await readRebind(rebindKey) : undefined;
     return {
       events: [...heldStart, ...events],
-      options: record ? { evidenceV: 1 } : undefined,
+      options: record ? { evidenceV: 1, ...(rebind ? { rebind } : {}) } : undefined,
       stamped,
+      ...(rebind ? { rebindKey } : {}),
       ...(heldStart.length > 0 && record ? { releasesHeldStart: record.session_id } : {}),
     };
   }

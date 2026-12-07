@@ -130,6 +130,41 @@ const ACCEPTED_RE = /^([0-9a-f]{64})\.[0-9a-f]{16}\.accepted\.json$/;
 /** Destination-ended sidecar: a discard that ended the session's publication; swept with the record, after the accepted one. */
 export const endedFileName = (key: string): string => `${key}.ended.json`;
 
+/**
+ * Rebind sidecar: the session's record under this key replaced one made under another destination (environment or
+ * login) the stored destination moved away from. Swept with the record (never matches RECORD_RE).
+ */
+export const rebindFileName = (key: string): string => `${key}.rebind.json`;
+
+/** The destination a moved session's earlier lines were bound to (its spool segment) and that record's fields. */
+export interface RebindMarker {
+  from: string;
+  fields: Record<string, unknown>;
+}
+
+/** Records the rebind once (a concurrent hook's marker wins). Never throws: a failed write only skips the rebind. */
+export async function markRebind(key: string, marker: RebindMarker): Promise<void> {
+  try {
+    await mkdir(evidenceDir(), { recursive: true, mode: 0o700 });
+    await publish(join(evidenceDir(), rebindFileName(key)), JSON.stringify(marker), { strict: true });
+  } catch { /* best-effort */ }
+}
+
+/** The pending rebind of the record under `key`, until a batch carrying it was answered 2xx. Never throws. */
+export async function readRebind(key: string): Promise<RebindMarker | undefined> {
+  try {
+    const m = JSON.parse(await readFile(join(evidenceDir(), rebindFileName(key)), 'utf-8')) as Partial<RebindMarker>;
+    return typeof m.from === 'string' && m.fields && typeof m.fields === 'object' ? { from: m.from, fields: m.fields } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The rebind was delivered: later batches no longer carry it. Never throws. */
+export async function clearRebind(key: string): Promise<void> {
+  await unlink(join(evidenceDir(), rebindFileName(key))).catch(() => undefined);
+}
+
 /** Atomic replace: temp file in the same dir, then rename. */
 export async function atomicReplace(path: string, content: string): Promise<void> {
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
@@ -419,6 +454,7 @@ export async function sweepRecords(
       // Sticky verdict shares the record's key and retention (and its pending protection).
       await unlink(join(dir, verdictFileName(key))).catch(() => undefined);
       await unlink(join(dir, publicationModeFileName(key))).catch(() => undefined);
+      await unlink(join(dir, rebindFileName(key))).catch(() => undefined);
       // The ended marker goes only once every acceptance is gone: a lone acceptance would authorize a legacy send again
       let acceptedGone = true;
       for (const name of acceptedByKey.get(key) ?? []) {
