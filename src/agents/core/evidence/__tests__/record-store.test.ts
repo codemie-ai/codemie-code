@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   recordKey, createOrRead, readRecord, touch, sweepRecords, evidenceDir, publicationModeFileName,
-  recordFits, attachConsentRef, isProxyOrigin,
+  recordFits, attachConsentRef, isProxyOrigin, otherDestinationRecord,
   type EvidenceFields,
 } from '../record-store.js';
 
@@ -379,5 +379,31 @@ describe('po (local-only proxy-profile marker)', () => {
     const withMarker = evidenceHeaders('s3', { record: { ...base, po: 'p' as const }, result } as never);
     expect(withMarker).toEqual(without);
     expect(JSON.stringify(withMarker)).not.toContain('"po"');
+  });
+});
+
+describe('otherDestinationRecord (EPMCDME-18473)', () => {
+  const env1 = fields('s1', { api_identity: 'https://one.example.com', owner_hash: 'a'.repeat(64), project: 'proj-a' });
+  const env2 = fields('s1', { api_identity: 'https://two.example.com', owner_hash: 'b'.repeat(64), project: 'proj-c' });
+
+  it("returns the session's validated record made under another destination", async () => {
+    await createOrRead(keyOf(env1), env1);
+    await createOrRead(keyOf(env2), env2);
+    const r = await otherDestinationRecord('s1', keyOf(env2));
+    expect(r).toMatchObject({ api_identity: 'https://one.example.com', owner_hash: 'a'.repeat(64), project: 'proj-a' });
+  });
+
+  it('is undefined when only the excepted key holds a record for the session', async () => {
+    await createOrRead(keyOf(env2), env2);
+    await createOrRead(keyOf(fields('s2')), fields('s2'));
+    expect(await otherDestinationRecord('s1', keyOf(env2))).toBeUndefined();
+  });
+
+  it('is undefined for a file whose content does not match its key', async () => {
+    await createOrRead(keyOf(env1), env1);
+    const forged = recordKey('https://forged.example.com', 'c'.repeat(64), 's1');
+    writeFileSync(file(forged), readFileSync(file(keyOf(env1)), 'utf-8'));
+    writeFileSync(file(keyOf(env1)), '{not json');
+    expect(await otherDestinationRecord('s1', keyOf(env2))).toBeUndefined();
   });
 });

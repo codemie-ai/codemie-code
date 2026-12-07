@@ -254,6 +254,22 @@ async function recordForSession(sessionId: string, apiIdentity?: string): Promis
   return undefined;
 }
 
+/**
+ * A validated record of `sessionId` under a key other than `exceptKey`: the record the session got under another destination
+ * (environment or login) before the stored destination moved. Undefined when none validates. Never throws.
+ */
+export async function otherDestinationRecord(sessionId: string, exceptKey: string): Promise<EvidenceRecord | undefined> {
+  for (const name of await listRecordFiles()) {
+    const key = name.slice(0, -'.json'.length);
+    if (key === exceptKey) continue;
+    try {
+      const record = validate(key, await readFile(join(evidenceDir(), name), 'utf-8'));
+      if (record?.session_id === sessionId) return record;
+    } catch { /* unreadable: not proof */ }
+  }
+  return undefined;
+}
+
 /** Publish via temp + hard link (EEXIST = lost the race); `wx` fallback where link is unsupported. */
 export async function publish(finalPath: string, content: string, opts: { strict?: boolean } = {}): Promise<'won' | 'lost'> {
   const tmp = `${finalPath}.${randomBytes(6).toString('hex')}.tmp`;
