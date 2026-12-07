@@ -73,7 +73,7 @@ describe('consent grant / revoke / list actions', () => {
     refusal.walk = undefined;
     daemon.readConnectionRecord.mockReset().mockResolvedValue(null);
     // A stopped daemon reads as gone; the restarted one carries the consent protocol.
-    daemon.stopDaemon.mockReset().mockImplementation(async () => { daemon.isDaemonAlive.mockResolvedValue(false); });
+    daemon.stopDaemon.mockReset().mockImplementation(async () => { daemon.isDaemonAlive.mockResolvedValue(false); return true; });
     daemon.startFromState.mockReset().mockImplementation(async (state: object) => ({ ...state, consentProtocol: 1 }));
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
     err = vi.spyOn(console, 'error').mockImplementation(() => {});

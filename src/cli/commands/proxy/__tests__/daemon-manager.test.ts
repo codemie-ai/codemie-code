@@ -359,7 +359,7 @@ describe('stopDaemon', () => {
       throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
     });
 
-    await expect(stopDaemon()).resolves.toBeUndefined();
+    await expect(stopDaemon()).resolves.toBe(true);
 
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
@@ -415,14 +415,44 @@ describe('stopDaemon', () => {
       return true;
     });
 
+    let gone: boolean | undefined;
     try {
-      await stopDaemon({ graceful: false });
+      gone = await stopDaemon({ graceful: false });
     } finally {
       vi.mocked(isOwnerAlive).mockImplementation(async () => true);
     }
 
     expect(signals).toEqual(['SIGKILL']);
+    expect(gone).toBe(true);
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('answers false when the pid is still alive after the SIGKILL wait, and clears the state either way', async () => {
+    setPlatform('linux');
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
+    vi.mocked(isOwnerAlive).mockResolvedValueOnce(true).mockResolvedValue(false);
+    // Every signal is accepted and the pid never dies.
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+
+    try {
+      let done = false;
+      const stopping = stopDaemon({ graceful: false }).finally(() => { done = true; });
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(await stopping).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    }
+
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('answers true with no daemon state', async () => {
+    await expect(stopDaemon()).resolves.toBe(true);
   });
 });
 

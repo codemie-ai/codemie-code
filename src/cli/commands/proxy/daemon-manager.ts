@@ -438,16 +438,17 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
 /**
  * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. With `graceful: false` it sends SIGKILL at once, so the
  * daemon runs none of its shutdown work (an older daemon's final spool flush would send under rules this CLI no
- * longer applies).
+ * longer applies). Answers whether no daemon process of the state is left: false only when its pid is still alive after
+ * the SIGKILL wait (the state is cleared either way).
  */
-export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<void> {
+export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<boolean> {
   const stateFile = DEFAULT_STATE_FILE;
   const state = await readState(stateFile);
-  if (!state) return;
+  if (!state) return true;
 
   if (!(await isDaemonAlive(state))) {
     await clearState(stateFile);
-    return;
+    return true;
   }
 
   if (options.graceful !== false) {
@@ -459,14 +460,14 @@ export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ESRCH' && code !== 'EPERM') throw error;
       await clearState(stateFile);
-      return;
+      return true;
     }
     // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
     for (let i = 0; i < 50; i++) {
       await new Promise<void>(r => setTimeout(r, 100));
       if (!isDaemonPidAlive(state.pid)) {
         await clearState(stateFile);
-        return;
+        return true;
       }
     }
 
@@ -481,11 +482,13 @@ export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<
   } catch {
     // Already gone between the check and the signal — fine.
   }
-  for (let i = 0; i < 20; i++) {
+  let gone = false;
+  for (let i = 0; i < 20 && !gone; i++) {
     await new Promise<void>(r => setTimeout(r, 100));
-    if (!isDaemonPidAlive(state.pid)) break;
+    gone = !isDaemonPidAlive(state.pid);
   }
 
   // 3. Always clear state — the SIGKILL'd process won't run its own cleanup.
   await clearState(stateFile);
+  return gone;
 }

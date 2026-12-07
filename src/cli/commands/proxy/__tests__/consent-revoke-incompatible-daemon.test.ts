@@ -58,6 +58,7 @@ describe('consent revoke with a same-version daemon that has no consent protocol
     promptMock.mockReset();
     replace.stopDaemon.mockReset().mockImplementation(async () => {
       await unlink(join(tempDir as string, 'proxy-daemon.json')).catch(() => undefined);
+      return true;
     });
     replace.startFromState.mockReset().mockImplementation(async (state: object) => ({ ...state, consentProtocol: 1 }));
     out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -120,6 +121,7 @@ describe('consent revoke with a same-version daemon that has no consent protocol
     replace.stopDaemon.mockImplementation(async () => {
       answerAtStop = await answerOf();
       await unlink(join(tempDir as string, 'proxy-daemon.json')).catch(() => undefined);
+      return true;
     });
     await run(['consent', 'revoke']);
     expect(replace.stopDaemon).toHaveBeenCalledTimes(1);

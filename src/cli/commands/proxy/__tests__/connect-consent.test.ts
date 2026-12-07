@@ -56,7 +56,7 @@ describe('connect consent step', () => {
     daemon.isOlderDaemon.mockReset().mockResolvedValue(false);
     refusal.walk = undefined;
     // A stopped daemon reads as gone; the restarted one carries the consent protocol.
-    daemon.stopDaemon.mockReset().mockImplementation(async () => { daemon.isDaemonAlive.mockResolvedValue(false); });
+    daemon.stopDaemon.mockReset().mockImplementation(async () => { daemon.isDaemonAlive.mockResolvedValue(false); return true; });
     daemon.startFromState.mockReset().mockImplementation(async (state: object) => ({ ...state, consentProtocol: 1 }));
     const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
     await writeStoredDestination(destination);
@@ -243,6 +243,7 @@ describe('connect consent step', () => {
       daemon.stopDaemon.mockImplementation(async () => {
         answersAtStop = await answers();
         daemon.isDaemonAlive.mockResolvedValue(false);
+        return true;
       });
       const { recordConnectConsent } = await import('../connect-consent.js');
       const k = await key();
@@ -275,13 +276,18 @@ describe('connect consent step', () => {
 
       expect(result.ok).toBe(false);
       expect(result.error).toContain('spawn failed');
+      // The no is stored and applied: the output says so and does not claim the answer was not recorded.
+      expect(await answers()).toEqual([expect.objectContaining({ answer: 'no' })]);
+      expect(printed().join('\n')).toContain('was recorded. Tool proxy-daemon failed: the proxy daemon did not start again after the refusal was applied: spawn failed; run codemie proxy start');
+      expect(printed().join('\n')).not.toContain('not recorded');
     });
 
     it('a daemon that cannot enforce the no and cannot be stopped is a failed result', async () => {
       daemon.readState.mockResolvedValue({ pid: 4242, startedAt: new Date().toISOString(), port: 1, targetUrl: 'https://api.example.com', provider: 'ai-run-sso' });
       daemon.isDaemonAlive.mockResolvedValue(true);
       daemon.isOlderDaemon.mockResolvedValue(true);
-      daemon.stopDaemon.mockResolvedValue(undefined);
+      // Its process is still alive after the SIGKILL wait.
+      daemon.stopDaemon.mockResolvedValue(false);
       const { recordConnectConsent } = await import('../connect-consent.js');
 
       const result = await recordConnectConsent(await key(), 'no');

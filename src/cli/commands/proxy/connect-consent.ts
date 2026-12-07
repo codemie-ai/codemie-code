@@ -79,13 +79,11 @@ async function olderDaemonState(): Promise<DaemonState | null> {
  * Stops a daemon that cannot enforce a stored "no". It is killed outright, not sent SIGTERM: on SIGTERM an older
  * daemon runs a final spool flush that checks sessions only against `work-consent.json`, and an all-folders entry a
  * plain `consent revoke` keeps would let it send sessions of the refused project before they are deleted here. Its
- * other shutdown work is picked up by the daemon started after the refusal. Throws when a daemon is still alive
- * afterwards: the withdrawal is not enforced while it runs.
+ * other shutdown work is picked up by the daemon started after the refusal. Throws when its process is still alive
+ * afterwards (`stopDaemon` answers false): the withdrawal is not enforced while it runs.
  */
 async function stopIncompatibleDaemon(): Promise<void> {
-  await stopDaemon({ graceful: false });
-  const after = await readState();
-  if (after !== null && (await isDaemonAlive(after))) {
+  if (!(await stopDaemon({ graceful: false }))) {
     throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the withdrawal is not enforced yet');
   }
 }
@@ -107,7 +105,7 @@ async function restartAfterRefusal(state: DaemonState): Promise<void> {
     await startFromState(state, state.port);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new ToolExecutionError('proxy-daemon', `the refusal was applied but the proxy daemon did not start again: ${message}; run codemie proxy start`);
+    throw new ToolExecutionError('proxy-daemon', `the proxy daemon did not start again after the refusal was applied: ${message}; run codemie proxy start`);
   }
 }
 
@@ -187,13 +185,24 @@ export async function refuseConsent(key: AnswerKey): Promise<boolean> {
   });
 }
 
+/** Whether `answer` is what the answers record holds for `key`; false when it cannot be read. */
+async function storedAnswerIs(key: AnswerKey, answer: 'yes' | 'no'): Promise<boolean> {
+  try {
+    const stored = await readAnswer(key);
+    return stored !== 'unreadable' && stored !== 'none' && stored.answer === answer;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Records `answer` for `key` (the destination connect saved). Runs once Claude Code settings are written. A "no" is the
  * decline of the consent question: the step itself stops and deletes what it refuses before it returns
  * (`refuseConsent`), and fails when a held session could not be stopped: the line that names the grant command is
  * then left out, since a grant could release that session. A daemon that cannot enforce the "no" is replaced before
  * the answer is stored; a replacement that fails is a failed result. A failure is reported in the returned result
- * rather than thrown; one to write the answer names the command that records it afterwards.
+ * rather than thrown; one to write the answer names the command that records it afterwards, and one after the "no" is
+ * stored (the replaced daemon did not start again) says the answer was recorded.
  */
 export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no'): Promise<TargetResult> {
   try {
@@ -208,6 +217,12 @@ export async function recordConnectConsent(key: AnswerKey, answer: 'yes' | 'no')
     return { label: WORK_CONSENT_LABEL, ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (answer === 'no' && (await storedAnswerIs(key, 'no'))) {
+      // Stored and applied, but the daemon replaced for it did not start again: the error names what to run.
+      logger.warn('[proxy] The consent refusal was recorded but its follow-up failed', ...sanitizeLogArgs({ error: message }));
+      console.log(chalk.yellow(`  The answer about analytics from personal Claude subscriptions was recorded. ${message}`));
+      return { label: WORK_CONSENT_LABEL, ok: false, error: message };
+    }
     logger.warn('[proxy] Failed to record the consent answer', ...sanitizeLogArgs({ error: message }));
     console.log(chalk.yellow(`  Could not record the answer about analytics from personal Claude subscriptions: ${message}`));
     console.log(`  ${renderHint({ reason: 'the answer was not recorded', command: answer === 'yes' ? CONSENT_GRANT_COMMAND : REVOKE_COMMAND })}`);
