@@ -132,6 +132,14 @@ export function spoolSegment(d: Pick<AnalyticsDestination, 'environmentUrl' | 'o
 }
 
 /**
+ * Whether a held batch's binding is a destination segment as {@link spoolSegment} names it, not a login fingerprint:
+ * fingerprints are hex and never start with `dest-`.
+ */
+export function isSpoolSegmentBinding(binding: string): boolean {
+  return binding.startsWith('dest-');
+}
+
+/**
  * The binding of a background batch held with no destination at all (neither a connection record nor a stored
  * destination, or an unreadable stored destination): the segment of the empty pair. Once `proxy connect` saves a
  * destination, the daemon that owns it (a login usable for it) sends these batches there, to the destination's project

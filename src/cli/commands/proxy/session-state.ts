@@ -10,7 +10,7 @@ export type SessionStateId = 'waiting_login' | 'waiting_consent' | 'rejected' | 
 
 /** What is known about one queued session, the input of {@link sessionState}. */
 export interface SessionFacts {
-  pending?: { binding: 'no_destination' | 'stored_segment' | 'other' };
+  pending?: { binding: 'no_destination' | 'stored_segment' | 'earlier_destination' | 'other' };
   holdReason?: HoldReason;
   stopCode?: StopReason; // undefined = marker unreadable
   endingDiscardReason?: string;
@@ -18,6 +18,7 @@ export interface SessionFacts {
   hasUnsent: boolean;
   project: string | null;
   storedLoginUrl?: string;
+  heldRetentionMs?: number; // how long a held batch is kept before it is deleted
 }
 
 /** The state of one session with the command that fixes it, as {@link sessionState} answers it. */
@@ -25,6 +26,7 @@ export interface SessionVerdict {
   state: SessionStateId | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string; // printed by status and doctor
+  action?: string; // prose remedy, printed by status and doctor when no single command fixes it
   doctorDetail?: string; // printed by doctor only
 }
 
@@ -39,6 +41,7 @@ export interface SessionLine {
   state: 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent' | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string;
+  action?: string; // prose remedy when no single command fixes it
 }
 
 /** What `projectSessionLines()` answers. `olderDaemon`: the running daemon is older than the CLI. */
@@ -64,6 +67,15 @@ export function isoTime(ms: number): string | undefined {
   const at = new Date(ms);
   return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
 }
+
+/** A retention window as whole hours (`24h`), else minutes (`90m`). */
+function retentionText(ms: number): string {
+  const HOUR_MS = 3_600_000;
+  return ms % HOUR_MS === 0 ? `${ms / HOUR_MS}h` : `${Math.round(ms / 60_000)}m`;
+}
+
+/** The held-retention window when the caller names none: the spool's default, 24 hours. */
+const DEFAULT_HELD_RETENTION_MS = 24 * 3_600_000;
 
 type HoldRow = (facts: SessionFacts) => SessionVerdict;
 
@@ -122,6 +134,15 @@ export function sessionState(facts: SessionFacts): SessionVerdict {
   if (facts.pending) {
     if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
       return { state: 'waiting_login', command: `codemie profile login --url ${facts.storedLoginUrl}` };
+    }
+    // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
+    if (facts.pending.binding === 'earlier_destination') {
+      const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+      return {
+        state: 'not_sent',
+        reason: 'earlier_destination',
+        action: `held for an earlier account or destination: the current destination cannot send it; deleted ${retention} after it was held unless that account's destination is restored`,
+      };
     }
     return { state: 'waiting_login', command: CONNECT_COMMAND };
   }
