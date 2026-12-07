@@ -530,7 +530,9 @@ async function readReductionContext(): Promise<ReductionContext> {
 
 function printCurrentReduction(ctx: ReductionContext): void {
   if (ctx.globalOn) {
-    console.log(chalk.white('\nCurrent: on for all projects'));
+    // The project's own flag outlives a later global switch-off, so it is shown here too.
+    const projectPart = ctx.projectIsGlobal ? '' : ` · this project (${ctx.projectName}) ${ctx.projectState === 'off' ? 'off' : 'on'}`;
+    console.log(chalk.white(`\nCurrent: on for all projects${projectPart}`));
   } else if (ctx.projectIsGlobal) {
     console.log(chalk.white('\nCurrent: global off'));
   } else {

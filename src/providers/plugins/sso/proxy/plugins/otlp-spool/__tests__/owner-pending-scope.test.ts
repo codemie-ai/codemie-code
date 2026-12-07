@@ -69,8 +69,8 @@ describe('owner-pending replay scope', () => {
       project: 'work', project_source: 'none' as const, api_identity: apiIdentity(API),
       funding_route: 'subscription' as const, collection_generation: 0, negotiate_publication: true as const, ...over,
     });
-    const hold = (n: number, projectAtCwd: string, over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => store.enqueuePendingOwner({
-      fp: credentialFingerprint(credentials as never), agentName: 'claude-code-otlp', api_identity: apiIdentity(API),
+    const hold = (n: number, projectAtCwd: string, over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}, fp: string = credentialFingerprint(credentials as never)) => store.enqueuePendingOwner({
+      fp, agentName: 'claude-code-otlp', api_identity: apiIdentity(API),
       session_id: SESSION, fields: fields(over), cwd: join(tmpdir(), 'folder'), project_at_cwd: projectAtCwd, events: [{ ...event(n), ...extra }],
     }, Date.now() + n);
     const existing = (over: Record<string, unknown> = {}) =>
@@ -89,7 +89,11 @@ describe('owner-pending replay scope', () => {
         fp: credentialFingerprint(credentials as never), fields: fields({ profile: activeProfile }),
       });
     };
-    return { sm, key, hold, capture, existing, hooksBytes, queued, run: () => processPendingOwner(credentials as never) };
+    return {
+      sm, key, hold, capture, existing, hooksBytes, queued,
+      run: () => processPendingOwner(credentials as never),
+      runUnbound: (fp: string, project: string) => processPendingOwner(credentials as never, Date.now(), undefined, 'seg', { fp, project }),
+    };
   }
 
   it('content held for another folder is dropped and stops the recorded session; nothing reaches the spool', async () => {
@@ -125,6 +129,19 @@ describe('owner-pending replay scope', () => {
     expect(JSON.stringify(sent)).not.toContain('a@example.com');
     const { readStatus } = await import('../session-status.js');
     expect((await readStatus(SESSION))?.reduction).toBe(true);
+  });
+
+  it('a reduced batch held with no destination is replayed under the destination project, identity still redacted', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const m = await mods();
+    await m.hold(1, 'work', {}, { analytics_reduction: true, user_email: 'REDACTED:USER-EMAIL', developer_name: 'REDACTED:USER-EMAIL' }, 'unbound-fp');
+    await m.runUnbound('unbound-fp', 'dest-project');
+    const line = JSON.parse((await readFile(join(state.root, SESSION + '.hooks.ndjson'), 'utf-8')).trim().split('\n')[0]) as { hookEvent: string };
+    const sent = JSON.parse(line.hookEvent) as Record<string, unknown>;
+    expect(sent['codemie_project_name']).toBe('dest-project');
+    expect(sent['user_email']).toBe('REDACTED:USER-EMAIL');
+    expect(sent['identity_source']).not.toBe('jwt');
+    expect(JSON.stringify(sent)).not.toContain('a@example.com');
   });
 
   it('a fresh session is still created from its held facts, but a later entry from another folder stops it', async () => {

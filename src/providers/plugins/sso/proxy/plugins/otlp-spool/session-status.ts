@@ -89,6 +89,13 @@ export interface SessionStatus {
   /** The on-disk hooks were scanned for a project (legacy recovery) or there was nothing to scan. */
   projectScanned?: true;
   /**
+   * When an OTEL snapshot first found the reduction decision unbound (no hook scanned yet). Bounds that hold: past
+   * `heldRetentionMs()` the decision is settled without a hook (`reductionSettled`).
+   */
+  unboundSince?: number;
+  /** The reduction decision was settled without a hook after the unbound hold expired (see `reductionFieldLocked` in spool-io.ts). Sticky. */
+  reductionSettled?: true;
+  /**
    * Named holds. `session` blocks every stream (provenance: stamp_pending, stamp_invalid, ...); a
    * stream hold tracks a head-of-line proof hold of that stream only. `since` survives restarts.
    */
@@ -388,6 +395,13 @@ function normalizeStatus(raw: unknown): SessionStatus {
   }
   if (source['projectScanned'] === true) {
     status.projectScanned = true;
+  }
+  const unboundSince = toOffset(source['unboundSince']);
+  if (unboundSince > 0) {
+    status.unboundSince = unboundSince;
+  }
+  if (source['reductionSettled'] === true) {
+    status.reductionSettled = true;
   }
   const holds = parseHolds(source['holds']);
   if (holds) status.holds = holds;

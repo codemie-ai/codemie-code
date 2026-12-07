@@ -17,6 +17,7 @@ import {
   type StreamPolicy,
 } from './session-project.js';
 import { readOrCreateEpoch } from './epoch.js';
+import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readHookReduction, readRange } from './spool-files.js';
 
@@ -362,10 +363,30 @@ export async function appendSpool(
  * The session's reduction decision as a snapshot reports it (EPMCDME-17748). `on`: a hook stamped it. Absent (`off`): the
  * session's hooks were scanned and none did, so it is sent exactly as on `main`. `unbound`: no hook has been scanned yet (an
  * evidence session whose hooks have not arrived), so the decision may still come; nothing may leave until it does.
+ *
+ * The unbound hold is bounded like every other hold: the first snapshot that finds it records `unboundSince`, and past
+ * `heldRetentionMs()` with still no hook (hook not installed, failed or crashed) the decision is settled without one.
+ * There is no project to read here, so it settles fail-closed: on when the global setting is on, any project opted in
+ * or the opted-in list is unreadable; otherwise off, as on `main`. Caller holds the session lock.
  */
-function reductionField(status: SessionStatus): { reduction?: 'on' | 'unbound' } {
+async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
   if (status.reduction) return { reduction: 'on' };
-  return status.projectScanned ? {} : { reduction: 'unbound' };
+  if (status.projectScanned || status.reductionSettled) return {};
+  if (status.unboundSince === undefined) {
+    status.unboundSince = now;
+    await writeStatus(sessionId, status);
+    return { reduction: 'unbound' };
+  }
+  if (now - status.unboundSince < heldRetentionMs()) return { reduction: 'unbound' };
+
+  const optedIn = await readOptedInProjects();
+  const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
+  status.reductionSettled = true;
+  if (reduce) status.reduction = true;
+  delete status.unboundSince;
+  await writeStatus(sessionId, status);
+  logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
+  return reduce ? { reduction: 'on' } : {};
 }
 
 export interface PendingBytes {
@@ -400,7 +421,7 @@ export async function snapshotPendingBytes(
     if (!gate) return null;
     const cursor = status.cursors[stream];
     const bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
-    return bytes ? { ...reductionField(status), project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit } : null;
+    return bytes ? { ...(await reductionFieldLocked(sessionId, status)), project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit } : null;
   });
 }
 
@@ -515,6 +536,6 @@ export async function snapshotPendingNdjsonRecords(
       .split('\n')
       .filter((line) => line.trim().length > 0);
 
-    return { ...reductionField(status), project: gate.project, cursor, records, byteLength: complete.length };
+    return { ...(await reductionFieldLocked(sessionId, status)), project: gate.project, cursor, records, byteLength: complete.length };
   });
 }

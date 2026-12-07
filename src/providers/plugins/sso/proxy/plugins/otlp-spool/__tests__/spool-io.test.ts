@@ -978,3 +978,83 @@ describe('applyProjectPolicyLocked — a legacy session without a project', () =
     expect(status.lastLoss).toMatchObject({ reason: 'no_project', bytes: 50, stream: 'metrics' });
   });
 });
+
+describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', () => {
+  let home = '';
+  const priorHome = process.env.CODEMIE_HOME;
+
+  beforeEach(async () => {
+    state.root = await mkdtemp(join(tmpdir(), 'otlp-spool-unbound-'));
+    home = await mkdtemp(join(tmpdir(), 'otlp-spool-unbound-home-'));
+    process.env.CODEMIE_HOME = home;
+    process.env.OTLP_HELD_RETENTION_MINUTES = '1';
+  });
+  afterEach(async () => {
+    delete process.env.OTLP_HELD_RETENTION_MINUTES;
+    if (priorHome === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = priorHome;
+    await rm(state.root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  });
+
+  /** An evidence session with native OTel only: no hook has arrived to bind the reduction decision. */
+  async function otelOnlyEvidenceSession(): Promise<void> {
+    const { createStatus, writeStatus } = await import('../session-status.js');
+    await writeStatus(SESSION, { ...createStatus(), sendMode: 'evidence' });
+    await writeFile(file('otel_logs.ndjson'), '{"a":1}\n');
+  }
+
+  async function ageUnboundHold(): Promise<void> {
+    const { readStatus, writeStatus } = await import('../session-status.js');
+    const status = (await readStatus(SESSION))!;
+    await writeStatus(SESSION, { ...status, unboundSince: Date.now() - 2 * 60_000 });
+  }
+
+  it('holds the stream while unbound and records when the hold started', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await otelOnlyEvidenceSession();
+
+    expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'unbound' });
+    expect((await readStatus(SESSION))?.unboundSince).toBeGreaterThan(0);
+  });
+
+  it('settles off (sent as on main) past the hold window when nothing opted in', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await otelOnlyEvidenceSession();
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    const snapshot = await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    expect(snapshot).toMatchObject({ records: ['{"a":1}'] });
+    expect(snapshot?.reduction).toBeUndefined();
+    const status = await readStatus(SESSION);
+    expect(status).toMatchObject({ reductionSettled: true });
+    expect(status?.reduction).toBeUndefined();
+    expect(status?.unboundSince).toBeUndefined();
+  });
+
+  it('settles on past the hold window when a project opted in', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    const { addOptedInProject } = await import('@/utils/analytics-reduction-setting.js');
+    await addOptedInProject(join(home, 'some-project'));
+    await otelOnlyEvidenceSession();
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
+    expect(await readStatus(SESSION)).toMatchObject({ reduction: true, reductionSettled: true });
+  });
+
+  it('settles on past the hold window when global reduction is on', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+    await otelOnlyEvidenceSession();
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
+  });
+});

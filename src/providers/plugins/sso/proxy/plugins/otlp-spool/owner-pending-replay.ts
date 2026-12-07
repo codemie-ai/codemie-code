@@ -140,20 +140,16 @@ async function replayEntry(
   // Hook-time facts stay as captured; only identity comes from the verified login (never git/OS/config values).
   // A batch held with no destination names the project its record carries (the destination's, unless a later hook of
   // the session stamped the record first): the record is the single source, events never disagree with it.
-  // An event reduced at hook time keeps all its identity fields redacted, source label included, exactly as every
-  // other reduced event leaves the machine; the owner travels in the entry's `owner_hash`/`api_identity`.
+  // The project override applies to reduced events too (`codemie_project_name` is on the keep-list). An event reduced
+  // at hook time keeps all its identity fields redacted, source label included, exactly as every other reduced event
+  // leaves the machine; the owner travels in the entry's `owner_hash`/`api_identity`.
   const sentProject = destinationProject ? created.record.project : undefined;
-  const events = entry.events.map((event) =>
-    hookEventReduced(event)
-      ? event
-      : {
-          ...event,
-          ...(sentProject ? { codemie_project_name: sentProject } : {}),
-          user_email: email,
-          developer_name: email,
-          identity_source: 'jwt',
-        }
-  );
+  const events = entry.events.map((event) => {
+    const withProject = sentProject ? { ...event, codemie_project_name: sentProject } : event;
+    return hookEventReduced(event)
+      ? withProject
+      : { ...withProject, user_email: email, developer_name: email, identity_source: 'jwt' };
+  });
   const lines = events.map((event) => JSON.stringify({ agentName: entry.agentName, hookEvent: JSON.stringify(event), evidence_v: 1 }));
   // A skipped duplicate is consumed under the spool lock after the scope check. A refused write retries.
   const covered = lifecycle?.skipAppend(entry.agentName, entry.session_id, events);

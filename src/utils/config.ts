@@ -92,7 +92,6 @@ interface LayerMerge extends LayeredResolution {
 
 const modelResolutions = new WeakMap<CodeMieConfigOptions, ModelResolution>();
 
-/** A version-2 local file without an active profile (e.g. workspace only) is `partial`. */
 /** True for a project file whose only keys are `version` and an `analytics` object: the flag writer's own output. */
 function isAnalyticsOnly(raw: Record<string, unknown>): boolean {
   const { analytics, ...rest } = raw;
@@ -100,6 +99,7 @@ function isAnalyticsOnly(raw: Record<string, unknown>): boolean {
     Object.keys(rest).every((key) => key === 'version');
 }
 
+/** A version-2 local file without an active profile (e.g. workspace only) is `partial`. */
 type LocalConfigKind = 'empty' | 'complete' | 'partial' | 'unrecognised';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -828,6 +828,16 @@ export class ConfigLoader {
   }
 
   /**
+   * The project config as a profile store, or `undefined` when there is none: no file, or a file that holds only the
+   * `analytics` setting (EPMCDME-17748), which `codemie setup` writes and which must never gain profile keys.
+   */
+  private static async loadLocalProfileStore(workingDir: string): Promise<Partial<CodeMieConfigOptions> | undefined> {
+    if (!(await this.hasLocalConfig(workingDir))) return undefined;
+    const config = await this.loadLocalJsonConfig(workingDir);
+    return isPlainObject(config) && isAnalyticsOnly(config) ? undefined : config;
+  }
+
+  /**
    * Save configuration to global config file
    * Supports both legacy and multi-provider formats
    */
@@ -1121,14 +1131,18 @@ export class ConfigLoader {
    * Works with local config if it exists, otherwise global
    */
   static async deleteProfile(profileName: string, workingDir: string = process.cwd()): Promise<void> {
-    // The local file is used only when it is multi-provider and holds the profile: a file with only
-    // the `analytics` block (EPMCDME-17748) is not a profile store, so deletion falls through to global.
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const localConfig = (await this.hasLocalConfig(workingDir))
-      ? await this.loadLocalMultiProviderConfig(workingDir)
-      : undefined;
+    const localConfig = await this.loadLocalProfileStore(workingDir);
 
-    if (localConfig?.profiles[profileName]) {
+    if (localConfig) {
+      // Delete from local config
+      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+      if (!isMultiProviderConfig(localConfig)) {
+        throw new Error('Local config is not in multi-provider format');
+      }
+      if (!localConfig.profiles[profileName]) {
+        throw new Error(`Profile "${profileName}" not found in local config`);
+      }
+
       delete localConfig.profiles[profileName];
 
       // If we deleted the active profile, switch to another one (if any exist)
@@ -1175,13 +1189,11 @@ export class ConfigLoader {
       );
     }
 
-    // Check if local config exists
-    const hasLocal = await this.hasLocalConfig(workingDir);
+    const config = await this.loadLocalProfileStore(workingDir);
 
-    if (hasLocal) {
+    if (config) {
       // Update activeProfile in local config
       const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
         config.activeProfile = profileName;

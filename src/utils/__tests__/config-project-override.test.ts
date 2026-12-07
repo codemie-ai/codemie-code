@@ -123,16 +123,37 @@ describe('ConfigLoader - Project-Level Configuration', () => {
       await expect(ConfigLoader.load(workingDir)).resolves.toBeDefined();
     });
 
-    it('keeps the analytics setting when a profile switch rewrites a project file that holds only that setting', async () => {
+    it('switches the profile in the global config when the project file holds only the analytics setting', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' }, h: { name: 'h', provider: 'openai' } } }));
+      const projectFile = JSON.stringify({ analytics: { promptReduction: true } });
+      await fs.writeFile(LOCAL_CONFIG_PATH, projectFile);
+
+      await ConfigLoader.switchProfile('h', workingDir);
+
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe(projectFile);
+      expect(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).activeProfile).toBe('h');
+    });
+
+    it('deletes a global profile when the project file holds only the analytics setting, leaving the file untouched', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' }, h: { name: 'h', provider: 'openai' } } }));
+      const projectFile = JSON.stringify({ version: 2, analytics: { promptReduction: true } });
+      await fs.writeFile(LOCAL_CONFIG_PATH, projectFile);
+
+      await ConfigLoader.deleteProfile('h', workingDir);
+
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe(projectFile);
+      expect(Object.keys(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).profiles)).toEqual(['g']);
+    });
+
+    it('still refuses to delete a profile the project file does not hold when it has profiles of its own', async () => {
       const workingDir = path.join(TEST_DIR, 'project');
       await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' } } }));
-      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ analytics: { promptReduction: true } }));
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'p', profiles: { p: { name: 'p', provider: 'openai' } } }));
 
-      await ConfigLoader.switchProfile('g', workingDir);
-
-      const config = JSON.parse(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8'));
-      expect(config.activeProfile).toBe('g');
-      expect(config.analytics).toEqual({ promptReduction: true });
+      await expect(ConfigLoader.deleteProfile('g', workingDir)).rejects.toThrow('Profile "g" not found in local config');
+      expect(Object.keys(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).profiles)).toEqual(['g']);
     });
 
     it('still rejects a project file with other unrecognised content', async () => {

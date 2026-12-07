@@ -561,8 +561,9 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       process.env['CLAUDE_PROJECT_DIR'] = '   ';
       await run();
       expect(getActiveProfileNameMock).toHaveBeenCalledWith('/repo');
-      // The reduction decision looks up the hook cwd's project; the blank pin is never used as a start.
-      expect(hasLocalConfigMock.mock.calls.map(([dir]) => dir)).toEqual(['/repo']);
+      // The reduction decision looks up the hook cwd's project (walking to the filesystem root outside git);
+      // the blank pin is never used as a start.
+      expect(hasLocalConfigMock.mock.calls.map(([dir]) => dir)).toEqual(['/repo', '/']);
     });
 
     it('resolves the config from CLAUDE_PROJECT_DIR, not the hook cwd, when it is set', async () => {
