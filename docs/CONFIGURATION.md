@@ -71,7 +71,7 @@ codemie-code "analyze this code"
 
 # Override with specific profile for one command
 codemie-claude --profile work-litellm "review PR"
-codemie-gemini --profile personal-openai "generate tests"
+codemie-agy --profile work-litellm --task "generate tests"
 
 # Show profile details
 codemie profile show work-litellm
@@ -313,7 +313,8 @@ Location: `~/.codemie/codemie-cli.config.json`
 AI/Run CodeMie CLI automatically validates model compatibility:
 
 - **Claude**: Both Claude and GPT models
-- **Gemini CLI**: Gemini models only (gemini-2.5-flash, gemini-2.5-pro, gemini-1.5-pro, etc.)
+- **Antigravity CLI**: Any model in the CodeMie catalog (Gemini, Claude, GPT)
+- **Gemini CLI** (deprecated, use Antigravity CLI): Gemini models only (gemini-2.5-flash, gemini-2.5-pro, gemini-1.5-pro, etc.)
 - **CodeMie Native**: All supported models
 
 When incompatible models are detected, AI/Run CodeMie CLI will:

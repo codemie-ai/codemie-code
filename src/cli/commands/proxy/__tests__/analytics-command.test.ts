@@ -351,10 +351,13 @@ describe('createProxyAnalyticsCommand', () => {
       await connectFolder({ owner_hash: 'o', api_identity: 'a', project: 'proj-x' }, folder);
       // Another account's consent on the same machine is not this account's.
       await connectFolder({ owner_hash: 'someone-else', api_identity: 'a', project: 'proj-other' }, folder);
-      vi.doMock('@/agents/core/evidence/hook-identity.js', () => ({
-        currentEvidenceIdentity: async () => ({ owner_hash: 'o', api_identity: 'a' }),
-      }));
+      const identity = vi.fn(async (..._args: unknown[]) => ({ owner_hash: 'o', api_identity: 'a' }));
+      vi.doMock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identity }));
       await runCommand(['status', '--claude-code-otlp']);
+      // Every lookup (the consented folders and the session lines) names the recorded profile's login (EPMCDME-17925):
+      // with the proxy stopped it is the account consent grant wrote for.
+      expect(identity.mock.calls.length).toBeGreaterThan(1);
+      for (const call of identity.mock.calls) expect(call).toEqual([null, { recordedProfile: true }]);
       const out = plainOutput();
       expect(out).toContain('Consented folders:');
       expect(out).toContain(`${folder} (proj-x)`);

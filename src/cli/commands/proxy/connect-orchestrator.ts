@@ -15,6 +15,7 @@ import {
   ConfigurationError,
   createErrorContext,
   formatErrorForUser,
+  ToolExecutionError,
 } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
@@ -26,6 +27,7 @@ import {
   clearLegacyClientIdentity,
   hasLegacyClientIdentity,
   isOlderDaemon,
+  lacksConsentProtocol,
   readConnectionRecord,
   readState,
   spawnDaemon,
@@ -602,8 +604,14 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * or restarting it as needed (the reconciled strict-match lifecycle, spec §3.2).
  * A running daemon that differs, was started by an older CLI, fails the deep
  * check, or `restartDaemon` is replaced; `adoptLive` takes any running daemon as it is.
- * `writeRecord: false` writes nothing into the connection record. Called under
- * the daemon lock.
+ * `writeRecord: false` writes nothing into the connection record. With
+ * `killOlder` (a consent "no" is being recorded or already stands), a daemon
+ * that cannot enforce the answer (`lacksConsentProtocol`; an earlier version at
+ * the current protocol enforces it and is stopped gracefully) is killed, not sent SIGTERM:
+ * its final spool flush would send under rules this CLI no longer applies; its
+ * spool stays for the daemon started here. One that is still alive afterwards
+ * throws, so nothing is started and no answer is confirmed while it can send.
+ * Called under the daemon lock.
  */
 export async function ensureDaemon(
   requested: RequestedDaemonConfig,
@@ -612,7 +620,8 @@ export async function ensureDaemon(
   verbose?: boolean,
   writeRecord = true,
   adoptLive = false,
-  destination?: Omit<StoredDestination, 'savedAt'>
+  destination?: Omit<StoredDestination, 'savedAt'>,
+  killOlder = false
 ): Promise<{ state: DaemonState; startedInThisRun: boolean }> {
   let { running, state } = await checkStatus();
   if (adoptLive && running && state) {
@@ -648,7 +657,14 @@ export async function ensureDaemon(
     } else if (!matches) {
       logger.status('Restarting proxy to match the requested profile, port, project, provider, target URL and model...');
     }
-    await stopDaemon();
+    if (killOlder && state && lacksConsentProtocol(state)) {
+      // A "no" is at stake: a daemon that survives the kill can still send under the old rules, so nothing goes on.
+      if (!(await stopDaemon({ graceful: false }))) {
+        throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the consent answer is not enforced yet; stop it and run connect again');
+      }
+    } else {
+      await stopDaemon();
+    }
     running = false;
     state = null;
   }
@@ -1334,7 +1350,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       verbose,
       false,
       false,
-      connectDestination?.destination
+      connectDestination?.destination,
+      // A "no" answered now or already stored: an older daemon must not run its shutdown flush under the old rules.
+      agreement?.answer === 'no' || agreement?.storedNo === true
     ));
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
