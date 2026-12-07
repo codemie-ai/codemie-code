@@ -29,6 +29,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Fixed
 
+- Hook events of a background session held while the login was unusable (expired SSO, another account signed in) are sent once the destination's owner signs in again; they stayed held as `analytics_endpoint_mismatch` and were dropped after 24 hours. Sessions already stuck that way are released by the next tick
 - An SSO launch with a session proxy started from a JWT launch's shell reports its analytics to its own session proxy; it was silently not reported before
 - A session's destination record is written atomically, so an interrupted write no longer leaves a partial record that holds the session for good
 - Undelivered sessions in other destination segments keep their evidence records against eviction, and a running background daemon follows a re-login as another user to that user's segment
