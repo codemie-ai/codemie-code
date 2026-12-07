@@ -4,7 +4,7 @@ import type { SSOAuth } from '../../../auth/index.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
-import { holdsCheckpoint, owedStop, tryStop } from './stop-intent.js';
+import { clearCheckpoint, holdsCheckpoint, owedStop, tryStop } from './stop-intent.js';
 import { advertisesContract } from './policy-cache.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus, writeStatus, type SessionStatus } from './session-status.js';
@@ -97,10 +97,10 @@ async function applySessionEvidenceLocked(
   const unproven = (found?.kind === 'existing' || found?.kind === 'created') && !hasScopeEvidence(found.record);
   if (key && unproven) await tryStop(key, 'scope_unproven', sessionId); // the marker carries the one-shot notice; unproven stays stopped if this fails
   // A stop whose marker is still unwritten (status.stopIntent) is retried here and keeps the session stopped meanwhile.
-  const owed = key ? owedStop(key, status) : undefined; // an intent, or a previous process's unresolved send checkpoint
+  const owed = key ? await owedStop(key, sessionId, status) : undefined; // an intent, or a previous process's answered but unprocessed send
   if (key && owed && (await tryStop(key, owed, sessionId))) {
     delete status.stopIntent;
-    if (!holdsCheckpoint(key)) delete status.sendCheckpoint; // a previous process's checkpoint is resolved by the marker
+    if (!holdsCheckpoint(key)) await clearCheckpoint(sessionId, status); // a previous process's checkpoint is resolved by the marker
   }
   let decision: TickEvidenceDecision = evaluateSessionEvidence({
     hasHooks: hooksGroupPresent(spool),

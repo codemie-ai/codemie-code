@@ -282,6 +282,35 @@ describe('privacy continuity and stop durability', () => {
       expect(await d.sm.isStopped(d.key)).toBe(false);
     });
 
+    it('a daemon that died before the answer: the restarted daemon re-sends exactly the interrupted range and the session goes on (EPMCDME-18474)', async () => {
+      const d = await daemon();
+      await seed(d, newContract);
+      fetchMock.mockImplementationOnce(() => new Promise<Response>(() => undefined)); // the answer never comes: the daemon is killed mid-flight
+      void send(d);
+      await vi.waitFor(async () => expect((await d.status.readStatus(SESSION))?.sendCheckpoint).toBe(true));
+      const interrupted = (await d.status.readStatus(SESSION))!;
+      expect(interrupted.sendRange).toEqual({ stream: 'hooks', cursor: 0, end: LINE.length });
+      const later = JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify({ type: 'agent.tool.start', session_id: SESSION, codemie_project_name: 'Proj A' }), evidence_v: 1 }) + '\n';
+      await d.spool.appendSpool(SESSION, 'hooks', later, ['Proj A']); // written after the interrupted send began
+
+      const restarted = await daemon();
+      fetchMock.mockImplementation(async () => json(200, {}, echoed));
+      await restarted.processSessionTick(SESSION, credentials as never);
+      await send(restarted);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2); // the hung request and exactly one re-send
+      const resent = String(fetchMock.mock.calls[1][1].body).trim().split('\n');
+      expect(resent).toHaveLength(1);
+      expect(resent[0]).toContain('agent.tool.end');
+      expect(await markerReason(restarted)).toBeUndefined();
+      expect(await restarted.sm.isStopped(restarted.key)).toBe(false);
+      const after = (await restarted.status.readStatus(SESSION))!;
+      expect(after.cursors.hooks).toBe(LINE.length);
+      expect(after.sendCheckpoint).toBeUndefined();
+      expect(after.sendRange).toBeUndefined();
+      expect(after.holds?.session).toBeUndefined(); // not held publication_stopped: status cannot read "Rejected by backend"
+    });
+
     it('a checkpoint that cannot be written means no request at all', async () => {
       const d = await daemon();
       await seed(d, newContract);

@@ -382,7 +382,8 @@ export interface PendingBytes {
 export async function snapshotPendingBytes(
   sessionId: string,
   stream: SpoolStream,
-  limit?: number
+  limit?: number,
+  cap?: { cursor: number; end: number }
 ): Promise<PendingBytes | null> {
   return withSessionLock(sessionId, async () => {
     const status = await readStatus(sessionId);
@@ -390,8 +391,11 @@ export async function snapshotPendingBytes(
     const gate = await gateStreamLocked(sessionId, status, stream);
     if (!gate) return null;
     const cursor = status.cursors[stream];
-    const bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
-    return bytes ? { project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit } : null;
+    // `cap`: an interrupted request's range, re-sent as it was while the cursor still stands at its start.
+    const capEnd = cap && cap.cursor === cursor && cap.end > cursor ? cap.end : undefined;
+    const end = Math.min(limit === undefined ? Infinity : cursor + limit, capEnd ?? Infinity);
+    const bytes = await readRange(sessionId, stream, cursor, Number.isFinite(end) ? end : undefined);
+    return bytes ? { project: gate.project, cursor, bytes, more: capEnd === undefined && limit !== undefined && bytes.length >= limit } : null;
   });
 }
 
@@ -419,7 +423,8 @@ export interface PendingHookBatch {
  * Must NOT be called while already holding the session lock.
  */
 export async function snapshotPendingHookRecords(
-  sessionId: string
+  sessionId: string,
+  cap?: { cursor: number; end: number }
 ): Promise<PendingHookBatch | null> {
   return withSessionLock(sessionId, async () => {
     const status = await readStatus(sessionId);
@@ -428,7 +433,10 @@ export async function snapshotPendingHookRecords(
     if (!gate) return null;
 
     const cursor = status.cursors.hooks;
-    const pending = await readRange(sessionId, 'hooks', cursor, gate.limit);
+    // `cap`: an interrupted request's range, re-sent as it was while the cursor still stands at its start.
+    const capEnd = cap && cap.cursor === cursor && cap.end > cursor ? cap.end : undefined;
+    const limit = capEnd === undefined ? gate.limit : Math.min(gate.limit ?? Infinity, capEnd);
+    const pending = await readRange(sessionId, 'hooks', cursor, limit);
     if (!pending) return null;
 
     const lastNewline = pending.lastIndexOf(NEWLINE);

@@ -133,8 +133,26 @@ export interface SessionStatus {
   stopIntent?: StopReason;
   /** Write-ahead checkpoint of a new-contract network attempt: set durably before the POST, cleared once its outcome is processed (see stop-intent.ts). */
   sendCheckpoint?: true;
+  /** The exact range of the checkpointed request: what is sent again when its process died before the answer (see stop-intent.ts). */
+  sendRange?: SendRange;
   /** Destination markers the forwarder owes but could not write yet: the status is not swept while set (see destination-intent.ts). */
   destinationIntent?: DestinationIntent;
+}
+
+/** One request's byte range of one stream: `[cursor, end)`. */
+export interface SendRange {
+  stream: SpoolStream;
+  cursor: number;
+  end: number;
+}
+
+function parseSendRange(raw: unknown): SendRange | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const { stream, cursor, end } = raw as Record<string, unknown>;
+  if (!(SPOOL_STREAMS as readonly unknown[]).includes(stream)) return undefined;
+  const from = toOffset(cursor);
+  const to = toOffset(end);
+  return to > from ? { stream: stream as SpoolStream, cursor: from, end: to } : undefined;
 }
 
 /** The record key (a hash, no identity text) and the destination markers still to write for it. */
@@ -404,6 +422,8 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (source['sendMode'] === 'evidence' || source['sendMode'] === 'legacy') status.sendMode = source['sendMode'];
   if (source['evidenceMarked'] === true) status.evidenceMarked = true;
   if (source['sendCheckpoint'] === true) status.sendCheckpoint = true;
+  const sendRange = status.sendCheckpoint ? parseSendRange(source['sendRange']) : undefined;
+  if (sendRange) status.sendRange = sendRange;
   const intent = parseDestinationIntent(source['destinationIntent']);
   if (intent) status.destinationIntent = intent;
   const carried = parseCarriedAge(source['carriedAge']);
