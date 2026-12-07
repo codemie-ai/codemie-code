@@ -1,0 +1,506 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fix-up closing CR-001..CR-013; CR-009 sign-off requested in PR"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted recommended: 13 blocking fix-now, 6 advisory fix-later, CR-017 accept"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fix-up closing CR-001..CR-013; CR-009 sign-off requested in PR"
+    }
+  ],
+  "reviewed_head": "ff99dc190cb4d5c01c2ec0715a739a1d74ab3bbd",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Acceptance did not run (no spec), so confidence is low; blind, edge-case and verification-gap ran and 2.3 verified every candidate, three blocking ones (CR-004, CR-008, CR-012) only to uncertain reachability. 20 findings (13 blocking incl. 3 standards violations: security sign-off, parameter count, file size; 7 advisory), 0 deferred, 12 dismissed (10 false positives, 2 intended per decisions-clarity.md 18475) -> code-review-dismissed.local.md.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 13,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/evidence/record-store.ts",
+      "line": 146,
+      "title": "Swallowed rebind marker failure loses moved session",
+      "problem": "markRebind swallows every write error (record-store.ts:150) and movedDestinationGate returns 'continue' regardless (claude-code-otlp.plugin.ts:336-338). The stamp then re-pins the session to the new destination's record, but no batch ever carries a rebind.",
+      "impact": "The tick's boundElsewhere hold (tick-processor.ts:123) keeps the whole moved session, new-destination lines included, stamp_invalid until retention, then drops it silently. Trigger: any evidence-dir write failure during a destination move.",
+      "recommendation": "Make markRebind return success (or throw) and have movedDestinationGate return undefined/'stop' when the marker could not be written, so the session is never admitted without a deliverable rebind.",
+      "status": "fixed",
+      "fix": {
+        "change": "markRebind returns false on a failed write; the moved-destination gate then stops without a marker so the next hook retries",
+        "test": "claude-code-otlp.transitions.test.ts: a rebind marker that cannot be written admits nothing and stops nothing; rebind-marker.test.ts: reports false"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/evidence/record-store.ts",
+      "line": 296,
+      "title": "Stale old record chosen after repeated moves",
+      "problem": "otherDestinationRecord returns the first validated record for the session in directory-listing order (record-store.ts:296-305). After A->B->C both A and B records exist and A may be picked; the rebind's from comes from the current pin (B's segment) while fields, stop marker and scope checks come from A.",
+      "impact": "B-period pending bytes are held for B's segment with A's project/org fields, so a B proxy replays them misattributed, and A's possibly stale stop/scope verdict decides the gate. Trigger: two destination moves within one open session.",
+      "recommendation": "Pick the most recent other-destination record (latest last_used/created) and check that its (api_identity, owner_hash) segment matches the pin's dest before using it as the rebind source; otherwise fall back to NO_DESTINATION_HOLD.",
+      "status": "fixed",
+      "fix": {
+        "change": "otherDestinationRecord picks the most recent record (created, then last_used); from falls back to NO_DESTINATION_HOLD when the pin already names the stored destination",
+        "test": "rebind-marker.test.ts: after two moves it returns the most recent previous record"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/evidence/record-store.ts",
+      "title": "record-store.ts pushed past the 500-line limit",
+      "problem": "code-quality.md Code Structure Guidelines require files under 500 lines; this change grows record-store.ts from 464 to 516 lines and further grows spool-io.ts, CoworkEventProducer.ts and session-status.ts, already over the limit.",
+      "impact": "Documented repository code-quality standard not met by newly added code; flagged as blocking by the standards audit.",
+      "recommendation": "Move the rebind sidecar helpers (rebindFileName, RebindMarker, markRebind, readRebind, clearRebind, otherDestinationRecord) into a sibling module such as evidence/rebind-marker.ts.",
+      "status": "fixed",
+      "fix": {
+        "change": "rebind sidecar helpers, otherDestinationRecord and move detection moved to evidence/rebind-marker.ts; record-store.ts back to 471 lines",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 309,
+      "title": "Account change admitted as a destination move",
+      "problem": "movedDestinationGate admits any session that has a record under another key whenever a stored destination exists (claude-code-otlp.plugin.ts:309-316). It never checks that the stored destination actually differs from the old record's (api_identity, owner_hash), so a plain sign-in to another account under an unchanged stored destination is treated as a move. The kept account-change test (transitions.test.ts:506) runs with no stored destination, so it never reaches this branch.",
+      "impact": "Contradicts the user decision that an account change under the same destination still stops: the session continues under the new login's record and project. Reachability unconfirmed: depends on whether a login change without proxy connect leaves the stored destination's owner stale.",
+      "recommendation": "Admit the move only when the stored destination's segment differs from the old record's (apiIdentity(stored.environmentUrl)/ownerHash(stored.owner) vs old.api_identity/old.owner_hash) and matches the current identity; otherwise return undefined. Add a transitions test with a stored destination and an account change.",
+      "status": "fixed",
+      "fix": {
+        "change": "a move is admitted only when the stored destination's environment and login give exactly the current record key",
+        "test": "claude-code-otlp.transitions.test.ts: an account change under an unchanged stored destination is no move"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 322,
+      "title": "Moved-session scope and proxy guards untested",
+      "problem": "Regression gap: the new moved-destination tests cover two in-scope continue cases, an old stop marker and no stored destination, but not an old record whose scope the hook cwd violates (recordViolation, claude-code-otlp.plugin.ts:322-324) nor a session-proxy hook (readsDaemonState guard, :310). Evidence: the four new tests in claude-code-otlp.transitions.test.ts.",
+      "impact": "Deleting either check would let an out-of-scope or session-proxy session continue under the new destination and be reported, against the documented rule that the old record's stop and scope checks still apply; no test would fail. Consumer: the gate's no-record branch.",
+      "recommendation": "Add to the 'a session open across a move of the stored destination' describe: an out-of-scope cwd case expecting gate 'stop' with the violation reason on the new key, and a session-proxy-destination case expecting 'stop'/'resume_unknown'.",
+      "status": "fixed",
+      "fix": {
+        "change": "added out-of-scope folder and session-proxy cases to the moved-destination describe",
+        "test": "claude-code-otlp.transitions.test.ts: folder violates the old record's scope / a session-proxy hook is never admitted"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-intake.ts",
+      "line": 352,
+      "title": "Rebind never tested through body and intake",
+      "problem": "Regression gap: no test sends a hook batch carrying rebind through forwardOtlpEventsToSpool's request body (utils.ts:95) or through the intake's parseRebind into appendSpool (otlp-intake.ts:352). The hook test asserts a mocked call argument; destination-rebind.test.ts calls appendSpool({rebind}) directly.",
+      "impact": "If the body or the intake dropped or misparsed rebind, the hook still gets 2xx and clears the marker for good (OtlpAgentAdapter.ts:275), and the moved session is held stamp_invalid until retention then lost: the 18473 fix would silently regress. Consumer: SpoolIntake hook path.",
+      "recommendation": "Add an otlp-intake.test.ts case POSTing an OtlpHookBatchRequest with rebind { from: spoolSegment(prev), fields } to a background intake and asserting earlier pending hooks land in the owner-pending queue bound to from with status.project/rebound updated; a session-proxy case asserting it is ignored; and a forwardOtlpEventsToSpool test asserting the JSON body contains rebind.",
+      "status": "fixed",
+      "fix": {
+        "change": "added background and session-proxy intake cases with a rebind body and a forwardOtlpEventsToSpool body case",
+        "test": "otlp-intake.test.ts: a hooks batch carrying a rebind; otlp-forward.test.ts: the serialized body carries the rebind"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/destination-rebind.ts",
+      "line": 55,
+      "title": "rebindPendingLocked takes seven positional parameters",
+      "problem": "code-quality.md Code Structure Guidelines cap functions at 4-5 parameters with destructuring for multiple params; the new rebindPendingLocked (destination-rebind.ts:55-63) takes seven positional parameters.",
+      "impact": "Documented repository code-quality standard not met by newly added code; flagged as blocking by the standards audit.",
+      "recommendation": "Take an options object for the trailing parameters, e.g. rebindPendingLocked(sessionId, status, { sizeBefore, rebind, projectNames, noDestinationHold, now }).",
+      "status": "fixed",
+      "fix": {
+        "change": "rebindPendingLocked(sessionId, status, rebind, { sizeBefore, projectNames, noDestinationHold, now })",
+        "test": "destination-rebind.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/destination-rebind.ts",
+      "line": 76,
+      "title": "Rebind fields trusted from request body",
+      "problem": "parseRebind accepts any object as fields (destination-rebind.ts:32-33) and rebindPendingLocked stores them as the owner-pending record (fields as unknown as PendingFields, :76-82), with api_identity silently defaulting to ''. The previous destination's proxy later replays the batch with these fields (owner-pending-replay.ts:120). ARCHITECTURE-PROXY.md states a hold's destination and record data never come from a request body.",
+      "impact": "A local process posting to the daemon intake can bind arbitrary project/organization attribution to events replayed in another destination's segment. Reachability unconfirmed: depends on whether replay re-derives these fields from a verified record.",
+      "recommendation": "Do not take record fields from the request: have the daemon read the old record itself (by session id and rebind.from segment) or validate fields against it and the segment, and refuse a rebind without a non-empty api_identity.",
+      "status": "fixed",
+      "fix": {
+        "change": "parseRebind keeps only from, api_identity (non-empty) and owner_hash; the daemon reads the previous record's fields from the record store and records a loss when it cannot verify one",
+        "test": "destination-rebind.test.ts: record fields come from the record store, never the request; otlp-intake.test.ts: fields project from the store"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/destination-rebind.ts",
+      "line": 95,
+      "title": "Attribution change lacks recorded security sign-off",
+      "problem": "rebindPendingLocked rewrites a live session's analytics project attribution (status.project replaced by the rebinding batch's project, projectSeal dropped, earlier bytes re-bound to the previous destination's owner-pending queue). security-practices.md CRITICAL: Project & User Attribution Headers (rules 1-2, reviewer checklist) requires recorded security-review sign-off for changes to an attribution derivation source.",
+      "impact": "The guide makes the sign-off a merge precondition; misattribution across destinations or projects is the exact risk it names.",
+      "recommendation": "Call the change out as CRITICAL in the PR description and record the security-review sign-off, with tests confirming the new project is used only for post-rebind lines and earlier lines never reach the new destination.",
+      "status": "fixed",
+      "fix": {
+        "change": "attribution hardening via CR-008/CR-012; tests prove earlier lines never reach the new destination and held entries carry the stored record's project; formal security sign-off to be requested from the PR reviewer",
+        "test": "destination-rebind.test.ts, otlp-intake.test.ts"
+      },
+      "evidence": {
+        "artifacts": [
+          {
+            "path": "src/providers/plugins/sso/proxy/plugins/otlp-spool/destination-rebind.ts",
+            "signature": "44ed527e76572d30fad47fe5cd00837937ab4e91147e1da0ceb174eae2ad9d38"
+          },
+          {
+            "path": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/destination-rebind.test.ts",
+            "signature": "50085d79f74e726daea18ec0e3107e737ee88d2b92b09093734f72cfcdabce9a"
+          },
+          {
+            "path": "src/providers/plugins/sso/proxy/plugins/__tests__/otlp-intake.test.ts",
+            "signature": "773e65c33c179570ceef132d721c14362dc936266fd26205b2836a6dde60deb3"
+          }
+        ],
+        "commands": [
+          {
+            "command": "npx vitest run --project unit src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/destination-rebind.test.ts src/providers/plugins/sso/proxy/plugins/__tests__/otlp-intake.test.ts",
+            "exit_code": 0
+          }
+        ]
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.ts",
+      "line": 501,
+      "title": "OTel interrupted re-send range untested",
+      "problem": "Regression gap: the only interrupted-send test (privacy-continuity.test.ts:287-312) seeds hooks only; nothing covers forwardOtelStream re-sending exactly the checkpointed range (forwarder.ts:501, snapshotPendingBytes cap in spool-io.ts).",
+      "impact": "If the cap stopped being passed or honoured, a restarted daemon would re-send a different window (later bytes or a split binary range) contrary to the 'exactly that range' contract, with no failing test. Consumer: forwardOtelStream.",
+      "recommendation": "Add a privacy-continuity case seeding a new-contract OTel stream, hanging the first POST, appending more bytes, restarting, and asserting the re-send body equals exactly the checkpointed [cursor,end) and the session is not stopped.",
+      "status": "fixed",
+      "fix": {
+        "change": "added an OTel interrupted-window case re-sending exactly the checkpointed range",
+        "test": "privacy-continuity.test.ts: an interrupted OTel window is re-sent as exactly the checkpointed range"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/stop-intent.ts",
+      "line": 73,
+      "title": "Stale answered mark on retry stops session",
+      "problem": "attempt() marks answered after every response (forwarder.ts:209-210). On a 401/stale-policy or 422 contract-refresh retry, beginSend returns early because the key is inflight (stop-intent.ts:73), so the first response's .answered file is never cleared before the second POST.",
+      "impact": "If the daemon is killed or restarted during the retry POST, the restarted daemon sees sendCheckpoint plus .answered and stops the session as response_unverified (owedStop, stop-intent.ts:64): the EPMCDME-18474 symptom on the auth-retry path. Trigger: token expiry or contract refresh coinciding with a daemon kill/restart.",
+      "recommendation": "Clear the answered file before every retry POST (e.g. let beginSend clear it even when inflight.has(key), or call clearAnswered before the retried attempt), and add a privacy-continuity case for a kill during the retry.",
+      "status": "fixed",
+      "fix": {
+        "change": "beginSend clears the answered file on an in-flight retry (auth, stale policy, contract refresh)",
+        "test": "privacy-continuity.test.ts: a daemon that died during an auth retry"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.ts",
+      "line": 183,
+      "title": "Same project name bypasses pre-rebind hold",
+      "problem": "boundElsewhere (tick-processor.ts:183-186) holds a moved session only when status.project differs from the new record's project. When the previous and new destinations use the same project name, nothing holds the previous destination's pending bytes between the new record being written and the rebind batch being applied.",
+      "impact": "The earlier destination's queued bytes can be sent to the new destination, against the decision that they are never sent to env-2. Reachability unconfirmed: needs a tick between the stamp and the rebind batch (e.g. that batch's first POST failing).",
+      "recommendation": "Hold while a rebind is expected by comparing the status's bound destination (rebound / pin segment) with the record key, not only project names; or hold the new record's sending until the status is rebound.",
+      "status": "fixed",
+      "fix": {
+        "change": "the tick also holds stamp_invalid while the record's rebind marker exists and status.rebound does not name its segment",
+        "test": "destination-rebind.test.ts: the same project name under both destinations"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/telemetry/runtime/cowork/CoworkEventProducer.ts",
+      "line": 196,
+      "title": "Cowork subagent skip while off untested",
+      "problem": "Regression gap: the new 'skips what was written while collection was off' tests write only main-transcript lines; no test writes a subagent line while disabled or excluded, so the subagent loop and subagentOffsets argument in skipToEnd (CoworkEventProducer.ts:196-202) are unexercised.",
+      "impact": "Dropping the subagent skip would send subagent usage written while analytics were off after enable/include, violating the CHANGELOG consent rule, and the tests would still pass. Consumer: run -> skipToEndOrWarn.",
+      "recommendation": "Add a case that appends a subagent file line (subagentPath(AGENT)) while disabled, re-enables, and asserts no agent.subagent.usage or subagent events for that line are spooled; repeat for excluded->included.",
+      "status": "fixed",
+      "fix": {
+        "change": "the off-period turn now writes a subagent line too and asserts it is never sent while the later one is",
+        "test": "CoworkEventProducer.test.ts: skips what was written while collection was off"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/transcript/parse-state.ts",
+      "line": 236,
+      "title": "Kept event state may pair with skipped lines",
+      "problem": "skipParseStateToEnd clears openRequests but the Cowork cursor keeps its event state for a known session (CoworkEventProducer.ts:184-186). Subagents or tool calls open before the off period can later be ended against lines that were skipped.",
+      "impact": "Possible events (tool end with no start, subagent stop times) derived from the off period. Reachability unconfirmed; narrow trigger: an open tool call or subagent spanning a disable.",
+      "recommendation": "On skip, also close or drop open subagent/tool state in the Cowork cursor, or confirm no event is derived from it after a skip.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/destination-rebind.ts",
+      "line": 64,
+      "title": "Old send checkpoint survives a rebind",
+      "problem": "rebindPendingLocked leaves status.sendCheckpoint/sendRange, the .answered file and stopIntent untouched. A proxy connect that kills the daemon after an answer arrived but before endSend leaves an answered checkpoint from the previous destination.",
+      "impact": "owedStop then stops the moved session under the new key as response_unverified. Narrow trigger: the kill must land between the response and endSend.",
+      "recommendation": "In rebindPendingLocked, clear a previous destination's checkpoint (clearCheckpoint) and move any stopIntent to the old record key instead of carrying it to the new one.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/destination-rebind.ts",
+      "line": 98,
+      "title": "Rebind keeps a sticky project conflict",
+      "problem": "rebindPendingLocked deletes projectSeal but not projectConflict (destination-rebind.ts:95-99).",
+      "impact": "A session that already carried a project conflict before the move keeps it after the rebind and boundElsewhere stays off, so the moved session may never send to the new destination. Narrow trigger: a pre-existing conflict at the time of the move; reachability unconfirmed.",
+      "recommendation": "delete status.projectConflict alongside status.projectSeal when the rebind sets the new project.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.ts",
+      "line": 501,
+      "title": "Is OTel re-send deduplicated by the backend?",
+      "problem": "forwardOtelStream now re-sends an interrupted range of OTLP log/metric/trace streams. The stated safety argument (backend dedupes by event_id) is shown for hook events only.",
+      "impact": "If the backend does not dedupe raw OTLP bytes, a re-sent window double-counts metrics. Trigger: daemon killed mid OTel send.",
+      "recommendation": "Question: does the analytics backend dedupe re-sent OTLP log/metric/trace payloads? If not, restrict the interrupted re-send to the hooks stream and keep the previous behaviour (or a recorded loss) for OTel streams.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/stop-intent.ts",
+      "line": 35,
+      "title": "Lost answered mark re-sends an answered range",
+      "problem": "markAnswered swallows its own write failure (stop-intent.ts:35-36). If the answer arrived but neither the .answered file nor the outcome could be stored, the restarted daemon treats the request as interrupted and re-sends it.",
+      "impact": "Breaks the decision that an answered checkpoint plus a storage failure stops the session. Narrow trigger: both the answered-file and status writes fail (disk-level failure).",
+      "recommendation": "Track the answered phase in memory too and, when the answered-file write fails, record a stop intent or keep the session stopped rather than leaving it re-sendable.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.ts",
+      "line": 123,
+      "title": "Project mismatch now held as stamp_invalid",
+      "problem": "The new boundElsewhere hold applies to any send_evidence session whose bound status.project differs from the record's project, not only to moved sessions. Previously the mismatch went through applyProjectDecision (tick-processor.ts:171) as a project conflict.",
+      "impact": "An unmoved session with such a mismatch would be held stamp_invalid and dropped at retention with no rebind to release it. Reachability unconfirmed: no trigger built, hooks are normally stamped with the record's project.",
+      "recommendation": "Apply the stamp_invalid hold only when the session has a record under another destination key (or a pending rebind marker); otherwise keep the previous project-conflict handling.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/telemetry/runtime/cowork/CoworkEventProducer.ts",
+      "line": 202,
+      "title": "Failed cursor save after skip leaks off lines",
+      "problem": "skipToEnd saves the parse state before the Cowork cursor (CoworkEventProducer.ts:202-203). If saveCoworkCursor fails and analytics are enabled before the next off-run retries, the producer reads prompt/tool events from the stale cursor.",
+      "impact": "Off-period prompt/tool events are sent after enable. Narrow trigger: cursor write failure followed by enable before another disabled run.",
+      "recommendation": "On read, advance the Cowork cursor to at least the parse state's mainOffset/subagentOffsets, or retry the cursor save before enabling collection resumes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 6 subjects in cb973a1..HEAD use allowed types (feat, fix, docs) with allowed scopes (analytics, proxy) or no scope, are imperative and under the 100-char subject-max-length per git-workflow.md and commitlint.config.cjs"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "imports use .js and the @/ alias, new exports have explicit return types and JSDoc, no console.log; but code-quality.md Code Structure Guidelines (max 4-5 parameters, files under 500 lines) are not met: rebindPendingLocked in otlp-spool/destination-rebind.ts takes 7 positional parameters, and src/agents/core/evidence/record-store.ts grows from 464 to 516 lines (spool-io.ts 502->517, CoworkEventProducer.ts 504->545, session-status.ts 524->552 were already over and grow further)"
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "no secrets, logging goes through sanitizeLogArgs, the hook-supplied rebind segment is regex-validated (dest-<32 hex>) before it names a hold; but rebindPendingLocked re-derives a moved session's analytics project attribution (status.project replaced by the rebinding batch's project, projectSeal dropped, earlier bytes re-bound to the previous destination), which security-practices.md CRITICAL: Project & User Attribution Headers puts in scope as a derivation source of project/session attribution requiring recorded security-review sign-off"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance did not run (no spec), so confidence is low; blind, edge-case and verification-gap ran and 2.3 verified every candidate, three blocking ones (CR-004, CR-008, CR-012) only to uncertain reachability. 20 findings (13 blocking incl. 3 standards violations: security sign-off, parameter count, file size; 7 advisory), 0 deferred, 12 dismissed (10 false positives, 2 intended per decisions-clarity.md 18475) -> code-review-dismissed.local.md.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

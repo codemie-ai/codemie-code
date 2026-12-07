@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-07T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 31,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Three bug fixes span several subsystems: the hook side (OtlpAgentAdapter, claude-code-otlp plugin and transcript parse-state, session-project-pin, the evidence record store plus a new rebind-marker sidecar), the analytics-collection destination/spool-segment helpers, the proxy daemon OTLP pipeline (otlp-intake, otlp.plugin, forwarder, tick-processor, sweep, spool-io, session-status, stop-intent, plus a new destination-rebind module), and the Desktop telemetry runtime (DesktopTelemetryRuntime, CoworkEventProducer). New abstractions were added: the rebind protocol (marker, then hook rebind field, then daemon hold to the owner-pending queue) and a two-phase send checkpoint." },
+    { "dimension": "technical_risk", "reason": "There was no exact precedent for moving a live session's pending spool bytes to a previous destination's owner-pending queue. The closest pattern is the existing owner-pending retention, which does not cover cross-destination identity checks, so new validation was added (segment/owner-hash regex, fields read from the on-disk record rather than the request body, admission only for the stored login). Crash/restart-safe delivery with re-send on daemon death, and privacy continuity (no back-fill of Cowork data produced while analytics were off or the project was excluded), touch data-ownership and consent semantics. Started at L, bumped to XL for the security and compliance-sensitive aspects. Several defensive edge-case suites were added (destination-rebind, privacy-continuity, transitions). That matches the calibration anchor profile-provider-decoupling (L, TR=4) in overall band, but risk here is higher because no migration template covers it." },
+    { "dimension": "file_change_estimate", "reason": "31 files changed (+1261/-68): about 7 new (rebind-marker.ts, destination-rebind.ts, their tests, and other new test suites) and about 24 modified, across src/agents/core, src/agents/plugins, src/cli/commands/shared, src/providers/plugins/sso/proxy, src/telemetry/runtime, docs/ and CHANGELOG. That is well into the 16+ XXL band." },
+    { "dimension": "affected_layers", "reason": "Four layers: Service (hook adapters, Cowork producer), API (proxy otlp-intake accepting the new rebind field), DB-Persistence (on-disk evidence records, rebind sidecar, spool session-status schema fields such as rebound and send checkpoint), and External (forwarder delivery to the CLI Analytics API). The persisted status shape changes but there is no formal migration, so this stays at L rather than XL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L (4) to XL (5): security/compliance-sensitive (destination identity verification and analytics-consent/privacy continuity for Cowork back-fill)"
+  ],
+  "split_recommendation": null
+}
