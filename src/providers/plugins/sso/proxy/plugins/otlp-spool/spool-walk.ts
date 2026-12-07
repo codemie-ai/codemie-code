@@ -8,6 +8,7 @@ import { usableLoginFor } from '@/agents/core/destination-login.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { listSessionIds, withSpoolSegment } from './spool-paths.js';
 import { claimSessionDestination, readSessionDestination } from './session-destination.js';
+import { readStatus } from './session-status.js';
 
 /**
  * The proxy's own segment: a session proxy's is its configured destination's; a background daemon's is its login's
@@ -109,13 +110,17 @@ export async function segmentDestination(
 /**
  * Records `destination` for every session of `segment` that has no destination record: a session a background daemon
  * spooled there from a held batch before replays recorded one. Without a record the tick holds such a session as
- * `analytics_endpoint_mismatch` until it is dropped. A recorded destination is never replaced. Never throws.
+ * `analytics_endpoint_mismatch` until it is dropped. The record names the project the session's hooks were bound to,
+ * else the stored one. A recorded destination is never replaced. Never throws.
  */
 export async function recordMissingDestinations(segment: string, destination: SessionAnalyticsDestination): Promise<void> {
   try {
     await withSpoolSegment(segment, async () => {
       for (const sessionId of await listSessionIds()) {
-        if (!(await readSessionDestination(sessionId))) await claimSessionDestination(sessionId, destination);
+        if (await readSessionDestination(sessionId)) continue;
+        // The project the session's hooks were bound to wins over the stored one: a project change since then does not move it.
+        const bound = (await readStatus(sessionId))?.project;
+        await claimSessionDestination(sessionId, { ...destination, project: bound || destination.project });
       }
     });
   } catch {

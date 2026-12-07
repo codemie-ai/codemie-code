@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   replaceVerdict: vi.fn(),
   readRecord: vi.fn(),
   lookupConsent: vi.fn(),
+  publicationMode: vi.fn(),
+  getPolicyState: vi.fn(),
 }));
 
 vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => ({
@@ -49,9 +51,17 @@ vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readRecord: mocks.readRecord,
 }));
+vi.mock('../publication-mode.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  publicationMode: mocks.publicationMode,
+}));
+vi.mock('../policy-cache.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getPolicyState: mocks.getPolicyState,
+}));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
-const { sendGuard } = await import('../evidence-send.js');
+const { evidenceContext, sendGuard } = await import('../evidence-send.js');
 const { classifySession } = await import('../classification.js');
 const { consentHoldReleaser } = await import('../consent-hold-releaser.js');
 
@@ -171,5 +181,30 @@ describe('consentHoldReleaser — a record that froze a consent', () => {
     mocks.readRecord.mockResolvedValue({ kind: 'existing', record: record({ funding_route: 'subscription' }) });
     expect(await consentHoldReleaser.release(ctx)).toEqual({ outcome: 'released' });
     expect(mocks.consentStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('evidenceContext — the consent claim of a contract send', () => {
+  const endpoint = { baseUrl: 'https://api', identity: { api_identity: 'https://api', owner_hash: 'a'.repeat(64) } } as never;
+  const decided = { class: 'corporate', status: 'determinate', basis: 'org_match', policy_version: 'v1' } as never;
+
+  beforeEach(() => {
+    mocks.publicationMode.mockResolvedValue('contract');
+    mocks.getPolicyState.mockResolvedValue({ policy: null, capability: 'unknown' });
+  });
+
+  it('claims no consent for an API-key session whose consent was revoked', async () => {
+    mocks.consentStatus.mockResolvedValue('revoked');
+    mocks.readRecord.mockResolvedValue({ kind: 'existing', record: record() });
+    const ctx = await evidenceContext('s1', 'https://api', {} as never, endpoint, decided);
+    expect(ctx?.newContract).toBe(true);
+    expect(ctx?.consent).toBe(false);
+  });
+
+  it('claims consent for an API-key session whose consent holds', async () => {
+    mocks.consentStatus.mockResolvedValue('holds');
+    mocks.readRecord.mockResolvedValue({ kind: 'existing', record: record() });
+    const ctx = await evidenceContext('s1', 'https://api', {} as never, endpoint, decided);
+    expect(ctx?.consent).toBe(true);
   });
 });

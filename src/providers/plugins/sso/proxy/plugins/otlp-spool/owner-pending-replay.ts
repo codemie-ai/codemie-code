@@ -157,9 +157,10 @@ async function replayEntry(
   const lines = events.map((event) => JSON.stringify({ agentName: entry.agentName, hookEvent: JSON.stringify(event), evidence_v: 1 }));
   // A segment session is sent only to its recorded destination: with no record the tick holds it as
   // `analytics_endpoint_mismatch` until it is dropped. A session proxy recorded one when it held the batch; a background
-  // daemon records its stored destination here (an existing record is kept), under the project the events carry.
+  // daemon records its stored destination here (an existing record is kept), under the project the session's record
+  // carries: the one its hooks were stamped with, so a project change since the hold does not move the session.
   if (segmentBound && destination) {
-    await claimSessionDestination(entry.session_id, sentProject ? { ...destination, project: sentProject } : destination);
+    await claimSessionDestination(entry.session_id, { ...destination, project: created.record.project || destination.project });
   }
   // A skipped duplicate is consumed under the spool lock after the scope check. A refused write retries.
   const covered = lifecycle?.skipAppend(entry.agentName, entry.session_id, events);

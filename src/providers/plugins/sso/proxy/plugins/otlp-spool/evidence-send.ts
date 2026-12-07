@@ -7,7 +7,7 @@ import type { SSOAuth } from '../../../auth/index.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { consentStatus } from '@/agents/core/evidence/consent-store.js';
-import { consentScope, currentGeneration, hasScopeEvidence, revocationStops } from '@/agents/core/evidence/session-scope.js';
+import { consentInForce, consentScope, currentGeneration, hasScopeEvidence, revocationStops } from '@/agents/core/evidence/session-scope.js';
 import { stopIntentPending } from './stop-intent.js';
 import { classifySession, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import { publicationMode, type PublicationMode } from './publication-mode.js';
@@ -149,7 +149,9 @@ export async function evidenceContext(
     : await publicationMode(key, found.record, state ?? await getPolicyState(ns, { needContract: true }), result);
   if (!wireMode) return null;
   const newContract = wireMode === 'contract';
-  return { key, record: found.record, ns, baseUrl, credentials, result, newContract, wireMode, consent: newContract && !!found.record.consent_ref };
+  // An API-key session whose consent was revoked is sent with no consent claim (`consentInForce`).
+  const consent = newContract && (await consentInForce(found.record)) === true;
+  return { key, record: found.record, ns, baseUrl, credentials, result, newContract, wireMode, consent };
 }
 
 /**

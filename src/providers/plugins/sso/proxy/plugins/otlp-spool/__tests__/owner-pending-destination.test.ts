@@ -154,6 +154,17 @@ describe('owner-pending replay records the session destination (EPMCDME-18448)',
       expect(await destinationOf('s-unbound')).toEqual({ ...DEST, project: 'Proj Unbound' });
     });
 
+    it('should record the project the held hooks were stamped with when the stored project changed since the hold', async () => {
+      const segment = await segmentOf(DEST);
+      await hold('s-moved', segment, 'Proj Old');
+      const { processPendingOwner } = await import('../owner-pending-replay.js');
+
+      await processPendingOwner(login, undefined, undefined, segment, undefined, { ...DEST, project: 'Proj New' });
+
+      expect(await hooksOf(segment, 's-moved')).not.toBe('');
+      expect(await destinationOf('s-moved')).toEqual({ ...DEST, project: 'Proj Old' });
+    });
+
     it('should record nothing for an entry it does not replay (another segment)', async () => {
       const segment = await segmentOf(DEST);
       const other = await segmentOf(OTHER_DEST);
@@ -223,6 +234,17 @@ describe('owner-pending replay records the session destination (EPMCDME-18448)',
 
       expect(await destinationOf('s-missing')).toEqual(DEST);
       expect(await destinationOf('s-recorded')).toEqual(recorded);
+    });
+
+    it('should record the project the session is bound to rather than the stored one', async () => {
+      const segment = await segmentOf(DEST);
+      await seedSegmentSession(segment, 's-bound');
+      await writeFile(join(base, segment, 's-bound.status'), JSON.stringify({ project: 'Proj Bound' }));
+      const { recordMissingDestinations } = await import('../spool-walk.js');
+
+      await recordMissingDestinations(segment, DEST);
+
+      expect(await destinationOf('s-bound')).toEqual({ ...DEST, project: 'Proj Bound' });
     });
 
     it('should not record a destination for sessions at the spool root or in another segment', async () => {
