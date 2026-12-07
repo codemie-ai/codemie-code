@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { logger } from '../../../utils/logger.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -167,5 +168,24 @@ describe('CodeMie Code Plugin: subagent_depth', () => {
     await expect(beforeRun(env, {} as any)).resolves.toBeDefined();
     expect(inline(env).experimental.subagent_depth).toBe(2);
     expect(err).toHaveBeenCalled();
+  });
+  describe('config notices honour silent mode', () => {
+    beforeEach(() => {
+      writeFileSync(join(cwd, 'opencode.json'), '{ bad');
+    });
+
+    it('routes notices to the logger when the bound runtime metadata is silent', async () => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await beforeRun.call({ metadata: { silentMode: true } } as any, baseEnv(), {} as any);
+      expect(err).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('OpenCode config'));
+    });
+
+    it('writes notices to stderr when the bound runtime metadata is not silent', async () => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await beforeRun.call({ metadata: { silentMode: false } } as any, baseEnv(), {} as any);
+      expect(err).toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('OpenCode config'));
+    });
   });
 });
