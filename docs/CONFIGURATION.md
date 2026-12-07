@@ -71,7 +71,7 @@ codemie-code "analyze this code"
 
 # Override with specific profile for one command
 codemie-claude --profile work-litellm "review PR"
-codemie-gemini --profile personal-openai "generate tests"
+codemie-agy --profile work-litellm --task "generate tests"
 
 # Show profile details
 codemie profile show work-litellm
@@ -304,8 +304,6 @@ be used as the permanent corporate configuration.
 | `CODEMIE_ANALYTICS_PATH` | Custom local storage path | `~/.codemie/analytics` | `/custom/path` |
 | `CODEMIE_ANALYTICS_ENDPOINT` | Remote analytics endpoint URL | - | `https://analytics.example.com` |
 
-The local analytics mode of `codemie analytics sync` (a machine with no CLI profile) keeps its files under `~/.codemie/analytics/` too, set by no variable: `sessions/` (the analytics folder the daily job delivers from, never cleaned), `spool/` (the local proxy's spool) and `excluded/` (the exclusion marks). See [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode).
-
 #### CLI Behavior
 
 | Variable | Description | Default | Example |
@@ -411,7 +409,8 @@ Location: `~/.codemie/codemie-cli.config.json`
 AI/Run CodeMie CLI automatically validates model compatibility:
 
 - **Claude**: Both Claude and GPT models
-- **Gemini CLI**: Gemini models only (gemini-2.5-flash, gemini-2.5-pro, gemini-1.5-pro, etc.)
+- **Antigravity CLI**: Any model in the CodeMie catalog (Gemini, Claude, GPT)
+- **Gemini CLI** (deprecated, use Antigravity CLI): Gemini models only (gemini-2.5-flash, gemini-2.5-pro, gemini-1.5-pro, etc.)
 - **CodeMie Native**: All supported models
 
 When incompatible models are detected, AI/Run CodeMie CLI will:

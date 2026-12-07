@@ -5,8 +5,35 @@ vi.mock('@/utils/logger.js', () => ({
 }));
 
 const readDaemonStatus = vi.fn();
+const readConnectionRecord = vi.fn();
+const readState = vi.fn();
 vi.mock('../daemon-manager.js', () => ({
   readDaemonStatus: (...args: unknown[]) => readDaemonStatus(...args),
+  readConnectionRecord: () => readConnectionRecord(),
+  readState: () => readState(),
+  isOlderDaemon: async () => false,
+}));
+const readStoredDestination = vi.fn();
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readStoredDestination: () => readStoredDestination(),
+  storedDestinationPath: () => '/home/.codemie/background-destination.json',
+}));
+const resolveHookCredentials = vi.fn();
+vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: () => resolveHookCredentials() }));
+vi.mock('@/agents/core/evidence/project-consent.js', () => ({
+  readAnswer: async () => 'none',
+  projectConsentPath: () => '/home/.codemie/project-consent.json',
+  answerKeyOf: (d: { project: string }) => ({ owner_hash: 'o', api_identity: 'a', project: d.project }),
+}));
+vi.mock('@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js', () => ({
+  summarizeSpoolDelivery: async () => ({ pendingBytes: 0 }),
+}));
+
+/** The project mode's per-session lines: none unless a test says otherwise (never read from the machine's own spool). */
+const projectSessionLines = vi.fn();
+vi.mock('../session-lines.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../session-lines.js')>()),
+  projectSessionLines: () => projectSessionLines(),
 }));
 
 const collectClientNotices = vi.fn();
@@ -69,14 +96,36 @@ vi.mock('../connectors/claude-code-otlp-endpoint.js', () => ({
 }));
 
 const claudeCollect = vi.fn();
+const analyticsConnected = vi.fn();
 const copilotCollect = vi.fn();
 const claudeReadScope = vi.fn();
 const copilotReadScope = vi.fn();
 vi.mock('../analytics-connectors.js', () => ({
+  hasActiveAnalyticsConnector: () => analyticsConnected(),
   ANALYTICS_CONNECTORS: [
     { id: 'claude-code-otlp', collect: () => claudeCollect(), readScope: () => claudeReadScope() },
     { id: 'copilot-cli-otlp', collect: () => copilotCollect(), readScope: () => copilotReadScope() },
   ],
+}));
+
+const coldStartTarget = vi.fn();
+vi.mock('../cold-start-target.js', () => ({ coldStartTarget: (...args: unknown[]) => coldStartTarget(...args) }));
+const analyticsProjectOf = vi.fn();
+vi.mock('@/utils/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/config.js')>();
+  return { ConfigLoader: Object.assign(Object.create(actual.ConfigLoader), { analyticsProjectOf: (...args: unknown[]) => analyticsProjectOf(...args) }) };
+});
+// The profiles the held-sessions fix may name: never read from the machine's own config.
+vi.mock('../connect-destination.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connect-destination.js')>()),
+  listSsoProfileNames: async () => ['default'],
+}));
+const currentEvidenceIdentity = vi.fn();
+vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: () => currentEvidenceIdentity() }));
+const listConsents = vi.fn();
+vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/agents/core/evidence/consent-store.js')>()),
+  listConsents: (...args: unknown[]) => listConsents(...args),
 }));
 
 const STATE = {
@@ -133,8 +182,7 @@ function installFetch(): void {
 
 async function compose(opts = { authProbe: true, verbose: false }) {
   const { composeProxyDoctor } = await import('../doctor/compose.js');
-  const { backendDoctorPlan } = await import('../doctor/backend-plan.js');
-  return composeProxyDoctor({ ...opts, plan: backendDoctorPlan });
+  return composeProxyDoctor(opts);
 }
 
 describe('composeProxyDoctor', () => {
@@ -157,10 +205,128 @@ describe('composeProxyDoctor', () => {
     copilotCollect.mockResolvedValue(copilotStatus());
     claudeReadScope.mockResolvedValue({ scope: 'user', paths: [] });
     copilotReadScope.mockResolvedValue({ scope: 'user', paths: [] });
+    // No analytics connector connected: no analytics-project sections unless a test connects one.
+    analyticsConnected.mockResolvedValue(false);
+    coldStartTarget.mockResolvedValue(undefined);
+    readConnectionRecord.mockResolvedValue(null);
+    readState.mockResolvedValue(null);
+    readStoredDestination.mockResolvedValue({ kind: 'none' });
+    resolveHookCredentials.mockResolvedValue({ apiUrl: 'https://e', email: 'me@example.com' });
+    currentEvidenceIdentity.mockResolvedValue(null);
+    listConsents.mockResolvedValue({ kind: 'ok', entries: [] });
+    projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  describe('the per-session lines', () => {
+    const line = (id: string, state: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+      id, mode: 'project', project: 'P', environment: 'https://e', lastDeliveryAt: null, state, ...extra,
+    });
+    const REPORT = {
+      lines: [
+        line('s-consent', 'waiting_consent', { reason: 'work_consent_required', command: 'codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands' }),
+        line('s-held', 'not_sent', { reason: 'stamp_pending' }),
+      ],
+      olderDaemon: false,
+      doctorDetails: { 's-held': 'stamp_pending' },
+    };
+
+    it('the analytics section lists every session with its state, command and doctor detail', async () => {
+      projectSessionLines.mockResolvedValue(REPORT);
+      const { renderSessionLines } = await import('../session-lines.js');
+
+      const sessions = (await compose()).sections.filter((s) => s.id === 'sessions');
+
+      expect(sessions.map((s) => s.message)).toEqual(renderSessionLines(REPORT as never, { doctor: true }));
+      expect(sessions.every((s) => s.status === 'info')).toBe(true);
+      expect(sessions[0].message).toContain('Waiting for consent — run: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands');
+      expect(sessions[1].message).toContain('Not sent yet (stamp_pending)');
+    });
+
+    it('lists them with the daemon stopped too, after the delivery line of the group', async () => {
+      readDaemonStatus.mockResolvedValue({ running: false, state: null });
+      projectSessionLines.mockResolvedValue(REPORT);
+
+      const ids = (await compose()).sections.map((s) => s.id).filter((id) => id === 'delivery' || id === 'sessions');
+
+      expect(ids).toEqual(['delivery', 'sessions', 'sessions']);
+    });
+
+    it('the sessions print in the analytics delivery group, and in one group only', async () => {
+      const { PROXY_DOCTOR_GROUPS } = await import('../doctor/groups.js');
+      const holding = PROXY_DOCTOR_GROUPS.filter((group) => group.ids.includes('sessions'));
+      expect(holding.map((group) => group.title)).toEqual(['Analytics delivery']);
+    });
+  });
+
+  describe('the analytics project', () => {
+    const projectSections = async () => (await compose()).sections.filter((section) => section.id === 'analytics-project');
+
+    beforeEach(() => {
+      analyticsConnected.mockResolvedValue(true);
+      readConnectionRecord.mockResolvedValue({ profile: 'default' });
+      readState.mockResolvedValue(null);
+    });
+
+    it("with no destination stored: the proxy profile's analytics project and that the destination is not saved yet", async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      expect(await projectSections()).toEqual([
+        { id: 'analytics-project', status: 'ok', message: 'Analytics project: P (profile work)' },
+        { id: 'analytics-project', status: 'warn', message: 'Background destination not saved yet — run codemie proxy connect to save it' },
+      ]);
+    });
+
+    it('a stored destination by value, whatever the profile, and a login not usable for it as held with the connect --profile hint', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      readStoredDestination.mockResolvedValue({
+        kind: 'stored',
+        value: { project: 'S', environmentUrl: 'https://e', owner: 'me@example.com', loginUrl: 'https://e', savedAt: 1 },
+      });
+      resolveHookCredentials.mockResolvedValue(null);
+      const sections = await projectSections();
+      expect(sections[0]).toEqual({ id: 'analytics-project', status: 'ok', message: 'Analytics project: S (environment https://e)' });
+      expect(sections[1]).toMatchObject({ status: 'warn', message: expect.stringMatching(/^Background sessions are held/), hint: expect.stringContaining('codemie proxy connect --profile default') });
+    });
+
+    it('with neither a record nor a stored destination: says to run connect', async () => {
+      readConnectionRecord.mockResolvedValue(null);
+      const sections = await projectSections();
+      expect(sections).toEqual([{ id: 'analytics-project', status: 'warn', message: expect.stringContaining('run codemie proxy connect') }]);
+    });
+
+    it('warns when the profile has no analytics project', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'repo-only' });
+      analyticsProjectOf.mockResolvedValue(undefined);
+      const [section] = await projectSections();
+      expect(section).toMatchObject({ status: 'warn', message: expect.stringContaining("fall back to the folder's project") });
+    });
+
+    it("reports no analytics project from the folder's profile when there is no proxy state and no record: connect is named", async () => {
+      readDaemonStatus.mockResolvedValue({ running: false, state: null });
+      readConnectionRecord.mockResolvedValue(null);
+      coldStartTarget.mockResolvedValue(undefined);
+      analyticsProjectOf.mockResolvedValue('P');
+      expect(await projectSections()).toEqual([{ id: 'analytics-project', status: 'warn', message: expect.stringContaining('run codemie proxy connect') }]);
+      expect(analyticsProjectOf).not.toHaveBeenCalled();
+    });
+
+    it('folder consents for another project no longer cover the analytics project for new sessions, which wait for consent: a warning with the grant command', async () => {
+      coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
+      analyticsProjectOf.mockResolvedValue('P');
+      currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
+      listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
+      const consent = (await projectSections()).find((section) => section.message.startsWith('Consent for project P'));
+      expect(consent).toMatchObject({
+        status: 'warn',
+        message: expect.stringContaining('folder consents no longer cover it for new sessions, which wait for consent'),
+        hint: expect.stringContaining('codemie proxy analytics consent grant'),
+      });
+    });
   });
 
   it('awaiting-login daemon: auth error naming codemie profile login, and no keyed request is made', async () => {
@@ -551,9 +717,27 @@ describe('composeProxyDoctor', () => {
         [
           'Unsent data: 16.26 KB (all sessions on this machine), 16.26 KB of it on hold',
           '      On hold: personal Claude subscription sessions need work consent',
-          '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend (run in this repository, or add --all to grant for every repository)',
+          '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
         ].join('\n'),
       ]);
+    });
+
+    it('counts the sessions of a reason from the session lines, by their state', async () => {
+      const waiting = { mode: 'project', project: 'P', environment: null, lastDeliveryAt: null, state: 'waiting_consent' };
+      projectSessionLines.mockResolvedValue({
+        lines: [{ ...waiting, id: 'a' }, { ...waiting, id: 'b' }, { ...waiting, id: 'c', state: 'not_sent' }],
+        olderDaemon: false,
+      });
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650, heldBytes: 16650, heldByReason: { work_consent_required: 16650 } });
+      expect((await unsent())[0].split('\n')[1]).toBe('      On hold: personal Claude subscription sessions need work consent (2 session(s))');
+    });
+
+    it('a session list that could not be read: the row says so instead of a count, and whose amount it is', async () => {
+      projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false, failed: true });
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650, heldBytes: 16650, heldByReason: { work_consent_required: 16650 } });
+      expect((await unsent())[0].split('\n')[1]).toBe(
+        "      On hold: personal Claude subscription sessions need work consent (session count could not be read; the amount above is the proxy daemon's)"
+      );
     });
 
     it('adds one block per reason, in table order', async () => {
@@ -570,7 +754,7 @@ describe('composeProxyDoctor', () => {
           [
             'Unsent data: 20.00 KB (all sessions on this machine), 20.00 KB of it on hold',
             '      On hold: personal Claude subscription sessions need work consent',
-            '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend (run in this repository, or add --all to grant for every repository)',
+            '      Fix: codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
             '      On hold: second reason text',
             '      Fix: second fix text',
           ].join('\n'),
@@ -606,276 +790,5 @@ describe('composeProxyDoctor', () => {
     const recorded = report.sections.find((s) => s.id === 'daemon' && s.message.includes('upstream refused 3 times'));
     expect(recorded?.status).toBe('warn');
     expect(recorded?.hint).toContain('— run: codemie proxy restart');
-  });
-  describe('local plan', () => {
-    const JOB = 'CodeMieLocalTestJob';
-    const NEWEST = new Date('2026-11-20T10:00:00.000Z');
-    let home: string;
-    let settings: Record<string, unknown>;
-    let jobState: 'enabled' | 'disabled';
-    let marker: Date | null;
-    let unreadableMarker: string | undefined;
-    let runLog: string;
-    let loadError: Error | undefined;
-
-    beforeEach(async () => {
-      const { mkdtemp, writeFile } = await import('node:fs/promises');
-      const { join } = await import('node:path');
-      const { tmpdir } = await import('node:os');
-      home = await mkdtemp(join(tmpdir(), 'doctor-local-'));
-      vi.stubEnv('CODEMIE_HOME', home);
-      await writeFile(join(home, 'node'), '');
-      await writeFile(join(home, 'codemie.js'), '');
-      settings = {
-        webhookUrl: 'https://hooks.example.invalid/x?sig=FAKE',
-        format: 'json',
-        includeExternal: 'never',
-        at: '03:00',
-        taskName: JOB,
-        local: true,
-        localJob: { node: join(home, 'node'), entry: join(home, 'codemie.js') },
-      };
-      jobState = 'enabled';
-      marker = new Date('2026-11-21T03:00:05.000Z');
-      unreadableMarker = undefined;
-      runLog = '2026-11-21T03:00:05.000Z ok sent codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512 target=webhook';
-      loadError = undefined;
-    });
-
-    afterEach(async () => {
-      vi.unstubAllEnvs();
-      const { rm } = await import('node:fs/promises');
-      await rm(home, { recursive: true, force: true });
-    });
-
-    async function sessionsFolder(names: string[]): Promise<void> {
-      const { mkdir, writeFile, utimes } = await import('node:fs/promises');
-      const { join } = await import('node:path');
-      const folder = join(home, 'analytics', 'sessions');
-      await mkdir(folder, { recursive: true });
-      for (const [index, name] of names.entries()) {
-        await writeFile(join(folder, name), '{}\n');
-        const at = new Date(NEWEST.getTime() - index * 60_000);
-        await utimes(join(folder, name), at, at);
-      }
-    }
-
-    async function localPlan() {
-      const { localDoctorPlan } = await import('../../shared/analytics-collection/local-doctor.js');
-      return localDoctorPlan({
-        loadSettings: async () => {
-          if (loadError) throw loadError;
-          return settings as never;
-        },
-        schedulerFor: (name: string) => ({
-          preflight: async () => undefined,
-          register: async () => ({}),
-          unregister: async () => false,
-          query: async () => (name === JOB ? jobState : 'disabled'),
-          exists: async () => 'present' as const,
-        }),
-        readLog: async () => runLog,
-        readMarker: async (target: string) => {
-          if (target === unreadableMarker) throw new Error('EACCES: permission denied, open \'last-push\'');
-          return marker;
-        },
-        now: () => new Date('2026-11-22T00:00:00.000Z'),
-        print: () => undefined,
-        modeLines: () => [],
-      });
-    }
-
-    async function composeLocal(authProbe = true) {
-      const { composeProxyDoctor } = await import('../doctor/compose.js');
-      return composeProxyDoctor({ authProbe, verbose: false, plan: await localPlan() });
-    }
-
-    const localRows = (report: { sections: Array<{ id: string; status: string; message: string; hint?: string }> }) =>
-      report.sections.filter((s) => s.id === 'local').map(({ status, message, hint }) => ({ status, message, ...(hint && { hint }) }));
-
-    it('shows no sign-in, upstream or delivery section, runs no keyed request, and names the daemon by the mode', async () => {
-      hookConnected.mockResolvedValue(true);
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      const report = await composeLocal();
-
-      expect(report.sections.filter((s) => ['auth', 'upstream', 'delivery'].includes(s.id))).toEqual([]);
-      expect(signIn).not.toHaveBeenCalled();
-      expect(collectDeliveryHealth).not.toHaveBeenCalled();
-      expect(report.sections.find((s) => s.id === 'daemon')?.message)
-        .toBe('Running at http://127.0.0.1:4001 (pid 4242, local analytics mode, version 1.0.0)');
-      expect((await localPlan()).groups.map((group) => group.title)).toEqual([
-        'Daemon', 'Clients', 'Analytics connectors', 'Local analytics', 'Claude Desktop collection', 'Environment', 'Details',
-      ]);
-    });
-
-    it('a present folder, an enabled job and a delivered target are ok', async () => {
-      await sessionsFolder(['s1.hooks.jsonl', 's1.otel_logs.jsonl', 's2.hooks.jsonl', 's3.moving']);
-
-      expect(localRows(await composeLocal())).toEqual([
-        { status: 'ok', message: 'Local analytics folder: 2 sessions, newest 2026-11-20T10:00:00.000Z' },
-        { status: 'ok', message: `Scheduled job ${JOB}: enabled` },
-        { status: 'info', message: 'Last run (webhook): 2026-11-21T03:00:05.000Z — sent (codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512)' },
-        { status: 'ok', message: 'Last delivery to webhook: 2026-11-21T03:00:05.000Z' },
-      ]);
-    });
-
-    it('a missing folder, a disabled job and a missing Node are problems with the install hint; a never-sent target is none', async () => {
-      const { join } = await import('node:path');
-      jobState = 'disabled';
-      marker = null;
-      settings = { ...settings, localJob: { node: join(home, 'gone', 'node'), entry: join(home, 'codemie.js') } };
-      const hint = 'Run `codemie analytics sync install` again.';
-
-      expect(localRows(await composeLocal())).toEqual([
-        { status: 'warn', message: `Local analytics folder is missing (${join(home, 'analytics', 'sessions')})`, hint },
-        { status: 'error', message: `Scheduled job ${JOB}: not registered or disabled`, hint },
-        { status: 'error', message: `The scheduled job points at a missing Node or CLI (${join(home, 'gone', 'node')})`, hint },
-        { status: 'info', message: 'Last run (webhook): 2026-11-21T03:00:05.000Z — sent (codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512)' },
-        { status: 'info', message: 'Nothing delivered yet to webhook' },
-      ]);
-    });
-
-    it('a last run that failed warns with the run hint', async () => {
-      runLog = '2026-11-22T03:00:05.000Z fail delivery webhook answered 500 target=webhook\n';
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      expect(localRows(await composeLocal())).toEqual([
-        { status: 'ok', message: 'Local analytics folder: 1 session, newest 2026-11-20T10:00:00.000Z' },
-        { status: 'ok', message: `Scheduled job ${JOB}: enabled` },
-        {
-          status: 'warn',
-          message: 'Last run (webhook): 2026-11-22T03:00:05.000Z — failed (delivery webhook answered 500)',
-          hint: 'Run `codemie analytics sync run` to try again.',
-        },
-        { status: 'ok', message: 'Last delivery to webhook: 2026-11-21T03:00:05.000Z' },
-      ]);
-    });
-
-    it.each([
-      'OTLP files not built, the marker stays and the next run tries them again: boom',
-      'last-sent marker not saved, the next run re-sends this window: boom',
-    ])('a last run that delivered with the warning "%s" warns with the run hint', async (warning) => {
-      runLog = `2026-11-22T03:00:05.000Z ok sent f.otlp.jsonl.gz 512 (warning: ${warning}) target=webhook\n`;
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      expect(localRows(await composeLocal())).toContainEqual({
-        status: 'warn',
-        message: `Last run (webhook): 2026-11-22T03:00:05.000Z — sent (f.otlp.jsonl.gz 512 (warning: ${warning}))`,
-        hint: 'Run `codemie analytics sync run` to try again.',
-      });
-    });
-
-    it('a last run that skipped for no sessions in its window is no problem', async () => {
-      runLog = '2026-11-22T03:00:05.000Z skip no sessions in window 2026-11-15-to-2026-11-22 target=webhook\n';
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      expect(localRows(await composeLocal())).toContainEqual({
-        status: 'info',
-        message: 'Last run (webhook): 2026-11-22T03:00:05.000Z — skipped (no sessions in window 2026-11-15-to-2026-11-22)',
-      });
-    });
-
-    it('a last run that skipped with sessions left out warns with the run hint', async () => {
-      runLog =
-        '2026-11-22T03:00:05.000Z skip no sessions in window 2026-11-15-to-2026-11-22 (warning: OTLP files built without 1 session: s1 (boom)) target=webhook\n';
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      expect(localRows(await composeLocal())).toContainEqual({
-        status: 'warn',
-        message:
-          'Last run (webhook): 2026-11-22T03:00:05.000Z — skipped (no sessions in window 2026-11-15-to-2026-11-22 (warning: OTLP files built without 1 session: s1 (boom)))',
-        hint: 'Run `codemie analytics sync run` to try again.',
-      });
-    });
-
-    it('a stopped daemon warns with the start remedy, and the local rows are still produced', async () => {
-      readDaemonStatus.mockResolvedValue({ running: false, state: null });
-      clientConnected.mockResolvedValue(false);
-      hookConnected.mockResolvedValue(true);
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      const report = await composeLocal();
-
-      expect(report.sections.find((s) => s.id === 'daemon')).toEqual({
-        id: 'daemon',
-        status: 'warn',
-        message: 'Proxy is not running; analytics hooks start it on their next event',
-        hint: 'the proxy is stopped — run: codemie proxy start, or the next Claude Code or Copilot event starts it',
-      });
-      expect(localRows(report).map((row) => row.message)).toContain(`Scheduled job ${JOB}: enabled`);
-    });
-
-    it('an unreadable marker of one target of two warns on that target alone, and every other row stays', async () => {
-      settings = { ...settings, git: { repoUrl: 'https://git.example.invalid/analytics.git' } };
-      await sessionsFolder(['s1.hooks.jsonl']);
-      const readable = localRows(await composeLocal());
-      unreadableMarker = 'git';
-
-      const rows = localRows(await composeLocal());
-
-      expect(rows).toEqual([
-        { status: 'ok', message: 'Local analytics folder: 1 session, newest 2026-11-20T10:00:00.000Z' },
-        { status: 'ok', message: `Scheduled job ${JOB}: enabled` },
-        { status: 'info', message: 'Last run (webhook): 2026-11-21T03:00:05.000Z — sent (codemie-analytics-a-2026-11-21.otlp.jsonl.gz 512)' },
-        { status: 'ok', message: 'Last delivery to webhook: 2026-11-21T03:00:05.000Z' },
-        { status: 'info', message: 'Last run (git): never' },
-        { status: 'warn', message: "Last delivery to git: unknown (EACCES: permission denied, open 'last-push')", hint: 'Remove the delivery marker (`analytics-last-sent*` in the CodeMie home); the next delivery writes it again.' },
-      ]);
-      expect(rows.slice(0, 5)).toEqual(readable.slice(0, 5));
-    });
-
-    it('a local section builder that throws is one local error row, and the composition resolves', async () => {
-      loadError = new Error('Sync settings at /x is not valid JSON.');
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      const rows = localRows(await composeLocal());
-
-      expect(rows).toEqual([{
-        status: 'error',
-        message: 'Local analytics check failed: Sync settings at /x is not valid JSON.',
-        hint: 'the check could not run — run: CODEMIE_DEBUG=true codemie proxy doctor',
-      }]);
-    });
-
-    it('no hint of any row names proxy connect or proxy disconnect', async () => {
-      const reports: Array<Awaited<ReturnType<typeof composeLocal>>> = [];
-      // Running, with every client and connector problem the kept sections report.
-      collectClientNotices.mockResolvedValue({
-        clientPortMismatch: [{ flag: '--vscode-claude-code', configuredPort: 4999 }],
-        clientSharedKey: [{ flag: '--vscode-claude-code', refused: false }, { flag: '--vscode-claude-code', refused: true }],
-        hooksOfAnotherInstall: [{ connector: 'claude-code-otlp', flag: '--claude-code-otlp', path: '/other/codemie' }],
-        lines: [],
-      });
-      checkClaudeCodeOtlpEndpoint.mockResolvedValue({ matches: false, configured: 'http://127.0.0.1:4999/v1/analytics/otlp', expected: 'http://127.0.0.1:4001/v1/analytics/otlp' });
-      claudeReadScope.mockResolvedValue({ invalid: 'not an array' });
-      copilotReadScope.mockResolvedValue({ invalid: 'corrupt' });
-      collectDesktopCollection.mockResolvedValue({ connected: true, collecting: false, reason: 'not connected', remedy: 'run: codemie analytics sync install' });
-      reports.push(await composeLocal());
-      // Running with nothing connected, then stopped with a gateway client and with nothing.
-      clientConnected.mockResolvedValue(false);
-      claudeCollect.mockResolvedValue(claudeStatus());
-      collectClientNotices.mockResolvedValue({ clientPortMismatch: [], clientSharedKey: [], hooksOfAnotherInstall: [], lines: [] });
-      reports.push(await composeLocal());
-      readDaemonStatus.mockResolvedValue({ running: false, state: null });
-      reports.push(await composeLocal());
-      clientConnected.mockResolvedValue(true);
-      reports.push(await composeLocal());
-
-      const hints = reports.flatMap((report) => report.sections.map((s) => s.hint ?? ''));
-      expect(hints.filter((hint) => hint.includes('codemie analytics sync install')).length).toBeGreaterThan(0);
-      expect(hints.filter((hint) => /proxy (connect|disconnect)/.test(hint))).toEqual([]);
-    });
-
-    it('a gateway client connected and no connector: the None connected hint names the install command and no connect flag', async () => {
-      claudeCollect.mockResolvedValue(claudeStatus());
-      await sessionsFolder(['s1.hooks.jsonl']);
-
-      const connectors = (await composeLocal()).sections.find((s) => s.id === 'connectors');
-
-      expect(connectors?.message).toBe('None connected');
-      expect(connectors?.hint).toContain('codemie analytics sync install');
-      expect(connectors?.hint).not.toMatch(/--copilot-otlp|--claude-otlp/);
-    });
   });
 });

@@ -2,11 +2,11 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { logger } from '@/utils/logger.js';
 import { buildAttributionHeaders } from '../header-injection.plugin.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
-import { readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
-import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
+import { isProxyOrigin, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
+import type { SSOAuth } from '../../../auth/index.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
-import { consentHolds } from '@/agents/core/evidence/consent-store.js';
+import { consentStatus } from '@/agents/core/evidence/consent-store.js';
 import { currentGeneration, hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
 import { stopIntentPending } from './stop-intent.js';
 import { classifySession, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
@@ -22,7 +22,7 @@ export interface EvidenceContext {
   record: EvidenceRecord;
   ns: NamespaceId;
   baseUrl: string;
-  credentials: SSOCredentials | JWTCredentials;
+  credentials: SSOAuth;
   result: ClassResult;
   /** The session selected contract mode: contract and frozen funding go on every request. */
   newContract: boolean;
@@ -34,8 +34,9 @@ export interface EvidenceContext {
 /**
  * Whether this session may make a NEW network send right now (checked at tick and before every attempt).
  * A stopped session sends nothing, backlog included. For the new contract the frozen collection generation must
- * equal the current one and a frozen consent entry must still hold; a mismatch persists a stop (never a downgrade
- * that would send under another scope). Unreadable evidence is no send, never open.
+ * equal the current one and a frozen consent entry must still hold; a changed generation or a revoked consent
+ * persists a stop (never a downgrade that would send under another scope). What cannot be told (unreadable
+ * preferences, a consent that cannot be told) is no send and no stop: the next check decides.
  */
 export async function sendGuard(key: string, record: EvidenceRecord): Promise<boolean> {
   if ((await isStopped(key)) || (await stopIntentPending(key, record.session_id))) return false;
@@ -56,9 +57,13 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
       await writeStop(key, 'consent_project_unsupported', record.session_id);
       return false;
     }
-    if (record.consent_ref && !(await consentHolds(record.consent_ref, scopeOf(record)))) {
-      await writeStop(key, 'consent_revoked', record.session_id);
-      return false;
+    if (record.consent_ref) {
+      const consent = await consentStatus(record.consent_ref, scopeOf(record));
+      if (consent === 'unknown') return false;
+      if (consent === 'revoked') {
+        await writeStop(key, 'consent_revoked', record.session_id);
+        return false;
+      }
     }
     return true;
   } catch {
@@ -66,7 +71,7 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
   }
 }
 
-const scopeOf = (r: EvidenceRecord) => ({ owner_hash: r.owner_hash, api_identity: r.api_identity, project: r.project ?? '' });
+const scopeOf = (r: EvidenceRecord) => ({ owner_hash: r.owner_hash, api_identity: r.api_identity, project: r.project ?? '', proxyProject: isProxyOrigin(r) });
 
 /**
  * Evidence headers (spec item 6; backend `EVIDENCE_HEADERS`), from the record's frozen values and
@@ -120,7 +125,7 @@ export async function producerAttributionHeaders(sessionId: string, project: str
 export async function evidenceContext(
   sessionId: string,
   baseUrl: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   endpoint: AnalyticsEndpoint,
   decided: ClassResult | undefined
 ): Promise<EvidenceContext | null> {

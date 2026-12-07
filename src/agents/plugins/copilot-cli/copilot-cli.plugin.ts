@@ -7,6 +7,7 @@ import { CopilotCliSessionAdapter } from './copilot-cli.session.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { commandExists, exec, wrapperOwnerFromEnv } from '../../../utils/processes.js';
 import { logger } from '../../../utils/logger.js';
+import { sanitizeLogArgs } from '../../../utils/security.js';
 // Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
 import { VERSION_PROBE_OPTIONS } from '@/utils/exec.js';
 import {
@@ -61,20 +62,58 @@ export async function syncConnectorHookFile(copilotHome: string): Promise<void> 
   }
   try {
     const { buildHookFileContent } = await import('../../../cli/commands/proxy/connectors/copilot-cli-otlp.js');
-    const { writeAtomically } = await import('../../../cli/commands/proxy/connectors/vscode.js');
-    const target = join(copilotHome, CONNECTOR_HOOK_FILE);
-    const content = `${JSON.stringify(buildHookFileContent(), null, 2)}\n`;
-    let current: string | undefined;
-    try {
-      current = await readFile(target, 'utf-8');
-    } catch {
-      current = undefined;
-    }
-    if (current !== content) {
-      await writeAtomically(target, content);
-    }
+    await writeHookFileIfDifferent(join(copilotHome, CONNECTOR_HOOK_FILE), buildHookFileContent());
   } catch (error) {
     logger.warn(`[copilot-cli] could not sync CodeMie hook file into COPILOT_HOME: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** The launcher's own hook file: distinct from the connector's, so neither replaces the other. */
+const LAUNCHER_HOOK_FILE = join('hooks', 'codemie-copilot-launcher-hooks.json');
+/** `--source` marker of the launcher's entries: they send only in a process carrying a session-proxy destination. */
+const LAUNCHER_HOOK_SOURCE = 'plugin';
+/** The OTLP agent the launcher's marked entries run as: the value that confirms them in the launch env. */
+const LAUNCHER_HOOK_AGENT = 'copilot-cli-otlp';
+
+/** Writes the content atomically only when the file is absent or differs, so concurrent launches are safe. */
+async function writeHookFileIfDifferent(target: string, hookFile: Record<string, unknown>): Promise<void> {
+  const { writeAtomically } = await import('../../../cli/commands/proxy/connectors/vscode.js');
+  const content = `${JSON.stringify(hookFile, null, 2)}\n`;
+  let current: string | undefined;
+  try {
+    current = await readFile(target, 'utf-8');
+  } catch {
+    current = undefined;
+  }
+  if (current !== content) {
+    await writeAtomically(target, content);
+  }
+}
+
+/**
+ * On a launch with a session proxy, writes the launcher's marked hook file into the managed home (also when it is
+ * `~/.copilot`), whether or not the connector's file is there: Copilot CLI loads user hooks only from
+ * `$COPILOT_HOME/hooks/`. The marked entries send to the launch's session proxy; the connector's unmarked entries
+ * stand down in such a process, so each event is sent once. Persistent (never removed at session end), carries no
+ * key, touches no other file. Without the session-proxy env nothing is written.
+ * Once the file is in place the launch env says so (`CODEMIE_SESSION_ANALYTICS_HOOKS`): only then do the connector's
+ * entries stand down. A failed write leaves it unset, so the connector's entries keep sending for this launch.
+ */
+export async function syncLauncherHookFile(copilotHome: string, env: NodeJS.ProcessEnv): Promise<void> {
+  delete env.CODEMIE_SESSION_ANALYTICS_HOOKS;
+  if (!env.CODEMIE_SESSION_ANALYTICS_URL?.trim() || !env.CODEMIE_SESSION_ANALYTICS_KEY?.trim()) return;
+  try {
+    const { buildHookFileContent } = await import('../../../cli/commands/proxy/connectors/copilot-cli-otlp.js');
+    await writeHookFileIfDifferent(
+      join(copilotHome, LAUNCHER_HOOK_FILE),
+      buildHookFileContent({ source: LAUNCHER_HOOK_SOURCE })
+    );
+    env.CODEMIE_SESSION_ANALYTICS_HOOKS = LAUNCHER_HOOK_AGENT;
+  } catch (error) {
+    logger.warn(
+      '[copilot-cli] could not write the launcher hook file into COPILOT_HOME',
+      ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) })
+    );
   }
 }
 
@@ -299,6 +338,7 @@ export const CopilotCliPluginMetadata: AgentMetadata = {
       env.COPILOT_HOME = copilotHome;
       await this.ensureDirectory(copilotHome);
       await syncConnectorHookFile(copilotHome);
+      await syncLauncherHookFile(copilotHome, env);
 
       const availableModels = (env.CODEMIE_COPILOT_AVAILABLE_MODELS || '')
         .split(',')

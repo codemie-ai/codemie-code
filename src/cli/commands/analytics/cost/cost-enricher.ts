@@ -25,6 +25,7 @@ import {
   extractClaudeUsageRecords,
   extractCodexUsageRecords,
   extractPiUsageRecords,
+  extractAgyUsageRecords,
   type UsageRecord,
   type ModelIdentityEvent,
 } from './usage-readers.js';
@@ -41,6 +42,7 @@ import { ClaudeSessionAdapter } from '@/agents/plugins/claude/claude.session.js'
 import { ClaudePluginMetadata } from '@/agents/plugins/claude/claude.plugin.js';
 import { isCodexFamilyAgent } from './codex-agent.js';
 import { isPiFamilyAgent, sessionAdapterKey } from './pi-agent.js';
+import { isAgyFamilyAgent } from './agy-agent.js';
 import { allocatePiUsage, isPiLayoutRunId } from './pi-dispatch-allocation.js';
 import { PI_SUBAGENT_RUN } from '@/agents/plugins/pi/pi.session.js';
 import { extractPiToolCalls, isPiAssistantMessage, isPiMessageEntry, type PiEntry } from '@/agents/plugins/pi/pi.types.js';
@@ -227,6 +229,8 @@ function maxOwnRecordTs(agentName: string, parsed: ParsedSession, upperBoundExcl
     records = extractCodexUsageRecords(parsed);
   } else if (isPiFamilyAgent(a)) {
     records = extractPiUsageRecords(parsed);
+  } else if (isAgyFamilyAgent(a)) {
+    records = extractAgyUsageRecords(parsed);
   } else {
     return undefined;
   }

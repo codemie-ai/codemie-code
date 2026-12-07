@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "task": "Slice 3a: on a local-folder-mode machine, agent launches, --task and setup work, sync install accepts a machine with a CLI profile, proxy connect asks before a project replaces the local folder, a scheduled one-time switch is announced on the next command, and disconnect and start/restart --profile stay refused.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four components in the CLI tree change together: the shared analytics-collection object (the local refusal, the guard and its loader, the install/uninstall resolver, the one-time switch), the proxy connect command with its ask-before-replace prompt, the analytics sync install command with its scheduled run, and the two launch entry points (setup and the agent launcher). The local refusal is one shared function serving four command names, and every launcher goes through it, so the shared-utility criterion of L is met. Scored L, not XL: no new subsystem or abstraction is required, and the agent core and spool plugins named in the research belong to slices 3b and 3c."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No exact precedent: the code records the decision that a machine is local or backend, never both, and this slice lets session proxies and a profile run beside the local folder. Closest pattern is the launch-destination overlay in the collection resolver plus the existing connect confirm-replace prompt, which compares stored project destinations only; the local folder is not a destination value, so the prompt has to be extended, not copied. Further unknowns: what the local collection's launcher does for a session-proxy launch was not traced; Claude user settings written by local install beat the process environment, and signal-specific endpoints in user settings override a generic endpoint in a per-launch settings file; the install resolver is also used by the unattended scheduled switch; the released v0.17.5 behaviour of launchers and setup on a local machine is asserted by the proposal only. Changes are reversible and need no data migration, so L, not XL."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "About 9-10 source files modified (refusal, guard, local collection, resolver, one-time switch, collection or sync settings types, the analytics command index, the proxy command index, connect destination, setup, the agent launcher) plus 5-7 existing test files (guard, local, resolve, local-switch, local-install, connect-destination, proxy index, install-command) and 1-3 new files (tests for the refusal loader and launcher, which have none today; possibly a notice module). That is 11-15 modified with a few new, in three directories. Tests are counted, as in the project's L calibration example. Docs are out of scope here (slice 3c)."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

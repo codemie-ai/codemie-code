@@ -21,6 +21,9 @@ export interface CodeMieIntegrationInfo {
 /**
  * CodeMie assistant information
  */
+/** An agent that `codemie setup skills` and `codemie setup assistants` write files for. */
+export type RegistrationTarget = 'claude' | 'codex' | 'gemini' | 'agy';
+
 export interface CodemieAssistant {
   id: string;
   name: string;
@@ -29,7 +32,7 @@ export interface CodemieAssistant {
   project?: string;
   registeredAt: string;
   registrationMode?: 'agent' | 'skill';
-  agentTargets?: Array<'claude' | 'codex' | 'gemini'>;
+  agentTargets?: RegistrationTarget[];
 }
 
 /**
@@ -42,7 +45,12 @@ export interface CodemieSkill {
   description: string;
   project?: string;
   registeredAt: string;
-  agentTargets?: Array<'claude' | 'codex' | 'gemini'>;
+  agentTargets?: RegistrationTarget[];
+  /**
+   * The folder name each target wrote: Claude Code adds the scope (and project) to it, the
+   * other agents do not. Registrations saved before this was recorded have only `slug`.
+   */
+  targetSlugs?: Partial<Record<RegistrationTarget, string>>;
 }
 
 /**

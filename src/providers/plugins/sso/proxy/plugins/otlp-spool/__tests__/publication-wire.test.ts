@@ -1,13 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evidenceHeaders, sendGuard, type EvidenceContext } from '../evidence-send.js';
 import { buildAttributionHeaders } from '../../header-injection.plugin.js';
 import { stripAnalyticsOnlyHeaders } from '@/agents/core/evidence/publication-contract.js';
-import { connectFolder, resolveConsent, disconnectFolder } from '@/agents/core/evidence/consent-store.js';
-import { isStopped } from '@/agents/core/evidence/stop-marker.js';
-import { recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
+import { consentStorePath, resolveConsent, disconnectFolder } from '@/agents/core/evidence/consent-store.js';
+import { writeAnswer } from '@/agents/core/evidence/project-consent.js';
+import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
+import { connectFolder } from '@/agents/core/evidence/__tests__/work-consent-seed.js';
+import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
+import { evidenceDir, recordKey, stopFileName, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 
 let home: string;
 let prev: string | undefined;
@@ -56,7 +59,6 @@ describe('publication headers', () => {
 describe('sendGuard', () => {
   it('a stopped session sends nothing', async () => {
     const r = rec();
-    const { writeStop } = await import('@/agents/core/evidence/stop-marker.js');
     await writeStop(recordKey(api, owner, 's1'), 'folder_changed', 's1');
     expect(await sendGuard(recordKey(api, owner, 's1'), r)).toBe(false);
   });
@@ -87,5 +89,56 @@ describe('sendGuard', () => {
 
   it('legacy-recorded sessions pass unchanged', async () => {
     expect(await sendGuard(recordKey(api, owner, 's1'), rec({ funding_route: undefined }))).toBe(true);
+  });
+});
+
+describe('sendGuard: a proxy-profile session that froze a folder consent', () => {
+  const id = { owner_hash: ownerHash('user@example.com'), api_identity: apiIdentity(api) };
+  const own = { ...id, project: 'proj' };
+  const key = recordKey(id.api_identity, id.owner_hash, 's1');
+  /** The session's record, its reference frozen from the folder entry of `entryProject` as an older CLI recorded it. */
+  const frozen = async (entryProject = own.project): Promise<EvidenceRecord> => {
+    const entry = { ...id, project: entryProject };
+    await connectFolder(entry, join(home, 'repo'));
+    return rec({ ...id, po: 'p', consent_ref: (await resolveConsent(entry, join(home, 'repo')))! });
+  };
+
+  it('sends under the folder consent of its own project while the project has no answer', async () => {
+    const r = await frozen();
+    expect(await sendGuard(key, r)).toBe(true);
+    expect(await isStopped(key)).toBe(false);
+  });
+
+  it('an unreadable store refuses the send without a stop, and the session sends again once it is readable', async () => {
+    const r = await frozen();
+    await writeAnswer(own, 'yes');
+    const stored = readFileSync(consentStorePath(), 'utf-8');
+    writeFileSync(consentStorePath(), 'garbage');
+    expect(await sendGuard(key, r)).toBe(false);
+    expect(await isStopped(key)).toBe(false);
+    writeFileSync(consentStorePath(), stored);
+    expect(await sendGuard(key, r)).toBe(true);
+  });
+
+  it("under another project's folder consent it waits for the answer: a yes sends, a no stops", async () => {
+    const r = await frozen('other-q');
+    expect(await sendGuard(key, r)).toBe(false);
+    expect(await isStopped(key)).toBe(false);
+    await writeAnswer(own, 'yes');
+    expect(await sendGuard(key, r)).toBe(true);
+    await writeAnswer(own, 'no');
+    expect(await sendGuard(key, r)).toBe(false);
+    expect(await isStopped(key)).toBe(true);
+  });
+
+  it('a session stopped earlier stays refused when its reference holds, and its marker is not touched', async () => {
+    const r = await frozen();
+    await writeStop(key, 'consent_revoked', 's1');
+    const marker = join(evidenceDir(), stopFileName(key));
+    const before = readFileSync(marker, 'utf-8');
+    expect(await sendGuard(key, r)).toBe(false);
+    await writeAnswer(own, 'yes');
+    expect(await sendGuard(key, r)).toBe(false);
+    expect(readFileSync(marker, 'utf-8')).toBe(before);
   });
 });

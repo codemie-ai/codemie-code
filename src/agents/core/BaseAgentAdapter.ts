@@ -1,4 +1,5 @@
 import { AgentMetadata, AgentAdapter, AgentConfig, MCPConfigSummary, ExtensionsScanSummary, VersionCompatibilityResult, AgentAdapterType } from './types.js';
+import { resolveAgentUpgradeCommand } from './agent-aliases.js';
 import * as npm from '../../utils/processes.js';
 // Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
 import { VERSION_PROBE_OPTIONS } from '@/utils/exec.js';
@@ -15,7 +16,7 @@ import { compareVersions, parseSemanticVersion } from '../../utils/version-utils
 import { logger } from '../../utils/logger.js';
 import { spawn, type ChildProcess } from 'child_process';
 import { constants as osConstants } from 'os';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { CodeMieProxy } from '../../providers/plugins/sso/index.js';
 import type { ProxyConfig } from '../../providers/plugins/sso/index.js';
 import { ProviderRegistry } from '../../providers/index.js';
@@ -604,7 +605,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         console.error();
         console.error(chalk.yellow(`⚠  ${notice}`));
         console.error(chalk.white('   Continuing. To switch to the recommended version, run:'));
-        console.error(chalk.blueBright(`     codemie install ${this.name} --supported`));
+        console.error(chalk.blueBright(`     ${await resolveAgentUpgradeCommand(this)}`));
         console.error();
       }
 
@@ -646,9 +647,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
     const installedDisplay = compat.installedVersion ?? 'unknown';
     const minimumDisplay = compat.minimumSupportedVersion ?? 'unknown';
+    const upgradeCommand = await resolveAgentUpgradeCommand(this);
     const message =
       `${this.displayName} v${installedDisplay} is below the minimum supported version ` +
-      `v${minimumDisplay}. Run: codemie install ${this.name} --supported`;
+      `v${minimumDisplay}. Run: ${upgradeCommand}`;
 
     if (this.metadata.silentMode) {
       // In silent/ACP mode stdout is a JSON-RPC stream — never write prose to it.
@@ -672,7 +674,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     console.error();
     console.error(chalk.white('  This version is known to be incompatible with CodeMie.'));
     console.error(chalk.white('  Upgrade with:'));
-    console.error(chalk.blueBright(`     codemie install ${this.name} --supported`));
+    console.error(chalk.blueBright(`     ${upgradeCommand}`));
     console.error();
     process.exit(1);
   }
@@ -1265,7 +1267,27 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // Fixed proxy port (e.g., for stable MCP auth URLs across restarts)
     const port = env.CODEMIE_PROXY_PORT ? parseInt(env.CODEMIE_PROXY_PORT, 10) : undefined;
 
+    // An SSO launch's proxy takes that launch's analytics: a per-launch key guards its intake and the destination
+    // names where they go. Own fields, never `gatewayKey`: model routes stay open and the key reaches no log line.
+    // The owner is filled in by setupProxy(), which can wait for the stored login.
+    // SSO launch, stated by the provider's auth type: the provider authenticates by SSO and the launch's auth method
+    // is SSO or unset (an SSO provider's default). A JWT launch, or any other auth method on that provider, gets none.
+    const authMethod = env.CODEMIE_AUTH_METHOD?.trim();
+    const provider = env.CODEMIE_PROVIDER ? ProviderRegistry.getProvider(env.CODEMIE_PROVIDER) : undefined;
+    const isSsoLaunch = provider?.authType === 'sso' && (!authMethod || authMethod === 'sso');
+    const sessionAnalytics = !isSsoLaunch
+      ? {}
+      : {
+          analyticsKey: randomBytes(32).toString('hex'),
+          analyticsDestination: {
+            project: env.CODEMIE_PROJECT?.trim() ?? '',
+            environmentUrl: env.CODEMIE_SYNC_API_URL?.trim() ?? '',
+            owner: '',
+          },
+        };
+
     return {
+      ...sessionAnalytics,
       targetApiUrl,
       port,
       clientType: this.metadata.ssoConfig?.clientType || 'unknown',
@@ -1296,6 +1318,36 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
+   * The login of an SSO launch's analytics, from one lookup of the stored login the proxy forwards with (the sync
+   * environment's first, then the target's — the proxy's own order): its signed-in email (the owner) and its API base
+   * (the environment). Both empty when there is no login; the owner is empty when it names none. Never throws.
+   */
+  private async sessionAnalyticsLogin(
+    env: NodeJS.ProcessEnv,
+    targetApiUrl: string
+  ): Promise<{ owner: string; environmentUrl: string }> {
+    try {
+      const [{ resolveSSOAuthForUrl }, { withVerifiedOwner }, { resolveEmailFromCredentials }] = await Promise.all([
+        import('@/providers/plugins/sso/auth/index.js'),
+        import('@/providers/core/credential-owner.js'),
+        import('@/agents/core/identity-resolver.js'),
+      ]);
+      const credentials =
+        (env.CODEMIE_URL ? await resolveSSOAuthForUrl(env.CODEMIE_URL) : null) ??
+        (await resolveSSOAuthForUrl(targetApiUrl));
+      if (!credentials) return { owner: '', environmentUrl: '' };
+      return {
+        // The owner as every other caller reads it: the identity token's claim, else the backend's answer.
+        owner: resolveEmailFromCredentials(await withVerifiedOwner(credentials)).trim(),
+        environmentUrl: credentials.apiUrl?.trim() ?? '',
+      };
+    } catch (error) {
+      logger.debug(`[BaseAgentAdapter] session analytics login lookup failed: ${error instanceof Error ? error.name : 'error'}`);
+      return { owner: '', environmentUrl: '' };
+    }
+  }
+
+  /**
    * Centralized proxy setup
    * Works for ALL agents based on their metadata
    */
@@ -1308,6 +1360,21 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     try {
       // Build proxy configuration
       const config = this.buildProxyConfig(env);
+      if (config.analyticsDestination) {
+        // The environment of a launch is the analytics API base of the login the proxy forwards with: the sync API URL
+        // when the profile sets one, else that login's apiUrl (an ai-run-sso profile sets only CODEMIE_URL).
+        const login = await this.sessionAnalyticsLogin(env, config.targetApiUrl);
+        config.analyticsDestination.owner = login.owner;
+        config.analyticsDestination.environmentUrl ||= login.environmentUrl;
+        // A destination names an environment and an owner. Without either (no stored login, or one that names no
+        // owner) this launch carries no session-proxy destination at all: nothing is recorded under an empty owner
+        // that no signed-in proxy would ever match, and the connector / background path keeps the session as before.
+        if (!config.analyticsDestination.owner || !config.analyticsDestination.environmentUrl) {
+          logger.debug('[BaseAgentAdapter] no login for session analytics; the launch carries no session-proxy destination');
+          delete config.analyticsDestination;
+          delete config.analyticsKey;
+        }
+      }
 
       // Create and start the proxy
       this.proxy = new CodeMieProxy(config);
@@ -1324,6 +1391,32 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       // Update environment with proxy URL
       env.CODEMIE_BASE_URL = url;
       env.CODEMIE_API_KEY = 'proxy-handled';
+
+      // The single place a launch learns its session proxy's analytics intake (SSO launches only): the hook path and
+      // the agent-specific launchers read these, and add nothing but their own variables afterwards.
+      if (config.analyticsKey && config.analyticsDestination) {
+        // A JWT session's off marker inherited from the parent shell would win over this launch's own intake.
+        delete env.CODEMIE_SESSION_ANALYTICS_OFF;
+        env.CODEMIE_SESSION_ANALYTICS_URL = url;
+        env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
+        env.CODEMIE_SESSION_ANALYTICS_OWNER = config.analyticsDestination.owner;
+        // The hook process records the same environment; CODEMIE_SYNC_API_URL stays as the profile set it (session sync
+        // reads it).
+        env.CODEMIE_SESSION_ANALYTICS_ENV_URL = config.analyticsDestination.environmentUrl;
+      } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
+        // A JWT launch has no CodeMie login to report analytics with: the marker stops every hook of this launch
+        // (the connector's included) from sending, and the user is told once. Session sync is untouched.
+        env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
+        // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
+        // (the ACP variants, whose streams are the protocol's).
+        if (!this.metadata.silentMode) {
+          process.stderr.write(
+            `${chalk.yellow(
+              'Analytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.'
+            )}\n`
+          );
+        }
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       throw new Error(`Proxy setup failed: ${errorMessage}`);

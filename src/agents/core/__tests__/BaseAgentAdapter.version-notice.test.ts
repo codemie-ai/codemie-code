@@ -111,6 +111,15 @@ describe('warnOnceIfUntested', () => {
     );
   });
 
+  it("names the agent's own upgrade command in the notice when it has one", async () => {
+    const adapter = await adapterFor('2.1.230', { upgradeCommand: 'agy update' });
+
+    await adapter.warnOnceIfUntested();
+
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('agy update'));
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('--supported'));
+  });
+
   it('stays silent once the pair is already acknowledged', async () => {
     const { VersionWarningStore } = await import('../../../utils/version-warnings.js');
     vi.mocked(VersionWarningStore.hasWarned).mockResolvedValue(true);
@@ -161,5 +170,17 @@ describe('run() below the minimum supported version', () => {
 
     await expect(adapter.run([])).rejects.toThrow('process.exit called');
     expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('names codemie install --supported as the way up by default', async () => {
+    const adapter = await adapterFor('2.1.100', { silentMode: true });
+
+    await expect(adapter.run([])).rejects.toThrow(/Run: codemie install claude --supported$/);
+  });
+
+  it("names the agent's own upgrade command when it has one", async () => {
+    const adapter = await adapterFor('2.1.100', { silentMode: true, upgradeCommand: 'agy update' });
+
+    await expect(adapter.run([])).rejects.toThrow(/Run: agy update$/);
   });
 });
