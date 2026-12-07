@@ -1181,7 +1181,9 @@ src/providers/plugins/sso/session/
    │   this daemon and finishes the ones it is collecting either way. A daemon started anew asks for the port the clients were connected
    │   with; the restart of a running daemon keeps the port that daemon holds. A
    │   daemon of an older CLI is replaced on its port by connect, start, restart
-   │   and a hook's cold start
+   │   and a hook's cold start. A daemon whose state lacks the consent protocol
+   │   marker (`consentProtocol`), or has a lower one, counts as older even at
+   │   the same version
    ├─ Start ProxyWatcher: deep-checks /health every 30s, restarts the proxy
    │   in-process on the SAME pinned port (up to 3 attempts) on failure,
    │   records health: 'unhealthy' in the state file if it gives up
