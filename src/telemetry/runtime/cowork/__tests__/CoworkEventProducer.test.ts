@@ -1883,10 +1883,13 @@ describe('CoworkEventProducer skips what was written while collection was off (E
   const writeOffTurn = (): void => {
     appendFileSync(mainPath(), userLine(OFF_USER, '2026-11-10T10:00:40.000Z', 'Asked while off'));
     appendFileSync(mainPath(), assistantLine('00000000-0000-4000-8000-0000000000e2', '2026-11-10T10:00:42.000Z', 'msg_synthetic_OFF', [{ type: 'text', text: 'Off.' }]));
+    // The subagent's own transcript grows too: its usage is as private as the main session's.
+    appendFileSync(subagentPath(AGENT), assistantLine('00000000-0000-4000-8000-0000000000e3', '2026-11-10T10:00:43.000Z', 'msg_synthetic_SUB_OFF', [{ type: 'text', text: 'Sub off.' }]));
   };
   const writeOnTurn = (): void => {
     appendFileSync(mainPath(), userLine(ON_USER, '2026-11-10T10:01:10.000Z', 'Asked after enable'));
     appendFileSync(mainPath(), assistantLine('00000000-0000-4000-8000-0000000000f2', '2026-11-10T10:01:12.000Z', 'msg_synthetic_ON', [{ type: 'text', text: 'On.' }]));
+    appendFileSync(subagentPath(AGENT), assistantLine('00000000-0000-4000-8000-0000000000f3', '2026-11-10T10:01:13.000Z', 'msg_synthetic_SUB_ON', [{ type: 'text', text: 'Sub on.' }]));
   };
   const mentions = (written: WireEvent[], marker: string): WireEvent[] => written.filter((event) => JSON.stringify(event).includes(marker));
 
@@ -1908,6 +1911,7 @@ describe('CoworkEventProducer skips what was written while collection was off (E
     writeFileSync(preferencesPath(), JSON.stringify({ enabled: true, excludedProjects: [] }));
     await settle(producer, LAST_LINE_MS + 60_000);
     expect(mentions(events(), 'msg_synthetic_OFF')).toEqual([]);
+    expect(mentions(events(), 'msg_synthetic_SUB_OFF')).toEqual([]);
     expect(mentions(events(), OFF_USER)).toEqual([]);
 
     writeOnTurn();
@@ -1917,6 +1921,11 @@ describe('CoworkEventProducer skips what was written while collection was off (E
     expect(mentions(written, ON_USER).length).toBeGreaterThan(0);
     expect(mentions(written, 'msg_synthetic_OFF')).toEqual([]);
     expect(mentions(written, OFF_USER)).toEqual([]);
+    // The subagent loop of the skip: the line written while off is never sent, the one written after is.
+    expect(mentions(written, 'msg_synthetic_SUB_ON').length).toBeGreaterThan(0);
+    expect(mentions(written, 'msg_synthetic_SUB_OFF')).toEqual([]);
+    const subagentUsage = written.filter((event) => event['type'] === 'agent.usage.request' && event['agent_id'] === AGENT);
+    expect(subagentUsage.map((event) => event['message_id'])).not.toContain('msg_synthetic_SUB_OFF');
   });
 
   it('a session first seen while disabled starts at the end of its files', async () => {
