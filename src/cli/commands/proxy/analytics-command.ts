@@ -248,7 +248,7 @@ async function selectStatusConnectors(opts: ConnectorOptions, fallback: Analytic
  * the store cannot be read.
  */
 async function readConsentedFolders(): Promise<Array<{ folder: string; project: string; allFolders?: true }> | null> {
-  const identity = await currentEvidenceIdentity();
+  const identity = await currentEvidenceIdentity(null, { recordedProfile: true });
   if (!identity) return [];
   const listed = await listConsents(identity);
   return listed.kind === 'ok'

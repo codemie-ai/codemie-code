@@ -172,7 +172,7 @@ async function collect(): Promise<SessionReport> {
   const stored = storedRead.kind === 'stored' ? storedRead.value : undefined;
   const storedSegment = stored ? spoolSegment(stored) : undefined;
   const [identity, olderDaemon, spool, entries] = await Promise.all([
-    currentEvidenceIdentity().catch(() => null),
+    currentEvidenceIdentity(null, { recordedProfile: true }).catch(() => null),
     olderDaemonRunning(),
     spoolSessions(),
     listPendingOwnerEntries(),

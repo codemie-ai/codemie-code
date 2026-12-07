@@ -8,10 +8,10 @@ import type { Command } from 'commander';
 import chalk from 'chalk';
 import { renderHint } from '@/utils/hint.js';
 import { releaseHeldSessions, type HoldReleaseResult } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/hold-release.js';
-import { assertClaudeOnly, requireIdentity } from './analytics-consent-command.js';
+import { assertClaudeOnly, requireIdentity, type Identity } from './analytics-consent-command.js';
 import { withConnectorOptions, withErrorHandling, type ConnectorOptions } from './analytics-targets.js';
 import { isDaemonAlive, readState } from './daemon-manager.js';
-import { backgroundDestination, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { backgroundDestination, spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { DEPRECATION_REMOVE_ON, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
@@ -74,15 +74,27 @@ function printResults(results: HoldReleaseResult[]): number {
 }
 
 /**
- * The destination segment of the background destination (`backgroundDestination`: the stored one first): its owner on
- * its environment, else on the daemon's sync API URL. None when either is unknown: then only the spool root is walked.
+ * The destination segment of `destination` (the background one: the stored one first): its owner on its environment,
+ * else on the daemon's sync API URL. None when either is unknown: then only the spool root is walked.
  */
-async function signedInSegment(): Promise<string | undefined> {
-  const destination = await backgroundDestination();
+async function signedInSegment(destination: AnalyticsDestination | null): Promise<string | undefined> {
   const environmentUrl = destination?.environmentUrl?.trim() || (await readState())?.syncApiUrl?.trim();
   const owner = destination?.owner;
   return environmentUrl && owner ? spoolSegment({ environmentUrl, owner }) : undefined;
 }
+
+/**
+ * The account and spool scope of one resend, resolved from a single background destination so the identity and the
+ * segment never come from two different selections (`requireIdentity` refuses a login that is not the destination's).
+ */
+async function resendTarget(): Promise<{ identity: Identity; segment: string | undefined }> {
+  const destination = await backgroundDestination();
+  const identity = await requireIdentity(destination);
+  return { identity, segment: await signedInSegment(destination) };
+}
+
+const sameTarget = (a: Awaited<ReturnType<typeof resendTarget>>, b: Awaited<ReturnType<typeof resendTarget>>): boolean =>
+  a.segment === b.segment && a.identity.api_identity === b.identity.api_identity && a.identity.owner_hash === b.identity.owner_hash;
 
 /** The header: the environment and owner of the stored destination only (never the background lookup's fallback). */
 async function destinationHeader(): Promise<string[]> {
@@ -114,8 +126,8 @@ const sessionLine = (r: HoldReleaseResult): string =>
 async function resendHeld(opts: ResendOptions): Promise<void> {
   await withErrorHandling(async () => {
     assertClaudeOnly(opts);
-    const identity = await requireIdentity();
-    const segment = await signedInSegment();
+    const target = await resendTarget();
+    const { identity, segment } = target;
     const scope = segment ? { segment } : {};
     const checked = onePerSession(await releaseHeldSessions(identity, { ...scope, dryRun: true }));
     if (checked.length === 0) {
@@ -134,6 +146,11 @@ async function resendHeld(opts: ResendOptions): Promise<void> {
     ];
     if (!(await confirmAction({ show, question: `Release ${sessions(releasable.length)}?`, yes: !!opts.yes, unattended: RESEND_UNATTENDED_DEPRECATION }))) {
       console.log(chalk.yellow('Nothing was released.'));
+      return;
+    }
+    // The answer was given for the account and destination shown; a change while the prompt was open releases nothing.
+    if (!sameTarget(target, await resendTarget())) {
+      console.log(chalk.yellow('The background destination changed while you answered. Nothing was released: run the command again.'));
       return;
     }
     const results = onePerSession(await releaseHeldSessions(identity, { ...scope, sessionIds: releasable.map((r) => r.sessionId) }));
