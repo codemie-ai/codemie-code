@@ -34,7 +34,7 @@ vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', asyn
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../daemon-manager.js', () => ({
   readDaemonStatus: vi.fn(async () => m.daemon),
-  isOlderDaemon: vi.fn(async () => m.older),
+  isOlderVersionDaemon: vi.fn(async () => m.older),
 }));
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({
   currentEvidenceIdentity: async (...args: unknown[]) => {

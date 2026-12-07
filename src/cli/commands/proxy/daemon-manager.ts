@@ -8,7 +8,7 @@ import { ToolExecutionError } from '../../../utils/errors.js';
 import { isOwnerAlive, processStartedAt, spawnDetached } from '../../../utils/processes.js';
 import { fetchProxyHealth } from './health-check.js';
 
-export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon } from './daemon-compat.js';
+export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon, isOlderVersionDaemon } from './daemon-compat.js';
 
 /** Poll interval `spawnDaemon` uses while waiting for the daemon to become ready. */
 const DAEMON_READY_POLL_INTERVAL_MS = 100;

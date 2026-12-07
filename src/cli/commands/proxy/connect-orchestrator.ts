@@ -15,6 +15,7 @@ import {
   ConfigurationError,
   createErrorContext,
   formatErrorForUser,
+  ToolExecutionError,
 } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
@@ -595,7 +596,9 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * `killOlder` (a consent "no" is being recorded or already stands), a daemon
  * that cannot enforce the answer (`isOlderDaemon`) is killed, not sent SIGTERM:
  * its final spool flush would send under rules this CLI no longer applies; its
- * spool stays for the daemon started here. Called under the daemon lock.
+ * spool stays for the daemon started here. One that is still alive afterwards
+ * throws, so nothing is started and no answer is confirmed while it can send.
+ * Called under the daemon lock.
  */
 export async function ensureDaemon(
   requested: RequestedDaemonConfig,
@@ -641,7 +644,14 @@ export async function ensureDaemon(
     } else if (!matches) {
       logger.status('Restarting proxy to match the requested profile, port, project, provider, target URL and model...');
     }
-    await stopDaemon(older && killOlder ? { graceful: false } : {});
+    if (older && killOlder) {
+      // A "no" is at stake: a daemon that survives the kill can still send under the old rules, so nothing goes on.
+      if (!(await stopDaemon({ graceful: false }))) {
+        throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the consent answer is not enforced yet; stop it and run connect again');
+      }
+    } else {
+      await stopDaemon();
+    }
     running = false;
     state = null;
   }

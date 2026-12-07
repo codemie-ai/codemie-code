@@ -54,6 +54,7 @@ import {
   daemonStartedAt,
   isDaemonAlive,
   isOlderDaemon,
+  isOlderVersionDaemon,
   DAEMON_CONSENT_PROTOCOL,
   spawnDaemon,
   stopDaemon,
@@ -1176,5 +1177,20 @@ describe('isOlderDaemon', () => {
     vi.mocked(getCurrentCliVersion).mockResolvedValue('0.17.0');
 
     expect(await isOlderDaemon({ version: '0.17.0', ...marker } as unknown as Pick<DaemonState, 'version' | 'consentProtocol'>)).toBe(older);
+  });
+});
+
+describe('isOlderVersionDaemon', () => {
+  it.each([
+    [undefined, true],
+    ['0.16.9', true],
+    ['0.17.0', false],
+    ['0.18.0', false],
+  ] as const)('a state version %s beside the own 0.17.0 is older: %s, whatever its consent protocol marker', async (version, older) => {
+    vi.mocked(getCurrentCliVersion).mockResolvedValue('0.17.0');
+
+    for (const marker of [{}, { consentProtocol: 0 }, { consentProtocol: DAEMON_CONSENT_PROTOCOL }]) {
+      expect(await isOlderVersionDaemon({ version, ...marker } as unknown as Pick<DaemonState, 'version'>)).toBe(older);
+    }
   });
 });
