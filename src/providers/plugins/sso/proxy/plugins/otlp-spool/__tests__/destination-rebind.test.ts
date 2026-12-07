@@ -82,8 +82,9 @@ describe('a session rebound to a moved destination (EPMCDME-18473)', () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  async function daemon() {
+  async function daemon(newProject = 'Proj C') {
     const rs = await import('@/agents/core/evidence/record-store.js');
+    const rm = await import('@/agents/core/evidence/rebind-marker.js');
     const spool = await import('../spool-io.js');
     const status = await import('../session-status.js');
     const op = await import('@/agents/core/evidence/owner-pending.js');
@@ -97,18 +98,21 @@ describe('a session rebound to a moved destination (EPMCDME-18473)', () => {
       project_source: 'profile', po: 'p', funding_route: 'subscription', collection_generation: 0, negotiate_publication: true,
     };
     // The new destination's record (env-2 login), made by the hook that carried the rebind.
-    await rs.createOrRead(rs.recordKey(id.api_identity, id.owner_hash, SESSION), { ...record, project: 'Proj C', api_identity: id.api_identity, owner_hash: id.owner_hash } as never);
-    // What the previous destination's record held: the rebind's fields.
+    const newKey = rs.recordKey(id.api_identity, id.owner_hash, SESSION);
+    await rs.createOrRead(newKey, { ...record, project: newProject, api_identity: id.api_identity, owner_hash: id.owner_hash } as never);
+    // The previous destination's record, on disk as its hook made it: the rebind names it, the daemon reads its fields.
     const oldFields = { ...record, project: 'Proj A', api_identity: id.api_identity, owner_hash: 'a'.repeat(64) };
+    await rs.createOrRead(rs.recordKey(oldFields.api_identity, oldFields.owner_hash, SESSION), oldFields as never);
     // Lines of Proj A spooled under the previous destination, still pending.
     await spool.appendSpool(SESSION, 'hooks', LINE_A, ['Proj A']);
     const seeded = (await status.readStatus(SESSION))!;
     await status.writeStatus(SESSION, { ...seeded, sendMode: 'evidence', evidenceMarked: true });
     const tick = () => processSessionTick(SESSION, credentials as never);
     const read = async () => (await status.readStatus(SESSION))!;
-    const rebind = (from: string) => ({ from, fields: oldFields, agentName: 'claude-code-otlp' });
+    const rebind = (from: string, fields: Record<string, unknown> = oldFields) => ({ from, api_identity: String(fields.api_identity), owner_hash: String(fields.owner_hash), agentName: 'claude-code-otlp' });
     const send = () => forwardSession(SESSION, true, credentials as never);
-    return { spool, op, tick, send, read, rebind, processPendingOwner, seg1: spoolSegment(ENV1), seg2: spoolSegment(ENV2), NO_DESTINATION_HOLD };
+    const markRebind = (from: string) => rm.markRebind(newKey, { from, fields: oldFields });
+    return { spool, op, tick, send, read, rebind, markRebind, processPendingOwner, seg1: spoolSegment(ENV1), seg2: spoolSegment(ENV2), NO_DESTINATION_HOLD };
   }
   const bodies = () => fetchMock.mock.calls.map((c) => String((c[1] as { body?: unknown }).body ?? ''));
 
@@ -139,6 +143,7 @@ describe('a session rebound to a moved destination (EPMCDME-18473)', () => {
     expect(held[0]).toMatchObject({ binding: d.op.fpDirName(d.seg1), fp: d.seg1, session_id: SESSION, agentName: 'claude-code-otlp' });
     expect(held[0].events).toEqual([expect.objectContaining({ codemie_project_name: 'Proj A', event_id: 'a-1' })]);
     expect(held[0].fields).not.toHaveProperty('owner_hash');
+    expect(held[0].fields).toMatchObject({ project: 'Proj A', organization: 'Acme', session_id: SESSION });
 
     // A retried batch with the same rebind does not hold anything twice.
     await d.spool.appendSpool(SESSION, 'hooks', line('Proj C', 'c-2'), ['Proj C'], { rebind: d.rebind(d.seg1) });
@@ -168,5 +173,37 @@ describe('a session rebound to a moved destination (EPMCDME-18473)', () => {
     expect(s.cursors.hooks).toBe(Buffer.byteLength(LINE_A));
     expect(s.lastLoss).toMatchObject({ reason: 'stamp_invalid', bytes: Buffer.byteLength(LINE_A) });
     expect(s.project).toBe('Proj C');
+  });
+
+  it('the same project name under both destinations: a recorded, unapplied rebind still holds the earlier bytes', async () => {
+    const d = await daemon('Proj A'); // the new destination's record names the same project as the earlier lines
+    expect(await d.markRebind(d.seg1)).toBe(true); // what the hook's gate wrote before the stamp
+    await d.tick();
+    await d.send();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await d.read()).holds?.session?.reason).toBe('stamp_invalid');
+
+    await d.spool.appendSpool(SESSION, 'hooks', line('Proj A', 'c-1'), ['Proj A'], { rebind: d.rebind(d.seg1) });
+    await d.tick();
+    await d.send();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(bodies()[0]).toContain('c-1');
+    expect(bodies()[0]).not.toContain('a-1');
+  });
+
+  it('record fields come from the record store, never the request: a rebind naming no stored record holds nothing', async () => {
+    const { parseRebind } = await import('../destination-rebind.js');
+    const SEG = `dest-${'1'.repeat(32)}`;
+    const forged = parseRebind({ from: SEG, fields: { api_identity: API, owner_hash: 'a'.repeat(64), project: 'Evil', organization: 'Evil' } }, 'claude-code-otlp');
+    expect(forged).toEqual({ from: SEG, api_identity: API, owner_hash: 'a'.repeat(64), agentName: 'claude-code-otlp' });
+    expect(parseRebind({ from: SEG, fields: { project: 'Evil' } }, 'claude-code-otlp')).toBeUndefined();
+    expect(parseRebind({ from: SEG, fields: { api_identity: '', owner_hash: 'a'.repeat(64) } }, 'claude-code-otlp')).toBeUndefined();
+
+    const d = await daemon();
+    await d.spool.appendSpool(SESSION, 'hooks', LINE_C, ['Proj C'], { rebind: d.rebind(d.seg1, { api_identity: API, owner_hash: 'd'.repeat(64) }) });
+    expect(await d.op.listPendingOwnerEntries()).toHaveLength(0);
+    const s = await d.read();
+    expect(s.cursors.hooks).toBe(Buffer.byteLength(LINE_A));
+    expect(s.lastLoss).toMatchObject({ reason: 'stamp_invalid', bytes: Buffer.byteLength(LINE_A) });
   });
 });

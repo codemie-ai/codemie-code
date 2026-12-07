@@ -320,7 +320,7 @@ export async function appendSpool(
       if (status.carriedAge && Object.keys(status.carriedAge).length === 0) delete status.carriedAge;
       if (rebind) {
         const { NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
-        await rebindPendingLocked(sessionId, status, sizeBefore, rebind, projectNames, NO_DESTINATION_HOLD);
+        await rebindPendingLocked(sessionId, status, rebind, { sizeBefore, projectNames, noDestinationHold: NO_DESTINATION_HOLD });
       }
       if (!status.projectScanned) {
         if (exists) {

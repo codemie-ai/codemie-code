@@ -14,23 +14,54 @@ import type { SessionStatus } from './session-status.js';
  * owner-pending retention drops them otherwise. They are never sent to the new destination.
  */
 
-/** A rebind as the hook sent it, with the agent whose batch carried it. */
+/**
+ * A rebind as the hook sent it, with the agent whose batch carried it. Only the previous record's identity is taken from
+ * the request: its fields are read from that record on disk, never from the body.
+ */
 export interface HookRebind {
   from: string;
-  fields: Record<string, unknown>;
+  api_identity: string;
+  owner_hash: string;
   agentName: string;
+}
+
+/** What the appending caller adds to a rebind: the bytes before this batch, the batch's projects and the clock. */
+export interface RebindContext {
+  sizeBefore: number;
+  projectNames: string[];
+  noDestinationHold: string;
+  now?: number;
 }
 
 /** A destination spool segment (`spoolSegment`); anything else names no destination to hold for. */
 const SEGMENT_RE = /^dest-[0-9a-f]{32}$/;
+const OWNER_HASH_RE = /^[0-9a-f]{64}$/;
 
-/** The request's rebind when well-formed, else undefined (the batch is spooled as any other). */
+/**
+ * The request's rebind when well-formed (a destination segment and the previous record's non-empty API identity and owner
+ * hash), else undefined (the batch is spooled as any other).
+ */
 export function parseRebind(raw: unknown, agentName: string): HookRebind | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const { from, fields } = raw as Record<string, unknown>;
   if (typeof from !== 'string' || !SEGMENT_RE.test(from)) return undefined;
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return undefined;
-  return { from, fields: fields as Record<string, unknown>, agentName };
+  const { api_identity, owner_hash } = fields as Record<string, unknown>;
+  if (typeof api_identity !== 'string' || api_identity.trim() === '') return undefined;
+  if (typeof owner_hash !== 'string' || !OWNER_HASH_RE.test(owner_hash)) return undefined;
+  return { from, api_identity, owner_hash, agentName };
+}
+
+/**
+ * The fields of the session's previous record, read from the record store by the rebind's identity (the record's key binds
+ * it to this session); undefined when no such record validates, so nothing is held under fields the daemon cannot verify.
+ */
+async function previousRecordFields(sessionId: string, rebind: HookRebind): Promise<PendingFields | undefined> {
+  const { readRecord, recordKey } = await import('@/agents/core/evidence/record-store.js');
+  const found = await readRecord(recordKey(rebind.api_identity, rebind.owner_hash, sessionId)).catch(() => undefined);
+  if (found?.kind !== 'existing') return undefined;
+  const { schema: _schema, created: _created, last_used: _lastUsed, owner_hash: _owner, ...fields } = found.record;
+  return { ...fields, session_id: sessionId } as PendingFields;
 }
 
 /** The hook events of complete spooled hook lines; a line that does not parse is skipped. */
@@ -48,37 +79,36 @@ function hookEventsOf(bytes: Buffer): Record<string, unknown>[] {
 
 /**
  * Applies a rebind once per destination, before the batch carrying it is appended (caller holds the session lock and
- * writes the status). The pending hooks `[cursor, sizeBefore)` are held for `rebind.from` (or, with no known previous
- * destination, recorded as a `stamp_invalid` loss); pending OTLP bytes are recorded as that loss too. The session's
- * project becomes the batch's. Throws when the hold cannot be written, so the hook retries and nothing changes.
+ * writes the status). The pending hooks `[cursor, sizeBefore)` are held for `rebind.from` under the previous record's
+ * fields as the record store holds them (or, with no known previous destination or no verifiable previous record,
+ * recorded as a `stamp_invalid` loss); pending OTLP bytes are recorded as that loss too. The session's project becomes
+ * the batch's. Throws when the hold cannot be written, so the hook retries and nothing changes.
  */
 export async function rebindPendingLocked(
   sessionId: string,
   status: SessionStatus,
-  sizeBefore: number,
   rebind: HookRebind,
-  projectNames: string[],
-  noDestinationHold: string,
-  now: number = Date.now()
+  ctx: RebindContext
 ): Promise<void> {
   if (status.rebound === rebind.from) return;
+  const { sizeBefore, projectNames, noDestinationHold, now = Date.now() } = ctx;
   let lost = 0;
   const cursor = status.cursors.hooks;
   if (sizeBefore > cursor) {
     const bytes = (await readRange(sessionId, 'hooks', cursor, sizeBefore)) ?? Buffer.alloc(0);
     const events = hookEventsOf(bytes);
-    if (rebind.from === noDestinationHold || events.length === 0) {
-      lost += sizeBefore - cursor; // no previous destination to hold them for: never sent to this one
+    const fields = rebind.from === noDestinationHold || events.length === 0 ? undefined : await previousRecordFields(sessionId, rebind);
+    if (!fields) {
+      lost += sizeBefore - cursor; // no previous destination (or record) to hold them for: never sent to this one
     } else {
       const { enqueuePendingOwner } = await import('@/agents/core/evidence/owner-pending.js');
-      const { owner_hash: _owner, ...fields } = rebind.fields;
       const firstAt = Math.min(status.holds?.session?.since ?? now, now);
       const held = await enqueuePendingOwner({
         fp: rebind.from,
         agentName: rebind.agentName,
-        api_identity: typeof fields.api_identity === 'string' ? fields.api_identity : '',
+        api_identity: rebind.api_identity,
         session_id: sessionId,
-        fields: { ...(fields as unknown as PendingFields), session_id: sessionId },
+        fields,
         events,
       }, firstAt);
       if (!held) throw new Error('rebind hold failed');

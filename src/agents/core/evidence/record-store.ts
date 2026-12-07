@@ -136,35 +136,6 @@ export const endedFileName = (key: string): string => `${key}.ended.json`;
  */
 export const rebindFileName = (key: string): string => `${key}.rebind.json`;
 
-/** The destination a moved session's earlier lines were bound to (its spool segment) and that record's fields. */
-export interface RebindMarker {
-  from: string;
-  fields: Record<string, unknown>;
-}
-
-/** Records the rebind once (a concurrent hook's marker wins). Never throws: a failed write only skips the rebind. */
-export async function markRebind(key: string, marker: RebindMarker): Promise<void> {
-  try {
-    await mkdir(evidenceDir(), { recursive: true, mode: 0o700 });
-    await publish(join(evidenceDir(), rebindFileName(key)), JSON.stringify(marker), { strict: true });
-  } catch { /* best-effort */ }
-}
-
-/** The pending rebind of the record under `key`, until a batch carrying it was answered 2xx. Never throws. */
-export async function readRebind(key: string): Promise<RebindMarker | undefined> {
-  try {
-    const m = JSON.parse(await readFile(join(evidenceDir(), rebindFileName(key)), 'utf-8')) as Partial<RebindMarker>;
-    return typeof m.from === 'string' && m.fields && typeof m.fields === 'object' ? { from: m.from, fields: m.fields } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The rebind was delivered: later batches no longer carry it. Never throws. */
-export async function clearRebind(key: string): Promise<void> {
-  await unlink(join(evidenceDir(), rebindFileName(key))).catch(() => undefined);
-}
-
 /** Atomic replace: temp file in the same dir, then rename. */
 export async function atomicReplace(path: string, content: string): Promise<void> {
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
@@ -284,22 +255,6 @@ async function recordForSession(sessionId: string, apiIdentity?: string): Promis
     try {
       const r = JSON.parse(await readFile(join(evidenceDir(), name), 'utf-8')) as { session_id?: unknown; api_identity?: unknown; profile?: unknown };
       if (r.session_id === sessionId && (apiIdentity === undefined || r.api_identity === apiIdentity)) return r;
-    } catch { /* unreadable: not proof */ }
-  }
-  return undefined;
-}
-
-/**
- * A validated record of `sessionId` under a key other than `exceptKey`: the record the session got under another destination
- * (environment or login) before the stored destination moved. Undefined when none validates. Never throws.
- */
-export async function otherDestinationRecord(sessionId: string, exceptKey: string): Promise<EvidenceRecord | undefined> {
-  for (const name of await listRecordFiles()) {
-    const key = name.slice(0, -'.json'.length);
-    if (key === exceptKey) continue;
-    try {
-      const record = validate(key, await readFile(join(evidenceDir(), name), 'utf-8'));
-      if (record?.session_id === sessionId) return record;
     } catch { /* unreadable: not proof */ }
   }
   return undefined;

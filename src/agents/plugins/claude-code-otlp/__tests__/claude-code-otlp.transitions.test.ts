@@ -534,17 +534,83 @@ describe('hook-side transitions', () => {
         return (await sm.isStopped(key)) ? JSON.parse(readFileSync(join(home, 'analytics', 'state', 'evidence', `${key}.stop.json`), 'utf-8')).reason : undefined;
       };
 
+      /** The identity the stored destination names: what the current login is after `proxy connect` to it. */
+      const identityOf = async (environmentUrl: string, email: string) => {
+        const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
+        return { api_identity: apiIdentity(environmentUrl), owner_hash: ownerHash(email) };
+      };
+
       it.each([
-        ['another environment', { api_identity: 'https://two.example.com', owner_hash: owner }],
-        ['another login on the same environment', { api_identity: api, owner_hash: 'b'.repeat(64) }],
-      ])('a later hook after a move to %s continues, with no stop marker', async (_name, moved) => {
+        ['another environment', 'https://two.example.com'],
+        ['another login on the same environment', api],
+      ])('a later hook after a move to %s continues, with no stop marker', async (_name, environmentUrl) => {
         const t = await setup();
-        storeDestination('https://two.example.com', 'b@example.com');
+        storeDestination(environmentUrl, 'b@example.com');
         await t.record({ project: 'proj-a', po: 'p' });
+        const moved = await identityOf(environmentUrl, 'b@example.com');
         identityMock.mockResolvedValue(moved);
         expect(await t.gate(hook())).toBe('continue');
         expect(await stopReason(t.rs.recordKey(moved.api_identity, moved.owner_hash, 's1'))).toBeUndefined();
         expect(await stopReason(t.key())).toBeUndefined();
+      });
+
+      it('an account change under an unchanged stored destination is no move: it stops as a session of unknown scope', async () => {
+        const t = await setup();
+        storeDestination(api, 'a@example.com'); // the destination the old record was made under stays stored
+        await t.record({ project: 'proj-a', po: 'p' });
+        const other = await identityOf(api, 'b@example.com'); // signed in to another account without proxy connect
+        identityMock.mockResolvedValue(other);
+        expect(await t.gate(hook())).toBe('stop');
+        expect(await stopReason(t.rs.recordKey(other.api_identity, other.owner_hash, 's1'))).toBe('resume_unknown');
+      });
+
+      it("a hook whose folder violates the old record's scope stops with that reason on the new key", async () => {
+        const t = await setup();
+        storeDestination('https://two.example.com', 'b@example.com');
+        await t.record({ project: 'proj-a' }); // a cwd-sourced project: compared with the folder
+        projectMock.mockResolvedValue('proj-elsewhere');
+        const moved = await identityOf('https://two.example.com', 'b@example.com');
+        identityMock.mockResolvedValue(moved);
+        expect(await t.gate(hook())).toBe('stop');
+        expect(await stopReason(t.rs.recordKey(moved.api_identity, moved.owner_hash, 's1'))).toBe('folder_changed');
+      });
+
+      it('a session-proxy hook is never admitted as a move: its destination is its launch\'s own', async () => {
+        const t = await setup();
+        storeDestination('https://two.example.com', 'b@example.com');
+        await t.record({ project: 'proj-a', po: 'p' });
+        const moved = await identityOf('https://two.example.com', 'b@example.com');
+        identityMock.mockResolvedValue(moved);
+        (t.plugin as unknown as { activeDestination: unknown }).activeDestination = {
+          project: 'proj-c', environmentUrl: 'https://two.example.com', owner: 'b@example.com', source: 'session-proxy',
+        };
+        expect(await t.gate(hook())).toBe('stop');
+        expect(await stopReason(t.rs.recordKey(moved.api_identity, moved.owner_hash, 's1'))).toBe('resume_unknown');
+      });
+
+      it('a rebind marker that cannot be written admits nothing and stops nothing: the next hook tries again', async () => {
+        const t = await setup();
+        storeDestination('https://two.example.com', 'b@example.com');
+        await t.record({ project: 'proj-a', po: 'p' });
+        const moved = await identityOf('https://two.example.com', 'b@example.com');
+        identityMock.mockResolvedValue(moved);
+        vi.resetModules();
+        vi.doMock('@/agents/core/evidence/record-store.js', async (importOriginal) => ({
+          ...(await importOriginal<object>()),
+          publish: vi.fn(async () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); }),
+        }));
+        try {
+          const failing = await setup();
+          (failing.plugin as unknown as { activeDestination: unknown }).activeDestination = null;
+          expect(await failing.gate(hook())).toBe('stop');
+        } finally {
+          vi.doUnmock('@/agents/core/evidence/record-store.js');
+          vi.resetModules();
+        }
+        const newKey = t.rs.recordKey(moved.api_identity, moved.owner_hash, 's1');
+        expect(await stopReason(newKey)).toBeUndefined();
+        const retried = await setup();
+        expect(await retried.gate(hook())).toBe('continue');
       });
 
       it('the first batch after the move is forwarded, makes the new record and carries the rebind from the old destination', async () => {
@@ -574,8 +640,10 @@ describe('hook-side transitions', () => {
         storeDestination('https://two.example.com', 'b@example.com');
         await t.record({ project: 'proj-a', po: 'p' });
         await t.sm.writeStop(t.key(), 'folder_changed', 's1');
-        identityMock.mockResolvedValue({ api_identity: 'https://two.example.com', owner_hash: owner });
+        const moved = await identityOf('https://two.example.com', 'b@example.com');
+        identityMock.mockResolvedValue(moved);
         expect(await t.gate(hook())).toBe('stop');
+        expect(await stopReason(t.rs.recordKey(moved.api_identity, moved.owner_hash, 's1'))).toBeUndefined(); // the old stop, not a new one
       });
 
       it('with no stored destination, a record under another login does not admit the session (account change)', async () => {

@@ -7,7 +7,8 @@ import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.j
 import { resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
 import { PROJECT_UNRESOLVED, stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
-import { clearRebind, frozenProfileOf, isProxyOrigin, readRebind, recordKey, type EvidenceRecord } from './evidence/record-store.js';
+import { frozenProfileOf, isProxyOrigin, recordKey, type EvidenceRecord } from './evidence/record-store.js';
+import { clearRebind, readRebind } from './evidence/rebind-marker.js';
 import { enqueuePendingOwner, type PendingFields } from './evidence/owner-pending.js';
 import { markOwnerlessSessionStart } from './evidence/ownerless-session.js';
 import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from './evidence/unresolved-start.js';

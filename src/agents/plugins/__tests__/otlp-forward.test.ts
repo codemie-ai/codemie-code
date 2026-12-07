@@ -126,6 +126,16 @@ describe('forwardOtlpEventsToSpool', () => {
     expect(Object.keys(bodyOf())).not.toContain('evidence_v');
   });
 
+  it('EPMCDME-18473: the serialized body carries the rebind exactly when the caller passes one', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 202 }));
+    const rebind = { from: `dest-${'1'.repeat(32)}`, fields: { api_identity: 'https://api.example.com', owner_hash: 'a'.repeat(64) } };
+    await forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { evidenceV: 1, rebind });
+    await forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp', { evidenceV: 1 });
+    const bodies = fetchMock.mock.calls.map((c) => JSON.parse(c[1].body as string) as Record<string, unknown>);
+    expect(bodies[0]['rebind']).toEqual(rebind);
+    expect(bodies[1]).not.toHaveProperty('rebind');
+  });
+
   it('returns false for a non-2xx response', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 500 }));
     const result = await forwardOtlpEventsToSpool([{ type: 'x' }], 'claude-code-otlp');

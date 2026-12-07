@@ -42,11 +42,9 @@ import { evaluateClaudeAnalyticsGate, type ClaudeAnalyticsGateReason } from './c
 import { readClaudeAnalyticsPreferences } from './claude-code-otlp.preferences.js';
 import { stopNoticeText } from './claude-code-otlp.notice.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
-import { hasRecordForSession, markRebind, otherDestinationRecord, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
-import { readPinBinding } from '@/agents/core/session-project-pin.js';
+import { hasRecordForSession, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
+import { markRebind, movedDestinationSource } from '@/agents/core/evidence/rebind-marker.js';
 import { readsDaemonState } from '@/agents/core/destination-source.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { NO_DESTINATION_HOLD } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { isStopped, takeNotice, writeStop, type StopReason } from '@/agents/core/evidence/stop-marker.js';
 import { scopeViolation, type ScopeVerdict } from '@/agents/core/evidence/session-scope.js';
 import { hasPendingOwnerSession } from '@/agents/core/evidence/owner-pending.js';
@@ -303,14 +301,16 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
    * A session recorded under another destination (environment or login) before the stored destination moved: it goes on
    * under the new destination's record and project, and its first batches carry the rebind (the old destination's spool
    * segment and record) so the daemon holds the old destination's pending bytes for that destination only. Undefined when
-   * this is no destination move (no other record, no stored destination, a session-proxy hook): an account change under
-   * the same destination is still a session of unknown scope. The old record's stop and scope checks still apply.
+   * this is no destination move (no other record, no stored destination, a stored destination other than the current
+   * login's, a session-proxy hook): an account change under the same destination is still a session of unknown scope.
+   * The old record's stop and scope checks still apply. 'stop' with no marker when the rebind could not be recorded: the
+   * session is never admitted without a deliverable rebind, and the next hook tries again.
    */
   private async movedDestinationGate(key: string, sessionId: string, cwd: string): Promise<'continue' | 'stop' | undefined> {
     if (!readsDaemonState(this.destination)) return undefined;
-    if ((await readStoredDestination()).kind !== 'stored') return undefined;
-    const old = await otherDestinationRecord(sessionId, key);
-    if (!old) return undefined;
+    const moved = await movedDestinationSource(sessionId, key);
+    if (!moved) return undefined;
+    const { old, from } = moved;
     const oldKey = recordKey(old.api_identity, old.owner_hash, sessionId);
     if (await isStopped(oldKey)) {
       await this.queueNotice(oldKey);
@@ -319,10 +319,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     const violation = await this.recordViolation(old, cwd);
     if (violation === 'unknown') return 'stop';
     if (violation) return this.stopSession(key, violation, sessionId);
-    // Read before the stamp re-pins the session to the new destination's project.
-    const from = (await readPinBinding(sessionId)) ?? NO_DESTINATION_HOLD;
     const { schema: _schema, created: _created, last_used: _lastUsed, ...fields } = old;
-    await markRebind(key, { from, fields });
+    if (!(await markRebind(key, { from, fields }))) return 'stop';
     logger.debug(`[${this.name}] session continues under a moved destination; earlier lines stay bound to the previous one`);
     return 'continue';
   }

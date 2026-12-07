@@ -2,6 +2,7 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SSOAuth } from '../../../auth/index.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
+import { readRebind } from '@/agents/core/evidence/rebind-marker.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
 import { clearCheckpoint, holdsCheckpoint, owedStop, tryStop } from './stop-intent.js';
@@ -117,10 +118,12 @@ async function applySessionEvidenceLocked(
     retentionMs: heldRetentionMs(),
   });
 
-  // The bytes ahead were bound to another project than this login's record names: a previous destination's, spooled before
-  // the stored destination moved. Held (never a project conflict, never sent here) until the hook's rebind moves them to
-  // that destination's hold, and lost at the retention bound if none arrives.
-  if (decision.action === 'send_evidence' && boundElsewhere(status, decision.record.project)) {
+  // The bytes ahead may be a previous destination's, spooled before the stored destination moved: bound to another project
+  // than this login's record names, or (whatever the project names) this record's rebind is recorded and not yet applied.
+  // Held (never a project conflict, never sent here) until the hook's rebind moves them to that destination's hold, and
+  // lost at the retention bound if none arrives.
+  if (decision.action === 'send_evidence' && key &&
+    (boundElsewhere(status, decision.record.project) || (await rebindAwaited(key, status)))) {
     decision = holdOrLose('stamp_invalid', heldSince, now, heldRetentionMs());
   }
 
@@ -183,6 +186,12 @@ async function applySessionEvidenceLocked(
 function boundElsewhere(status: SessionStatus, recordProject: string | undefined): boolean {
   const project = recordProject?.trim();
   return Boolean(project && status.project && !status.projectConflict && status.project.toLowerCase() !== project.toLowerCase());
+}
+
+/** The record's rebind marker exists and the session status was not rebound to its previous destination yet. */
+async function rebindAwaited(key: string, status: SessionStatus): Promise<boolean> {
+  const marker = await readRebind(key);
+  return marker !== undefined && status.rebound !== marker.from;
 }
 
 /**
