@@ -66,6 +66,43 @@ describe('buildClaudeEventId', () => {
     );
   });
 
+  describe('agent.session.summary with price_meta', () => {
+    const timestamp = '2026-10-01T00:00:00.000Z';
+    const meta = (input: number, sourceDate = '2026-12-01') => ({
+      version: 1,
+      source: 'litellm',
+      source_date: sourceDate,
+      models: { 'claude-sonnet-4-5': { input, output: 1.5e-5 } },
+    });
+    const summaryId = (payload: Record<string, unknown>) =>
+      buildClaudeEventId(event('agent.session.summary'), payload, 't');
+
+    it('shares one id for equal phase, timestamp and meta, so an identical re-send dedups', () => {
+      const first = summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) });
+      expect(summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) })).toBe(first);
+      expect(first).toMatch(/^agent\.session\.summary:s1:summary:final:2026-10-01T00:00:00\.000Z:[0-9a-f]{12}$/);
+    });
+
+    it('gets a new id when the meta changes', () => {
+      expect(summaryId({ is_final: true, timestamp, price_meta: meta(4e-6) })).not.toBe(
+        summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) })
+      );
+    });
+
+    it('keeps the id when only source_date changes', () => {
+      expect(summaryId({ is_final: true, timestamp, price_meta: meta(3e-6, '2026-12-02') })).toBe(
+        summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) })
+      );
+    });
+
+    it('keeps today\'s id byte-for-byte without a meta', () => {
+      expect(summaryId({ is_final: true, timestamp })).toBe(`agent.session.summary:s1:summary:final:${timestamp}`);
+      expect(summaryId({ is_final: false, started_at: timestamp })).toBe(
+        `agent.session.summary:s1:summary:incremental:${timestamp}`
+      );
+    });
+  });
+
   it('keys agent.session.compact.done by its boundary timestamp', () => {
     expect(
       buildClaudeEventId(event('agent.session.compact.done'), { timestamp: '2026-10-01T00:10:00.000Z' }, 't')
