@@ -6,6 +6,8 @@ import type { DesktopTelemetryRuntimeConfig, LocalTelemetryDiscoveredSession } f
 import { restoreCompletedFiles } from '@/telemetry/runtime/completed-files.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
+import { AnalyticsSourceError } from '@/utils/errors.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { detectGitBranch, detectGitRemoteRepo, processStartedAt } from '@/utils/processes.js';
 
 /** How often a live daemon retries delivering its undelivered records; these retries spend no attempt. */
@@ -86,15 +88,33 @@ export async function readTranscriptFingerprint(transcriptPath: string): Promise
 /** A working directory's git branch, repository and CodeMie project. */
 export type Attribution = [string | undefined, string | undefined, string | undefined];
 
-export function detectAttribution(workingDirectory: string, profile: string | undefined): Promise<Attribution> {
-  return Promise.all([
+/**
+ * The project of a Desktop session: the stored background destination's (`proxy connect`) while one is stored, whatever
+ * the folder or the daemon's profile say, as for every background session (and the Cowork events of the same session,
+ * `backgroundAttribution`). With none stored, the folder's project under the daemon's own profile, by name (the active
+ * profile may have changed since it started). An unreadable stored destination, or one without a project, throws: the
+ * poll retries rather than report the session to another project. `stored` tells which source answered.
+ */
+async function sessionProject(workingDirectory: string, profile: string | undefined): Promise<{ project: string | undefined; stored: boolean }> {
+  const destination = await readStoredDestination();
+  if (destination.kind === 'unreadable') throw new AnalyticsSourceError('The background destination record is unreadable; retried at the next poll');
+  if (destination.kind === 'stored') {
+    if (!destination.value.project) throw new AnalyticsSourceError('The background destination names no project; retried at the next poll');
+    return { project: destination.value.project, stored: true };
+  }
+  const project = await ConfigLoader.load(workingDirectory, profile ? { name: profile } : undefined)
+    .then(c => c.codeMieProject ?? undefined)
+    .catch(() => undefined);
+  return { project, stored: false };
+}
+
+export async function detectAttribution(workingDirectory: string, profile: string | undefined): Promise<Attribution> {
+  const [gitBranch, repository, { project }] = await Promise.all([
     detectGitBranch(workingDirectory),
     detectGitRemoteRepo(workingDirectory),
-    // The daemon's own profile, by name: the active profile may have changed since it started.
-    ConfigLoader.load(workingDirectory, profile ? { name: profile } : undefined)
-      .then(c => c.codeMieProject ?? undefined)
-      .catch(() => undefined)
+    sessionProject(workingDirectory, profile)
   ]);
+  return [gitBranch, repository, project];
 }
 
 /** A new record of a discovered session, owned by this daemon. */
@@ -137,7 +157,13 @@ export function buildNewSession(
 export async function followFolder(config: DesktopTelemetryRuntimeConfig, existing: Session, workingDirectory: string): Promise<void> {
   if (workingDirectory === existing.workingDirectory) return;
   // ponytail: the start metric and the deltas sent before the switch keep the previous folder's attribution
-  const [gitBranch, repository, project] = await detectAttribution(workingDirectory, config.profile);
+  const [gitBranch, repository, { project: folderProject, stored }] = await Promise.all([
+    detectGitBranch(workingDirectory),
+    detectGitRemoteRepo(workingDirectory),
+    sessionProject(workingDirectory, config.profile)
+  ]);
+  // A session reported to the stored destination keeps its project: only the repository and the branch follow the folder.
+  const project = stored ? existing.project ?? folderProject : folderProject;
   logger.info('[desktop-telemetry] Session switched folder', {
     sessionId: existing.sessionId, from: existing.workingDirectory, to: workingDirectory, gitBranch, repository, project
   });

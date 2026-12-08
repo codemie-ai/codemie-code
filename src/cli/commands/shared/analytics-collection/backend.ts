@@ -1,43 +1,16 @@
 /**
- * The collection of a machine with a CodeMie backend: hooks spool through the proxy daemon, which sends to CodeMie;
- * the daily sync delivers the JSON report.
+ * The collection of a machine with a CodeMie backend: hooks spool through the proxy daemon, which sends to CodeMie.
  */
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
-import { ReportSource } from '../../analytics/sync/report-builder.js';
-import { resolveSchedulerName } from '../../analytics/sync/scheduler/index.js';
-import { backendDoctorPlan } from '../../proxy/doctor/backend-plan.js';
 import { ensureOtlpProxy } from '../../proxy/otlp-cold-start.js';
-import { restartProxy } from '../../proxy/restart.js';
-import { startProxy } from '../../proxy/start.js';
+import { backgroundDestination } from './destination.js';
 import type { AnalyticsCollection } from './types.js';
 
-/**
- * The backend mode's collection: hooks under `BackendPolicy`, the OTLP proxy as the launcher, the report as the
- * export source, no install steps and no removal of its own, the job of the install's own command, the uninstall of
- * the saved or default job name, and the proxy's own doctor, start and restart.
- */
+/** The backend collection: hooks under `BackendPolicy`, and the OTLP proxy as the launcher. */
 export function backendCollection(): AnalyticsCollection {
   return {
     hookPolicy: () => new BackendPolicy(),
+    destination: backgroundDestination,
     launcher: ensureOtlpProxy,
-    exportSource: () => new ReportSource(),
-    install: {
-      steps: () => [],
-      jobCommand: async (cmd) => cmd,
-      settingsExtras: () => ({}),
-      conclude: () => ({ summary: [] }),
-    },
-    uninstall: {
-      jobNames: async (settings) => [{ name: resolveSchedulerName(settings ?? {}, process.platform), seen: false }],
-      summary: ({ jobs, settings }) => (jobs.length > 0 || settings ? ['  The OS job and the sync settings were removed.'] : []),
-    },
-    teardown: async (removeInstall) => {
-      await removeInstall();
-      return false;
-    },
-    statusLines: () => [],
-    doctor: backendDoctorPlan,
-    guardProxyCommand: () => undefined,
-    daemon: { start: startProxy, restart: restartProxy },
   };
 }

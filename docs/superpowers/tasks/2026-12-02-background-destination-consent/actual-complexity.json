@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 89,
+  "routing": "split-required",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Single repo, but seven subsystems change together: the agent-core evidence stores (project consent, consent store, owner-pending, stamp, stop marker) plus the destination-login check and hook credentials; the hook command; about fifteen proxy CLI commands (connect orchestrator, connect destination, connect consent, consent command, status, doctor backend plan, start, restart, resend, cold start); the shared analytics-collection module (stored destination, destination, daemon analytics); the SSO proxy daemon's OTLP plugin and spool (consent refusal, owner-pending replay, spool walk, tick processor, delivery summary); the Cowork telemetry producer; and the claude-code-otlp notice. New abstractions were introduced (stored background destination, per-project consent answers, consent-refusal sweep). Base XL, bumped to XXL because the change spans many workflows and shared core utilities used by three separate processes (hook, daemon, CLI) over on-disk contracts."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base L: no exact precedent for a stored destination that readers must never fall back from, nor for a consent 'no' that stops and deletes held sessions. Deletion is irreversible, runs both in the daemon tick and in the CLI under the daemon lock, and must stay correct against older daemons and unreadable records ('nothing is deleted on doubt'). Two red flags apply: consent governs what user data is reported (security/compliance), and the new destination-login check decides which verified login may send for a destination on the hook and daemon paths (authentication). Existing patterns were reused where available (pid lock, atomic replace, verified-owner check, sanitized logging), and a follow-up commit applying code-review findings to exactly these two stores confirms the risk was real."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "89 files changed (5137 insertions, 1326 deletions), about 43 production files and the rest tests, across src/agents/core, src/agents/plugins, src/cli/commands (hook, proxy, shared), src/providers/plugins/sso/proxy, src/telemetry/runtime/cowork and tests/integration. Far beyond the 16+ threshold."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Five layers: UI (CLI prompts, connect summary, status/doctor/start output), Service (evidence and analytics-collection logic), DB-Persistence (two new versioned user-local stores, background-destination.json and project-consent.json, plus stop markers; no migration, the old work-consent.json is only read for carry-over), Infrastructure (proxy daemon tick and spool), External (forwarding to the analytics backend through the OTLP plugin with SSO credentials). Consent and destination checks are cross-cutting across hook, daemon and CLI."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "Checked against the project L example profile-provider-decoupling (14 files, total 23). This change is about six times larger in files, adds an irreversible deletion path and spans the daemon and hook processes, so landing one band above it is consistent. No project XL example exists; the bundled XL example was not needed. Without the two Technical Risk red flags the total would be 25-26 (top of L), so the result sits on the L/XL boundary; the borderline rule leans higher because Component Scope and Technical Risk are both at XL or above."
+    },
+    {
+      "dimension": "evidence_basis",
+      "reason": "Scored from the caller's file summary and diffstat plus a direct read of five representative production files (stored-destination, destination-login, project-consent, consent-refusal, connect-consent). The remaining changed files were not read individually and the exact 89-path list was not enumerated, so the modified/new split is not counted. No dependency manifest is in the changed set."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL (5) to XXL (6): affects multiple workflows (connect, consent grant/revoke, status, doctor, start, restart, resend, hook, daemon tick) and touches core shared utilities in src/agents/core.",
+    "Technical Risk bumped from L (4) to XL (5): security/compliance requirement - per-project consent decides whether personal-subscription analytics are reported, and a stored 'no' deletes held sessions.",
+    "Technical Risk bumped from XL (5) to XXL (6): affects authentication - the destination-login check and hook credential resolution decide which verified login may send for the stored destination."
+  ],
+  "split_recommendation": "by-dependency within the single repo, three slices matching how the work was actually committed: (1) stored background destination and the destination-login check, with connect writing it and hook/daemon reading it; (2) per-project consent store with the connect consent step and the consent grant/revoke commands; (3) consent-refusal sweep that stops and deletes held sessions in the daemon tick and CLI, plus the status/doctor/start reporting. Each slice depends on the one before it."
+}

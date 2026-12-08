@@ -16,13 +16,17 @@
  *      runs out of its box or off the slide, a body that overflows, and text too small to read
  *   7. a self-containment check: the one line that says whether the page opens offline
  *
- *   node build.mjs <path-to-html> [--out <built.html>] [--cdn] [--no-presenter] [--position bottom] [--no-layout]
+ *   node build.mjs <path-to-html> [--out <built.html>] [--cdn | --hosted] [--no-presenter] [--position bottom] [--no-layout]
  *
  * --out builds into another file and leaves the page as written, small enough to edit and build
  * again; the slop scan then reads the page as written, so its line numbers point into it.
  * --cdn loads the fonts and Chart.js from CDNs instead of embedding them: a smaller file for a page
  * served from a website, which then needs a network connection. --no-layout skips step 6.
- * CHROME_PATH names the browser for step 6 when it is not in a usual place.
+ * --hosted checks a page meant for a hosted app: a host or file it loads, found in its tags and CSS and
+ * in the absolute URLs written literally into its inline scripts (fetch, WebSocket, import, new Worker,
+ * .src = and the like), prints "Not ready for hosting" and exits 2. A URL a script builds or keeps in a
+ * variable is not found: the check reads the page, it does not run it.
+ * It cannot be combined with --cdn. CHROME_PATH names the browser for step 6 when it is not in a usual place.
  *
  * Every step is idempotent: after fixing a finding, run it again.
  * Exit codes: 0 ready, 1 a step failed, 2 not ready: a slop finding (high, or a medium look
@@ -34,6 +38,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { externalLoads, hostedLoads } from './external-loads.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -41,10 +46,15 @@ const [page, ...args] = process.argv.slice(2);
 const outAt = args.indexOf('--out');
 const out = outAt === -1 ? '' : args[outAt + 1] || '';
 if (!page || page.startsWith('--') || (outAt !== -1 && (!out || out.startsWith('--')))) {
-  console.error('Usage: node build.mjs <path-to-html> [--out <built.html>] [--cdn] [--no-presenter] [--position bottom] [--no-layout]');
+  console.error('Usage: node build.mjs <path-to-html> [--out <built.html>] [--cdn | --hosted] [--no-presenter] [--position bottom] [--no-layout]');
   process.exit(1);
 }
 const flags = args.filter((_, i) => outAt === -1 || (i !== outAt && i !== outAt + 1));
+const hosted = flags.includes('--hosted');
+if (hosted && flags.includes('--cdn')) {
+  console.error('--hosted and --cdn cannot be combined: a hosted page must load nothing from other sites.');
+  process.exit(1);
+}
 const cdn = flags.includes('--cdn') ? ['--cdn'] : [];
 const target = out || page;
 
@@ -54,41 +64,6 @@ const run = (script, args) => {
   if (step.error) console.error(`${script} did not finish: ${step.error.code === 'ETIMEDOUT' ? 'it ran past three minutes' : step.error.message}.`);
   return step.status;
 };
-
-/**
- * What the page loads besides itself: scripts, styles, fonts, images, frames. `hosts` counts the
- * network hosts; `files` lists files read from beside the page, which break once the page is
- * sent on its own. Links, `data:` and in-page `#` references do not count.
- */
-function externalLoads(html) {
-  // Script bodies and CSS comments are text, not loads; the opening tags keep their attributes.
-  const markup = html.replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, '$1$2').replace(/\/\*[\s\S]*?\*\//g, '');
-  const patterns = [
-    /<(?:script|img|iframe|source|video|audio|embed|track|image|input)\b[^>]*?\s(?:src|srcset|href|xlink:href|poster)\s*=\s*["']?\s*([^\s"'>]+)/gi,
-    /<link\b(?=[^>]*\srel\s*=\s*["']?[^"'>]*\b(?:stylesheet|icon|preload|modulepreload|manifest)\b)[^>]*?\shref\s*=\s*["']?\s*([^\s"'>]+)/gi,
-    /@import\s+(?:url\(\s*)?["']?\s*([^\s"')]+)/gi,
-    /url\(\s*["']?\s*([^\s"')]+)/gi,
-  ];
-  const hosts = new Map();
-  const files = new Set();
-  const seen = new Set(); // @import url(…) matches two patterns; count each URL once
-  for (const re of patterns) {
-    for (const m of markup.matchAll(re)) {
-      const at = m.index + m[0].lastIndexOf(m[1]);
-      if (seen.has(at)) continue;
-      seen.add(at);
-      const ref = m[1];
-      if (/^(?:data|blob|about|javascript|mailto|tel):|^#|^\{|^\$/i.test(ref)) continue;
-      if (/^(?:https?:)?\/\//i.test(ref)) {
-        const host = ref.replace(/^(?:https?:)?\/\//i, '').split(/[/?#]/)[0];
-        hosts.set(host, (hosts.get(host) || 0) + 1);
-      } else {
-        files.add(ref.replace(/^file:\/\//i, ''));
-      }
-    }
-  }
-  return { hosts, files };
-}
 
 // Slides that exist in every generated deck and carry nothing: the whole title is one of these.
 const STOCK_SLIDE = /^(?:agenda|contents|table of contents|thank you|thanks|questions|any questions|q\s*&\s*a|key takeaways|takeaways|summary|executive summary|overview|introduction|about us|conclusions?|next steps|appendix|backup)$/i;
@@ -403,7 +378,7 @@ function layoutCheck(file, offline) {
   if (out && path.resolve(out) !== path.resolve(page)) fs.copyFileSync(page, out);
   if (run('inject-css.mjs', [target, ...cdn]) !== 0) process.exit(1);
   if (run('inject-charts.mjs', [target, ...cdn]) !== 0) process.exit(1);
-  if (run('inject-controls.mjs', [target, ...flags.filter((f) => !['--cdn', '--no-layout'].includes(f))]) !== 0) process.exit(1);
+  if (run('inject-controls.mjs', [target, ...flags.filter((f) => !['--cdn', '--hosted', '--no-layout'].includes(f))]) !== 0) process.exit(1);
   // The design system and the controls are never scanned, so the page as written gives the same
   // findings, at the lines you edit.
   const scan = run('slop-scan.mjs', [page, '--fail-on', 'high', '--fail-on-look', 'medium']);
@@ -421,7 +396,12 @@ function layoutCheck(file, offline) {
       problems += layout.problems;
     }
   }
-  const { hosts, files } = externalLoads(built);
+  const { hosts, files } = hosted ? hostedLoads(built) : externalLoads(built);
+  if (hosted && (hosts.size || files.size)) {
+    const found = [...[...hosts].map(([h, n]) => `${h} (${n})`), ...files].join(', ');
+    console.log(`\nNot ready for hosting: loads from ${found}. A hosted page answers only for its own address: embed each (an image as a data: URI) or drop it.`);
+    problems += 1;
+  }
   if (hosts.size) console.log(`\nNot self-contained: loads from ${[...hosts].map(([h, n]) => `${h} (${n})`).join(', ')}. It needs a network connection to render as built.`);
   if (files.size) {
     const list = [...files].slice(0, 5).join(', ') + (files.size > 5 ? ` and ${files.size - 5} more` : '');

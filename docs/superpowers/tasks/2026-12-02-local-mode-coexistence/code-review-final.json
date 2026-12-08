@@ -1,0 +1,976 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Check round: all 19 fix-set ids resolved (17 on source, 2 on recorded user decisions); confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "34 findings, 19 blocking (3 critical: notice on stdout, executable notice text in completion output, launch-refusal test and text remain); two decision_needed (CR-001, CR-019); confidence low"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Check round: all 19 fix-set ids resolved (17 on source, 2 on recorded user decisions); confidence high"
+    }
+  ],
+  "reviewed_head": "1067974fdc189a6b18b660ef29350831573e2a5d",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Check round: all 19 blocking findings of the fix set are resolved - 17 code findings on the source read at HEAD (working tree over bb0700942) and CR-001 / CR-019 on their recorded decisions; none unresolved, superseded or ungraded. Six findings (CR-003, CR-005, CR-014, CR-015, CR-016, CR-017) name a source file the fix-up did not edit and were fixed where their own recommendation points (a test file, or the shared rule in switch-notice.ts). business_review and standards_review are carried forward unchanged from the final round, no test was run here (Stage 7 owns execution), and the 16 advisory findings outside the fix set were not re-checked.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 17,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "docs/ANALYTICS-SYNC.md",
+      "title": "Docs rewritten against the spec non-goal",
+      "problem": "The spec's non-goals leave docs, guides and CHANGELOG to slice 3c, but this diff rewrites docs/ANALYTICS-REPORT.md, docs/ANALYTICS-SYNC.md and docs/COMMANDS.md. The rewritten docs also disagree with each other and with the code: COMMANDS.md says install or a scheduled run turns the mode on 'on a machine with no CLI profile and no connected client' while the same diff states for install that a CLI profile does not matter; ANALYTICS-SYNC.md keeps the lead 'A machine with no CodeMie profile' and a sentence about installs on a profile machine that no longer describes the behaviour; the `codemie doctor` row ('No CLI profile: this machine is in the local analytics mode') is unchanged although a local machine can now hold a profile and no doctor change is in the diff.",
+      "impact": "Either the slice exceeds its agreed scope, or the spec is stale; and as written the user docs give two answers to what turns the local mode on. Only the author can say which of the two the slice is meant to deliver.",
+      "recommendation": "Decide: either keep the doc rewrite in this slice and amend the spec non-goal (then make COMMANDS.md and ANALYTICS-SYNC.md agree that a CLI profile does not decide the mode, and settle the `codemie doctor` row), or move the three doc changes to slice 3c.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence with a rationale: keep only the removal of the refusal and delete-the-profile texts, the rest of the rewrite goes to slice 3c. The three docs are back near their pre-slice text and still describe `proxy connect` as refused on a local machine until 3c.",
+      "fix": {
+        "change": "The three docs restored to their text before bb0700942, minus only the launch/setup refusal and delete-the-profile texts (ANALYTICS-REPORT.md fully restored).",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Keep the docs change minimal and finish in sub-slice 3c: in docs/ANALYTICS-SYNC.md, docs/ANALYTICS-REPORT.md and docs/COMMANDS.md keep only the removal of the texts for behaviour that no longer exists (the launch and setup refusal, the delete-the-profile messages); every other rewrite is undone to the text before commit bb0700942.",
+        "rationale": "The user's answer, relayed by the orchestrator: spec AC14 requires the removed texts gone, and the consistent rewrite of those docs (the `codemie doctor` row included) belongs to slice 3c, as the spec non-goal says. Applied: ANALYTICS-REPORT.md is back to its pre-slice text; ANALYTICS-SYNC.md and COMMANDS.md differ from it by deletions of the refusal and delete-the-profile texts only."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 715,
+      "title": "Deep relative import into the CLI layer",
+      "problem": "The added line `await import('../../../cli/commands/shared/analytics-collection/resolve.js')` uses a three-level relative path, which AGENTS.md 'Common Pitfalls' lists as avoid (use the @/ alias; the sibling new files do). The same line makes an agent plugin import from the CLI layer, against the documented dependency flow CLI -> Registry -> Plugin -> Core -> Utils.",
+      "impact": "A documented repo-wide coding rule is not met by a line this change adds, and the git-workflow.md review checklist asks that architecture boundaries be respected; no automated gate enforces either.",
+      "recommendation": "Import through the alias ('@/cli/commands/shared/analytics-collection/resolve.js'); if the plugin -> CLI direction is not accepted, pass the collection launcher into the plugin from the caller instead of resolving it inside the plugin.",
+      "status": "resolved",
+      "check_notes": "claude.plugin.ts:715 imports '@/cli/commands/shared/analytics-collection/resolve.js'; the deep relative path is gone. The plugin still resolves the collection itself (the recommendation's first option).",
+      "fix": {
+        "change": "claude.plugin.ts imports the collection resolver through the @/ alias.",
+        "test": "src/agents/plugins/claude/__tests__/claude.plugin.otlp-preflight-endpoint.test.ts (existing)"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/index.ts",
+      "line": 240,
+      "title": "Install profile line has no command test",
+      "problem": "regression-gap: `resolveInstallCollection` returning `profileLine` is tested, but the install command's use of it — printed, and printed only when the saved settings hold `local: true` — is exercised by no test. The only assertions on the line are on the resolver's return value in resolve.test.ts; nothing under src/cli/commands/analytics/__tests__ mentions it.",
+      "impact": "Consumer: the `codemie analytics sync install` action. Dropping the `?.local === true` condition prints 'Local analytics mode turned on' on a machine where install left the mode off; dropping the print removes the one line AC18 requires. Neither fails a test.",
+      "recommendation": "In src/cli/commands/analytics/__tests__/analytics-sync-cli.test.ts, with a CLI profile in the staged home and no connected client: run `sync install` with a supported client found and assert the 'Local analytics mode turned on: sessions are now gathered into the local folder' line is printed; run it with no supported client (mode left off) and assert the line is absent.",
+      "status": "resolved",
+      "check_notes": "analytics-sync-cli.test.ts gains two command-level cases with a CLI profile staged: the profile line printed once when the install saved local: true, absent when it left the mode off. analytics/index.ts:240 unchanged; the gap was the test.",
+      "fix": {
+        "change": "No code change; two command-level tests of the install profile line (printed when the install saved local: true, absent when it left the mode off).",
+        "test": "src/cli/commands/analytics/__tests__/analytics-sync-cli.test.ts > \"sync install\" on a machine with a CLI profile and no connected client"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/index.ts",
+      "line": 371,
+      "title": "Connect action exceeds the 50-line rule",
+      "problem": "code-quality.md 'Code Structure Guidelines' asks for functions under 50 lines; the `proxy connect` `.action()` callback (lines 371-428) is 58 lines after this change added the beforeConnect leave / restore / finish handling.",
+      "impact": "code-quality is a blocking standard and this change takes the function past the documented limit; no automated gate enforces it.",
+      "recommendation": "Extract the targets construction or the leave / connect / finish-or-restore sequence into a named helper so the `.action()` callback is under 50 lines.",
+      "status": "resolved",
+      "check_notes": "proxy/index.ts: the connect action is lines 404-442 (39 lines); targets and the leave/connect/finish-or-restore sequence moved to connectTargetsOf (:218) and connectAfterLeave (:236).",
+      "fix": {
+        "change": "proxy connect's action split into connectTargetsOf() and connectAfterLeave(); the callback is under 50 lines.",
+        "test": "src/cli/commands/proxy/__tests__/index.test.ts (existing connect cases)"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/setup.ts",
+      "line": 50,
+      "title": "Setup on a local machine has no test",
+      "problem": "The change removes the local-mode refusal from `codemie setup` and deletes src/cli/commands/__tests__/setup-local-mode.test.ts with no counterpart. Nothing asserts that setup runs on a local machine, or that creating a profile leaves `local: true`, the local daemon and the job unchanged — both of which the spec (Behaviour 1) and AC4 promise.",
+      "impact": "A later change that makes setup or profile creation write the sync settings, or that brings a refusal back, fails no test; the 'unchanged afterwards' half of AC4 rests on the absence of writes alone until Stage 7.",
+      "recommendation": "Add a test in place of the deleted setup-local-mode.test.ts: on a staged home with `local: true`, `codemie setup` runs without a refusal and afterwards the sync settings (local, localJob) are byte-for-byte unchanged.",
+      "status": "resolved",
+      "check_notes": "src/cli/commands/__tests__/setup-local-mode.test.ts re-added: setup reaches its intro with no refusal and the sync settings stay byte for byte; saving a profile leaves local, localJob and the proxy state unchanged. setup.ts itself unchanged.",
+      "fix": {
+        "change": "No code change; new setup-local-mode.test.ts: setup reaches its intro unrefused, and saving the profile leaves the sync settings byte for byte with no proxy state.",
+        "test": "src/cli/commands/__tests__/setup-local-mode.test.ts"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/border.ts",
+      "line": 12,
+      "title": "Exported declarations without JSDoc",
+      "problem": "code-quality.md 'Comments & Documentation' asks for JSDoc on all public APIs. Four new exports carry none: `BorderFacts` (border.ts:12, members documented, the interface not), `NOTICE_TEXT` and `SwitchNoticeDeps` (switch-notice.ts:9 and :12), `LocalSwitchDeps` (local-switch.ts:20). The files carry a file-level header only.",
+      "impact": "code-quality is a blocking standard; the rule is met for the exported functions of these files but not for these declarations, and no automated gate enforces it.",
+      "recommendation": "Add a one-line JSDoc above each of the four exports: BorderFacts (border.ts:12), NOTICE_TEXT and SwitchNoticeDeps (switch-notice.ts:9, :12), LocalSwitchDeps (local-switch.ts:20).",
+      "status": "resolved",
+      "check_notes": "One-line JSDoc now above BorderFacts (border.ts:12), NOTICE_TEXT and SwitchNoticeDeps (switch-notice.ts:10, :14) and LocalSwitchDeps (local-switch.ts:20).",
+      "fix": {
+        "change": "JSDoc added to BorderFacts, NOTICE_TEXT, SwitchNoticeDeps and LocalSwitchDeps.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/border.ts",
+      "line": 48,
+      "title": "Local hooks read as a project connection",
+      "problem": "When the settings do not say `local` (removed, or unreadable so that `sync install` passes `previous = null`, analytics/index.ts:226), readBorderFacts reads the client targets, and the local install's own Claude Code / Copilot entries count as a connected client — a test comment in the diff says so and the uninstall tests need a `noConnectedClients()` mock to pass. `installKeepsProject` is then true and `sync install` installs the backend report job with the note 'this machine is connected to a CodeMie project … run `codemie proxy disconnect`', a connection that does not exist.",
+      "impact": "The recovery path the CLI itself prints for unreadable settings on a local machine ('Mend or remove the file and run `codemie analytics sync install` again', resolve.ts:74) does not restore the local mode once the file is removed: the local hooks stay, the mode is off, and the advice printed cannot fix it. Reachability unconfirmed: triage did not open the client-target connected check; the claim that local entries read as connected rests on the diff's own test comment.",
+      "recommendation": "Do not count the local install's own entries as a project connector: in readBorderFacts, when the settings do not say local but the machine holds a local-mode trace (hasLocalModeTrace()), answer `connectors: []` (or tell a connect-written connector from a local-install entry in the connected check). Add a resolve.test.ts case for `previous = null` with local hooks in place.",
+      "status": "resolved",
+      "check_notes": "border.ts:59-63: with a local-mode trace, hook-based connectors (readHookInstall defined) are left out of connectors, so install with previous = null resolves local. Cases added in border.test.ts and resolve.test.ts against the real client targets.",
+      "fix": {
+        "change": "readBorderFacts leaves hook-based connectors (Claude Code, Copilot CLI, Copilot Chat) out when the machine holds a local-mode trace: they are the local install's own entries, so sync install turns the mode on again.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/border.test.ts > a hook-based connector is the local install's own entry; src/cli/commands/shared/analytics-collection/__tests__/resolve.test.ts > settings removed or unreadable (previous = null) ... \u2192 local, no note"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/local-switch.ts",
+      "line": 153,
+      "title": "`.then()` chain in the switch notice write",
+      "problem": "code-quality.md 'Best Practices' says use async/await, not callbacks or `.then()` chains; the new switch-notice write is built as `deps.readSettingsRaw().then((raw) => deps.writeSettings(...))` passed to settle().",
+      "impact": "code-quality is a blocking standard and the change adds a construct the guide's Do/Don't table names as a Don't; no automated gate enforces it.",
+      "recommendation": "Wrap the two steps in an async function (const raw = await deps.readSettingsRaw(); await deps.writeSettings(...)) and pass its promise to settle().",
+      "status": "resolved",
+      "check_notes": "local-switch.ts:153-157: the notice write is an async function (await read, await write) whose promise goes to settle(); no .then() chain.",
+      "fix": {
+        "change": "The switch-notice write is an async function with await, no .then() chain.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/local-switch.test.ts (existing)"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 155,
+      "title": "Spool removed after a partly failed move",
+      "problem": "On the connect leave, releaseLocalSpool('move') runs sweepToFolder({ ignoreGrace: true }) and then removes the whole local spool unconditionally (`rm` recursive, force) at line 155. Nothing between the two checks that every session was moved: a session whose move or resume failed inside the sweep (reported by the lenses as logged-and-continued, and the sweep as returning at once when one is already running) is deleted with the rest.",
+      "impact": "Sessions captured before the connect are lost without a word, on the path whose prompt promises 'Sessions already gathered are still delivered by the daily job' (AC8). Reachability unconfirmed: the unconditional removal is confirmed, the sweep's per-session failure handling was not opened by triage; trigger is a write error or an unparsable marker during the final move.",
+      "recommendation": "On the `move` path, check what is left in the spool after sweepToFolder({ ignoreGrace: true }) and do not `rm` it while a session that should have moved is still there: throw a ConfigurationError ('sessions not moved') before the removal, or remove only the sessions the sweep reports as moved or dropped by rule.",
+      "status": "resolved",
+      "check_notes": "sweepToFolder answers { ran, failed }; moveSpoolToFolder (local.ts:140-145) throws a ConfigurationError naming the sessions before the settings are written, and the leave no longer removes the spool. Test: a bad move marker stops the leave.",
+      "fix": {
+        "change": "sweepToFolder answers { ran, failed }; the leave's final move throws a ConfigurationError naming the sessions not moved, and the spool is no longer removed in the lock section.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/local.test.ts > a session the final move could not move stops the leave"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 275,
+      "title": "Unwired target keeps its local entries",
+      "problem": "`outside` — the clients whose local-install entries `finish()` removes — is fixed before the connect from the flags given (`!targets.includes(client.member)`). A local client that is named in the targets but whose wiring is then declined (the Claude analytics prompt drops the target, connect-orchestrator.ts:1261), skipped or fails while another target wires keeps its local-install entries although `local` is cleared. The clients in `outside` are in the same state from the leave until `finish()` runs after the whole connect, and for good when `removeLocalEntries` fails (it prints and goes on).",
+      "impact": "Local hooks stay installed on a machine that now resolves as backend: their events leave the local folder and its `--include-external` filter and are judged under the backend policy, for a client whose analytics the developer may just have declined, and the leftover entries later read as a project connector (CR-007). Reachability unconfirmed: the stale `outside` set is confirmed; where such a hook's events end up under the backend policy was not traced.",
+      "recommendation": "Let `finish` take what the connect actually wired and remove the local entries of every local client it did not write: finish: (wiredMembers) => removeLocalEntries(LOCAL_CLIENTS.filter((c) => !wiredMembers.has(c.member))); have connectTargets answer the per-member outcome instead of one boolean.",
+      "status": "resolved",
+      "check_notes": "connectTargets answers ConnectOutcome { wired, targets }; finish(wired) at local.ts:326 removes the local entries of every local client not in the wired set. Test: a client the form named but did not wire loses its entries.",
+      "fix": {
+        "change": "connectTargets answers { wired, targets } per target; ConnectLeave.finish(wired) removes the local entries of every local client the connect did not wire.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/local.test.ts > finish() removes the local entries of a client the form named but the connect did not wire; src/cli/commands/proxy/__tests__/index.test.ts > finishes the leave ... (finish called with Set{vscode})"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 280,
+      "title": "Leave is destructive before connect can still stop",
+      "problem": "beforeConnect stops the local daemon, moves and deletes the spool, deletes the exclusion marks and clears `local` before connectTargets runs any of its own prompts and checks. connectTargets then answers `false` when the scope-drop prompt is declined (connect-orchestrator.ts:1164), the destination replacement is declined (:1227), Claude analytics is declined with no other target (:1266), or every target was skipped (`wired = results.some((r) => r.ok)`, :1388); it ends the process through `beforeExit` on missing credentials or any error. In each case proxy/index.ts:426 calls `restore`, which only writes the settings text back: the machine says `local: true` again with the exclusion marks gone, open sessions cut, and the local daemon stopped and not restarted. With `--yes` the line 'Local analytics folder replaced by the project connection.' is already on screen, and an all-skipped connect exits 0 and prints the success next steps.",
+      "impact": "A developer who declines a later connect question, or whose connect fails, gets a local machine on which sessions they had excluded can be gathered again, although nothing was connected and AC7 says a decline changes nothing. The paths are live: three `return false` sites and two process-ending sites sit after the leave.",
+      "recommendation": "Make the leave undoable until something is wired: run connect's own confirmations and checks (confirmScopeDrops, the destination prompt, the Claude analytics prompt, credentials) before the lock section, or keep the lock section to stopping the daemon, the final move and clearing `local`, and move the removal of the spool and of the exclusion marks into `leave.finish()`. Treat an all-skipped connect explicitly rather than as \"nothing wired, restore\".",
+      "status": "resolved",
+      "check_notes": "The lock section (local.ts:318-324) stops the daemon, moves the spool and clears `local` only; the spool and the exclusion marks go in finish(). restore() puts the settings back and says the machine stays local. printNext still follows a connect that wired nothing (index.ts:441).",
+      "fix": {
+        "change": "The leave's lock section only stops the local daemon, makes the final move and clears local; the spool and the exclusion marks are removed in finish(), so restore() puts back a complete local machine and says nothing was connected.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/local.test.ts > under the daemon lock ...; restore() puts the machine back as a local one; finish() removes the spool and the exclusion marks"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/resolve.ts",
+      "line": 171,
+      "title": "Uninstall skips the local teardown",
+      "problem": "resolveUninstallCollection applies `installKeepsProject(facts)` before it looks for a local-mode trace. On a machine whose settings no longer say `local` but which still holds the local hooks, spool, marks and daemon, the local install's own client entries read as a connected client, so the backend collection is answered and the local teardown never runs. Same root cause as CR-007.",
+      "impact": "`codemie analytics sync uninstall` leaves the local hooks, the local proxy, the spool and the exclusion marks in place, while docs/ANALYTICS-SYNC.md still promises the local removal in that case; the developer has no command left that removes them. Reachability unconfirmed: the order of the two checks is confirmed, the connected reading of local entries rests on the diff's own test comment.",
+      "recommendation": "Check the local-mode trace before the connected-client rule, or apply the rule only when no trace exists: if (!(await hasLocalModeTrace()) && installKeepsProject(facts)) return backendCollection(); — or fix it at the root with CR-007 so the local install's own entries never count as a connector. Add a resolve.test.ts case without the noConnectedClients() mock.",
+      "status": "resolved",
+      "check_notes": "Fixed at the root with CR-007: resolve.ts:171 keeps its order, but border.ts:63 no longer counts the local install's own hook entries, so the trace check at :173 answers local. Test in resolve.test.ts without the client-targets mock.",
+      "fix": {
+        "change": "Fixed at the root with CR-007: with a local-mode trace the local install's hook entries are no connector, so sync uninstall runs the local teardown.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/resolve.test.ts > settings {} with the local install's own hooks and the local spool, the real client targets \u2192 local; src/cli/commands/analytics/__tests__/analytics-sync-cli.test.ts > a profile, settings {} and the real client targets"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/switch-notice.ts",
+      "line": 25,
+      "title": "Notice silencing misses stdout-as-data commands",
+      "problem": "`staysSilent` silences `hook`, a `--scheduled` run and an action whose own options hold a boolean `json`; the notice is otherwise printed with `console.log` and no TTY check. Commands whose stdout is read by a program without such a flag are not covered: `mcp-proxy` (stdio JSON-RPC), `log --format json|jsonl`, `opencode-metrics`, piped analytics output, and a `--json` declared on a parent command. No test covers a stdout-as-data command. Same root cause as CR-016.",
+      "impact": "Consumer: every `codemie <command>` run through the root pre-action. On the first command after a scheduled switch the notice sentence is injected ahead of a protocol or JSON stream and breaks its reader, once; spec Behaviour 4 says machine-readable output never prints it. Reachability unconfirmed for the individual commands: they are registered on the program the hook covers, their bodies were not opened.",
+      "recommendation": "Decide silence from the stream, not from a list of flags: print the notice with console.error, or stay silent (field uncleared) when process.stdout is not a TTY, and keep the `hook` / `--scheduled` / `--json` rules. Add switch-notice.test.ts cases for a piped command and for `completion`.",
+      "status": "resolved",
+      "check_notes": "switch-notice.ts: printed with console.error (:27), only when stdout and stderr are both a TTY (:28), and never for hook, completion, mcp-proxy, --scheduled or --json (:32-40); the field stays uncleared when silent. Piped and real-stream cases added.",
+      "fix": {
+        "change": "The notice is printed on stderr and only when stdout and stderr are terminals; completion and mcp-proxy join hook, --scheduled and --json as always silent, the field uncleared.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/switch-notice.test.ts > piped or redirected; completion; mcp-proxy; with the real streams"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/launch-agent.ts",
+      "line": 9,
+      "title": "Launch notice printing has no test",
+      "problem": "regression-gap: `beforeLaunch` now prints the one-time switch notice in place of the launch refusal, but the launch tests assert only that it is some function and that it resolves without exiting (`expect.any(Function)`, `resolves.toBeUndefined()`); none sets `localSwitchNotice` and checks that a launch prints the notice or clears the field. The test title itself calls it 'the empty beforeLaunch seam'.",
+      "impact": "Consumer: AgentCLI's `await this.beforeLaunch()`, reached from every bin/codemie-<agent>.js. Replacing `beforeLaunch` with an empty function leaves every launcher and `codemie --task` silent after a scheduled switch and fails no test.",
+      "recommendation": "In src/cli/__tests__/launch-agent.test.ts, in the staged-home block: write analytics-sync.json with `local: true, localSwitchNotice: true`, run the captured beforeLaunch(), assert the notice was emitted where the fix of CR-015 sends it and that the file no longer holds `localSwitchNotice`.",
+      "status": "resolved",
+      "check_notes": "launch-agent.test.ts:127 adds a block that stages localSwitchNotice, runs the captured beforeLaunch and asserts the notice on stderr with the field cleared, and nothing printed with the field kept when stdout is not a TTY.",
+      "fix": {
+        "change": "No code change beyond CR-015; launch tests run the captured beforeLaunch on a staged home with localSwitchNotice set.",
+        "test": "src/cli/__tests__/launch-agent.test.ts > the one-time switch notice of a launch"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/launch-agent.ts",
+      "line": 9,
+      "title": "Launches print the notice on stdout",
+      "problem": "Spec Behaviour 4 (partial): machine-readable output must never print the switch notice. `beforeLaunch` hard-codes `{ command: 'launch', json: false }` for every launch and the notice is printed with `console.log`, so the first launch after a scheduled switch writes the notice line to stdout whatever the launch is: a headless `--task` or print/JSON-output run whose stdout a script parses, or an ACP launcher (`codemie-claude-acp` and the other `-acp` agents) whose stdout is its JSON-RPC stream. Same root cause as CR-016.",
+      "impact": "A required spec behaviour is unmet: a plain-text line lands in the stdout of a machine-read launch and corrupts the ACP stream or the parsed task output. It happens once per switch, on whichever launch comes first.",
+      "recommendation": "Never write the notice to a launch's stdout: print it on stderr, or skip it (leaving the field set) unless stdout is a TTY and the launch is interactive (no `--task`, not an `-acp` agent). Fix it in switch-notice.ts so the root pre-action shares the rule (CR-013, CR-016).",
+      "status": "resolved",
+      "check_notes": "Fixed in the shared rule, as recommended: the notice goes to stderr and only with a TTY on both streams, so an ACP launcher or a piped --task gets nothing and the field waits. launch-agent.ts:11 unchanged and calls the same function.",
+      "fix": {
+        "change": "A launch never writes the notice to stdout: stderr on a terminal, silent with the field kept when stdout is read by a program (ACP, piped --task).",
+        "test": "src/cli/__tests__/launch-agent.test.ts > a launch whose stdout is read by a program prints nothing and keeps the field"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/program.ts",
+      "line": 125,
+      "title": "Completion output carries executable notice text",
+      "problem": "The root `preAction` hook runs for every command, `completion` included (registered at program.ts:122), and nothing in `staysSilent` silences it. completion.ts documents `eval \"$(codemie completion bash)\"` and that 'stdout carries the script only'; with `localSwitchNotice` set, the notice is printed first on stdout. Its text contains backticked commands — `codemie analytics sync status` and `codemie analytics sync uninstall` — which a shell evaluating the output runs as command substitutions.",
+      "impact": "On a machine whose shell profile evaluates the completion script, the first new shell after a scheduled switch executes `codemie analytics sync uninstall`: the local mode the switch just turned on is torn down (hooks, daemon, spool) with no question, and the notice field is cleared so nothing ever tells the developer. Redirected to a completion file, the same line corrupts the script. The path is live: a shell profile is the most likely first caller after a scheduled run.",
+      "recommendation": "Keep the notice out of stdout that is consumed as data: write it to stderr or require a TTY (see CR-013), and in any case keep `completion` silent with the field uncleared. Add a test that `codemie completion bash` prints the script only while `localSwitchNotice` is set.",
+      "status": "resolved",
+      "check_notes": "`completion` is in MACHINE_READ_COMMANDS (switch-notice.ts:32): silent, field uncleared; nothing is ever written to stdout. program.test.ts asserts the completion script carries no notice text. program.ts:125 unchanged.",
+      "fix": {
+        "change": "completion is silent by name and by the terminal rule, and the notice never goes to stdout, so an evaluated completion script carries no notice text.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/switch-notice.test.ts > completion \u2192 neither prints nor clears; src/cli/__tests__/program.test.ts > completion is named completion and prints the script alone"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/program.ts",
+      "line": 125,
+      "title": "preAction notice hook has no test",
+      "problem": "regression-gap: the only tests of the switch notice call `printSwitchNoticeOnce` directly with a hand-written context. Nothing runs the root program's hook, so the mapping from a real command line to that context — the command name built from the ancestors, the ` --scheduled` suffix from `action.opts().scheduled`, `json` from `action.opts().json` — is unverified. program.test.ts parses ['analytics','sync','run','--scheduled'] but asserts nothing about the notice.",
+      "impact": "Consumer: every command run through createProgram(), in particular the scheduled job and `codemie hook`. Dropping the suffix, reading the options from the wrong command, or removing the hook altogether makes the scheduled job or a hook print and clear the notice — so the developer is never told — and fails no test.",
+      "recommendation": "In src/cli/__tests__/program.test.ts: mock './commands/shared/analytics-collection/switch-notice.js' and assert printSwitchNoticeOnce is called with `{ command: 'analytics sync run --scheduled', json: false }` for ['analytics','sync','run','--scheduled'], with `command: 'hook'` for the hook command, and with `json: true` for a `--json` command.",
+      "status": "resolved",
+      "check_notes": "program.test.ts mocks switch-notice.js and asserts the hook's context for a scheduled run (suffix), a run by hand, hook, completion and a command's own --json (json: true).",
+      "fix": {
+        "change": "No code change; program.test.ts mocks the notice module and asserts the context the root pre-action builds.",
+        "test": "src/cli/__tests__/program.test.ts > the one-time switch notice of the root pre-action"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/integration/launch-local-mode-refusal.test.ts",
+      "line": 25,
+      "title": "Launch-refusal test and text remain",
+      "problem": "AC14 (fail): no code path, text or test may remain for the launch refusal. tests/integration/launch-local-mode-refusal.test.ts is not in the diff and still holds the launch-refusal text ('… Run `codemie analytics sync uninstall` first, then `codemie proxy connect`.') and a suite whose header says every launcher, `codemie --task`, `codemie setup` and a bare `codemie-copilot --model` refuse on a local machine. src/cli/__tests__/launch-agent.test.ts:141 also keeps a test built around the removed name `refuseLaunchOnLocalMachine`.",
+      "impact": "A required story criterion is unmet, and the integration suite asserts the exact behaviour AC1 removes: run against the built dist it fails, or it keeps the removed contract alive as the documented expectation.",
+      "recommendation": "Remove tests/integration/launch-local-mode-refusal.test.ts or rewrite it to assert the new behaviour (each launcher, `codemie --task` and `codemie setup` run on a local machine; disconnect stays refused), dropping the LAUNCH_REFUSAL text; rename or drop the test at src/cli/__tests__/launch-agent.test.ts:141 that is built around the removed refuseLaunchOnLocalMachine name.",
+      "status": "resolved",
+      "check_notes": "tests/integration/launch-local-mode-refusal.test.ts is deleted (absent on disk); the launch-agent.test.ts case built on refuseLaunchOnLocalMachine now asserts no check of the collection mode. The carried-forward AC14 row predates this.",
+      "fix": {
+        "change": "tests/integration/launch-local-mode-refusal.test.ts removed; the launch-agent test built around refuseLaunchOnLocalMachine reworded to assert no collection-mode check.",
+        "test": "src/cli/__tests__/launch-agent.test.ts > codemie-copilot.js asks for the model in the bare --model branch"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "unknown",
+      "title": "Commit subjects are not imperative",
+      "problem": "git-workflow.md 'Commit Rules' asks for an imperative subject ('add X', 'fix Y'). 5 of the 8 subjects in the review range are declarative sentences with a noun subject: 'docs(analytics): local mode coexists with launchers, profiles and proxy connect'; 'feat(analytics): proxy connect asks, then leaves the local mode'; 'feat(analytics): the daily job delivers the analytics folder whatever the mode'; 'feat(analytics): the scheduled local switch reads the border itself'; 'feat(analytics): one border reader; sync install and uninstall follow a live connection'. Type, scope and length conform on all 8.",
+      "impact": "commit-format is a blocking standard and the documented subject rule is met for only 3 of the 8 commits; commitlint does not check mood. Whether history is rewritten or the squash title carries the rule is the author's call, since the guide's merge strategy is Squash and Merge.",
+      "recommendation": "Decide: reword the 5 declarative subjects to the imperative (e.g. 'deliver the analytics folder from the daily job in either mode'), or record that the branch is squash-merged and give the PR an imperative Conventional Commits title so the squash commit conforms.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence with a rationale: no history rewrite; the branch is squash-merged and the PR gets an imperative Conventional Commits title.",
+      "fix": {
+        "change": "No change: subjects kept, the squash commit takes an imperative PR title (user decision).",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Leave the commit subjects as they are; no history rewrite.",
+        "rationale": "The user's answer, relayed by the orchestrator: the branch is squash-merged, and the PR gets an imperative Conventional Commits title, so the squash commit conforms to git-workflow.md 'Commit Rules'."
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/codemie-copilot.js",
+      "line": 182,
+      "title": "Other launchers' proxy start not rerouted",
+      "problem": "Only the Claude plugin's pre-spawn cold start is rerouted through the resolved collection's launcher; the refusal is dropped from the bare `--model` branch of codemie-copilot.js and no other launcher's proxy start is touched, while docs/ANALYTICS-SYNC.md now states that no launcher starts or replaces the background proxy on a local machine.",
+      "impact": "If another launcher still cold-starts the backend daemon, a launch on a local machine would replace the local daemon. Reachability unconfirmed: triage found no such start and could build no trigger; AC15 is left to the Stage 7 real-session check.",
+      "recommendation": "Check each launcher that can start the background proxy (the managed copilot launcher first) and route it through `resolveCollection().launcher`, or narrow the doc claim to what the code guarantees.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 717,
+      "title": "Unreadable settings resolve to the backend launcher",
+      "problem": "The Claude pre-spawn refresh uses `resolveCollection()`, not `resolveGuardCollection()`. With sync settings that do not load on a machine that still holds local traces, `resolveCollection` answers the backend collection, so the launcher is the backend cold start and a launch can start the backend daemon on a local machine. Launches were refused in that state before; the docs say launches run without saying what the launch starts.",
+      "impact": "Narrow trigger: a corrupt sync settings file on a local machine with the Claude hooks connected and a stored backend connection. The refresh is non-blocking and time-bounded, so the launch itself is unaffected.",
+      "recommendation": "In the pre-spawn refresh, skip the launcher when the settings do not load and the machine holds a local-mode trace, or resolve through a collection whose launcher does nothing in that state.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/__tests__/program.test.ts",
+      "title": "Program tests run the hook on the real home",
+      "problem": "Every test that parses the real program tree without staging a home now runs the preAction hook against the real sync settings file; program.test.ts states that it parses with the real HOME, and 11 files import createProgram.",
+      "impact": "Narrow trigger: a developer machine whose ~/.codemie/analytics-sync.json holds `localSwitchNotice: true` when the suite runs — a non-scheduled command parsed there rewrites that file and consumes the one-time notice inside the test run. Reachability unconfirmed: whether each suite stages its own home was not checked.",
+      "recommendation": "Mock './commands/shared/analytics-collection/switch-notice.js' (or stage CODEMIE_HOME) in the suites that call createProgram().parseAsync(...).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/index.ts",
+      "line": 240,
+      "title": "Profile line printed after a failed install",
+      "problem": "The profile line is printed whenever the saved settings hold `local: true` after runInstall, whatever the exit code; and a settings load error there is swallowed by `.catch(() => null)`, which silently drops the only line telling a developer with a profile that the mode changed.",
+      "impact": "Narrow trigger: an install that returns non-zero after it wrote and kept settings with `local: true` prints 'Local analytics mode turned on' under a failure; the line is informational and the settings do say local.",
+      "recommendation": "Print the line only when the install succeeded: if (process.exitCode === 0 && profileLine !== undefined && settings?.local === true) console.log(profileLine);",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/index.ts",
+      "line": 387,
+      "title": "Leave targets assume flag keys equal member names",
+      "problem": "The targets handed to beforeConnect are the truthy keys of ConnectTargets, and the leave computes the clients to remove by `targets.includes(client.member)`. That assumes an aggregate flag (`--claude-otlp`, `--copilot-otlp`) always sets the member booleans and that member names equal those keys. Where it fails, a local machine's connect is treated as having no target (no leave at all), or `finish()` removes entries the connect just wrote.",
+      "impact": "Reachability unconfirmed: triage could build no input for which the assumption fails; how commander's implied options populate the member flags was not traced.",
+      "recommendation": "Derive the leave's targets from the same resolved member set connectTargets uses (after aggregates are expanded), and add a test for an aggregate-only connect on a local machine.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/backend.ts",
+      "line": 31,
+      "title": "Unreadable folder fails a backend run",
+      "problem": "The backend collection's export source is now the folder-plus-report source for every backend machine. When the folder build throws and the window has no report, the folder's error becomes the run's (export-source.ts:51), where the report-only source answered nothing-to-send; there is no check that the folder is one this machine's local mode produced.",
+      "impact": "Narrow trigger: a backend machine whose ~/.codemie/analytics/sessions exists but cannot be read, on a day with no report — that daily run now fails instead of sending nothing. Including the folder on a backend machine is the spec's own decision.",
+      "recommendation": "On the backend collection, turn a folder error with no report into a warning-carrying empty result rather than the run's error, or confirm that failing the run is wanted there.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/border.ts",
+      "line": 49,
+      "title": "Connector read documented as never throwing",
+      "problem": "readBorderFacts is documented 'reading the connectors never throws' but has no try/catch around `readClientTargetStates()`; resolveUninstallCollection rethrows anything that is not a SyncConfigError and resolveInstallCollection catches nothing.",
+      "impact": "Reachability unconfirmed: the states carry their own `error` field, which suggests the reader catches per client, and triage could build no input that makes it throw. If it does, `sync install` and `sync uninstall` end on a raw error.",
+      "recommendation": "Wrap the read in a try/catch that answers the conservative reading (and logs through sanitizeLogArgs), or drop the 'never throws' claim from the doc comment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/border.ts",
+      "line": 51,
+      "title": "Errored client check counts as connected",
+      "problem": "`state.connected || state.error !== undefined`: a client whose connected check errored counts as a connector, which the spec does not state. A malformed or unreadable client config then makes `sync install` refuse the local mode with 'connected to a CodeMie project (…) run `codemie proxy disconnect`', and makes `sync uninstall` take the backend path.",
+      "impact": "Narrow trigger: a client config file that cannot be read or parsed. The mode stays off and the advice printed cannot fix it; mending the client file is the workaround.",
+      "recommendation": "Keep the conservative reading but say so: when a connector is counted because its check errored, name the file and the error in the note instead of the disconnect advice.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 209,
+      "title": "`--yes` line claims the replacement early",
+      "problem": "With `--yes` the line 'Local analytics folder replaced by the project connection.' is printed before anything was done and stays on screen when the connect then fails and the mode is put back; a test in proxy/__tests__/index.test.ts asserts exactly that combination.",
+      "impact": "Narrow trigger: a `--yes` connect on a local machine that fails afterwards — the output says replaced while the settings say local. No state consequence beyond CR-011.",
+      "recommendation": "Word the `--yes` line as an intent ('Replacing the local analytics folder with the project connection.') or print the done line from `finish()`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 233,
+      "title": "Leave forces localSwitchTried and keeps localJob",
+      "problem": "`withoutLocal` drops only `local`: `localJob` and `localSwitchNotice` stay in the settings of a machine that left the mode, and `localSwitchTried: true` is forced. A later `proxy disconnect` therefore never lets a scheduled run switch the machine back to local, which the docs do not state.",
+      "impact": "No defect on its face: correct if the author means a machine that chose the project connection never to be switched back automatically. A stale `localJob` has no reader while `local` is absent, as far as triage read.",
+      "recommendation": "Question: is it intended that after `proxy connect` then `proxy disconnect` no scheduled run ever turns the local mode back on (only `sync install` does), and that `localJob` stays in the settings? If so, say it in docs/ANALYTICS-SYNC.md.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 241,
+      "title": "Restore writes a stale settings copy",
+      "problem": "`restore` writes back the raw text read before the leave, outside the daemon lock. Anything written to the settings file between the leave and the restore — a scheduled run's fields, the standalone collector's keys, the notice clearing — is overwritten with the stale copy.",
+      "impact": "Narrow trigger: another writer of analytics-sync.json during the seconds a failing connect runs. Re-running the writer is the workaround.",
+      "recommendation": "Restore under the daemon lock by re-reading the file and setting `local` back on the current keys, rather than writing the whole earlier text.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 280,
+      "title": "Error inside the leave lock half-leaves",
+      "problem": "An error thrown inside the lock in beforeConnect — stopDaemon, the sweep's setup, the removal of the exclusion marks, or writeSyncSettings after the spool and marks were already removed — returns no ConnectLeave, so nothing is restored: daemon stopped, spool and marks possibly gone, settings still local. Same root cause as CR-011.",
+      "impact": "Narrow trigger: a filesystem error during the leave. The machine stays local with the exclusion marks deleted, so excluded sessions can be gathered again; the next hook cold-starts the local daemon.",
+      "recommendation": "Write the settings first and remove the exclusion marks last, or wrap the lock body in try/catch that puts the settings back and rethrows.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 280,
+      "title": "Leave holds the daemon lock for the whole sweep",
+      "problem": "The whole leave — daemon stop plus a full sweep of the spool ignoring the grace — runs in one hold of the daemon lock under the command budget, and the doc comment relies on hook launchers waiting for that lock. Nothing bounds the sweep.",
+      "impact": "Narrow trigger: a large spool at connect time; hooks firing meanwhile block on the lock or time out. Reachability unconfirmed: the lock's wait budget on the hook side was not opened.",
+      "recommendation": "Bound the final move (or report progress and release between sessions), or confirm that a hook's lock wait fails open.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/switch-notice.ts",
+      "line": 40,
+      "title": "Notice clear is an unlocked read-modify-write",
+      "problem": "printSwitchNoticeOnce reads the whole settings file, drops one key and rewrites the file re-serialised with 2-space indent, outside any lock. A scheduled run, an install or a connect writing between the read and the write is overwritten with the stale snapshot.",
+      "impact": "Narrow trigger: another writer of analytics-sync.json inside the few milliseconds between the read and the write, on the one command after a switch. Lost fields could include `local` or target changes.",
+      "recommendation": "Do the clear under withDaemonLock, or re-read and compare before writing and skip the write when the file changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/switch-notice.ts",
+      "line": 43,
+      "title": "Notice field cleared before the print",
+      "problem": "The notice field is cleared before the text is printed. If the print never reaches the developer (stdout closed, the process ended right after) the notice is lost for good, and a failed clearing write also skips the print, although the comment says the notice waits for the first command that may show it.",
+      "impact": "Narrow trigger: a closed or failing stdout on the first command after a switch. The developer is never told; `codemie analytics sync status` still shows the mode.",
+      "recommendation": "Print first and clear after, accepting a rare second print, or clear only once the print returned.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/launch-agent.ts",
+      "line": 10,
+      "title": "Notice module import is unguarded",
+      "problem": "`beforeLaunch` is documented 'never throws', but its dynamic import of the switch-notice module is not inside a try; the removed refusal wrapped exactly this kind of import in a try/catch. The root preAction hook (program.ts:129) has the same unguarded import, now on the path of every CLI command.",
+      "impact": "Reachability unconfirmed: a module of the same build failing to load is not an input triage could build. If it happens, the rejection aborts every launch and every command instead of only losing the notice.",
+      "recommendation": "Wrap both dynamic imports and calls in try/catch that logs through logger.debug, so the notice can never fail a command.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Behaviour 1: on a local machine no launch starts or replaces a backend daemon; the pre-spawn refresh goes through the collection's launcher",
+      "status": "pass",
+      "notes": "claude.plugin.ts pre-spawn refresh calls the resolved collection's launcher; unit-tested with a mocked collection."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1: launchers, `codemie --task` and `codemie setup` run on a local machine; creating a profile changes nothing of the local install",
+      "status": "pass",
+      "notes": "Refusal removed from launch-agent.ts, setup.ts and bin/codemie-copilot.js; guard.ts and refuse.ts deleted."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: a CLI profile no longer decides the mode at `sync install`; only a live project connection keeps the project",
+      "status": "pass",
+      "notes": "border.ts readBorderFacts / installKeepsProject; a client whose connected check errored counts as connected, which the spec does not state (CR-027)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: on a local machine the install never reads connectors and re-installs",
+      "status": "pass",
+      "notes": "border.ts answers no connectors before reading the client targets when the settings say local."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: the delete-the-profile texts go; resolveUninstallCollection follows the same border",
+      "status": "pass",
+      "notes": "Both texts removed from resolve.ts; uninstall uses the border reader."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: connect's question and leave are a member of the collection, called before any side effect; backend does nothing",
+      "status": "pass",
+      "notes": "AnalyticsCollection.beforeConnect called in proxy/index.ts before connectTargets; see CR-011 for what the leave does before connect's own checks."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: the confirm-replace rules are reused, not the function confirmConnectDestination",
+      "status": "pass",
+      "notes": "confirmReplace exported from connect-destination.ts and used by confirmLeave."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3a: show the replacement, list the clients whose local entries this form does not write, and ask; Decline changes nothing",
+      "status": "pass",
+      "notes": "local.ts beforeConnect / confirmLeave; covered in local.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3b: under the daemon lock, one final move of the whole spool ignoring the grace; then remove the spool and the exclusion marks",
+      "status": "pass",
+      "notes": "releaseLocalSpool('move') inside withDaemonLock; see CR-009 for sessions whose move failed."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3c: in the same lock hold, clear `local` in the sync settings, before the daemon swap",
+      "status": "pass",
+      "notes": "writeSyncSettings(withoutLocal(raw)) is the last step of the lock callback."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3d: the existing connect runs; every local-install client entry this form does not write is removed",
+      "status": "pass",
+      "notes": "leave.finish() removes the clients outside the form's targets once something is wired; see CR-010."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3e: a connect that fails after (c) restores `local`",
+      "status": "pass",
+      "notes": "beforeExit before the process-ending paths; index.ts restores on a throw and when nothing was wired. Restore covers the settings only (CR-011)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: the leave reuses the lock-held part of the uninstall teardown with the move in place of the removal",
+      "status": "pass",
+      "notes": "releaseLocalSpool('move' | 'remove') shared by teardown and beforeConnect."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: notice-pending field; check in the root pre-action and at the launch seam; printing clears the field keeping every key",
+      "status": "pass",
+      "notes": "localSwitchNotice in types and loader; program.ts preAction and launch-agent.ts beforeLaunch. The clearing write runs before the print (CR-034)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: hooks, the scheduled run and machine-readable output never print the notice",
+      "status": "partial",
+      "notes": "Only `hook`, `--scheduled` and the action's own `--json` are silenced; launches pass json: false and print on stdout. CR-013, CR-015, CR-016."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: the switch's no-profile check lives in the switch itself and no longer reads the install's `note`",
+      "status": "pass",
+      "notes": "local-switch.ts mayTry uses the border reader and switchMayTry."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5: `proxy disconnect` and `proxy start|restart --profile` stay refused; the launch-only refusal text is removed",
+      "status": "pass",
+      "notes": "local.ts refusal() holds one text; guardProxyCommand narrowed to disconnect."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 6: unreadable sync settings with a local trace no longer block launches or setup; connect, disconnect, start/restart still stop",
+      "status": "pass",
+      "notes": "resolve.ts unreadableSettingsCollection; no launch or setup guard remains."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1 On a local-mode machine each launcher and `codemie --task` starts its agent with no local-mode refusal",
+      "status": "pass",
+      "notes": "launch-agent.ts builds AgentCLI with the notice-only beforeLaunch; copilot refusal removed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 An SSO launch there is reported to its profile's project and does not appear in analytics/sessions/ or the local spool",
+      "status": "pending-stage-7",
+      "notes": "Relies on the unchanged session-proxy overlay in resolveCollection; needs the real-session check."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3 A Claude Code or Copilot launch with no session proxy is captured by the local background proxy; other launchers stay ungathered",
+      "status": "pending-stage-7",
+      "notes": "Proof left is a real session reaching the folder."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4 `codemie setup` runs there; afterwards local: true, the local daemon and the job are unchanged",
+      "status": "pending-stage-7",
+      "notes": "Refusal removed from setup.ts; its test was deleted with no replacement (CR-005)."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5 `sync install` with a profile and no live project connection turns local mode on; re-run on a local machine that gained a profile succeeds",
+      "status": "pass",
+      "notes": "resolve.ts: profiles only add the profile line; covered in resolve.test.ts."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6 `sync install` with a live project connection installs the report job only and prints the disconnect note; after disconnect it turns local on",
+      "status": "pass",
+      "notes": "resolve.ts backend collection plus note; the replacement of a still-running backend daemon is not in the diff."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 `proxy connect` on a local machine shows the replacement and asks; Decline changes nothing; --yes one line; non-interactive stops",
+      "status": "pass",
+      "notes": "Holds for the leave's own question; a decline at a later connect prompt does not leave things as they were (CR-011)."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 After a confirmed connect, every session captured before it is delivered by the next daily job; an open session up to the connect",
+      "status": "pass",
+      "notes": "backend.ts exportSource is the folder source; sweep ignores the grace at the final move. See CR-009."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9 The switch notice appears once, on the first developer-run command, never from a hook, the scheduled run or --json output",
+      "status": "pass",
+      "notes": "printSwitchNoticeOnce and staysSilent; other machine-read output is the Behaviour 4 row."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10 `proxy disconnect` and `proxy start|restart --profile` on a local machine are refused as before",
+      "status": "pass",
+      "notes": "guardProxyCommand throws; daemon.start/restart throw on a profile."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11 With unreadable sync settings and a local trace, launches and setup run; connect, disconnect and start/restart stop naming the file",
+      "status": "pass",
+      "notes": "unreadableSettingsCollection in resolve.ts; covered in resolve.test.ts and launch-agent.test.ts."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12 The project sent on proxied model requests has the same source as before this slice",
+      "status": "pass",
+      "notes": "No hunk touches the attribution-header code or a collection's destination member."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13 Real sessions in an isolated home show AC2, AC3, AC7 and AC15; steps needing the user's login are returned as questions",
+      "status": "pending-stage-7",
+      "notes": "Execution evidence only."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14 No code path, text or test remains for the launch refusal or the delete-the-profile messages",
+      "status": "fail",
+      "notes": "tests/integration/launch-local-mode-refusal.test.ts:25 still holds the launch-refusal text and asserts the refusal (CR-018)."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15 After a launch with no session proxy on a local machine holding a connection record and a profile, the daemon state still says mode: local",
+      "status": "pending-stage-7",
+      "notes": "Unit-tested with a mocked collection; the daemon state after a real launch is the remaining proof."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16 A scheduled run on an older install with a CLI profile and no connection does not switch and writes nothing",
+      "status": "pass",
+      "notes": "border.ts switchMayTry requires no profile; covered in local-switch.test.ts and border.test.ts."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17 After `proxy connect --vscode --yes` on a local machine, plain `claude` has no CodeMie hook entry and no CodeMie OTel endpoint",
+      "status": "pass",
+      "notes": "All three local clients are outside the vscode form and removed by finish(); no test asserts the Claude Code entry for this form."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC18 `sync install` that turns local mode on over a CLI profile prints one line naming the change and the way back",
+      "status": "pass",
+      "notes": "resolve.ts profileLine printed by analytics/index.ts; the command-level print is untested (CR-003)."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19 After a confirmed connect the spool and exclusion marks are gone; a connect failing after `local` was cleared leaves local: true",
+      "status": "pass",
+      "notes": "Covered in local.test.ts and proxy/__tests__/index.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: the local collection's guard is narrowed to the names still refused, over mode checks at call sites",
+      "status": "pass",
+      "notes": "guardProxyCommand(name: 'disconnect'); no mode check added at a call site."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: the folder's delivery stops being a member of the local mode; the daily job always includes the folder source",
+      "status": "pass",
+      "notes": "FolderReportSource returned by both backend.ts and local.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: one reader of the border facts with two named rules; uninstall on the first",
+      "status": "pass",
+      "notes": "border.ts readBorderFacts, installKeepsProject, switchMayTry."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: docs, guides and CHANGELOG are left to slice 3c",
+      "status": "fail",
+      "notes": "The diff rewrites docs/ANALYTICS-REPORT.md, docs/ANALYTICS-SYNC.md and docs/COMMANDS.md (CR-001)."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to when the one-time switch runs",
+      "status": "pass",
+      "notes": "Only the source of the profile/connector check changes."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to what the local folder gathers, the sweep's interval and grace, the file formats or the delivery targets",
+      "status": "pass",
+      "notes": "ignoreGrace is opt-in and used by the connect's final move only."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new reader of the connection record",
+      "status": "pass",
+      "notes": "border.ts reads the CLI config and client targets only."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "8 subjects: type, scope and length conform on all; 5 are declarative, not imperative as git-workflow.md 'Commit Rules' asks. The branch is squash-merged under the PR title."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: .then() chain (local-switch.ts:153), 58-line action (proxy/index.ts:371), four exports without JSDoc, deep relative plugin -> CLI import (claude.plugin.ts:715)."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No attribution header or JWT path touched; settings writes go through the private writers (0o600); errors logged through sanitizeLogArgs; no hardcoded secret or ~/.codemie path."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran in full; 35 findings, 19 blocking: AC14 fails (the launch-refusal integration test and text remain), spec Behaviour 4 is partial (the switch notice reaches machine-read stdout, and under `eval \"$(codemie completion bash)\"` its backticked text runs `codemie analytics sync uninstall`), and the connect leave destroys the spool and exclusion marks before connect can still stop. Two decision_needed items remain (CR-001 docs rewritten against the spec non-goal, CR-019 non-imperative commit subjects), which sets confidence low; five blocking findings (CR-007, CR-009, CR-010, CR-012, CR-013) are graded with reachability unconfirmed and capped at major. 16 advisory inside the total, 0 deferred, 4 dismissed (code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "public-api"
+    ]
+  }
+}

@@ -14,6 +14,15 @@
             "command": "codemie sound SessionStart"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -23,6 +32,15 @@
             "type": "command",
             "command": "codemie hook",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
           }
         ]
       }
@@ -51,6 +69,15 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "Stop": [
@@ -64,6 +91,15 @@
           {
             "type": "command",
             "command": "codemie sound Stop"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
           }
         ]
       }
@@ -82,6 +118,15 @@
             "command": "codemie sound UserPromptSubmit"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 180
+          }
+        ]
       }
     ],
     "PreCompact": [
@@ -91,6 +136,126 @@
             "type": "command",
             "command": "codemie hook",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 90,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostModelSwitch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "ConfigChange": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codemie hook --agent claude-code-otlp --source plugin",
+            "timeout": 30
           }
         ]
       }

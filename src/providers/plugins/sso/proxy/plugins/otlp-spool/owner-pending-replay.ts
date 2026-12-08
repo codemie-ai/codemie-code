@@ -15,9 +15,12 @@ import {
   type PendingOwnerEntry,
 } from '@/agents/core/evidence/owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
-import { isSSOCredentials, type JWTCredentials, type SSOCredentials } from '@/providers/core/types.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { heldRetentionMs } from './spool-config.js';
 import { appendSpool, recordStampLoss } from './spool-io.js';
+import { withSpoolSegment } from './spool-paths.js';
+import { claimSessionDestination } from './session-destination.js';
+import type { SessionAnalyticsDestination } from '../../proxy-types.js';
 import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 import { hookEventProjectNames } from './session-project.js';
 
@@ -88,7 +91,13 @@ async function replayEntry(
   fp: string,
   api: string,
   email: string,
-  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
+  /** The entry is bound to a destination segment (`fp` is the segment), not to a login: its environment is the segment's. */
+  segmentBound = false,
+  /** The entry was held with no destination at all: it is sent to this project, the stored destination's. */
+  destinationProject?: string,
+  /** The destination of the segment's sessions, recorded for the session before its events reach the segment. */
+  destination?: SessionAnalyticsDestination
 ): Promise<boolean> {
   let entry: PendingOwnerEntry;
   try {
@@ -97,7 +106,7 @@ async function replayEntry(
     return false; // unreadable: left to expire
   }
   if (
-    entry.v !== 1 || entry.fp !== fp || entry.api_identity !== api || !isSafeSessionId(entry.session_id) ||
+    entry.v !== 1 || entry.fp !== fp || (!segmentBound && entry.api_identity !== api) || !isSafeSessionId(entry.session_id) ||
     !Array.isArray(entry.events) || entry.events.length === 0 ||
     // The normal hook path rejects these before the spool (a blank or foreign session id would hold the session's hooks stream until retention).
     typeof entry.agentName !== 'string' || !entry.agentName ||
@@ -108,7 +117,7 @@ async function replayEntry(
 
   const owner = ownerHash(email);
   const key = recordKey(api, owner, entry.session_id);
-  const fields = { ...entry.fields, api_identity: api, owner_hash: owner };
+  const fields = { ...entry.fields, ...sentTo(destinationProject), api_identity: api, owner_hash: owner };
   let created = await createOrRead(key, fields);
   if (created.kind === 'evidence_capacity') {
     const { pendingSpoolSessionIds } = await import('./sweep.js');
@@ -118,12 +127,14 @@ async function replayEntry(
 
   // An already-recorded session was not scope-checked at hook time (no owner then). Its held content must still fit the
   // record's project, generation and consent-covered folder; otherwise the session stops and the content is dropped, never published.
+  // While the consent cannot be told nothing is decided: the entry stays queued and is asked again on a later tick.
   if (created.kind === 'existing') {
     const violation = await scopeViolation(created.record, {
       cwd: entry.cwd,
       projectAtCwd: entry.project_at_cwd ?? '',
       generation: entry.fields.collection_generation ?? 0,
     });
+    if (violation === 'unknown') return false;
     if (violation) {
       await writeStop(key, violation, entry.session_id);
       await unlink(path);
@@ -133,8 +144,24 @@ async function replayEntry(
   }
 
   // Hook-time facts stay as captured; only identity comes from the verified login (never git/OS/config values).
-  const events = entry.events.map((event) => ({ ...event, user_email: email, developer_name: email, identity_source: 'jwt' }));
+  // A batch held with no destination names the project its record carries (the destination's, unless a later hook of
+  // the session stamped the record first): the record is the single source, events never disagree with it.
+  const sentProject = destinationProject ? created.record.project : undefined;
+  const events = entry.events.map((event) => ({
+    ...event,
+    ...(sentProject ? { codemie_project_name: sentProject } : {}),
+    user_email: email,
+    developer_name: email,
+    identity_source: 'jwt',
+  }));
   const lines = events.map((event) => JSON.stringify({ agentName: entry.agentName, hookEvent: JSON.stringify(event), evidence_v: 1 }));
+  // A segment session is sent only to its recorded destination: with no record the tick holds it as
+  // `analytics_endpoint_mismatch` until it is dropped. A session proxy recorded one when it held the batch; a background
+  // daemon records its stored destination here (an existing record is kept), under the project the session's record
+  // carries: the one its hooks were stamped with, so a project change since the hold does not move the session.
+  if (segmentBound && destination) {
+    await claimSessionDestination(entry.session_id, { ...destination, project: created.record.project || destination.project });
+  }
   // A skipped duplicate is consumed under the spool lock after the scope check. A refused write retries.
   const covered = lifecycle?.skipAppend(entry.agentName, entry.session_id, events);
   let deduplicated = false;
@@ -147,33 +174,70 @@ async function replayEntry(
 }
 
 /**
- * Daemon tick step: expire, then replay what belongs to the current login once it carries a verified owner.
- * Entries of any other login/environment are untouched. Never throws.
+ * The record fields of a batch held with no destination, once one exists: the destination's project, as a `proxy`-origin
+ * project (its consent is the project's answer), without the launcher binding computed for the folder's project.
+ */
+function sentTo(destinationProject: string | undefined): Partial<PendingOwnerEntry['fields']> {
+  return destinationProject
+    ? { project: destinationProject, project_source: 'profile', po: 'p', projectBinding: undefined }
+    : {};
+}
+
+/** Replays the entries of one queue directory in order; a deferred entry blocks the later entries of its session. */
+async function replayDir(
+  fp: string,
+  api: string,
+  email: string,
+  lifecycle: Pick<OtlpHookLifecycle, 'skipAppend'> | undefined,
+  segmentBound: boolean,
+  destinationProject?: string,
+  destination?: SessionAnalyticsDestination
+): Promise<void> {
+  const dir = join(pendingOwnerDir(), fpDirName(fp));
+  const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
+  for (const file of (await list(dir)).filter((f) => f.endsWith('.json')).sort()) {
+    try {
+      const sid = await sessionOf(join(dir, file));
+      if (sid && blocked.has(sid)) continue;
+      if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle, segmentBound, destinationProject, destination)) && sid) blocked.add(sid);
+    } catch (error) {
+      const sid = await sessionOf(join(dir, file));
+      if (sid) blocked.add(sid);
+      logger.debug(`[owner-pending] replay deferred: ${error instanceof Error ? error.name : 'error'}`);
+    }
+  }
+}
+
+/**
+ * Proxy tick step: expire, then replay what belongs to the current login once it carries a verified owner: the entries
+ * bound to this exact login, and — for a proxy that walks a destination segment (`segment`, its own: the environment
+ * and owner of this login) — the entries a session proxy held for that destination's owner, stamped and spooled inside
+ * that segment. A background daemon that owns the stored destination also takes the batches hooks held with no
+ * destination at all (`unbound`: their binding and the stored destination's project): they are stamped with this login's
+ * environment and that project and spooled in the segment, where the tick applies the project's consent answer as to
+ * any other session. Entries of any other login, environment or segment are untouched. Every session spooled in the
+ * segment gets `destination` recorded (`segmentDestination`), so the tick sends it there. Never throws.
  */
 export async function processPendingOwner(
-  credentials: SSOCredentials | JWTCredentials | undefined,
+  auth: SSOAuth | undefined,
   now: number = Date.now(),
-  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>
+  lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
+  segment?: string,
+  unbound?: { fp: string; project: string },
+  destination?: SessionAnalyticsDestination
 ): Promise<void> {
   try {
     await sweepPending(now);
-    if (!credentials || !isSSOCredentials(credentials)) return;
-    const email = resolveEmailFromCredentials(credentials);
+    if (!auth) return;
+    const email = resolveEmailFromCredentials(auth);
     if (!email) return;
-    const fp = credentialFingerprint(credentials);
-    const dir = join(pendingOwnerDir(), fpDirName(fp));
-    const api = apiIdentity(credentials.apiUrl);
-    const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
-    for (const file of (await list(dir)).filter((f) => f.endsWith('.json')).sort()) {
-      try {
-        const sid = await sessionOf(join(dir, file));
-        if (sid && blocked.has(sid)) continue;
-        if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle)) && sid) blocked.add(sid);
-      } catch (error) {
-        const sid = await sessionOf(join(dir, file));
-        if (sid) blocked.add(sid);
-        logger.debug(`[owner-pending] replay deferred: ${error instanceof Error ? error.name : 'error'}`);
-      }
+    const api = apiIdentity(auth.apiUrl);
+    await replayDir(credentialFingerprint(auth), api, email, lifecycle, false);
+    if (segment) await withSpoolSegment(segment, () => replayDir(segment, api, email, lifecycle, true, undefined, destination));
+    if (segment && unbound) {
+      // A batch held with no destination is sent to the stored destination's project: so is its session's record.
+      const sentTo = destination && { ...destination, project: unbound.project };
+      await withSpoolSegment(segment, () => replayDir(unbound.fp, api, email, lifecycle, true, unbound.project, sentTo));
     }
   } catch (error) {
     logger.debug(`[owner-pending] pass failed: ${error instanceof Error ? error.name : 'error'}`);

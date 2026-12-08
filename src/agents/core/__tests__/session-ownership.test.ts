@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import {
   scanSessionsForClaudeId,
   resolveClaudeResumeSession,
+  resolveResumeSession,
 } from '../session/session-ownership.js';
 
 const TMP = join(tmpdir(), `codemie-ownership-test-${process.pid}`);
@@ -59,12 +60,14 @@ interface RecordFixture {
   sessionId: string;
   agentName?: string;
   agentSessionId?: string;
+  origin?: string;
 }
 
 function writeRecord(fileName: string, fixture: RecordFixture): void {
   const record: Record<string, unknown> = {
     sessionId: fixture.sessionId,
     agentName: fixture.agentName ?? 'claude',
+    ...(fixture.origin && { origin: fixture.origin }),
   };
   if (fixture.agentSessionId !== undefined) {
     record.correlation = { agentSessionId: fixture.agentSessionId };
@@ -214,5 +217,36 @@ describe('resolveClaudeResumeSession', () => {
     utimesSync(join(TMP, 'completed_cm-12-gen_a.json'), new Date(2026, 0, 1), new Date(2026, 0, 1));
     utimesSync(join(TMP, 'completed_cm-12-gen_b.json'), new Date(2026, 5, 1), new Date(2026, 5, 1));
     expect(resolveClaudeResumeSession('cm-12-gen_a', TMP).nativeId).toBe('n-a');
+  });
+});
+
+describe('a session resumed before as an external one', () => {
+  it('stays external when resumed again by its native id', () => {
+    writeRecord('completed_cm-ext.json', { sessionId: 'cm-ext', agentSessionId: 'native-ext', origin: 'external-resume' });
+
+    expect(resolveClaudeResumeSession('native-ext', TMP)).toEqual({ owned: false, nativeId: 'native-ext', codemieSessionId: 'cm-ext' });
+  });
+
+  it('stays external when resumed by the CodeMie id of that resume, which still names the native id', () => {
+    writeRecord('completed_cm-ext.json', { sessionId: 'cm-ext', agentSessionId: 'native-ext', origin: 'external-resume' });
+
+    expect(resolveClaudeResumeSession('cm-ext', TMP)).toEqual({ owned: false, nativeId: 'native-ext', codemieSessionId: 'cm-ext' });
+  });
+
+  it('is owned when another record shows CodeMie started it', () => {
+    writeRecord('completed_cm-own.json', { sessionId: 'cm-own', agentSessionId: 'native-1' });
+    writeRecord('completed_cm-ext.json', { sessionId: 'cm-ext', agentSessionId: 'native-1', origin: 'external-resume' });
+
+    expect(resolveClaudeResumeSession('native-1', TMP)).toEqual({ owned: true, nativeId: 'native-1', codemieSessionId: 'cm-own' });
+  });
+});
+
+describe('resolveResumeSession', () => {
+  it('considers only the records of the agent names it accepts', () => {
+    writeRecord('completed_cm-agy.json', { sessionId: 'cm-agy', agentName: 'agy', agentSessionId: 'conv-1' });
+    const isAgy = (agentName: string | undefined): boolean => agentName === 'agy';
+
+    expect(resolveResumeSession('conv-1', isAgy, TMP).owned).toBe(true);
+    expect(resolveClaudeResumeSession('conv-1', TMP).owned).toBe(false);
   });
 });

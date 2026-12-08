@@ -5,6 +5,9 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
@@ -13,6 +16,8 @@ vi.mock('../../../../utils/config.js', () => ({
     getActiveProfileName: vi.fn(),
     loadLocalConfigProfile: vi.fn(),
     loadGlobalConfigProfile: vi.fn(),
+    // The global analytics project of the one profile these tests load (`p`): the project connect saves.
+    analyticsProjectOf: vi.fn(async () => 'proj'),
   },
 }));
 vi.mock('../../../../providers/index.js', () => ({
@@ -22,13 +27,13 @@ vi.mock('../daemon-manager.js', async (importOriginal) => ({
   isDaemonAlive: (await importOriginal<typeof import('../daemon-manager.js')>()).isDaemonAlive,
   checkStatus: vi.fn(),
   readState: vi.fn(),
+  spawnDaemon: vi.fn(),
   stopDaemon: vi.fn(),
   readConnectionRecord: vi.fn(),
   writeConnectionRecord: vi.fn(),
   seedConnectionRecord: vi.fn(),
   hasLegacyClientIdentity: vi.fn(() => false),
 }));
-vi.mock('../daemon-spawn.js', () => ({ spawnDaemon: vi.fn() }));
 vi.mock('@/utils/processes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/processes.js')>()),
   spawnDetached: vi.fn(),
@@ -59,16 +64,6 @@ vi.mock('../connectors/vscode.js', async (importOriginal) => ({
   writeVsCodeLanguageModelsConfig: vi.fn(),
 }));
 vi.mock('../connectors/omp.js', () => ({ writeOmpExtension: vi.fn() }));
-vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
-  writeCopilotChatOtlpConfig: vi.fn().mockResolvedValue({
-    settingsPath: '/mock/vscode/settings.json', hookFilePath: '/mock/vscode/hooks.json', hookEvents: 8, allowlist: [],
-  }),
-}));
-vi.mock('../connectors/copilot-cli-otlp.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../connectors/copilot-cli-otlp.js')>()),
-  writeCopilotCliOtlpConfig: vi.fn().mockResolvedValue({ hookFilePath: '/mock/copilot/hooks.json', hookEvents: 8, allowlist: [] }),
-}));
 vi.mock('../connectors/vscode-claude-code.js', () => ({
   writeVsCodeClaudeCodeConfig: vi.fn(),
   getVsCodeClaudeCodeSettingsPath: vi.fn((insiders?: boolean) =>
@@ -94,7 +89,11 @@ vi.mock('../connectors/managed-mcp-remote.js', () => ({
   fetchManagedMcpServers: vi.fn().mockResolvedValue([]),
 }));
 vi.mock('../../../../providers/integration/setup-ui.js', () => ({ displaySetupInstructions: vi.fn() }));
-vi.mock('../../../../providers/plugins/sso/sso.auth.js', () => ({ CodeMieSSO: vi.fn() }));
+vi.mock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+  resolveSSOAuth: vi.fn(),
+  resolveSSOAuthForUrl: vi.fn(),
+}));
 vi.mock('../../../../cli/commands/skills/setup/sync.js', () => ({
   syncRegisteredSkills: vi.fn().mockResolvedValue(undefined),
 }));
@@ -129,9 +128,8 @@ function emptyResult(backupDir: string | null = null): { backupDir: string | nul
 async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
   const { ConfigLoader } = await import('../../../../utils/config.js');
   const { ProviderRegistry } = await import('../../../../providers/index.js');
-  const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-  const { checkStatus } = await import('../daemon-manager.js');
-  const { spawnDaemon } = await import('../daemon-spawn.js');
+  const { resolveSSOAuth, resolveSSOAuthForUrl } = await import('../../../../providers/plugins/sso/auth/index.js');
+  const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
   const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
   vi.mocked(ConfigLoader.load).mockResolvedValue({
     name: 'p',
@@ -144,9 +142,23 @@ async function setupHappyMocks(provider = 'ai-run-sso'): Promise<void> {
     name: 'ai-run-sso',
     authType: 'sso',
   } as ReturnType<typeof ProviderRegistry.getProvider>);
-  vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-    return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 't' }) };
-  } as unknown as typeof CodeMieSSO);
+  // One SSO-backed profile and a login with its environment and owner: the background destination connect saves.
+  vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+    [{ name: 'p', profile: { provider } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+  );
+  const login = {
+    type: 'cookie' as const,
+    apiUrl: 'https://x.example.com/code-assistant-api',
+    url: 'https://x.example.com',
+    headers: { cookie: 'session=c' },
+    authValue: 'session=c',
+    fingerprint: 'fp',
+    cookies: { session: 'c' },
+    email: 'u@example.com',
+    source: 'store' as const,
+  };
+  vi.mocked(resolveSSOAuth).mockResolvedValue(login);
+  vi.mocked(resolveSSOAuthForUrl).mockResolvedValue(login);
   vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
   vi.mocked(spawnDaemon).mockResolvedValue({
     pid: process.pid,
@@ -190,16 +202,25 @@ function spyConsole(): { restore: () => void; err: () => string } {
 describe('connectTargets: Bedrock settings conflict gate', () => {
   let console_: ReturnType<typeof spyConsole>;
 
-  beforeEach(() => {
+  let home: string;
+
+  beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     process.exitCode = 0;
     console_ = spyConsole();
+    // The background destination a connect saves stays in this test's own home.
+    home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
+    vi.stubEnv('CODEMIE_HOME', home);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     console_.restore();
     process.exitCode = 0;
+    vi.unstubAllEnvs();
+    // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+    await (await import('../../../../utils/logger.js')).logger.close();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('warns only for Claude Code analytics alone: no prompt, no paths, flow connect-otlp-only', async () => {
@@ -352,8 +373,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
       await setupHappyMocks();
       const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
       vi.mocked(detectAndAsk).mockResolvedValue({ kind: 'stop', reason, guidance: `GUIDANCE for ${reason}` });
-      const { checkStatus } = await import('../daemon-manager.js');
-      const { spawnDaemon } = await import('../daemon-spawn.js');
+      const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
       const { writeDesktopConfig } = await import('../connectors/desktop.js');
       const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
       const { connectTargets } = await import('../connect-orchestrator.js');
@@ -389,7 +409,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     await setupHappyMocks();
     const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     vi.mocked(detectAndAsk).mockResolvedValueOnce({ kind: 'stop', reason: 'cancel', guidance: 'BOTH CANCELLED' });
-    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await expect(
@@ -407,7 +427,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     const { applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
     const { syncPluginSkills } = await import('../../../../cli/commands/skills/setup/sync-plugin.js');
-    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: { claudeDesktop: true } });
@@ -435,7 +455,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     await setupHappyMocks();
     const { applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     vi.mocked(applyConsented).mockResolvedValue(emptyResult('/backups/claude-1'));
-    const { spawnDaemon } = await import('../daemon-spawn.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(spawnDaemon).mockRejectedValue(new Error('daemon did not start'));
     const { connectTargets } = await import('../connect-orchestrator.js');
 

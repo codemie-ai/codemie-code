@@ -20,6 +20,7 @@ import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { currentGeneration, scopeViolation } from '@/agents/core/evidence/session-scope.js';
 import { hasPendingOwnerSession } from '@/agents/core/evidence/owner-pending.js';
 import { isDaemonAlive, readState } from '@/cli/commands/proxy/daemon-manager.js';
+import { readsDaemonState } from '@/agents/core/destination-source.js';
 import { isRestartableState } from '@/cli/commands/proxy/otlp-cold-start.js';
 import { resolveProjectAtCwd } from '@/agents/core/event-fields/identity-fields.js';
 import { COPILOT_CLI_OTLP_AGENT_NAME } from './copilot-cli-otlp.constants.js';
@@ -123,24 +124,24 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   }
 
   /**
-   * A recorded session stops spooling when its stop marker exists or its project/generation no longer matches
-   * the record (same rule as Claude's gate). Unrecorded sessions are untouched; anything unreadable fails closed.
+   * A recorded session stops spooling when its stop marker exists or its project/generation no longer matches the record (same rule as
+   * Claude's gate). Unrecorded sessions are untouched; anything unreadable fails closed; an untold consent spools nothing and writes no marker.
    */
   protected override async transitionGate(input: CopilotCliHookInput): Promise<'continue' | 'stop' | 'retry-after-proxy-start'> {
     try {
       const proven = copilotRouteProof(isManagedSession(input.sessionId)) !== undefined;
       // Sticky attribution: a session the evidence store knows keeps its claim only while the route is still proven.
-      const id = await currentEvidenceIdentity();
+      const id = await currentEvidenceIdentity(this.destination);
       // A session-wide existence check is only a stop signal: it never authorizes anything.
       if (!id) {
         if (!(await isKnownSession(input.sessionId))) return 'continue';
         if (!proven) return 'stop';
         if (await hasPendingOwnerSession(input.sessionId)) return 'continue';
+        // A session-proxy hook names its login from its destination, not the daemon: no proxy start can change that.
+        if (!readsDaemonState(this.destination)) return 'stop';
         // Credentials are resolved from daemon state. Start the proxy, then recheck the session before it can spool.
         const state = await readState();
-        return !state || (!isRestartableState(state) && !(await isDaemonAlive(state)))
-          ? 'retry-after-proxy-start'
-          : 'stop';
+        return !state || (!isRestartableState(state) && !(await isDaemonAlive(state))) ? 'retry-after-proxy-start' : 'stop';
       }
       const key = recordKey(id.api_identity, id.owner_hash, input.sessionId);
       const found = await readRecord(key);
@@ -161,6 +162,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
         generation,
       });
       if (!violation) return 'continue';
+      if (violation === 'unknown') return 'stop';
       await writeStop(key, violation, input.sessionId);
       return 'stop';
     } catch (err) {
@@ -172,7 +174,10 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   protected async isTracked(input: CopilotCliHookInput): Promise<boolean> {
     // The connector scope applies to managed and native sessions alike; both are labelled
     // through `entrypoint` and counted once, by Copilot's own session id.
-    const decision = await evaluateCopilotAnalyticsGate(this.name, input.cwd);
+    const policy = this.trackingPolicy;
+    const decision = policy
+      ? await evaluateCopilotAnalyticsGate(this.name, input.cwd, policy)
+      : await evaluateCopilotAnalyticsGate(this.name, input.cwd);
     this.gateReason = decision.tracked ? undefined : decision.reason;
     return decision.tracked;
   }

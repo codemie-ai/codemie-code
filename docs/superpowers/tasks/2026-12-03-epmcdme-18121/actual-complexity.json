@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 10,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Concurrency race in refreshPolicy (policy-cache.ts) where clock reads around a concurrent refresh yield negative policy age; subtle timing behavior but small, easily reverted change." },
+    { "dimension": "component_scope", "reason": "Single module (policy-cache.ts) in the otlp-spool proxy plugin plus its test file." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

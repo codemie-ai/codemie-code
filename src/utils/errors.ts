@@ -12,6 +12,20 @@ export class ConfigurationError extends CodeMieError {
   }
 }
 
+/**
+ * There is no CodeMie session, or it expired: the user has to sign in. `reason` tells the two apart,
+ * so callers match on the class, never on the wording.
+ */
+export class SignInRequiredError extends ConfigurationError {
+  constructor(
+    message: string,
+    readonly reason: 'missing' | 'expired',
+  ) {
+    super(message);
+    this.name = 'SignInRequiredError';
+  }
+}
+
 /** A client application (e.g. VS Code Insiders) is not installed on this machine: its user data directory is missing. */
 export class ClientNotInstalledError extends ConfigurationError {
   constructor(message: string) {
@@ -31,6 +45,13 @@ export class AgentInstallationError extends CodeMieError {
   constructor(agentName: string, reason: string) {
     super(`Failed to install agent ${agentName}: ${reason}`);
     this.name = 'AgentInstallationError';
+  }
+}
+
+export class AgentUninstallationError extends CodeMieError {
+  constructor(agentName: string, reason: string) {
+    super(`Failed to uninstall agent ${agentName}: ${reason}`);
+    this.name = 'AgentUninstallationError';
   }
 }
 
@@ -96,18 +117,6 @@ export class SyncSchedulerRegisterError extends CodeMieError {
   ) {
     super(message);
     this.name = 'SyncSchedulerRegisterError';
-  }
-}
-
-/** Claude Code settings already hold values the writer would replace; `foundEnv` holds the runtime env keys' values
- * found there that differ from the ones asked for. */
-export class ClaudeCodeSettingsConflictError extends ConfigurationError {
-  constructor(
-    message: string,
-    public readonly foundEnv: Record<string, string>
-  ) {
-    super(message);
-    this.name = 'ClaudeCodeSettingsConflictError';
   }
 }
 

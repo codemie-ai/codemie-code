@@ -18,6 +18,7 @@ export const copilotHookLifecycle: OtlpHookLifecycle = {
   beforeSessionTicks: recoverMissingSessionEnds,
   skipAppend: lateSessionEndSkip,
   afterBatchAccepted: scheduleCopilotUsageEnrichment,
+  pendingWork: settlePendingEnrichments,
 };
 
 /**
@@ -44,9 +45,18 @@ const SUMMARY_TYPE = 'agent.session.summary';
 /** In-flight or completed enrichments keyed by session + sessionEnd timestamp (a resumed session ends again). */
 const scheduled = new Set<string>();
 
+/** Enrichments still running: a stopping proxy waits for them (bounded by its caller) before its final tick. */
+const inFlight = new Set<Promise<void>>();
+
 export function resetScheduledForTests(): void {
   scheduled.clear();
   inspected.clear();
+  inFlight.clear();
+}
+
+/** Resolves once every enrichment running now has settled (never rejects). */
+export async function settlePendingEnrichments(): Promise<void> {
+  await Promise.allSettled([...inFlight]);
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -239,20 +249,18 @@ function runEndedOrSuperseded(records: Record<string, unknown>[], startMs: numbe
 
 /**
  * For the hook-ingest append: a batch made only of `agent.session.end` events that a recovered end already
- * covers is skipped (decided under the session lock, so it cannot race the recovery's own append). The records
- * looked at are the spool's followed by `moreRecords()` (the session's records kept elsewhere, none by default).
+ * covers is skipped (decided under the session lock, so it cannot race the recovery's own append).
  * `undefined` = nothing to check, append as usual.
  */
 export function lateSessionEndSkip(
   agentName: string,
   sessionId: string,
-  events: Record<string, unknown>[],
-  moreRecords: () => Promise<Record<string, unknown>[]> = async () => []
+  events: Record<string, unknown>[]
 ): (() => Promise<boolean>) | undefined {
   if (agentName !== COPILOT_CLI_OTLP_AGENT || events.length === 0) return undefined;
   if (!events.every((e) => typeof e === 'object' && e !== null && e['type'] === SESSION_END_TYPE)) return undefined;
   return async () => {
-    const records = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
+    const records = await readHookRecordsLocked(sessionId);
     if (!records.some((record) => record['type'] === SESSION_END_TYPE &&
       record['event_id'] === recoveredEndId(sessionId, String(record['timestamp'])))) return false;
     const windows = Number.isFinite(runStartAt(records, Infinity))
@@ -401,10 +409,12 @@ function scheduleEnrichment(
     scheduled.delete(key);
     inspected.delete(sessionId);
   };
-  void enrich()
+  const running: Promise<void> = enrich()
     .then((outcome) => {
       if (outcome !== 'enriched' && outcome !== 'duplicate') retry();
       logger.debug('[otlp-ingest] copilot usage enrichment', ...sanitizeLogArgs({ sessionId, outcome }));
     })
-    .catch(retry);
+    .catch(retry)
+    .finally(() => inFlight.delete(running));
+  inFlight.add(running);
 }

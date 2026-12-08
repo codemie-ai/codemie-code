@@ -120,8 +120,6 @@ codemie proxy reset-mcp-auth --claude-desktop   # Clear Claude Desktop's saved M
 
 **After an update.** A daemon started by an older CLI is replaced on its own port by `proxy connect`, `proxy start`, `proxy restart` and a hook's cold start: a hook and `proxy start` start the new daemon from the old one's own state, `proxy restart` keeps its port and key, and `proxy connect` starts it from the profile it connects with, as a connect always does. Claude Code's `UserPromptSubmit` and `PostCompact` hooks keep a live older daemon for that prompt. `proxy connect`, `proxy start` and `proxy restart` then move every client that still holds the bare gateway key to its own key and print one line per client with the application to restart; a config that cannot be written gives one warning line and does not fail the command. After a reboot nothing starts the daemon but a hook or a typed command: run `codemie proxy start`. After a downgrade to an older CLI run `codemie proxy connect` again with that CLI: its daemon accepts the bare gateway key only.
 
-**On a machine in the local mode** (the local analytics mode, turned on by `codemie analytics sync install` — or, once, by the scheduled run of an install made by a CLI that had no local mode — on a machine with no CLI profile where it set up a supported client, see [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode)) the daemon is the local proxy, started with `--mode local`: no upstream, no profile. `proxy start` starts it (honouring `--port`) or prints `The local analytics proxy is running on <url>.`; `proxy restart` stops it and starts it on its port; both refuse `--profile`. `proxy stop` stops it until the next hook event. `proxy connect` and `proxy disconnect` refuse with `This machine runs the local analytics mode of \`codemie analytics sync\`. Run \`codemie analytics sync uninstall\` first.` `codemie setup` refuses with the same line before its first prompt. Every `codemie-<agent>` launcher and `codemie --task` refuse before the agent starts with `This machine runs the local analytics mode of \`codemie analytics sync\`. Run \`codemie analytics sync uninstall\` first, then \`codemie proxy connect\`.` — `--version` and `health` of a launcher still answer.
-
 **Model list.** The connector writes no model list into the Desktop config. Desktop asks the daemon's `GET /v1/models` on every start, and the daemon answers from the CodeMie catalog of the profile's project: every Claude model the project allows plus every router that routes only to Claude models, each under its CodeMie name. The newest preferred Opus, Sonnet and Haiku come first (the first is Desktop's default), then the routers, then the rest in catalog order. Non-Claude models the profile opted into with `codemie-claude models select` come last. After the project's Models tab changes, quit and reopen Claude Desktop; `connect` does not need to run again. The daemon must be running when Desktop starts, otherwise the picker stays empty until Desktop retries.
 
 ### VS Code BYOK custom endpoint
@@ -285,8 +283,6 @@ After the config is written, quit and reopen Claude Desktop.
 
 **`codemie proxy doctor`** prints one heading per section, in this order: `Daemon`, `Authentication and upstream`, `Clients`, `Analytics connectors`, `Analytics delivery`, `Claude Desktop collection`, `Environment` (an older CodeMie CLI first on `PATH`). Every section shows at least one line; when there is nothing to report it is an `ok` or `info` line, e.g. `None connected` with `no analytics collected — run: codemie proxy connect --claude-otlp (or --copilot-otlp)` under `Analytics connectors`. With nothing connected and the daemon stopped, only the `Daemon` line names `codemie proxy connect` and nothing is an error. A repair command for an analytics connector names `--scope user` for a connector in user scope and no `--scope` for one in project scope, so its project list is kept (`--scope project` would add the current directory). The report ends with one count line, e.g. `2 warnings, 0 errors`; the exit code is 1 only when a section is an error. `--json` carries every section with its `id`.
 
-On a machine in the local mode the doctor has no `Authentication and upstream` and no `Analytics delivery` group, and adds a `Local analytics` group (section id `local`) after `Analytics connectors`: the analytics folder (`Local analytics folder: <n> sessions, newest <time>`, or a warning when it is missing), the scheduled job of the saved name (`ok` when registered, an error when not, and an error when the Node or the CLI it runs is gone — read from the registered job, or from the paths the install saved when the job cannot be read back), the Node and the CLI of each Copilot hook (an error when either is gone), a warning for each supported client that is on the machine and is not set up for the mode (`<client> is on this machine and is not set up for the local mode`, with the reason when the client's own config gives one — a `settings.json` that does not parse, for one), and per target the last run (a warning when it failed, or when its log line carries a warning: a part of the run not built, sessions left out, the marker not saved) and the last delivery (`Nothing delivered yet to <target>` before the first, which is no problem; a warning when the delivery marker cannot be read). Its fixes name `codemie analytics sync install`, `codemie analytics sync run` or the marker file to remove, never `proxy connect`; the daemon line reads `local analytics mode`, and a stopped daemon's fix is `codemie proxy start, or the next Claude Code or Copilot event starts it`.
-
 **`codemie proxy doctor` with Claude Desktop connected** reports Claude Desktop collection:
 
 | Finding | Meaning |
@@ -300,13 +296,31 @@ On a machine in the local mode the doctor has no `Authentication and upstream` a
 
 Prints facts only: `Status` (`running, healthy`, `running but UNHEALTHY` or `stopped`), `URL`, `Port`, `API Key`, `Client keys`, `Profile`, `Project` (when set), `Version` (the CLI version the daemon was started by, `older CLI` for a daemon of an older CLI) and `Uptime`. The gateway key is masked as `****` on the `API Key` and `Client keys` lines and in `--json`; `--show-key` shows it in full. When `codemie proxy doctor` would report a warning or an error, one more line follows: `Issues found — run: codemie proxy doctor`. Client port and key mismatches, Claude Desktop collection, analytics delivery, the Claude Code OTLP endpoint and an older CLI on PATH are reported by `codemie proxy doctor`, not here.
 
-After `Project` (the daemon's own project, which labels model requests and is unchanged), the text output prints the **analytics project**: `Analytics project: <name> (profile <p>)`, the CodeMie project OTLP analytics sessions are attributed to. It comes from the proxy profile's record in the global config only (an own project, else the shared project; a profile defined only in a repository has none). When the profile has none it prints a warning that sessions fall back to the folder's project. A stopped proxy prints the same line for the profile the next hook would start it on; with no proxy state and no connection record it adds `codemie proxy connect --profile <yours>`. A folder you connected for work consent with another project is listed as covering the analytics project (`Consent for <folder> (granted for project <X>) covers the analytics project <P>`): no new grant is needed. `proxy start`, `proxy connect`, `proxy restart` and `codemie proxy doctor` (under `Analytics connectors`) print the same report; the local mode prints none.
+After `Project` (the daemon's own project, which labels model requests and is unchanged), the text output reports the **background destination** saved by `proxy connect`: its project and environment, whether its sessions are held, and the consent answer; the lines are listed in [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#the-background-destination).
 
 `--json` prints `status` (`healthy` or `unhealthy`), `apiKey` (masked unless `--show-key`), `url`, `port`, `profile`, `project` (when set), `version` (`null` for a daemon of an older CLI) and `uptimeSec`; a stopped daemon prints `{"status":"stopped"}`. It never prints the `Issues found` line.
 
-On a machine in the local mode `proxy status` prints no `Client keys` and no `Profile` line and runs no authenticated check, and the next steps after `proxy stop` and a stopped status are `codemie proxy start`, `codemie analytics sync status` and `codemie proxy doctor`.
-
 The earlier deep-check option of `proxy status` is deprecated (removal on 2026-12-31): it still runs the authenticated upstream check and prints a notice to stderr; use `codemie proxy doctor`. The `inspect desktop` subcommand is deprecated the same way; use `codemie proxy doctor --verbose`, which shows Claude Desktop's storage directories, its recent sessions and whether each was ingested. See the Deprecated section of the CHANGELOG.
+
+#### Per-session lines
+
+`codemie proxy analytics status` and `codemie proxy doctor` list every analytics session the proxy's queue still holds, one line each: the spool root, every destination segment of the spool and the queue of batches held for a login, a session found in more than one of them shown once. Waiting sessions come first, then the rest, by session id. Text output prints at most 50 lines, then `… and <n> more`. A line reads `<session id> · <project> · <environment> · <last delivery> · <state>`:
+
+- **project** — the session's recorded destination, else its own recorded project, else `unknown`;
+- **environment** — the recorded destination's, else the background destination's for a session held for a login or in its segment; a session at the spool root shows the background destination's environment marked `(current destination)`; else `unknown`;
+- **last delivery** — `last delivery <ISO time>`, the last time CodeMie accepted a batch of the session (hooks-only or partly accepted batches count, a discard does not), or `no delivery recorded` (a session recorded before this version included); while the running proxy was started by an older CLI every line reads `last delivery unknown (codemie proxy restart)`;
+- **state** — at most one, with the command that resolves it:
+
+| State | When | Command |
+| --- | --- | --- |
+| `Waiting for login` | a batch held for a login: of the background destination | `codemie profile login --url <its login address>` |
+| `Waiting for login` | a batch held with no background destination saved, or for another destination | `codemie proxy connect` |
+| `Waiting for consent` | held for lack of consent for a personal subscription | `codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands` |
+| `Rejected by backend` | CodeMie refused the session: its stop code (`contract_unsupported`, `consent_invalid`, `requires_session`, `response_unverified`), its reason text, or the HTTP code of a rejected delivery | — |
+| `Not sent yet` | held for any other reason, a delivery failure that is retried, or unsent data | — |
+| `no state` | nothing unsent | — |
+
+`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason` and `command`.
 
 #### `codemie proxy clients`
 
@@ -336,8 +350,6 @@ Analytics connectors:
 | Copilot CLI | the `copilot` binary (or the command `CODEMIE_COPILOT_BIN` names) is on `PATH`; a `CODEMIE_COPILOT_BIN` that is a path (absolute, or relative to the current directory) is found when that file exists |
 
 A found client reads `not connected — run: codemie proxy connect <the flag of its vendor>` (`--claude-otlp` or `--copilot-otlp`); one that is not found reads `not found — run: codemie proxy connect <the flag of its vendor>`, which configures it so it works once installed. With VS Code Insiders alone the extension's hint names `codemie proxy connect --claude-otlp --insiders`. Under a daemon of an older CLI a found client reads `not connected` with no command: the restart `codemie proxy doctor` names comes first. A Claude Desktop whose config is a local gateway with a key this proxy does not accept reads `points at a local gateway with a key this proxy does not accept — if it should use CodeMie, run: codemie proxy connect --claude-otlp`. A binary is looked up with `which` / `where.exe` under a 3-second limit; a lookup that runs out, or whose `which` / `where.exe` fails to start, counts as found. Whether a row is connected comes from the same table `codemie proxy disconnect --all` and the doctor client section read.
-
-On a machine in the local mode a row that is not connected names `codemie analytics sync install`, which writes the hooks of every client it finds.
 
 `--json` prints `{"clients": [...]}`, one entry per row with `id`, `kind` (`client` or `analytics-connector`), `label`, `flag`, `connected`, `configLocation`, `analytics` and, when set, `scope` and `error`. The entry of an analytics client also carries `found` and, while it is not connected, `hint` (the text the row shows).
 
@@ -488,21 +500,25 @@ All external agents share the same command pattern:
 codemie-claude "message"         # Claude Code agent
 codemie-claude-acp               # Claude Code ACP (invoked by IDEs)
 codemie-codex-acp                # Codex ACP (invoked by IDEs)
-codemie-gemini "message"         # Gemini CLI agent
-codemie-gemini-acp               # Gemini CLI ACP (invoked by IDEs)
+codemie-agy --task "message"     # Antigravity CLI agent
+codemie-agy-acp                  # Antigravity CLI ACP (invoked by IDEs)
+codemie-gemini "message"         # Deprecated: runs codemie-agy
+codemie-gemini-acp               # Deprecated: runs codemie-agy-acp
 codemie-opencode-acp             # OpenCode ACP (invoked by IDEs)
 
 # Health checks
 codemie-claude health
+codemie-agy health
 codemie-gemini health
 
-# Note: codemie-claude-acp, codemie-codex-acp, codemie-gemini-acp, and
-# codemie-opencode-acp don't have interactive mode or health check — they're
+# Note: codemie-claude-acp, codemie-codex-acp, codemie-agy-acp, codemie-gemini-acp,
+# and codemie-opencode-acp don't have interactive mode or health check — they're
 # designed to be invoked by IDEs via ACP protocol
 
 # With configuration overrides
 codemie-claude --model claude-sonnet-4-6 --api-key sk-... "review code"
 codemie-gemini -m gemini-2.5-flash --api-key key "optimize performance"
+codemie-agy -m claude-sonnet-4-6 --task "optimize performance"   # any CodeMie catalog model
 # With profile selection
 codemie-claude --profile personal-openai "review PR"
 codemie-gemini --profile google-direct "analyze code"
@@ -510,6 +526,7 @@ codemie-gemini --profile google-direct "analyze code"
 # Agent-specific options (pass-through to underlying CLI)
 codemie-claude --context large -p "review code"      # -p = print mode (non-interactive)
 codemie-gemini -p "your prompt"                      # -p for gemini's non-interactive mode
+codemie-agy --output-format json -p "your prompt"    # agy flags pass through unchanged
 
 # Implement planned task without asking any questions (silent mode)
 codemie-claude --task "Implement task 1" --silent --dangerously-skip-permissions --output-format stream-json --verbose
@@ -564,6 +581,7 @@ Each agent maps `--task` to its own non-interactive mechanism:
 |-------|------------------------|-----------|
 | `codemie-claude` | `-p <prompt>` (print mode) | Runs prompt, prints output, exits |
 | `codemie-codex` | `codex exec <prompt>` | Runs task via `exec` subcommand, exits |
+| `codemie-agy` | `-p <prompt>` | Runs prompt, prints output, exits |
 | `codemie-gemini` | `-p <prompt>` | Runs prompt, prints output, exits |
 | `codemie-opencode` | `opencode run <prompt>` | Runs task via `run` subcommand, exits |
 
@@ -572,6 +590,9 @@ Each agent maps `--task` to its own non-interactive mechanism:
 ```bash
 # Claude
 codemie-claude --task "Summarize the recent changes in this repo"
+
+# Antigravity CLI
+codemie-agy --task "Explain the architecture of this project"
 
 # Gemini
 codemie-gemini --task "Explain the architecture of this project"
@@ -585,6 +606,7 @@ codemie-opencode --task "Review the code in src/ for security issues"
 ```bash
 codemie-claude --profile work --task "Fix the failing tests"
 codemie-gemini --model gemini-2.5-flash --task "Generate a changelog for this release"
+codemie-agy --model claude-sonnet-4-6 --task "Generate a changelog for this release"
 ```
 
 ### Reasoning Effort (`--reasoning-effort`)
@@ -602,6 +624,7 @@ A level outside an agent's supported range is **clamped to the nearest supported
 | `codemie-claude` | `--effort <level>` | low, medium, high, xhigh, max | `minimal` → `low` |
 | `codemie-codex` | `--config model_reasoning_effort=<level>` | minimal, low, medium, high, xhigh | `max` → `xhigh` |
 | `codemie-opencode` | model variant (`provider/model#<level>`) | Responses API models: minimal, low, medium, high, xhigh; other models: low, medium, high | clamped to the model's list (`max` → `xhigh` or `high`, `minimal` → `low`) |
+| `codemie-agy` | — (not supported; pass agy's own `--effort <level>`) | — | flag ignored, warns on stderr |
 | `codemie-gemini` | — (not supported) | — | flag ignored, warns on stderr |
 
 ```bash
@@ -632,6 +655,7 @@ Each agent maps `--resume` to its native resume mechanism (headless forms shown)
 | `codemie-claude` | `claude -r <id> -p <prompt>` |
 | `codemie-codex` | `codex exec resume <id> <prompt>` |
 | `codemie-opencode` | `opencode run <prompt> -s <id>` |
+| `codemie-agy` | `agy --conversation <id> -p <prompt>` |
 
 Omit `--task` to resume in interactive mode instead.
 
@@ -644,6 +668,7 @@ For `codemie-claude` you can pass either the CodeMie session id (the one `codemi
 | `codemie-claude` | the CodeMie id from `codemie log list-sessions`, or Claude's session filename in `~/.claude/projects/<project>/<id>.jsonl` |
 | `codemie-codex` | the `<id>` in the rollout filename under `~/.codex/codemie/home/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl` |
 | `codemie-opencode` | the `id` field from `opencode session list --format json` (e.g. `ses_…`) |
+| `codemie-agy` | the conversation id: the folder name in `~/.gemini/antigravity-cli/brain/<id>/` |
 
 An unknown or expired session id is passed straight through to the underlying CLI, which reports the error and exits with a non-zero status.
 
@@ -682,8 +707,6 @@ codemie-claude \
 ```
 
 ### Headless Mode with JWT Authentication
-
-A machine in the local analytics mode refuses every launcher, `--jwt-token` included, until `codemie analytics sync uninstall`.
 
 For CI/CD environments where SSO login is not possible, combine `--task` with `--jwt-token`:
 
@@ -824,7 +847,7 @@ preset), per-agent toggles, and a project selector. A **light/dark theme switch*
 in the bottom-left and persists your choice (defaults to dark).
 
 **Cost estimation** is computed at report time: for each session the native agent log
-(Claude, Claude Desktop, Gemini, …) is re-parsed for token usage and priced against
+(Claude, Claude Desktop, Gemini, Antigravity CLI, …) is re-parsed for token usage and priced against
 `src/utils/pricing.json`. Claude Desktop (the native Anthropic
 subscription app, local-agent mode) is included — its `audit.jsonl` carries an
 authoritative per-model usage rollup that is matched against the pricing table. The
@@ -836,7 +859,7 @@ agent has no usage reader yet (codex/opencode degrade gracefully), are shown as
 activity and no token usage is dropped and counted in neither.
 
 **Native session discovery (always on).** `codemie analytics` (terminal and `--export`)
-scans native agent logs (Claude Code, Codex, Gemini, GitHub Copilot CLI, Pi and oh-my-pi — see
+scans native agent logs (Claude Code, Codex, Gemini, Antigravity CLI, GitHub Copilot CLI, Pi and oh-my-pi — see
 [`docs/ANALYTICS-REPORT.md#session-provenance`](ANALYTICS-REPORT.md#session-provenance)) and deduplicates them by path against
 tracked sessions. By default only sessions CodeMie launched are counted; pass
 `--include-external` to also count sessions from agents run directly — e.g. the plain
@@ -1038,9 +1061,7 @@ exists and is neither the previously installed job nor the platform default, ins
 that it will be deleted and overwritten: it asks `y/N` (default No) when you typed the name
 at the prompt, and otherwise refuses unless `--force` is given. `status` prints the resolved
 name as `OS job name`; `uninstall` and `status` resolve it from saved settings (an unreadable
-file is reported, not guessed); in the local mode an `uninstall` whose settings are gone or hold `{}`
-finds the sync jobs of its own home by their command instead, whatever their name, and its summary
-has a line for each. `bootstrap` asks for an optional name and prints `--task-name`
+file is reported, not guessed). `bootstrap` asks for an optional name and prints `--task-name`
 in the install command. Manual `launchctl`/`systemctl`/`schtasks` commands must use the
 resolved name.
 
@@ -1058,23 +1079,6 @@ time, lookback, policy, the webhook host, the last run's time and outcome (parse
 log), and the last successful send (the marker) — or "not installed"/"never" where nothing
 has run yet. **`uninstall`** removes the OS job and the settings file; the last-sent marker
 and the run log are kept.
-
-**Local analytics mode.** On a machine whose CodeMie CLI config holds no profile (and where no
-CodeMie proxy runs with an upstream), `install` turns on the local mode: it saves `local: true`,
-starts the local proxy and writes the hooks of Claude Code, Copilot CLI and Copilot Chat when it
-finds them, with no sign-in; the job then delivers `codemie-analytics-<email slug>-<8 hex digits>-<UTC date>.otlp.jsonl.gz` (the digits: a hash of the email and the machine's installation id) from
-`~/.codemie/analytics/sessions/`, cut into `.part-<k>-of-<n>.otlp.jsonl.gz` files no larger than 70 MB when one
-would be larger, beside the JSON report, which it goes on delivering as on any other machine. When it finds none of the three clients it registers the job without the mode, says so in its summary (`Local mode: not turned on — no supported client could be set up …; the JSON report is delivered`) and the machine delivers the JSON report alone; on a machine that is local already such an install fails and changes nothing. A scheduled `run` of an install made by a CLI that had no local mode turns the mode on the same way, once (`localSwitchTried` in the settings; a `run` started by hand never does), and writes `ok local analytics mode turned on: …` or `ok local analytics mode not turned on: …` into the run log before the run's own line — with `warn` in place of `ok` when a client that was found could not be set up or a step failed. On a machine with a profile it prints
-`Local analytics mode not turned on: this machine has a CodeMie CLI profile (<names>). To turn it on, delete the profile and run this command again.` and works as
-above; on a machine that is local already and has a profile or a CodeMie proxy with an upstream by then it ends ``Install failed: This machine runs the local analytics mode and has a CodeMie CLI profile (<names>). Delete the profile, or run `codemie analytics sync uninstall` to leave the local mode.`` (the proxy's own text for a proxy) and changes nothing. `status` adds `Mode: local — delivers the OTLP files of <the analytics folder> beside the JSON report` (the folder by its real path, `~/.codemie/analytics/sessions` unless `CODEMIE_HOME` moves it);
-`uninstall` also removes the hooks, the local proxy and the local spool, then the job and the
-settings, and the exclusion marks last, and keeps the analytics folder; it removes them as well on
-a machine with no profile whose settings no longer say `local`, when something of the local mode
-is still there. With `CODEMIE_HOME` set, `install` writes its absolute path into the job's
-environment and into the `env` of each client's hooks, and `uninstall` is run with the same value.
-The job and the Copilot hooks record the `node` that `PATH` resolves when it is the running binary;
-`status` prints `Sync email: <email>` and a line when the job's Node or CLI is gone. See
-[ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#local-analytics-mode).
 
 See [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync) for the
 full per-platform scheduler detail, the run log line format, and the delivery contract.
@@ -1394,9 +1398,7 @@ For implementation details including the SSO proxy plugin, URL rewriting, and SS
 
 ### `codemie setup`
 
-Interactive configuration wizard for setting up AI providers. On a machine in the local analytics
-mode it stops before its first prompt and names `codemie analytics sync uninstall`
-([ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#limitations)).
+Interactive configuration wizard for setting up AI providers.
 
 **Usage:**
 ```bash
@@ -1421,6 +1423,7 @@ codemie setup skills [options]
 
 **Options:**
 - `--profile <name>` - Profile to use (defaults to active profile)
+- `--agent <agents>` - Target agent(s), comma-separated: claude, codex, gemini, agy (`agy` writes to `.agents/skills` locally or `~/.agents/skills` globally)
 - `-v, --verbose` - Enable verbose debug output
 
 **Workflow:**
@@ -1432,6 +1435,7 @@ codemie setup skills [options]
 - Browse all skills available in your CodeMie account
 - Register selected skills as Claude Code `/skill-name` slash commands
 - Unregister skills you no longer need
+- Per agent: the list checks the skills that the agents being set up (`--agent`) have. Checking or unchecking a skill changes it for those agents only; a skill another agent has stays registered for that agent.
 - Global vs. local scope (local config overrides global per-repository)
 - Auto-sync on agent startup — SKILL.md files are refreshed with the latest content from the platform each time Claude starts
 
@@ -1451,6 +1455,7 @@ codemie setup assistants [options]
 
 **Options:**
 - `--profile <name>` - Profile to use (defaults to active profile)
+- `--agent <agents>` - Target agent(s), comma-separated: claude, codex, gemini, agy (`agy` writes to `.agents/skills` locally or `~/.agents/skills` globally)
 - `--project <project>` - Filter assistants by project name
 - `--all-projects` - Show assistants from all projects
 - `-v, --verbose` - Enable verbose debug output
@@ -1465,6 +1470,7 @@ codemie setup assistants [options]
 
 **Features:**
 - Assistants are registered **with their tools and MCP servers** (unlike platform skills)
+- Per agent: the list checks the assistants that the agents being set up (`--agent`) have. Checking or unchecking an assistant changes it for those agents only; an assistant another agent has stays registered for that agent.
 - Global vs. local scope (local config overrides global per-repository)
 - Re-registration on each run keeps assistant definitions up to date
 
@@ -1507,8 +1513,10 @@ codemie install <agent>
 - `claude` - Claude Code (npm-based)
 - `claude-acp` - Claude Code ACP adapter for IDE integration (npm-based)
 - `codex-acp` - Codex ACP adapter for IDE integration (npm-based)
-- `gemini` - Gemini CLI (npm-based)
-- `gemini-acp` - Gemini CLI ACP mode for IDE integration (same `gemini` install)
+- `agy` - Antigravity CLI (native binary; runs Google's `install.sh` / `install.ps1`, always the latest version)
+- `agy-acp` - Antigravity CLI ACP mode for IDE integration (same `agy` install)
+- `gemini` - deprecated: installs and runs `agy` in place of Gemini CLI
+- `gemini-acp` - deprecated: installs and runs `agy-acp` in place of Gemini CLI ACP
 - `opencode` - OpenCode AI assistant (npm-based)
 - `opencode-acp` - OpenCode ACP mode for IDE integration (same `opencode` install)
 
@@ -1555,14 +1563,14 @@ codemie update --check
 # Update Claude Code to latest verified version
 codemie update claude
 
-# Check if Gemini has updates
-codemie update gemini --check
+# Check if Codex has updates
+codemie update codex --check
 
 # Interactive: select which agents to update
 codemie update
 ```
 
-**Note:** This command updates external agents (Claude Code, Gemini, etc.). To update the CodeMie CLI itself, use `codemie self-update`.
+**Note:** This command updates external agents (Claude Code, Codex, etc.). To update the CodeMie CLI itself, use `codemie self-update`. Antigravity CLI is not npm-based and updates itself: `codemie update agy` names `agy update` (with the binary's path when agy is not on PATH), and so does `codemie update gemini` (`codemie-gemini` runs Antigravity CLI). `codemie update` for all agents skips Gemini CLI for the same reason, and names `agy update` when agy is installed.
 
 ### `codemie self-update`
 
@@ -1656,10 +1664,6 @@ codemie doctor [options]
 - Provider connectivity and health endpoints
 - Configuration file validity
 
-On a machine in the local analytics mode the missing profile is the row
-`No CLI profile: this machine is in the local analytics mode`, which fails nothing: the doctor exits
-0 when every other check passes.
-
 ### `codemie profile`
 
 Manage multiple provider configurations and SSO authentication.
@@ -1738,7 +1742,7 @@ Dates are UTC calendar days and must be real calendar dates (`2026-02-30` is rej
 
 **Output Options:**
 - `-v, --verbose` - Show detailed session-level breakdown
-- `--export [format]` - Write a report: `html` (default when bare), `json`, or `both`; any other value is an invalid-format error. The JSON export (`json`, `both`, or `-o <file>.json`) is deprecated: it prints `Deprecated: the JSON analytics export (\`--export json\`).` on stderr, except in a hook or a scheduled run
+- `--export [format]` - Write a report: `html` (default when bare), `json`, or `both`; any other value is an invalid-format error
 - `-o, --output <path>` - Output file or directory (default: `./codemie-analytics-YYYY-MM-DD.{ext}`); a directory target writes each requested format under its default name inside it; given alone (no `--export`/`--open`) it also implies an export, with the format inferred from the path (`.json` → `json`, otherwise → `html`)
 - `--open` - Open the generated HTML report in the default browser (implies `--export html` when `--export` is not given)
 
@@ -1936,7 +1940,7 @@ codemie version
 
 ### Analytics for every client of a vendor
 
-`codemie proxy connect --claude-otlp` turns CodeMie analytics on for every Claude client, whether or not its application is found: it connects Claude Code analytics, Claude Desktop and the VS Code Claude Code extension in one connect, through one daemon. Claude Desktop and the VS Code Claude Code extension are routed through the proxy only when they are not configured yet (the extension when `claude auth status` reports no login and its VS Code settings hold no other route or key, Claude Desktop when it has no applied Claude-3p config and no first-party data directory); a client already configured is left as it is and a line says so (for Claude Desktop the line warns that its sessions are not in CodeMie analytics). `--claude-desktop` and `--vscode-claude-code` always route their client and print that its model requests now go through the gateway, not the Claude login. `codemie proxy disconnect --claude-otlp` removes a route together with the Claude Code hooks, and the client uses its Claude login again. The skip lines name the way to switch a client (`codemie proxy connect --claude-desktop` / `--vscode-claude-code`), and a refreshed route names the way back (`codemie proxy disconnect --vscode-claude-code` / `--claude-desktop`); `codemie proxy clients` shows the extension as `configured (uses your Claude login; model routing unchanged)` (`analytics on (VS Code not installed yet)` with no VS Code), or, when routed, `routed through the proxy` with the disconnect command. `codemie proxy connect --copilot-otlp` connects Copilot Chat and Copilot CLI. On a machine in the local mode both refuse; `codemie analytics sync install` set those clients up.
+`codemie proxy connect --claude-otlp` turns CodeMie analytics on for every Claude client, whether or not its application is found: it connects Claude Code analytics, Claude Desktop and the VS Code Claude Code extension in one connect, through one daemon. Claude Desktop and the VS Code Claude Code extension are routed through the proxy only when they are not configured yet (the extension when `claude auth status` reports no login and its VS Code settings hold no other route or key, Claude Desktop when it has no applied Claude-3p config and no first-party data directory); a client already configured is left as it is and a line says so (for Claude Desktop the line warns that its sessions are not in CodeMie analytics). `--claude-desktop` and `--vscode-claude-code` always route their client and print that its model requests now go through the gateway, not the Claude login. Routing an app by `--claude-otlp` is deprecated: a run in which it routes or refreshes Claude Desktop or the extension prints the deprecation notice on stderr naming `--claude-desktop` / `--vscode-claude-code`, and that routing is removed on 2026-12-31 ([deprecation table](PROXY-AND-ANALYTICS.md#deprecated)). `codemie proxy disconnect --claude-otlp` removes a route together with the Claude Code hooks, and the client uses its Claude login again. Before it changes anything it lists the apps whose CodeMie proxy route it removes (an app whose check failed reads `(could not be checked)` and is removed too) and asks `Remove the CodeMie proxy route from these apps?`; Decline prints `Nothing changed.` and changes nothing, `--yes` asks nothing, a run with no such app asks nothing, and an unattended run without `--yes` still removes them and prints a deprecation notice. The background destination and the consent answer stay. The skip lines name the way to switch a client (`codemie proxy connect --claude-desktop` / `--vscode-claude-code`), and a refreshed route names the way back (`codemie proxy disconnect --vscode-claude-code` / `--claude-desktop`); `codemie proxy clients` shows the extension as `configured (uses your Claude login; model routing unchanged)` (`analytics on (VS Code not installed yet)` with no VS Code), or, when routed, `routed through the proxy` with the disconnect command. `codemie proxy connect --copilot-otlp` connects Copilot Chat and Copilot CLI.
 
 | Flag | Clients | Same as |
 |---|---|---|
@@ -2010,15 +2014,9 @@ The allowlist in `~/.claude/settings.json` is the only source of truth. An empty
 
 #### Personal subscriptions
 
-Sessions billed to a personal Claude subscription are sent only with work consent. `--include-personal-subscriptions` (needs `--claude-otlp`) records it after the setup succeeds: for this repository with `--scope project`, for any repository with `--scope user` or no `--scope`. Without the flag, an interactive run asks `Include analytics from personal Claude subscriptions in this repository?` (or `... in any repository?`) after `Enable Claude Code analytics?` is confirmed; `Decline` records nothing and prints the command to enable it later. Answering yes records the consent right away, so no separate `consent grant` is needed afterwards. With `--yes` nothing is asked and consent is recorded only with the flag.
+Sessions billed to a personal Claude subscription are sent only with consent: one answer, yes or no, per project of the background destination, valid in every folder. A new session gets its consent from that answer or an earlier all-repositories agreement, never from a folder agreement; a session already open keeps a folder agreement that is still stored. `connect --claude-otlp` asks `Include analytics from personal Claude subscriptions for this project, in every folder?` once, only when no answer is stored; `--include-personal-subscriptions` (needs `--claude-otlp`) records a yes after the setup succeeds unless a "no" is stored. How the answer is asked, stored, granted, revoked and listed, and how `resend` shows and releases held sessions, is in [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#consent-per-project).
 
-The same consent is managed with `codemie proxy analytics consent grant [path] [--all]`, `consent revoke [path] [--all]` and `consent list`. Without `--project`, `consent grant` (and the consent `connect` records) is for the **analytics project**, the project the proxy profile's global record gives (see `codemie proxy status`), else the project the folder's configuration resolves; `--project <name>` overrides it. A folder consent granted for another project (for example the folder's own project, before the analytics project moved to the proxy profile) also covers sessions attributed to the proxy profile's analytics project, so nothing has to be granted again after the upgrade; `proxy status` and `proxy doctor` list each such folder. It does not cover a project that only `CODEMIE_PROJECT` or the folder configuration resolves. `--all` covers any repository (shown as `any repository`), cannot be combined with a path or `--project`, and `revoke --all` leaves per-path consents alone.
-
-`codemie proxy analytics resend` releases sessions held locally once what held them is resolved. Today that means sessions held for lack of consent that a consent granted since covers. The proxy sends their queued data on its next pass. A folder consent covers a held session that started in that folder or below it. Only the start folder is checked, so data from other folders of the same project the session worked in before `resend` is sent too. `--all` covers every held session, including those recorded by an earlier version. Sessions recorded before the publication contract, stopped sessions, and data past the 24-hour hold retention are not sent.
-
-`codemie proxy doctor` adds an `On hold:` / `Fix:` pair under `Unsent data` for sessions held back for lack of consent; the fix is `consent grant`, then `resend`.
-
-None of this applies on a machine in the local mode: nothing is held for consent there, `consent` and `resend` need a sign-in and end at `Sign in to CodeMie first`, and the doctor has no `Unsent data`.
+`codemie proxy doctor` adds an `On hold:` / `Fix:` pair under `Unsent data` for sessions held back for lack of consent, with the number of such sessions; the fix is `codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands`.
 
 **Confirmation.** Before the proxy starts or `~/.claude/settings.json` is changed, `connect --claude-otlp` asks once for the Claude Code settings. The prompt shows the profile and the CodeMie URL when configured and, for `--scope project`, a `Repository:` line with the current repository's analytics name (`owner/repo` from the git remote, or `parent/folder` without the drive letter), and then offers **Confirm** or **Decline** in the same list style as `codemie setup`. **Decline** or Ctrl+C stop the command: the proxy is not started, `settings.json` is not written, and the existing allowlist is left untouched (a cancelled prompt is never treated as Global). An already running proxy keeps running. Under `--claude-otlp` the clients the prompt says will be routed are not routed either; a client named by its own flag (`--claude-desktop`, `--vscode-claude-code`) or another target in the same run is still connected.
 
@@ -2027,8 +2025,6 @@ None of this applies on a machine in the local mode: nothing is held for consent
 A `cwd` inside any listed path is tracked (nested directories included). An invalid value stops `connect` before anything is written; fix it manually or rerun with `--overwrite` to discard it. `--overwrite` never edits a valid list.
 
 **How the filter works.** The hook process reads the project allowlist. For an untracked project, a hook exits before starting the proxy or checking SSO, so that hook event is not forwarded. This allowlist does not filter OTel records: the OTel environment is global, and records are exported to the local daemon independently. Before forwarding, the daemon applies its project gate to bind each session to a project and discard unbound or conflicting sessions; its completeness gate (`otlp-spool/completeness-gate.ts`) also never forwards OTel-only sessions. Both gates must allow a session before its records are sent. The allowlist decision is per hook event, so a session may have hooks from its tracked stretches and OTel records from both tracked and untracked stretches.
-
-On a machine in the local mode there is no project gate and no completeness gate: a session with no hook event is deleted from the spool with its telemetry, and a session that fires a hook in an excluded folder is not gathered from then on (its spool is dropped, a return to a tracked folder included). A Claude Code settings file that cannot be read or does not parse, a project filter in it that is not a list of absolute paths, or a hook that names no folder while that filter is not empty is not a filter: that hook is not gathered, and the session goes on once the file reads again.
 
 **Privacy note.** Every Claude Code session, including sessions in untracked projects, exports OTel telemetry (including tool details) to the local daemon. OTel-only sessions from untracked projects are not sent to the backend; after the send wait limit (`OTLP_SEND_MAX_ATTEMPTS` ticks), their data is skipped and later deleted by the sweeper after the abandoned grace period (`OTLP_ABANDONED_SESSION_GRACE_MINUTES`). OTel records from an untracked stretch may be sent if they belong to a session that also has eligible hook data and passes the daemon's project and completeness gates.
 
@@ -2046,11 +2042,11 @@ Allowlist changes apply immediately; the first-time setup needs a Claude Code re
 | `codemie proxy analytics enable` | Resume collection (same connectors as `disable`). |
 | `codemie proxy analytics exclude [path]` | Exclude one project from collection (default: the current project root; without a connector flag, for every connected connector). Takes effect even under Global scope (`[]` allowlist), where no entry can otherwise be removed. Other projects keep working. |
 | `codemie proxy analytics include [path]` | Track a project again (default: the current project root; without a connector flag, for every connected connector). In Project scope it first adds the project to the connector's own tracked list (the `settings.json` allowlist for Claude Code, `~/.codemie/copilot-connectors.json` for Copilot), then removes its exclusion, and confirms it is tracked only after both succeed; if the second step fails it names the step still owed, and a re-run is safe. A project excluded through a parent folder stays excluded: the command says so and names the `include` for the parent. `exclude` and `include` are exact inverses. |
-| `codemie proxy analytics consent grant [path] [--all] [--project <name>] [--yes]` | Authorize sending analytics from personal Claude subscriptions for a folder (default: the current project root). The project defaults to the analytics project (the proxy profile's); `--project` overrides it. `--all` authorizes any repository instead of one path; it can't be combined with a path or `--project`. Claude Code only. |
-| `codemie proxy analytics consent revoke [path] [--all]` | Withdraw the authorization for a folder. `--all` withdraws only the any-repository authorization and leaves per-path ones as they are. |
-| `codemie proxy analytics consent list` | List the authorized folders of the signed-in account (`any repository` for an `--all` grant). |
-| `codemie proxy analytics resend` | Send the data of sessions held for lack of consent once a consent covers them (a folder consent for the session's start folder, or `--all`). Sessions recorded before this version are released only by `--all`. |
-| `codemie proxy analytics status [--json]` | Shows the effective configuration, not delivery health. One `Claude`, `Copilot CLI` or `Copilot Chat` section per connected tool, or only the tool a connector flag selects (`Claude` when no tool is connected), separated by empty lines. Each shows hooks installed or connected, the effective scope (`all projects (user scope)`, `selected projects (project scope)`, `not set up`, or `unreadable (...)` when its settings cannot be read; `--json` keeps the raw values `user`, `project`, `not-configured`, `not-connected`, `invalid`, `corrupt`), the tracked projects (one per line), whether collection is enabled and the excluded projects (one per line), each shown as its analytics project name (`owner/repo` from the git remote, otherwise `parent/folder`); an empty list reads `none`. Then a `Consented folders` row lists the work-consent folders of the signed-in account (`none` when there are none or nobody is signed in, `unknown` when the consent store cannot be read), followed by `Delivery health — run: codemie proxy doctor`: delivery (its verdict, `Unsent data`, `Next retry` with the error of a failing send, and `Last dropped`) is reported by `codemie proxy doctor`. With `--json` the output is a `delivery` key (the analytics delivery health, including `pendingBytes`, `heldBytes` when some is on hold and `sendFailure` with `nextAt` and `detail` when sending fails; `null` when the daemon is stopped or no connector is connected), a `connectors` array with one object per shown tool (each with its `connector` id and the status fields above) and `consentedFolders` (the signed-in account's folders with their projects; `null` when the consent store cannot be read). |
+| `codemie proxy analytics consent grant [path] [--all] [--project <name>] [--yes]` | Record a yes for analytics from personal Claude subscriptions for the project of the background destination, in every folder. `--project` must name that project (another records nothing); the path and `--all` are kept for compatibility and print a note that the answer covers the whole project. Claude Code only. See [Consent per project](PROXY-AND-ANALYTICS.md#consent-per-project). |
+| `codemie proxy analytics consent revoke [path] [--all]` | Store a "no" for the project of the background destination; also remove the old folder agreement of the path (default: the current project root), or with `--all` the old all-repositories agreement. With no destination saved it removes the old agreement alone and says no "no" was stored. Before it returns, the command stops the sessions the proxy already holds for consent and deletes their held data; a session begun since the proxy's last pass is not stopped by it. A session whose held data could not be deleted (the proxy is busy with it, or a file could not be removed) is stopped all the same and nothing of it is sent; the command names it, and a second run deletes what is left. A session that could not be stopped, or whose record could not be read, makes the command exit non-zero and ask for a second run before any grant. |
+| `codemie proxy analytics consent list` | List the consent answers, and the older folder agreements, of the signed-in account. |
+| `codemie proxy analytics resend [--yes]` | Show the background destination and the sessions held for lack of consent that a yes now covers, ask `Release <n> held sessions?`, and release only the sessions shown; `--yes` asks nothing, and an unattended run without `--yes` still releases with a deprecation notice. |
+| `codemie proxy analytics status [--json]` | Shows the effective configuration, not delivery health. One `Claude`, `Copilot CLI` or `Copilot Chat` section per connected tool, or only the tool a connector flag selects (`Claude` when no tool is connected), separated by empty lines. Each shows hooks installed or connected, the effective scope (`all projects (user scope)`, `selected projects (project scope)`, `not set up`, or `unreadable (...)` when its settings cannot be read; `--json` keeps the raw values `user`, `project`, `not-configured`, `not-connected`, `invalid`, `corrupt`), the tracked projects (one per line), whether collection is enabled and the excluded projects (one per line), each shown as its analytics project name (`owner/repo` from the git remote, otherwise `parent/folder`); an empty list reads `none`. Then the background destination lines of `codemie proxy status` (see [above](#codemie-proxy-status)), the [per-session lines](#per-session-lines), a `Consented folders` row that lists the older folder agreements of the signed-in account (`none` when there are none or nobody is signed in, `unknown` when the consent store cannot be read) and the line `CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.`, followed by `Delivery health — run: codemie proxy doctor`: delivery (its verdict, `Unsent data`, `Next retry` with the error of a failing send, and `Last dropped`) is reported by `codemie proxy doctor`. With `--json` the output is a `delivery` key (the analytics delivery health, including `pendingBytes`, `heldBytes` when some is on hold and `sendFailure` with `nextAt` and `detail` when sending fails; `null` when the daemon is stopped or no connector is connected), a `connectors` array with one object per shown tool (each with its `connector` id and the status fields above) `consentedFolders` (the signed-in account's folders with their projects; `null` when the consent store cannot be read) and `sessions` (the [per-session lines](#per-session-lines), always present). |
 
 Claude Desktop Cowork sessions follow `disable` / `enable` and `exclude` / `include` too (the session's folder is what is excluded), although no hook runs for them; the folder allowlist of `connect --claude-otlp` does not apply to them.
 

@@ -9,6 +9,8 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
 import type { PluginContext } from '../types.js';
+import type { CredentialRefresher } from '../credential-refresh.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 
 const areCredentialsStaleMock = vi.fn();
 const clearCredentialsStaleMock = vi.fn();
@@ -28,12 +30,34 @@ vi.mock('../otlp-spool/spool-paths.js', async (importOriginal) => ({
 }));
 vi.mock('../otlp-spool/tick-processor.js', () => ({
   processSessionTick: processSessionTickMock,
+  applyConsentRefusals: async () => 0,
+  applyStoredDestinationRefusals: async () => 0,
 }));
+// No stored background destination: the daemon forwards with its own login, and no file is read under fake timers.
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readStoredDestination: vi.fn(async () => ({ kind: 'none' })),
+}));
+// The owner check returns the login as it is: no `/v1/user` call.
+vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: async (auth: unknown) => auth }));
 vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 const { OtlpPlugin } = await import('../otlp.plugin.js');
+const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+
+/**
+ * A stored cookie login as the resolver builds it. The email is set so `withVerifiedOwner` returns
+ * the credential as-is instead of calling `/v1/user`.
+ */
+function cookieAuth(cookies: Record<string, string>): SSOAuth {
+  return toSSOAuth({ type: 'cookie', record: { cookies, apiUrl: 'https://api', email: 'dev@example.com' } }, 'https://api');
+}
+
+/** The shared refresher as sso.proxy.ts wires it; the forwarder only reads its snapshot. */
+function refresherOf(auth: SSOAuth): CredentialRefresher {
+  return { get: () => auth } as unknown as CredentialRefresher;
+}
 
 function fakeResponse(): ServerResponse & { statusCode: number; body: string } {
   const res = {
@@ -76,7 +100,7 @@ describe('OtlpInterceptor — credential refresh', () => {
     areCredentialsStaleMock.mockReturnValue(false);
     const plugin = new OtlpPlugin();
     const interceptor = plugin.createInterceptor({
-      credentials: { cookies: {}, apiUrl: 'https://api' },
+      credentialRefresher: refresherOf(cookieAuth({})),
       config: { targetApiUrl: 'https://api' },
     } as unknown as PluginContext);
 
@@ -88,13 +112,13 @@ describe('OtlpInterceptor — credential refresh', () => {
 
   it('refreshes and clears the stale flag on the next inbound request once credentials go stale', async () => {
     areCredentialsStaleMock.mockReturnValue(true);
-    const freshCreds = { cookies: { codemie_access_token: 'new' }, apiUrl: 'https://api' };
+    const freshCreds = cookieAuth({ codemie_access_token: 'new' });
     resolveFreshCredentialsMock.mockResolvedValue(freshCreds);
     const config = { targetApiUrl: 'https://api', syncCodeMieUrl: 'https://org.example.com' };
 
     const plugin = new OtlpPlugin();
     const interceptor = plugin.createInterceptor({
-      credentials: { cookies: {}, apiUrl: 'https://api' },
+      credentialRefresher: refresherOf(cookieAuth({})),
       config,
     } as unknown as PluginContext);
 
@@ -133,7 +157,7 @@ describe('OtlpInterceptor — credential refresh', () => {
 
   it("tick() retries stale credentials and forwards sessions with the refreshed ones", async () => {
     areCredentialsStaleMock.mockReturnValue(true);
-    const freshCreds = { cookies: { codemie_access_token: 'new' }, apiUrl: 'https://api' };
+    const freshCreds = cookieAuth({ codemie_access_token: 'new' });
     resolveFreshCredentialsMock.mockResolvedValue(freshCreds);
     listSessionIdsMock.mockResolvedValue(['s1']);
     const config = { targetApiUrl: 'https://api' };
@@ -146,12 +170,13 @@ describe('OtlpInterceptor — credential refresh', () => {
 
     expect(resolveFreshCredentialsMock).toHaveBeenCalledWith(config);
     expect(clearCredentialsStaleMock).toHaveBeenCalledTimes(1);
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds, { final: true });
   });
 });
 
 describe('OtlpInterceptor — bounded shutdown flush', () => {
-  const credentials = { cookies: {}, apiUrl: 'https://api' };
+  // A login with no owner: the tick walks the spool root only, so no segment is read under fake timers.
+  const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { session: 'c' }, apiUrl: 'https://api' } }, 'https://api');
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -168,19 +193,19 @@ describe('OtlpInterceptor — bounded shutdown flush', () => {
     listSessionIdsMock.mockImplementation(
       () => new Promise((resolve) => setTimeout(() => resolve(['s1']), 10))
     );
-    const interceptor = new OtlpPlugin().createInterceptor({ credentials } as unknown as PluginContext);
+    const interceptor = new OtlpPlugin().createInterceptor({ credentialRefresher: refresherOf(credentials) } as unknown as PluginContext);
 
     const stopped = interceptor.onProxyStop!();
     await vi.advanceTimersByTimeAsync(10);
     await stopped;
 
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials, { final: true });
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('gives up on a flush that never settles at 5000 ms', async () => {
     listSessionIdsMock.mockImplementation(() => new Promise(() => {}));
-    const interceptor = new OtlpPlugin().createInterceptor({ credentials } as unknown as PluginContext);
+    const interceptor = new OtlpPlugin().createInterceptor({ credentialRefresher: refresherOf(credentials) } as unknown as PluginContext);
 
     let resolved = false;
     void interceptor.onProxyStop!().then(() => {
