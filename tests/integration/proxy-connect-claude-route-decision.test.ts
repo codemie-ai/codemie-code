@@ -28,7 +28,7 @@ const PROFILE = 'it-claude-route';
 const SEED = '{\n\t"editor.fontSize": 13\n}\n';
 const BILLING = `  Its model requests now go through the gateway, not your Claude login.`;
 const EXTENSION_SKIP =
-  '✓ VS Code Claude Code extension: analytics on (uses your Claude login; model routing unchanged)';
+  '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
 
 /** PATH without any directory that holds a `claude` executable, so `which claude` finds nothing. */
 function pathWithoutClaude(): string {

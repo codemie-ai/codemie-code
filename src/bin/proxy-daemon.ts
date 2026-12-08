@@ -17,7 +17,7 @@ import { logger } from '../utils/logger.js';
 import { parseProjectBinding } from '../utils/project-binding.js';
 import { installSystemProxyDispatcher } from '../utils/system-proxy-dispatcher.js';
 import { ProxyWatcher } from '../cli/commands/proxy/watcher.js';
-import { daemonStartedAt, readConnectionRecord } from '../cli/commands/proxy/daemon-manager.js';
+import { DAEMON_CONSENT_PROTOCOL, daemonStartedAt, readConnectionRecord } from '../cli/commands/proxy/daemon-manager.js';
 import { startAwaitingLoginListener, type AwaitingLoginListener } from '../cli/commands/proxy/awaiting-login-listener.js';
 import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors.js';
 import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
@@ -285,6 +285,7 @@ try {
     ...(projectBinding ? { projectBinding } : {}),
     model,
     version: config.version,
+    consentProtocol: DAEMON_CONSENT_PROTOCOL,
     // The default client, for an older CLI that reads the state; nothing in this one reads it.
     clientType: config.clientType,
     syncApiUrl: config.syncApiUrl,

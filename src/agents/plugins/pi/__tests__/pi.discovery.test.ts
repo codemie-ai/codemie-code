@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { PiSessionAdapter } from '../pi.session.js';
 import { PiPluginMetadata } from '../pi.plugin.js';
 import { getPiSessionDir } from '../pi.paths.js';
-import { redirectHomeDir } from './home-redirect.js';
+import { redirectHomeDir } from '../../../../../tests/helpers/home-redirect.js';
 
 vi.mock('@/utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },

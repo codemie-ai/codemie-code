@@ -13,6 +13,7 @@ import type { TokenUsage } from './types.js';
 import { emptyUsage, addUsage } from './cost-calculator.js';
 import { isCodexFamilyAgent } from './codex-agent.js';
 import { isPiFamilyAgent } from './pi-agent.js';
+import { isAgyFamilyAgent } from './agy-agent.js';
 import { PI_FORKED_CONTINUATION } from '@/agents/plugins/pi/pi.session.js';
 import { logger } from '@/utils/logger.js';
 // Plain JS + hand-written .d.mts, not compiled TS modules: these are the exact files any agent's
@@ -20,6 +21,7 @@ import { logger } from '@/utils/logger.js';
 import { parseRoutingHeaders, type RoutingDecision, type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
 import { resolveKimiModelId } from '@/agents/plugins/kimi/kimi.env-model.js';
+import { stepTime, type AgyParsedSession, type AgyStep } from '@/agents/plugins/agy/session/agy-transcript.js';
 
 /** model -> usage */
 type UsageMap = Map<string, TokenUsage>;
@@ -383,6 +385,39 @@ function readGemini(parsed: ParsedSession): UsageMap {
     });
   }
   return out;
+}
+
+/**
+ * Antigravity CLI: one record per model call (a PLANNER_RESPONSE step with usage), keyed by
+ * conversation and step. A resumed conversation keeps one transcript across CodeMie launches,
+ * so the key lets the earliest launch own each call. agy's `input_tokens` already leaves out
+ * `cache_read_tokens`, so the two are disjoint. A step whose model is unknown (the adapter fills
+ * it from earlier steps when it can) is counted under 'agy'.
+ */
+export function extractAgyUsageRecords(parsed: ParsedSession): UsageRecord[] {
+  // The adapter names the conversation; a session without it (a test double) keys by its own id.
+  const conversationId = (parsed as Partial<AgyParsedSession>).agentSessionId ?? parsed.sessionId;
+  const records: UsageRecord[] = [];
+  for (const step of messagesOf(parsed) as AgyStep[]) {
+    if (step.input_tokens === undefined && step.output_tokens === undefined && step.cache_read_tokens === undefined) {
+      continue;
+    }
+    const input = step.input_tokens ?? 0;
+    const output = step.output_tokens ?? 0;
+    const cacheRead = step.cache_read_tokens ?? 0;
+    records.push({
+      key: `agy::${conversationId}::${step.step_index}`,
+      ts: stepTime(step) ?? null,
+      model: step.model ?? 'agy',
+      usage: { input, output, cacheRead, cacheCreation: 0, cacheCreation1h: 0, total: input + output + cacheRead },
+    });
+  }
+  return records;
+}
+
+/** Session total for agy: every model call in the transcript. */
+function readAgy(parsed: ParsedSession): UsageMap {
+  return sumUsageRecords(extractAgyUsageRecords(parsed));
 }
 
 /**
@@ -884,6 +919,9 @@ export function readUsageByModel(agentName: string, parsed: ParsedSession): Usag
       return readClaudeDesktop(parsed);
     case 'gemini':
       return readGemini(parsed);
+    case 'agy':
+    case 'agy-acp': // the ACP mode writes the same transcript
+      return readAgy(parsed);
     case 'kimi':
       return readKimi(parsed);
     case 'pi':
@@ -920,6 +958,10 @@ export function gatherUsageDeduped(
   const a = agentName.toLowerCase();
   if (a === 'gemini') {
     return readGemini(parsed);
+  }
+  if (isAgyFamilyAgent(a)) {
+    // Cross-session dedup, like Pi: launches that resume one conversation share its transcript.
+    return sumUsageRecords(takeUnseenRecords(withinWindow(extractAgyUsageRecords(parsed), windowEnd), seen));
   }
   if (a === 'kimi') {
     return readKimi(parsed);
@@ -995,6 +1037,9 @@ export function gatherDedupedUsageRecords(
   }
   if (isPiFamilyAgent(a)) {
     return takeUnseenRecords(withinWindow(extractPiUsageRecords(parsed), windowEnd), seen);
+  }
+  if (isAgyFamilyAgent(a)) {
+    return takeUnseenRecords(withinWindow(extractAgyUsageRecords(parsed), windowEnd), seen);
   }
   if (a !== 'claude' && a !== 'claude-acp' && a !== 'claude-desktop') {
     return []; // gemini/opencode/etc — no per-turn series

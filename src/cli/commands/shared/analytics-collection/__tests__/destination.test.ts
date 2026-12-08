@@ -93,6 +93,14 @@ describe('backgroundDestination', () => {
     expect(bg.resolveHookCredentials).toHaveBeenCalledWith({ recordedProfile: true });
   });
 
+  it('AC2 home with a login whose email is only in its identity token: the owner is that claim, as the stamp keys it', async () => {
+    bg.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'recorded' });
+    bg.analyticsProjectOf.mockResolvedValue('Recorded-P');
+    const claims = Buffer.from(JSON.stringify({ email: 'claim@example.com' })).toString('base64url');
+    bg.resolveHookCredentials.mockResolvedValue({ cookies: {}, apiUrl: 'https://recorded.example.com/api', identityToken: `e30.${claims}.sig` });
+    expect(await backgroundDestination()).toEqual(expect.objectContaining({ owner: 'claim@example.com' }));
+  });
+
   it('with neither a connection record nor a stored destination, there is none and no folder lookup is made', async () => {
     bg.readConnectionRecord.mockResolvedValue(null);
     expect(await backgroundDestination()).toBeNull();
