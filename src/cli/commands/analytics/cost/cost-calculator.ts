@@ -43,15 +43,18 @@ function cacheCreationCost(usage: TokenUsage, price: ModelPrice): number {
   // (1h > aggregate) can never price more tokens than were actually written.
   const tokens1h = Math.min(usage.cacheCreation1h, usage.cacheCreation);
   const tokens5m = usage.cacheCreation - tokens1h;
-  const rate1h = price.cacheWrite1h ?? price.cacheCreation * CACHE_WRITE_1H_TO_5M_RATIO;
-  return (tokens1h * rate1h + tokens5m * price.cacheCreation) / 1_000_000;
+  // An absent rate prices as 0, as it did when the table stored missing fields as 0.
+  const rate5m = price.cacheCreation ?? 0;
+  const rate1h = price.cacheWrite1h ?? rate5m * CACHE_WRITE_1H_TO_5M_RATIO;
+  return (tokens1h * rate1h + tokens5m * rate5m) / 1_000_000;
 }
 
 /** Per-component USD; price is per 1,000,000 tokens. */
 export function costBreakdown(usage: TokenUsage, price: ModelPrice): CostBreakdown {
-  const input = (usage.input * price.input) / 1_000_000;
-  const output = (usage.output * price.output) / 1_000_000;
-  const cacheRead = (usage.cacheRead * price.cacheRead) / 1_000_000;
+  // An absent rate prices as 0, as it did when the table stored missing fields as 0.
+  const input = (usage.input * (price.input ?? 0)) / 1_000_000;
+  const output = (usage.output * (price.output ?? 0)) / 1_000_000;
+  const cacheRead = (usage.cacheRead * (price.cacheRead ?? 0)) / 1_000_000;
   const cacheCreation = cacheCreationCost(usage, price);
   return { input, output, cacheRead, cacheCreation, total: input + output + cacheRead + cacheCreation };
 }

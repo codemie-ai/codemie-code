@@ -21,7 +21,7 @@ export interface ModelCost {
   tokens: TokenUsage;
   costUSD: number; // 0 when unpriced
   unpriced: boolean; // true when no pricing entry matched
-  /** True when the matched pricing.json row is a tier estimate, not a confirmed published price. */
+  /** True when the matched pricing row is flagged as an estimate, not a confirmed published price. */
   estimated?: boolean;
   /** True when the model runs locally (e.g. a non-cloud Ollama model) — priced at $0, not unpriced. */
   local?: boolean;

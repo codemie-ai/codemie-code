@@ -75,11 +75,6 @@ const fileConfigs = [
     dest: join(rootDir, 'dist/cli/commands/analytics/report/template.html')
   },
   {
-    name: 'Model pricing table',
-    src: join(rootDir, 'src/utils/pricing.json'),
-    dest: join(rootDir, 'dist/utils/pricing.json')
-  },
-  {
     name: 'LiteLLM bundled price file',
     src: join(rootDir, 'src/utils/litellm/model_prices.json'),
     dest: join(rootDir, 'dist/utils/litellm/model_prices.json')

@@ -24,7 +24,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
 
 // The rate card is built by the same code the analytics report prices with (priceTable() merges
-// pricing.json with CodeMie-only rows such as `claude-smart-router`) and inlined into the bundle,
+// the LiteLLM price file with CodeMie-only rows such as `claude-smart-router`) and inlined into the bundle,
 // so the statusline has no runtime dependency on a sibling file that can be missing or stale.
 // Runs after `tsc`, which is where dist/utils/pricing.js comes from (see the `build` script).
 const pricingModule = join(rootDir, 'dist/utils/pricing.js');

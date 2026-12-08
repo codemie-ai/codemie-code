@@ -85,10 +85,11 @@ describe('cost-calculator', () => {
     };
     const price = lookupPrice(model)!;
     const actual = costBreakdown(usage, price);
-    expect(actual.input).toBe(expected.input);
-    expect(actual.output).toBe(expected.output);
-    expect(actual.cacheRead).toBe(expected.cacheRead);
-    expect(actual.cacheCreation).toBe(expected.cacheCreation);
+    // Per-1M rates are derived from LiteLLM's per-token values, so allow float noise.
+    expect(actual.input).toBeCloseTo(expected.input, 12);
+    expect(actual.output).toBeCloseTo(expected.output, 12);
+    expect(actual.cacheRead).toBeCloseTo(expected.cacheRead, 12);
+    expect(actual.cacheCreation).toBeCloseTo(expected.cacheCreation, 12);
     expect(actual.total).toBeCloseTo(expected.total, 12);
     expect(costForUsage(usage, price)).toBeCloseTo(expected.total, 12);
   });
