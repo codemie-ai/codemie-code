@@ -24,9 +24,10 @@ import { getCommandPath } from '@/utils/processes.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { DEFAULT_GATEWAY_KEY, readState } from './daemon-manager.js';
 import { readVsCodeClaudeCodeRouteState } from './connectors/vscode-claude-code.js';
+import { getVsCodeProductDir } from './connectors/vscode.js';
 
 export type ClaudeLoginState = 'logged-out' | 'configured';
-export type VsCodeRouteDecision = 'route' | 'refresh' | 'skip' | 'skip-other-gateway';
+export type VsCodeRouteDecision = 'route' | 'refresh' | 'skip' | 'skip-other-gateway' | 'not-installed';
 export type DesktopRouteDecision = 'route' | 'refresh' | 'skip-other-gateway' | 'skip-unreadable' | 'skip-1p';
 
 export interface ClaudeClientConfigSeams {
@@ -139,13 +140,25 @@ export async function detectClaudeLogin(seams: ClaudeClientConfigSeams = {}): Pr
   }
 }
 
+/** Whether the VS Code user-data directory exists; a platform that has none (the path lookup throws) counts as not installed. */
+function isVsCodeInstalled(insiders: boolean): boolean {
+  try {
+    return existsSync(getVsCodeProductDir(insiders));
+  } catch (error) {
+    logger.debug('[proxy] VS Code user-data directory lookup failed; counted as not installed', ...sanitizeLogArgs({ insiders, error: String(error) }));
+    return false;
+  }
+}
+
 /**
  * What `--claude-otlp` does to the VS Code extension's model route: our own route (a loopback gateway with the daemon's
  * key) is refreshed, another route or key in the extension's settings (a loopback gateway with another key included)
  * is left alone as `skip-other-gateway`, a Claude login or key of the user's own is left alone as `skip`, and a route
- * is written only for a user with neither.
+ * is written only for a user with neither. With no VS Code user-data directory (or a platform with none) there is
+ * nothing to route or leave alone: the decision is `not-installed`, whatever the login.
  */
 export async function decideVsCodeRoute(insiders: boolean, seams: ClaudeClientConfigSeams = {}): Promise<VsCodeRouteDecision> {
+  if (!isVsCodeInstalled(insiders)) return 'not-installed';
   const key = seams.gatewayKey ?? (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
   const state = await readVsCodeClaudeCodeRouteState(key, insiders);
   if (state === 'ours') return 'refresh';

@@ -13,6 +13,14 @@ vi.mock('../connectors/vscode-claude-code.js', async (importOriginal) => ({
   readVsCodeClaudeCodeRouteState: vi.fn(async () => 'none'),
 }));
 
+// The VS Code user-data directory of a test: a case that needs VS Code absent points it at a missing path.
+let vsCodeProductDir = '';
+vi.mock('../connectors/vscode.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/vscode.js')>()),
+  getVsCodeProductDir: vi.fn(() => vsCodeProductDir),
+}));
+
+const { getVsCodeProductDir } = await import('../connectors/vscode.js');
 const { readVsCodeClaudeCodeRouteState } = await import('../connectors/vscode-claude-code.js');
 const { detectClaudeLogin, decideVsCodeRoute, decideDesktopRoute, unreadableDesktopConfigPath } = await import('../claude-client-config-state.js');
 
@@ -29,6 +37,7 @@ describe('claude-client-config-state', () => {
 
   beforeEach(async () => {
     scratch = await mkdtemp(join(tmpdir(), 'codemie-claude-state-'));
+    vsCodeProductDir = scratch;
     vi.mocked(readVsCodeClaudeCodeRouteState).mockResolvedValue('none');
   });
 
@@ -113,6 +122,23 @@ describe('claude-client-config-state', () => {
       vi.mocked(readVsCodeClaudeCodeRouteState).mockResolvedValue(state);
       const exec = login === 'logged-out' ? loggedOut : loggedIn;
       expect(await decideVsCodeRoute(false, { exec, resolveClaudeBinary: binary })).toBe(expected);
+    });
+
+    it.each([false, true])('is not-installed, whatever the login, with no user-data directory (insiders %s)', async (insiders) => {
+      vsCodeProductDir = join(scratch, 'missing-Code');
+      vi.mocked(readVsCodeClaudeCodeRouteState).mockClear();
+      for (const exec of [loggedOut, loggedIn]) {
+        expect(await decideVsCodeRoute(insiders, { exec, resolveClaudeBinary: binary })).toBe('not-installed');
+      }
+      expect(getVsCodeProductDir).toHaveBeenCalledWith(insiders);
+      expect(readVsCodeClaudeCodeRouteState).not.toHaveBeenCalled();
+    });
+
+    it('is not-installed, and does not throw, on a platform with no VS Code directory', async () => {
+      vi.mocked(getVsCodeProductDir).mockImplementationOnce(() => {
+        throw new Error('VS Code BYOK configuration is not supported on platform "aix".');
+      });
+      expect(await decideVsCodeRoute(false, { exec: loggedIn, resolveClaudeBinary: binary })).toBe('not-installed');
     });
 
     it('reads the route state with the given gateway key', async () => {
