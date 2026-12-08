@@ -34,7 +34,7 @@ export function buildNewWorkflowParams(
     shared: params.shared ?? false,
   } as WorkflowCreateParams;
 
-  if (yamlConfig !== undefined) {
+  if (yamlConfig) {
     (paramsWithDefaults as Record<string, unknown>).yaml_config = yamlConfig;
   }
 
@@ -136,7 +136,7 @@ export async function updateWorkflow(
     icon_url: params.icon_url ?? existing.icon_url ?? "",
   };
 
-  if (yamlConfig !== undefined) {
+  if (yamlConfig) {
     (mergedParams as Record<string, unknown>).yaml_config = yamlConfig;
   }
 
