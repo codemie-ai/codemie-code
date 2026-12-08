@@ -47,7 +47,7 @@ import {
 } from "./utils/workflow-report.js";
 import { ApiError } from "codemie-sdk";
 import type { WorkflowSaveResult } from "codemie-sdk";
-import { ConfigurationError } from "@/utils/errors.js";
+import { ConfigurationError, getErrorMessage } from "@/utils/errors.js";
 import { logger } from "@/utils/logger.js";
 import { maskSecretsInText } from "@/utils/security.js";
 
@@ -119,7 +119,10 @@ function renderSuccess(
     if (line) printSuccess(line);
     printSuccessReport(report);
   } catch (error) {
-    logger.error("Failed to render workflow result", error);
+    logger.error(
+      "Failed to render workflow result",
+      maskSecretsInText(getErrorMessage(error)),
+    );
     process.stderr.write(
       "The command succeeded, but its full result could not be displayed.\n",
     );
