@@ -88,6 +88,10 @@ The `sdlc-factory:mr-creator` skill automates steps 3–4 and writes the PR body
 | `refactor` | `refactor(kimi): harden automated verification script` |
 | `revert` | `revert(agents): revert accidental merge of kimi branch into main (#359)` |
 
+### Ticket reference
+
+Do not put the Jira key (EPMCDME-NNNNN) in the commit subject or the PR title. Put it in the commit footer (`Refs: EPMCDME-NNNNN`) and in the PR body (`Jira: EPMCDME-NNNNN`). The branch name may carry the key (Ticket-scoped pattern).
+
 ---
 
 ## Commit Rules
@@ -118,6 +122,11 @@ If `validate:secrets` skips because Docker is unavailable, the same scan runs in
 ### Title
 
 Use the same Conventional Commits format as the commit — `<type>(<scope>): <subject>`. After Squash-and-Merge, the PR title becomes the squash commit message.
+
+No ticket key in the title. The title becomes the squash commit on main.
+
+- ✅ `feat(cli): add workflows validate and contract reporting`
+- ❌ `feat(cli): EPMCDME-16511 add workflows validate and contract reporting`
 
 ### Body Template
 
@@ -196,7 +205,7 @@ git rebase -i HEAD~3        # squash WIP commits before pushing
 | Merge commits into `main` | Breaks the squash-only convention | Use `gh pr merge --squash` |
 | Hand-written `gh pr create` for routine flows | Skips the project PR body template | Invoke the `sdlc-factory:mr-creator` skill |
 | Mixing two scopes in one commit | Rejected by `commitlint scope-enum` and hard to revert | Split into two commits |
-| Ticket key in the commit subject when scope already conveys context | Adds noise; project history shows scope+subject is enough | Reference the ticket in the body footer instead |
+| Ticket key in the commit subject or PR title | Adds noise; main history uses scope+subject only | Ticket in the commit footer / PR body |
 
 ---
 
