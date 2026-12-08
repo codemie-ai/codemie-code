@@ -43,23 +43,37 @@ let memo: LiteLlmPriceFile | undefined;
 /** What the cache dir looked like when {@link memo} was selected; see {@link cacheSignature}. */
 let memoSignature = '';
 let bundledMemo: LiteLlmPriceFile | undefined;
+let bundledDateMemo: string | undefined;
 
 /** Directory holding downloaded (cached) price files. */
 export function litellmCacheDir(): string {
   return getCodemiePath('cache', 'litellm-prices');
 }
 
-function loadBundled(): LiteLlmPriceFile {
-  if (bundledMemo) return bundledMemo;
-  const dir = bundledDir();
+/**
+ * The bundled copy's date, from its small sidecar only: a hook process whose cache file wins never
+ * has to parse the bundled price file itself.
+ */
+function bundledSourceDate(): string {
+  if (bundledDateMemo) return bundledDateMemo;
   const sidecar = JSON.parse(
-    readFileSync(join(dir, 'model_prices.source.json'), 'utf-8')
+    readFileSync(join(bundledDir(), 'model_prices.source.json'), 'utf-8')
   ) as { source_date?: unknown };
-  const rows: unknown = JSON.parse(readFileSync(join(dir, 'model_prices.json'), 'utf-8'));
-  if (typeof sidecar.source_date !== 'string' || !isUsableLiteLlmFile(rows)) {
+  if (typeof sidecar.source_date !== 'string') {
     throw new ConfigurationError('Bundled LiteLLM price file is missing or unusable');
   }
-  bundledMemo = { sourceDate: sidecar.source_date, origin: 'bundled', rows: withoutSampleSpec(rows) };
+  bundledDateMemo = sidecar.source_date;
+  return bundledDateMemo;
+}
+
+function loadBundled(): LiteLlmPriceFile {
+  if (bundledMemo) return bundledMemo;
+  const sourceDate = bundledSourceDate();
+  const rows: unknown = JSON.parse(readFileSync(join(bundledDir(), 'model_prices.json'), 'utf-8'));
+  if (!isUsableLiteLlmFile(rows)) {
+    throw new ConfigurationError('Bundled LiteLLM price file is missing or unusable');
+  }
+  bundledMemo = { sourceDate, origin: 'bundled', rows: withoutSampleSpec(rows) };
   return bundledMemo;
 }
 
@@ -113,10 +127,11 @@ function loadFromCache(bundledDate: string): LiteLlmPriceFile | undefined {
  */
 export function loadLiteLlmPrices(): LiteLlmPriceFile {
   if (!memo) {
-    const bundled = loadBundled();
+    const bundledDate = bundledSourceDate();
     // Taken before the read: a file that lands meanwhile changes the signature at the next recheck.
-    memoSignature = cacheSignature(bundled.sourceDate);
-    memo = pricesRefreshDisabled() ? bundled : (loadFromCache(bundled.sourceDate) ?? bundled);
+    memoSignature = cacheSignature(bundledDate);
+    // The bundled file is parsed only when no cache file wins.
+    memo = (pricesRefreshDisabled() ? undefined : loadFromCache(bundledDate)) ?? loadBundled();
   }
   return memo;
 }
@@ -128,7 +143,7 @@ export function loadLiteLlmPrices(): LiteLlmPriceFile {
  */
 export function recheckLiteLlmPrices(): void {
   if (!memo) return;
-  if (cacheSignature(loadBundled().sourceDate) !== memoSignature) {
+  if (cacheSignature(bundledSourceDate()) !== memoSignature) {
     memo = undefined;
   }
 }
