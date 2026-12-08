@@ -84,7 +84,12 @@ const spawnBin = isWindows && engineBin.includes(' ') ? `"${engineBin}"` : engin
 // Produce the staged diff on the host so gitleaks doesn't need git access
 // inside the container — required for Apple Containers which cannot run git
 // against the host .git index through a bind mount.
-const diffResult = spawnSync('git', ['diff', '--staged'], { stdio: 'pipe' });
+// maxBuffer is raised so a large staged file (the ~5 MB bundled LiteLLM price file) does not
+// overflow spawnSync's default buffer (ENOBUFS); the whole diff is still scanned.
+const diffResult = spawnSync('git', ['diff', '--staged'], {
+  stdio: 'pipe',
+  maxBuffer: 256 * 1024 * 1024
+});
 if (diffResult.error) {
   console.error('Failed to get staged diff:', diffResult.error.message);
   process.exit(1);
