@@ -582,13 +582,14 @@ It implements `handleRequest`, not `onRequest`: clients send these requests with
 ### 6.6 Per-Agent Request Normalizers
 
 **Priority**: 14
-**Files**: `claude-request-normalizer.plugin.ts`, `kimi-request-normalizer.plugin.ts`, `codex-request-normalizer.plugin.ts`
+**Files**: `claude-request-normalizer.plugin.ts`, `kimi-request-normalizer.plugin.ts`, `codex-request-normalizer.plugin.ts`, `tools-guard.plugin.ts` (helper: `claude-tools-guard.ts`)
 
 **Purpose**: Fix up agent-specific request body quirks before the request reaches upstream. A normalizer runs for the requests of its own clients; in the daemon a request's client is the one its gateway key names (§6.3):
 
 - **Claude**: normalizes `thinking` params for Claude models
 - **Kimi**: caps Kimi output-token requests to stay within upstream limits
 - **Codex**: maps the Codex app's undated model names onto dated CodeMie deployments
+- **Tools Guard** (clients: `codemie-code`, `codemie-claude`, `codemie-claude-acp`, `codemie-opencode`, `codemie-opencode-acp`, `codemie-copilot`, Claude Desktop, VS Code Claude Code; generation endpoints only — `/messages`, `/chat/completions`, `/responses`, so `count_tokens` is untouched): when a body carries tool history (Anthropic `tool_use`/`tool_result` blocks, OpenAI Chat `role: "tool"`/`tool_calls`, or OpenAI Responses `function_call`/`function_call_output` input items) but `tools` is absent or empty, injects one inert placeholder tool in the matching wire shape and drops any `tool_choice` that would force a tool call. The trigger is body shape only (no model or Bedrock detection), deliberately: the proxy sees client-side model aliases and cannot reliably tell Bedrock from other upstreams, and a request with tool history but no `tools` is invalid on most providers anyway, so a placeholder tool is low-risk there. "Non-Bedrock requests stay unchanged" therefore holds for requests that already define `tools`; the shape-only behavior for a non-Bedrock model is pinned by a test. The rejecting layer is LiteLLM's Bedrock Converse transformation. `modify_params: true` was added to the `codemie` repo's `litellm_config.yaml` for this same error (EPMCDME-13136) and the symptom was reported again (EPMCDME-13808). The reviewer's unconfirmed claim is that in LiteLLM 1.99.2 this error is raised only in `converse_transformation.py` `_transform_request_helper` when `litellm.modify_params` is false, so the failing request hit a LiteLLM process with the flag off (a deployed config or version issue, not Claude aliases or check order). Checked 2026-11-30 in a sibling `codemie` checkout: `litellm_config.yaml` sets `litellm_settings.modify_params: true` and `docker-compose.yml` pins `ghcr.io/berriai/litellm:1.99.4`; still to check are the live deployment's effective `modify_params` and image tag. Owner: `codemie` repo (deployment config). Remove this plugin and `claude-tools-guard.ts` once the live LiteLLM deployment is confirmed to run `modify_params` true. Details: the header of `tools-guard.plugin.ts`.
 
 ### 6.7 Request Sanitizer Plugin
 
@@ -1043,6 +1044,8 @@ src/providers/plugins/sso/proxy/
     ├── claude-request-normalizer.plugin.ts            # priority 14
     ├── kimi-request-normalizer.plugin.ts               # priority 14
     ├── codex-request-normalizer.plugin.ts              # priority 14
+    ├── tools-guard.plugin.ts                           # priority 14
+    ├── claude-tools-guard.ts                           # helper for tools-guard
     ├── request-sanitizer.plugin.ts                     # priority 15
     ├── codex-encrypted-content-sanitizer.plugin.ts      # priority 16
     ├── copilot-encrypted-content-sanitizer.plugin.ts    # priority 16
