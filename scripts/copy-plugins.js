@@ -80,6 +80,16 @@ const fileConfigs = [
     dest: join(rootDir, 'dist/utils/pricing.json')
   },
   {
+    name: 'LiteLLM bundled price file',
+    src: join(rootDir, 'src/utils/litellm/model_prices.json'),
+    dest: join(rootDir, 'dist/utils/litellm/model_prices.json')
+  },
+  {
+    name: 'LiteLLM bundled price file source date',
+    src: join(rootDir, 'src/utils/litellm/model_prices.source.json'),
+    dest: join(rootDir, 'dist/utils/litellm/model_prices.source.json')
+  },
+  {
     // Plain JS, zero project imports — deployed as-is beside any agent's statusline (see
     // statusline-installer.ts) as well as imported normally by pricing.ts/usage-readers.ts.
     name: 'Routing headers domain module',

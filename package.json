@@ -40,6 +40,7 @@
     "postinstall": "node scripts/postinstall.mjs",
     "build": "tsc && tsc-alias && npm run copy-plugin && npm run bundle-statusline && npm run bundle-omp-extension",
     "copy-plugin": "node scripts/copy-plugins.js",
+    "prices:update": "node scripts/update-litellm-prices.mjs",
     "bundle-statusline": "node scripts/bundle-statusline.mjs",
     "bundle-omp-extension": "node scripts/bundle-omp-extension.mjs",
     "prepare:install-artifacts": "node scripts/prepare-install-artifacts.mjs",
