@@ -198,6 +198,21 @@ describe('enrichSessionUsage', () => {
     expect(new Set(first).size).toBe(first.length);
   });
 
+  it('attaches no price_meta, even for a priceable model: the hook stop pass and its summaries own it', async () => {
+    const record = JSON.stringify({
+      type: 'session.usage_record',
+      timestamp: new Date(END_MS + 600).toISOString(),
+      data: { usage: { model: 'claude-sonnet-4.5', apiCallId: 'api-1', inputTokens: 10, outputTokens: 2, initiator: 'user' } },
+    });
+    await writeFile(eventsFile, `${startLine}\n${record}\n${shutdownLine(END_MS + 1200)}\n`);
+    const clock = fakeClock();
+    expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+    const events = await spooled();
+    expect(events.map((e) => e.type)).toEqual(['agent.usage.request', 'agent.session.summary']);
+    expect(events[0]).toMatchObject({ model: 'claude-sonnet-4-5' });
+    expect(events.some((e) => 'price_meta' in e)).toBe(false);
+  });
+
   it('emits only the final summary when the shutdown carries no model usage', async () => {
     await writeFile(eventsFile, `${startLine}\n${JSON.stringify({ type: 'session.shutdown', timestamp: new Date(END_MS + 1200).toISOString(), data: {} })}\n`);
     const clock = fakeClock();

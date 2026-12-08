@@ -3,6 +3,7 @@ import { extractCopilotToolActivity, type OpenToolCall } from '@/agents/plugins/
 import { extractSlashCommand, isSubagentPrompt } from '@/agents/plugins/copilot-cli/copilot-cli.constants.js';
 import { buildUsageRows, stableEventId, USAGE_REQUEST_EVENT_TYPE, type PendingMessage } from './copilot-cli-otlp.request-usage.js';
 import { buildUnhookedToolEvents } from './copilot-cli-otlp.unhooked-tools.js';
+import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
 
 export type { PendingMessage };
 
@@ -166,8 +167,12 @@ export function buildSessionSummaryEvent(input: {
   startedAt: string;
   endedAt: string;
   usagePartial: boolean;
+  /** Omitted (and the legacy id kept) when null or absent. */
+  priceMeta?: PriceMeta | null;
 }): Record<string, unknown> {
-  const { sessionId, phase, counters, details, startedAt, endedAt } = input;
+  const { sessionId, phase, counters, details, startedAt, endedAt, priceMeta } = input;
+  // A summary re-sent with a changed meta must be stored again, so the meta joins its id.
+  const idKey = priceMeta ? `${phase}:${endedAt}:${priceMetaDiscriminator(priceMeta)}` : `${phase}:${endedAt}`;
   const diff = startedAt && endedAt ? Date.parse(endedAt) - Date.parse(startedAt) : NaN;
   const ranked = Object.entries(counters.models).sort((a, b) => b[1] - a[1]).map(([model]) => model);
   const filesChanged = new Set([...details.filesWritten, ...details.filesEdited]);
@@ -175,7 +180,7 @@ export function buildSessionSummaryEvent(input: {
     type: SESSION_SUMMARY_EVENT_TYPE,
     session_id: sessionId,
     timestamp: endedAt || undefined,
-    event_id: stableEventId(SESSION_SUMMARY_EVENT_TYPE, sessionId, `${phase}:${endedAt}`),
+    event_id: stableEventId(SESSION_SUMMARY_EVENT_TYPE, sessionId, idKey),
     is_final: phase === 'final',
     started_at: startedAt,
     ended_at: endedAt || null,
@@ -196,6 +201,7 @@ export function buildSessionSummaryEvent(input: {
     files_written: details.filesWritten.length,
     files_edited: details.filesEdited.length,
     usage_partial: input.usagePartial,
+    ...(priceMeta ? { price_meta: priceMeta } : {}),
   };
 }
 
