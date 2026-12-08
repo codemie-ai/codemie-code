@@ -29,6 +29,8 @@ import {
 } from './connect-orchestrator.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '../../../agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import { readStoredDestination, storedDestinationPath } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 /**
  * Claude Code's hook events whose time belongs to other work (the sign-in wait, the transcript work): on them, in
@@ -54,13 +56,16 @@ export async function modelFromState(state: DaemonState): Promise<string | undef
 /**
  * Replaces the daemon from its own state, with everything it ran with — profile, provider, target and sync URLs,
  * project and binding, gateway key — and the state's model, else the global profile's of the state's name, on
- * `port`; no config of the working directory is read. The stopped daemon deletes its own state file, so the state
+ * `port`. The sync URLs are the stored destination's when one is stored (`daemonAnalyticsOf`; an unreadable one throws
+ * before anything is stopped); the project stays the state's. No config of the working directory is read. The stopped daemon deletes its own state file, so the state
  * is written back before the spawn: a start cut between the two leaves the state of a dead daemon, from which the
  * next start comes back. The record gets nothing but its port.
  * Called under the daemon lock.
  */
 export async function startFromState(state: RestartableState, port: number): Promise<DaemonState> {
   const model = await modelFromState(state);
+  // The sync URLs are the stored destination's when one is stored; the state's own otherwise.
+  const analytics = await daemonAnalyticsOf({ ssoConfig: { apiUrl: state.syncApiUrl }, codeMieUrl: state.syncCodeMieUrl });
   await stopDaemon();
   await writeState(state);
   const started = await spawnDaemon({
@@ -72,8 +77,8 @@ export async function startFromState(state: RestartableState, port: number): Pro
     ...(model ? { model } : {}),
     ...(state.project ? { project: state.project } : {}),
     ...(state.projectBinding ? { projectBinding: state.projectBinding } : {}),
-    syncApiUrl: state.syncApiUrl,
-    syncCodeMieUrl: state.syncCodeMieUrl,
+    syncApiUrl: analytics.syncApiUrl,
+    syncCodeMieUrl: analytics.syncCodeMieUrl,
     writeRecord: false,
   });
   await refreshClaudeCodeOtlpEndpoint(started);
@@ -152,60 +157,13 @@ async function startDaemon(
 }
 
 /**
- * The working directory's profile as a cold start without a connection record loads it: the active profile's name,
- * then the config for it. Shared with `resolveHookCredentials`, so a hook names the login that start will use.
- */
-export async function loadWorkingDirectoryProfile(cwd: string = process.cwd()): Promise<LoadedConfig> {
-  const activeProfileName = await ConfigLoader.getActiveProfileName(cwd);
-  return ConfigLoader.load(cwd, activeProfileName ? { name: activeProfileName } : undefined);
-}
-
-/**
- * Cold start when there is no usable connection record and no live daemon (first hook after an
- * upgrade, or a deleted or malformed record): start on the working directory's profile as hooks
- * did before the record existed. The daemon's successful start creates the record. Like the
- * record path, a blank baseUrl returns silently, missing SSO credentials are only warned (the
- * daemon holds its port until login), and nothing here writes to the console or exits.
- */
-async function coldStartOnWorkingDirectoryProfile(
-  activeProfileName: string | undefined,
-  port: number,
-  stopOlder: boolean
-): Promise<void> {
-  const cwd = process.cwd();
-  let name = activeProfileName ?? 'default';
-  try {
-    // Same two steps as loadWorkingDirectoryProfile (the active profile comes from the cold-start target), kept
-    // apart so a load failure still names the active profile.
-    const config = await ConfigLoader.load(cwd, activeProfileName ? { name: activeProfileName } : undefined);
-    name = config.name ?? name;
-
-    // Hooks run on every tracked project; an unconfigured baseUrl must never fail one.
-    if (!config.baseUrl?.trim()) return;
-
-    const credentialsProblem = await ssoCredentialsProblem(config, name);
-    if (credentialsProblem) warnStartingWithoutCredentials(name, credentialsProblem);
-
-    logger.warn(
-      `[ensureOtlpProxy] no recorded proxy connection; starting on the working directory's profile (profile: ${name})`
-    );
-    // An unowned profile is only logged here, never printed or prompted.
-    const projectBinding = await reportDaemonProfileIdentity(config, 'hook', cwd);
-    await startDaemon(name, config, projectBinding, port, stopOlder);
-  } catch (error) {
-    logger.warn(`[ensureOtlpProxy] cold start failed (profile: ${name})`, ...sanitizeLogArgs(error));
-    throw error;
-  }
-}
-
-/**
  * Hook cold start. A live daemon of this CLI's version or a newer one is adopted without the lock,
  * whatever else differs. Otherwise, under the daemon lock and after reading the state again: a live
  * daemon that is not older is adopted; a state that names its upstream — of a live older daemon, or of
  * a daemon that is no longer alive — brings the daemon back from that state (`startFromState`); with
  * no such state the daemon starts on the profile `proxy connect` recorded in proxy-connection.json,
- * never on the cwd's active profile (only with no record at all does it fall back to the cwd's
- * profile, see `coldStartOnWorkingDirectoryProfile`), its project from the loaded config; a live older
+ * never on the cwd's active profile (with no record nothing starts: `proxy connect` names the profile),
+ * its project from the loaded config; a live older
  * daemon is stopped first, once that profile is loaded and a start is due. When `agentName`
  * is Claude Code's hook adapter and `event` is one of {@link ADOPT_OLDER_DAEMON_EVENTS}, a live older daemon
  * is adopted as it is; every other agent, and a call without an event (the Claude launcher), replaces it.
@@ -225,9 +183,18 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
   await withDaemonLock(DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
     const state = await readState();
     if (await adoptLiveDaemon(state, acceptOlder)) return;
+    // An unreadable stored destination gives no analytics values: nothing starts and the hook holds its batch.
+    if ((await readStoredDestination()).kind === 'unreadable') {
+      logger.warn(`[ensureOtlpProxy] proxy not started: the background destination record is unreadable (${storedDestinationPath()})`);
+      return;
+    }
     const port = await requestedDaemonPort();
     // The one target order (cold-start-target.ts), on the state read under the lock.
-    const target = await startTargetOf(state, process.cwd());
+    const target = await startTargetOf(state);
+    if (!target) {
+      logger.debug('[ensureOtlpProxy] no proxy connection recorded; proxy not started (run codemie proxy connect)');
+      return;
+    }
     if (target.kind === 'state') {
       logger.info(`[ensureOtlpProxy] starting the proxy from its last state (profile: ${target.profile})`);
       await startFromState(target.state as RestartableState, port);
@@ -235,8 +202,7 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
     }
     // Not adopted above, so a daemon still alive here is an older one this event does not accept.
     const stopOlder = state !== null && (await isDaemonAlive(state));
-    if (target.kind === 'record') await coldStartOnRecord(target.profile, port, stopOlder);
-    else await coldStartOnWorkingDirectoryProfile(target.profile, port, stopOlder);
+    await coldStartOnRecord(target.profile, port, stopOlder);
   });
 }
 

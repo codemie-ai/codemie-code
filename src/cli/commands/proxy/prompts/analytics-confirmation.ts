@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import type { AllowlistScope, AllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
+import type { AllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 
 /**
  * `enable` applies the analytics configuration; `enable-with-consent` does too and the user also confirmed the
@@ -25,9 +25,9 @@ export interface AnalyticsConfirmationOptions {
   routedClients?: string[];
   /**
    * When set, a Confirm / Decline question about including personal Claude subscriptions comes after the main question
-   * is confirmed; the wording follows the scope. It names no repository or project.
+   * is confirmed. It names no repository or project: the answer covers the chosen project in every folder.
    */
-  workConsentQuestion?: { scope: AllowlistScope };
+  workConsentQuestion?: true;
 }
 
 const INVALID_ALLOWLIST_NOTE = 'The project list in Claude Code settings cannot be read and will be replaced.';
@@ -45,15 +45,13 @@ export async function promptAnalyticsConfirmation(
   console.log(buildAnalyticsConfirmationMessage(options));
   if (!(await promptConfirmDecline('Enable Claude Code analytics?'))) return 'cancel';
   if (!options.workConsentQuestion) return 'enable';
-  const answer = await askConfirm(workConsentQuestionText(options.workConsentQuestion.scope));
+  const answer = await askConfirm(WORK_CONSENT_QUESTION);
   if (answer === undefined) return 'cancel';
   return answer ? 'enable-with-consent' : 'enable';
 }
 
-function workConsentQuestionText(scope: AllowlistScope): string {
-  const where = scope === 'project' ? 'this repository' : 'any repository';
-  return `Include analytics from personal Claude subscriptions in ${where}?`;
-}
+/** One answer per project, valid in every folder: the wording is the same whatever the scope. */
+const WORK_CONSENT_QUESTION = 'Include analytics from personal Claude subscriptions for this project, in every folder?';
 
 /** `confirm` drops the project list; `cancel` covers Decline and a closed prompt. */
 export type ScopeDropConfirmationResult = 'confirm' | 'cancel';

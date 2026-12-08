@@ -1,5 +1,5 @@
 /**
- * coldStartTarget(): the one order (state → record → cwd) shared by the hook cold start,
+ * coldStartTarget(): the one order (state → record; no working-directory fallback) shared by the hook cold start,
  * the hook's credentials and the analytics-project resolver.
  * @group unit
  */
@@ -10,16 +10,12 @@ const mocks = vi.hoisted(() => ({
   readState: vi.fn(),
   readConnectionRecord: vi.fn(),
   isDaemonAlive: vi.fn(),
-  getActiveProfileName: vi.fn(),
 }));
 
 vi.mock('../daemon-manager.js', () => ({
   readState: mocks.readState,
   readConnectionRecord: mocks.readConnectionRecord,
   isDaemonAlive: mocks.isDaemonAlive,
-}));
-vi.mock('@/utils/config.js', () => ({
-  ConfigLoader: { getActiveProfileName: mocks.getActiveProfileName },
 }));
 
 const { coldStartTarget, startTargetOf, isRestartableState } = await import('../cold-start-target.js');
@@ -38,7 +34,6 @@ describe('coldStartTarget', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readConnectionRecord.mockResolvedValue({ version: 1, profile: 'record-profile', updatedAt: 'x' });
-    mocks.getActiveProfileName.mockResolvedValue('cwd-profile');
   });
 
   it('a live state is the target', async () => {
@@ -59,11 +54,10 @@ describe('coldStartTarget', () => {
     expect(await coldStartTarget()).toEqual({ kind: 'record', profile: 'record-profile' });
   });
 
-  it('with no state and no record, the cwd active profile is the target', async () => {
+  it('with no state and no record, there is no target: the working directory profile is never a fallback', async () => {
     mocks.readState.mockResolvedValue(null);
     mocks.readConnectionRecord.mockResolvedValue(null);
-    expect(await coldStartTarget('/some/dir')).toEqual({ kind: 'cwd', profile: 'cwd-profile' });
-    expect(mocks.getActiveProfileName).toHaveBeenCalledWith('/some/dir');
+    expect(await coldStartTarget()).toBeUndefined();
   });
 
   it('isRestartableState is true only for a state naming target and provider', () => {
@@ -72,24 +66,25 @@ describe('coldStartTarget', () => {
   });
 });
 
-describe('startTargetOf(state, cwd): the profile a start brings the daemon up on', () => {
+describe('startTargetOf(state): the profile a start brings the daemon up on', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readConnectionRecord.mockResolvedValue({ version: 1, profile: 'record-profile', updatedAt: 'x' });
-    mocks.getActiveProfileName.mockResolvedValue('cwd-profile');
   });
 
   it('a restartable state is the target, alive or not', async () => {
     mocks.isDaemonAlive.mockResolvedValue(true);
-    expect(await startTargetOf(restartable, '/d')).toEqual({ kind: 'state', profile: 'state-profile', state: restartable });
+    expect(await startTargetOf(restartable)).toEqual({ kind: 'state', profile: 'state-profile', state: restartable });
   });
 
   it('a live state that names no upstream falls to the connection record', async () => {
     mocks.isDaemonAlive.mockResolvedValue(true);
-    expect(await startTargetOf(baseState, '/d')).toEqual({ kind: 'record', profile: 'record-profile' });
+    expect(await startTargetOf(baseState)).toEqual({ kind: 'record', profile: 'record-profile' });
   });
 
-  it('with no state, the record is the target', async () => {
-    expect(await startTargetOf(null, '/d')).toEqual({ kind: 'record', profile: 'record-profile' });
+  it('with no state, the record is the target; with no record either, there is none', async () => {
+    expect(await startTargetOf(null)).toEqual({ kind: 'record', profile: 'record-profile' });
+    mocks.readConnectionRecord.mockResolvedValue(null);
+    expect(await startTargetOf(null)).toBeUndefined();
   });
 });

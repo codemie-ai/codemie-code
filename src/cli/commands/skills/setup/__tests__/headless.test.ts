@@ -6,10 +6,11 @@
  * happens, every interactive prompt (including the raw-mode disclaimer gate and
  * agent auto-detection) stays unreachable, and both wiring sites
  * (`createSkillsSetupCommand()` / `createSkillsSetupCommand('claude')`) expose the
- * same flag surface.
+ * same flag surface. The last block drives the interactive wizard with the same mocks, for the
+ * per-agent change of saved registrations.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SkillListItem } from 'codemie-sdk';
 import {
   ConfigurationError,
@@ -256,6 +257,42 @@ describe('setupSkillsHeadless', () => {
     );
   });
 
+  it('adds an agent to a registered skill and keeps the agents it already had, with their folder names', async () => {
+    const claudeOnly = {
+      id: 'id-1',
+      name: 'Skill One',
+      slug: 'skill-one-proj-global',
+      description: 'Skill One description',
+      project: 'proj',
+      registeredAt: '2025-01-01T00:00:00.000Z',
+      agentTargets: ['claude'],
+    };
+    vi.mocked(ConfigLoader.loadSkillsByScope).mockResolvedValue([claudeOnly] as any);
+    vi.mocked(registerSkill).mockImplementation(async (skill: any, _scope?: any, _workingDir?: any, target: any = ['claude']) => ({
+      id: skill.id,
+      name: skill.name,
+      slug: 'skill-one',
+      description: skill.description,
+      registeredAt: '2026-01-01T00:00:00.000Z',
+      agentTargets: target,
+      targetSlugs: { agy: 'skill-one' },
+    }));
+
+    const { setupSkillsHeadless } = await import('../index.js');
+
+    await setupSkillsHeadless({ ...fullOptions, skill: 'id-1', agent: 'agy' });
+
+    expect(unregisterSkill).not.toHaveBeenCalled();
+    expect(ConfigLoader.saveSkillsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, [
+      expect.objectContaining({
+        id: 'id-1',
+        slug: 'skill-one-proj-global',
+        agentTargets: ['claude', 'agy'],
+        targetSlugs: { claude: 'skill-one-proj-global', agy: 'skill-one' },
+      }),
+    ]);
+  });
+
   it('accepts the hosting agent in place of --agent and registers for it', async () => {
     const { agent: _agent, ...options } = fullOptions;
     const { setupSkillsHeadless } = await import('../index.js');
@@ -285,6 +322,38 @@ describe('setupSkillsHeadless', () => {
       expect.any(String),
       StorageScope.GLOBAL,
       [expect.objectContaining({ id: 'id-1', agentTargets: ['codex', 'gemini'] })]
+    );
+  });
+
+  it('passes an agy --agent target through to the writers and persists it', async () => {
+    const { setupSkillsHeadless } = await import('../index.js');
+
+    await setupSkillsHeadless({ ...fullOptions, skill: 'id-1', agent: 'agy' });
+
+    expect(registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'id-1' }),
+      StorageScope.GLOBAL,
+      expect.any(String),
+      ['agy']
+    );
+    expect(ConfigLoader.saveSkillsToProjectConfig).toHaveBeenCalledWith(
+      expect.any(String),
+      StorageScope.GLOBAL,
+      [expect.objectContaining({ id: 'id-1', agentTargets: ['agy'] })]
+    );
+  });
+
+  it('accepts agy as the hosting agent in place of --agent', async () => {
+    const { agent: _agent, ...options } = fullOptions;
+    const { setupSkillsHeadless } = await import('../index.js');
+
+    await setupSkillsHeadless({ ...options, skill: 'id-1' }, 'agy');
+
+    expect(registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'id-1' }),
+      StorageScope.GLOBAL,
+      expect.any(String),
+      ['agy']
     );
   });
 
@@ -390,5 +459,116 @@ describe('setupSkillsHeadless', () => {
     expect(defaultOptionNames).toEqual(
       expect.arrayContaining(['--skill', '--scope', '--yes', '--agent'])
     );
+  });
+
+  it('lists agy among the --agent targets in the help text', async () => {
+    const { createSkillsSetupCommand } = await import('../index.js');
+
+    const agentOption = createSkillsSetupCommand().options.find(opt => opt.long === '--agent');
+
+    expect(agentOption?.description).toBe('Target agent(s), comma-separated: claude, codex, gemini, agy');
+  });
+});
+
+describe('setup skills wizard, per agent', () => {
+  const codexOnly = {
+    id: 'id-codex',
+    name: 'Codex Skill',
+    slug: 'codex-skill',
+    description: '',
+    registeredAt: '2025-01-01T00:00:00.000Z',
+    agentTargets: ['codex'],
+  };
+  const claudeAndCodex = {
+    id: 'id-both',
+    name: 'Shared Skill',
+    slug: 'shared-skill-global',
+    description: '',
+    registeredAt: '2025-01-01T00:00:00.000Z',
+    agentTargets: ['claude', 'codex'],
+    targetSlugs: { claude: 'shared-skill-global', codex: 'shared-skill' },
+  };
+  let setRawModeSpy: ReturnType<typeof vi.fn>;
+  let originalIsTty: boolean | undefined;
+  let writeSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setRawModeSpy = vi.fn();
+    process.stdin.setRawMode = setRawModeSpy as unknown as typeof process.stdin.setRawMode;
+    originalIsTty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    writeSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('default');
+    vi.mocked(ConfigLoader.load).mockResolvedValue({} as any);
+    vi.mocked(ConfigLoader.loadSkillsByScope).mockResolvedValue([codexOnly, claudeAndCodex] as any);
+    vi.mocked(ConfigLoader.saveSkillsToProjectConfig).mockResolvedValue(undefined);
+    vi.mocked(ConfigLoader.getConfigLocationLabel).mockReturnValue('Global (~/.codemie/)');
+    vi.mocked(getAuthenticatedClient).mockResolvedValue({} as any);
+    vi.mocked(promptStorageScope).mockResolvedValue(StorageScope.GLOBAL);
+    vi.mocked(resolveAgentSetupTargets).mockResolvedValue(['claude']);
+    vi.mocked(unregisterSkill).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    writeSpy.mockRestore();
+    Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTty, configurable: true });
+  });
+
+  async function runWizard(selectedIds: string[], found: unknown[]): Promise<void> {
+    vi.mocked(promptSkillSelection).mockResolvedValue({ selectedIds, action: ACTION_TYPE.APPLY } as any);
+    vi.mocked(createSkillDataFetcher).mockReturnValue({
+      fetchSkills: vi.fn(),
+      fetchSkillById: vi.fn(),
+      fetchSkillsByIds: vi.fn().mockResolvedValue({ found, missing: [] }),
+      fetchAllVisibleSkills: vi.fn(),
+    });
+    const { createSkillsSetupCommand } = await import('../index.js');
+
+    const run = createSkillsSetupCommand().parseAsync([], { from: 'user' });
+    await vi.waitFor(() => expect(setRawModeSpy).toHaveBeenCalledWith(true));
+    process.stdin.emit('data', '\r');
+    await run;
+  }
+
+  it('pre-selects only the skills the agent being set up has', async () => {
+    await runWizard([], []);
+
+    expect(promptSkillSelection).toHaveBeenCalledWith([claudeAndCodex], expect.anything());
+  });
+
+  it('removes a deselected skill for the agent being set up only, keeping its other agents saved', async () => {
+    await runWizard([], []);
+
+    expect(unregisterSkill).toHaveBeenCalledWith(expect.objectContaining({ id: 'id-both' }), StorageScope.GLOBAL, expect.any(String), ['claude']);
+    expect(ConfigLoader.saveSkillsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, [
+      codexOnly,
+      expect.objectContaining({ id: 'id-both', agentTargets: ['codex'], targetSlugs: { codex: 'shared-skill' } }),
+    ]);
+  });
+
+  it('writes a skill another agent has for the agent being set up and adds it to the registration', async () => {
+    vi.mocked(registerSkill).mockImplementation(async (skill: any, _scope?: any, _workingDir?: any, target: any = ['claude']) => ({
+      id: skill.id,
+      name: skill.name,
+      slug: 'codex-skill-global',
+      description: '',
+      registeredAt: '2026-01-01T00:00:00.000Z',
+      agentTargets: target,
+      targetSlugs: { claude: 'codex-skill-global' },
+    }));
+
+    await runWizard(['id-codex', 'id-both'], [
+      { id: 'id-codex', name: 'Codex Skill', description: '', content: '' },
+      { id: 'id-both', name: 'Shared Skill', description: '', content: '' },
+    ]);
+
+    expect(registerSkill).toHaveBeenCalledTimes(1);
+    expect(registerSkill).toHaveBeenCalledWith(expect.objectContaining({ id: 'id-codex' }), StorageScope.GLOBAL, expect.any(String), ['claude']);
+    expect(ConfigLoader.saveSkillsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, [
+      claudeAndCodex,
+      expect.objectContaining({ id: 'id-codex', agentTargets: ['codex', 'claude'], targetSlugs: { codex: 'codex-skill', claude: 'codex-skill-global' } }),
+    ]);
   });
 });

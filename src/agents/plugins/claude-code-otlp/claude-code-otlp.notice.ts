@@ -9,9 +9,9 @@ const GUIDE = 'Claude keeps working. Start a new session (/clear or a new termin
 const TEXT: Record<StopReason, string> = {
   collection_disabled: 'analytics was turned off for this session.',
   folder_changed: 'the working folder moved to another project or an unconnected folder.',
-  consent_revoked: 'the folder is no longer connected for work analytics.',
-  consent_missing: 'the folder is not connected for work analytics.',
-  work_consent_required: 'To send it, run codemie proxy analytics consent grant --project "<project-name>" from this folder, then codemie proxy analytics resend.',
+  consent_revoked: 'the consent for this project was withdrawn.',
+  consent_missing: 'this project has no consent for analytics from personal Claude subscriptions.',
+  work_consent_required: 'To send it, run codemie proxy analytics consent grant (one answer for the whole project, in every folder), then codemie proxy analytics resend.',
   resume_unknown: 'this resumed or forked session has no recorded scope, so none of it is published.',
   generation_changed: 'analytics collection was turned off and on again during this session.',
   scope_excluded: 'this folder is excluded from analytics.',
