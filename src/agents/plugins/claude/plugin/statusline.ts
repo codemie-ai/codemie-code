@@ -438,7 +438,7 @@ export function lookupRate(table, modelId) {
 
 function messageCost(rate, usage) {
   // The embedded card is the built table, whose cache-write field is `cacheCreation`. Accept the raw
-  // `cacheWrite` spelling too, so a hand-made or raw pricing.json still prices cache writes
+  // `cacheWrite` spelling too, so a hand-made rate card still prices cache writes
   // instead of silently charging zero for them.
   const cacheWriteRate = rate.cacheCreation ?? rate.cacheWrite ?? 0;
   const split = usage.cache_creation;

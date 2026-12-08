@@ -24,8 +24,8 @@ const SNAPSHOT_SUFFIX_PATTERN = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview)$/;
  * Matches a Claude id given in version-first order — `claude-<ver>-<family>[<rest>]`, where `ver`
  * is one or more dash-separated numeric segments and `family` is `opus`/`sonnet`/`haiku` — so it
  * can be reordered to the family-first form (`claude-<family>-<ver>[<rest>]`) the pricing table
- * keys newer Claude generations under (e.g. `claude-sonnet-4-5`, `claude-opus-4-8`; see
- * pricing.json's own rows). Never applied to a key that is already family-first, since that
+ * keys newer Claude generations under (e.g. `claude-sonnet-4-5`, `claude-opus-4-8`; see the
+ * LiteLLM price file's own rows). Never applied to a key that is already family-first, since that
  * doesn't match this pattern in the first place.
  */
 const CLAUDE_VERSION_FIRST_PATTERN = /^claude-(\d+(?:-\d+)*)-(opus|sonnet|haiku)(-.+)?$/;
@@ -85,7 +85,11 @@ function withoutSnapshot(key: string): string | null {
 }
 
 /**
- * The ordered table keys tried for an observed id, against its {@link canonicalizeModelId} form:
+ * The ordered table keys tried for an observed id:
+ *   0. The raw id itself, only folded to table-key form ({@link priceTableKey}: lowercase, dots to
+ *      dashes) with no prefix stripping — so a Bedrock/Vertex id such as `us.anthropic.…` or
+ *      `bedrock/…` hits its own row (LiteLLM prices regional endpoints under their own keys).
+ * Then, against its {@link canonicalizeModelId} form:
  *   1. Exact match — keeps distinct dated rows (e.g. `gpt-4o-2024-05-13`) authoritative.
  *   2. Exact match after stripping one trailing snapshot suffix — e.g. `claude-opus-4-6-20260205`
  *      resolves to the `claude-opus-4-6` row.
@@ -98,7 +102,12 @@ function withoutSnapshot(key: string): string | null {
  */
 function priceKeyCandidates(model: string): Array<{ key: string; match: PriceMatch }> {
   const canonical = canonicalizeModelId(model);
-  const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: canonical, match: 'exact' }];
+  const raw = priceTableKey(model);
+  const candidates: Array<{ key: string; match: PriceMatch }> = [];
+  if (raw !== canonical) {
+    candidates.push({ key: raw, match: 'exact' });
+  }
+  candidates.push({ key: canonical, match: 'exact' });
   const snapshot = withoutSnapshot(canonical);
   if (snapshot) {
     candidates.push({ key: snapshot, match: 'snapshot' });
