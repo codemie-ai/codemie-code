@@ -327,6 +327,30 @@ describe('enrichCosts', () => {
     expect(summary.unpricedModels).toContain('gpt-5.9');
   });
 
+  it('flags a model priced through a fallback rate as partial, and a fully priced one not', async () => {
+    // The injected claude-sonnet-4-7 row has no cache_read rate: reads fall back to the input rate.
+    const deps: EnricherDeps = {
+      ...baseDeps,
+      parseNative: async () =>
+        ({
+          sessionId: 's1',
+          agentName: 'claude',
+          metadata: {},
+          messages: [
+            { message: { id: 'm1', model: 'claude-sonnet-4-7', usage: { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 1_000_000 } } },
+            { message: { id: 'm2', model: 'claude-sonnet-4-5', usage: { input_tokens: 1_000, output_tokens: 5, cache_read_input_tokens: 1_000 } } },
+          ],
+        }) as never,
+    };
+    const { index } = await enrichCosts(raw, deps);
+    const c = index.get('s1')!;
+    const partialLine = c.perModel.find((m) => m.model === 'claude-sonnet-4-7')!;
+    expect(partialLine.partial).toBe(true);
+    expect(partialLine.unpriced).toBe(false);
+    expect(partialLine.costUSD).toBeCloseTo(6, 6); // 1M input + 1M cache reads, both @ $3/1M
+    expect(c.perModel.find((m) => m.model === 'claude-sonnet-4-5')!.partial).toBeFalsy();
+  });
+
   describe('Ollama local models', () => {
     const ollamaParsed = (model: string) => async () =>
       ({

@@ -10,26 +10,20 @@
 
 import { applyBedrockRegionalPremium } from './bedrock-pricing.mjs';
 import { ConfigurationError } from './errors.js';
-import { loadLiteLlmPrices, type LiteLlmPriceFile, type LiteLlmRow } from './litellm-prices.js';
+import { loadLiteLlmPrices, type LiteLlmPriceFile } from './litellm-prices.js';
+import {
+  CODEMIE_PRICES,
+  foldPriceKeys,
+  rawPricesFromLiteLlm,
+  type PerTokenPrice,
+  type PriceOrigin,
+  type RawPrice,
+} from './litellm-rows.js';
 import { logger } from './logger.js';
-import { priceTableKey, resolvePriceKey, type PriceMatch } from './price-resolution.js';
+import { resolvePriceKey, type PriceMatch } from './price-resolution.js';
 
 export { canonicalizeModelId } from './price-resolution.js';
-
-/** USD per single token, in LiteLLM field semantics. An absent field means "not priced". */
-export interface PerTokenPrice {
-  input?: number;
-  output?: number;
-  cache_read?: number;
-  cache_write?: number;
-  cache_write_1h?: number;
-}
-
-/**
- * Where a row came from: the LiteLLM file, or {@link CODEMIE_PRICES} (CodeMie's own router
- * models). CodeMie rows are never reported in `price_meta`, which declares `source: 'litellm'`.
- */
-export type PriceOrigin = 'litellm' | 'codemie';
+export type { PerTokenPrice, PriceOrigin, RawPrice } from './litellm-rows.js';
 
 /**
  * One model's rates. {@link perToken} is the single source; the per-1,000,000-token fields are
@@ -55,12 +49,6 @@ export interface ModelPrice {
   readonly estimated?: boolean;
 }
 
-/** A raw row before key normalization: per-token rates plus provenance. */
-export interface RawPrice extends PerTokenPrice {
-  origin?: PriceOrigin;
-  estimated?: boolean;
-}
-
 export interface BuildPriceTableOptions {
   /**
    * What to do when two raw keys normalize to the same table key with different prices.
@@ -69,25 +57,6 @@ export interface BuildPriceTableOptions {
    */
   onConflict: 'throw' | 'keep-canonical';
 }
-
-/**
- * CodeMie-specific ids the LiteLLM file will never carry, USD per token. Merged over the LiteLLM
- * rows in {@link table}.
- *
- * `claude-smart-router` is a Switchyard routing alias, not a generation model. The alias bills
- * only the Haiku classifier hop that picks a target; the generation itself is billed against the
- * model the router dispatched to, which arrives in the response body's own `model` field and is
- * priced from its own row. Haiku rates therefore price what this id actually costs — without a
- * row at all, `lookupPrice` returns null and the turn drops out of every cost total.
- */
-const CODEMIE_PRICES: Record<string, RawPrice> = {
-  'claude-smart-router': {
-    input: 1e-6, output: 5e-6, cache_read: 1e-7, cache_write: 1.25e-6, cache_write_1h: 2e-6, origin: 'codemie',
-  },
-};
-
-/** LiteLLM modes whose rows price chat-style token usage. A row without `mode` is kept too. */
-const PRICED_MODES = new Set(['chat', 'completion', 'responses']);
 
 const PER_TOKEN_FIELDS = ['input', 'output', 'cache_read', 'cache_write', 'cache_write_1h'] as const;
 
@@ -107,8 +76,8 @@ function toModelPrice(raw: RawPrice): ModelPrice {
   }
   const origin: PriceOrigin = raw.origin ?? 'litellm';
   const estimated = raw.estimated;
-  // Getters on the literal are own enumerable properties, so JSON.stringify (the statusline's
-  // embedded rate card) and object spread still see the per-1M values.
+  // Getters on the literal are own enumerable properties, so JSON.stringify and object spread
+  // still see the per-1M values.
   return {
     perToken,
     origin,
@@ -119,24 +88,6 @@ function toModelPrice(raw: RawPrice): ModelPrice {
     get cacheCreation() { return perMillion(perToken.cache_write); },
     get cacheWrite1h() { return perMillion(perToken.cache_write_1h); },
   };
-}
-
-function pricesEqual(a: ModelPrice, b: ModelPrice): boolean {
-  return (
-    PER_TOKEN_FIELDS.every((field) => a.perToken[field] === b.perToken[field])
-    && a.origin === b.origin
-    && a.estimated === b.estimated
-  );
-}
-
-/** Raw key `candidate` should replace `holder` under the keep-canonical policy. */
-function prefersCandidate(candidate: string, holder: string, key: string): boolean {
-  const candidateCanonical = candidate === key;
-  const holderCanonical = holder === key;
-  if (candidateCanonical !== holderCanonical) {
-    return candidateCanonical;
-  }
-  return candidate < holder;
 }
 
 /**
@@ -151,86 +102,19 @@ export function buildPriceTable(
   rows: Record<string, RawPrice>,
   opts: BuildPriceTableOptions = { onConflict: 'throw' },
 ): Record<string, ModelPrice> {
+  const folded = foldPriceKeys(rows, ({ rawKey, holder, key, kept }) => {
+    if (opts.onConflict === 'throw') {
+      throw new ConfigurationError(
+        `[pricing] "${rawKey}" normalizes to key "${key}", which already holds a different price`,
+      );
+    }
+    logger.debug(`[pricing] "${rawKey}" and "${holder}" both normalize to "${key}" with different prices; keeping "${kept}"`);
+  });
   const built: Record<string, ModelPrice> = {};
-  const heldBy: Record<string, string> = {};
-  for (const [rawKey, raw] of Object.entries(rows)) {
-    if (rawKey.startsWith('_')) {
-      continue; // skip _meta and similar
-    }
-    const key = priceTableKey(rawKey);
-    const price = toModelPrice(raw);
-    const existing = built[key];
-    if (existing && !pricesEqual(existing, price)) {
-      if (opts.onConflict === 'throw') {
-        throw new ConfigurationError(
-          `[pricing] "${rawKey}" normalizes to key "${key}", which already holds a different price`,
-        );
-      }
-      const holder = heldBy[key];
-      const keep = prefersCandidate(rawKey, holder, key) ? rawKey : holder;
-      logger.debug(`[pricing] "${rawKey}" and "${holder}" both normalize to "${key}" with different prices; keeping "${keep}"`);
-      if (keep === holder) {
-        continue;
-      }
-    }
-    built[key] = price;
-    heldBy[key] = rawKey;
+  for (const [key, raw] of Object.entries(folded)) {
+    built[key] = toModelPrice(raw);
   }
   return built;
-}
-
-function rawPriceFromLiteLlm(row: LiteLlmRow): RawPrice {
-  const raw: RawPrice = { origin: 'litellm' };
-  if (row.input_cost_per_token !== undefined) raw.input = row.input_cost_per_token;
-  if (row.output_cost_per_token !== undefined) raw.output = row.output_cost_per_token;
-  if (row.cache_read_input_token_cost !== undefined) raw.cache_read = row.cache_read_input_token_cost;
-  if (row.cache_creation_input_token_cost !== undefined) raw.cache_write = row.cache_creation_input_token_cost;
-  if (row.cache_creation_input_token_cost_above_1hr !== undefined) {
-    raw.cache_write_1h = row.cache_creation_input_token_cost_above_1hr;
-  }
-  return raw;
-}
-
-/**
- * A row prices chat-style usage when its mode is absent or one of {@link PRICED_MODES}, its
- * `input_cost_per_token` is a number, and at least one rate is non-zero. An all-zero row (e.g.
- * LiteLLM's `ollama/…-cloud` entries) carries no price, so it stays "not priced" rather than "free".
- */
-function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmRow {
-  if (row === null || typeof row !== 'object') return false;
-  if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) return false;
-  if (typeof row.input_cost_per_token !== 'number') return false;
-  const rates = [
-    row.input_cost_per_token,
-    row.output_cost_per_token,
-    row.cache_read_input_token_cost,
-    row.cache_creation_input_token_cost,
-    row.cache_creation_input_token_cost_above_1hr,
-  ];
-  return rates.some((rate) => typeof rate === 'number' && rate > 0);
-}
-
-/**
- * Converts LiteLLM rows to raw rows: keeps the rows {@link isPricedRow} accepts, each under its
- * own key; then, in sorted key order, adds an alias
- * under the part after the last `/` when no row already has that bare key (first alias wins).
- */
-function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<string, RawPrice> {
-  const out: Record<string, RawPrice> = {};
-  for (const [key, row] of Object.entries(rows)) {
-    if (isPricedRow(row)) {
-      out[key] = rawPriceFromLiteLlm(row);
-    }
-  }
-  for (const key of Object.keys(out).sort()) {
-    const slash = key.lastIndexOf('/');
-    if (slash === -1) continue;
-    const alias = key.slice(slash + 1);
-    if (alias && !Object.hasOwn(out, alias)) {
-      out[alias] = out[key];
-    }
-  }
-  return out;
 }
 
 function table(): Record<string, ModelPrice> {
@@ -245,8 +129,8 @@ function table(): Record<string, ModelPrice> {
 
 /**
  * The fully built rate card: the LiteLLM rows with {@link CODEMIE_PRICES} merged over them and every
- * key lowercased. Exported so consumers that cannot import this module — the standalone Claude
- * statusline, which runs as a detached `node <path>` process — can be handed the same rates.
+ * key lowercased. The standalone Claude statusline cannot import this module (it pulls the logger);
+ * it builds the same card from the same file through litellm-rows.ts.
  */
 export function priceTable(): Record<string, ModelPrice> {
   return table();

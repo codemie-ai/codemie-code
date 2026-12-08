@@ -14,11 +14,14 @@ import {
   ctxBar,
   lookupRate,
   computeSessionCost,
+  rateCardFromLiteLlm,
   isRoutingConfigured,
   lookupNominalLabel,
   normalizeModelId,
 } from '../statusline.js';
 import { priceTable, resolvePrice, canonicalizeModelId } from '@/utils/pricing.js';
+import { loadLiteLlmPrices } from '@/utils/litellm-prices.js';
+import { packLiteLlmRows, unpackLiteLlmRows } from '@/utils/litellm-rows.js';
 
 const YELLOW = '\x1b[0;33m';
 const GREEN = '\x1b[0;32m';
@@ -615,6 +618,7 @@ describe('lookupRate', () => {
 // the rates compared are exactly the fields messageCost() reads.
 describe('lookupRate parity with resolvePrice', () => {
   const DEPLOYED = JSON.parse(JSON.stringify(priceTable()));
+  const RUNTIME_CARD = rateCardFromLiteLlm(loadLiteLlmPrices().rows);
   const ratesOf = (rate) => rate && {
     input: rate.input,
     output: rate.output,
@@ -650,6 +654,8 @@ describe('lookupRate parity with resolvePrice', () => {
     'gpt-4o-v1:0',
   ])('prices %s the same as resolvePrice()', (modelId) => {
     expect(ratesOf(lookupRate(DEPLOYED, modelId))).toEqual(ratesOf(resolvePrice(modelId)?.price ?? null));
+    // The card the statusline builds at run time from the same LiteLLM file prices it the same way.
+    expect(ratesOf(lookupRate(RUNTIME_CARD, modelId))).toEqual(ratesOf(resolvePrice(modelId)?.price ?? null));
   });
 });
 
@@ -741,6 +747,44 @@ describe('computeSessionCost', () => {
       }),
     };
     expect((await computeSessionCost(TRANSCRIPT, deps(files)))!.cost).toBeCloseTo(6, 10);
+  });
+
+  it('prices 1h writes at the 5m rate (not 1.6x) when the row has no 1h rate', async () => {
+    const files = {
+      [TRANSCRIPT]: row('msg_1', 'claude-no-1h', {
+        cache_creation_input_tokens: 1_000_000,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1_000_000 },
+      }),
+    };
+    const result = await computeSessionCost(TRANSCRIPT, {
+      ...deps(files),
+      readPrices: async () => ({ 'claude-no-1h': { input: 3, output: 15, cacheRead: 0.3, cacheCreation: 3.75 } }),
+    });
+    expect(result!.cost).toBeCloseTo(3.75, 10);
+  });
+
+  it('charges cache reads at the input rate when the row has no cache-read rate', async () => {
+    const files = { [TRANSCRIPT]: row('msg_1', 'claude-no-read', { cache_read_input_tokens: 1_000_000 }) };
+    const result = await computeSessionCost(TRANSCRIPT, {
+      ...deps(files),
+      readPrices: async () => ({ 'claude-no-read': { input: 3, output: 15, cacheCreation: 3.75 } }),
+    });
+    expect(result!.cost).toBeCloseTo(3, 10);
+  });
+
+  it('treats a row with no input rate as unpriced, not free', async () => {
+    const files = {
+      [TRANSCRIPT]: [
+        row('msg_1', 'claude-sonnet-5', { input_tokens: 1_000_000 }),
+        row('msg_2', 'claude-no-input', { output_tokens: 1_000_000 }),
+      ].join('\n'),
+    };
+    const result = await computeSessionCost(TRANSCRIPT, {
+      ...deps(files),
+      readPrices: async () => ({ ...PRICES, 'claude-no-input': { output: 15 } }),
+    });
+    expect(result!.exact).toBe(false);
+    expect(result!.cost).toBeCloseTo(3, 10);
   });
 
   it('falls back to the flat cache-creation field when the split is absent or zeroed', async () => {
@@ -850,5 +894,26 @@ describe('computeSessionCost', () => {
 
     expect(first!.cost).toBeCloseTo(3, 10);
     expect(second!.cost).toBeCloseTo(6, 10);
+  });
+});
+
+describe('rateCardFromLiteLlm', () => {
+  it('converts LiteLLM per-token rows to per-1M rates and merges CodeMie rows', () => {
+    const card = rateCardFromLiteLlm({
+      'claude-x': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, cache_read_input_token_cost: 3e-7, mode: 'chat' },
+      'claude-embed': { input_cost_per_token: 1e-6, mode: 'embedding' },
+    });
+    expect(card['claude-x'].input).toBeCloseTo(3, 12);
+    expect(card['claude-x'].cacheCreation).toBeUndefined();
+    expect(card['claude-embed']).toBeUndefined();
+    expect(card['claude-smart-router'].output).toBeCloseTo(5, 12);
+  });
+
+  it('prices the packed fallback rows the same as the unpacked file', () => {
+    const rows = Object.fromEntries(
+      Object.entries(loadLiteLlmPrices().rows).filter(([key]) => /claude|anthropic/i.test(key)),
+    );
+    const fromPacked = rateCardFromLiteLlm(unpackLiteLlmRows(JSON.parse(JSON.stringify(packLiteLlmRows(rows)))));
+    expect(fromPacked).toEqual(rateCardFromLiteLlm(rows));
   });
 });
