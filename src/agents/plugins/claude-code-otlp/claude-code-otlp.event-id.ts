@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canonicalJson } from '@/utils/canonical-json.js';
 
 /**
  * Deterministic `event_id` templates for the Claude Code adapter.
@@ -23,21 +24,6 @@ const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 /** `null` when a required part is missing, so the content-hash fallback applies. */
 function keyed(prefix: string, ...parts: string[]): string | null {
   return parts.every((part) => part.length > 0) ? [prefix, ...parts].join(':') : null;
-}
-
-/** Stable JSON with object keys sorted at every level, so equal content serialises equally. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    const record = value as EventRecord;
-    const entries = Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`);
-    return `{${entries.join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
 }
 
 /** SHA-256 (hex) of {@link canonicalJson} — the content-addressed discriminator. */
