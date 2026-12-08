@@ -147,6 +147,19 @@ describe('ConfigLoader - Project-Level Configuration', () => {
       expect(Object.keys(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).profiles)).toEqual(['g']);
     });
 
+    it('does not count a project file that holds only the analytics setting as a profile store', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, analytics: { promptReduction: true } }));
+      expect(await ConfigLoader.hasLocalConfig(workingDir)).toBe(true);
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
+
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'p', profiles: { p: { name: 'p', provider: 'openai' } }, analytics: { promptReduction: true } }));
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(true);
+
+      await fs.rm(LOCAL_CONFIG_PATH);
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
+    });
+
     it('still refuses to delete a profile the project file does not hold when it has profiles of its own', async () => {
       const workingDir = path.join(TEST_DIR, 'project');
       await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' } } }));

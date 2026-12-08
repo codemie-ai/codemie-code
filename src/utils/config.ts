@@ -832,6 +832,14 @@ export class ConfigLoader {
    * The project config as a profile store, or `undefined` when there is none: no file, or a file that holds only the
    * `analytics` setting (EPMCDME-17748), which `codemie setup` writes and which must never gain profile keys.
    */
+  /**
+   * Whether the project config holds profiles: false for a missing file and for one that holds only the `analytics`
+   * setting (EPMCDME-17748). Use it, not `hasLocalConfig`, wherever the answer picks where profiles are read or written.
+   */
+  static async hasLocalProfileStore(workingDir: string = process.cwd()): Promise<boolean> {
+    return (await this.loadLocalProfileStore(workingDir)) !== undefined;
+  }
+
   private static async loadLocalProfileStore(workingDir: string): Promise<Partial<CodeMieConfigOptions> | undefined> {
     if (!(await this.hasLocalConfig(workingDir))) return undefined;
     const config = await this.loadLocalJsonConfig(workingDir);
