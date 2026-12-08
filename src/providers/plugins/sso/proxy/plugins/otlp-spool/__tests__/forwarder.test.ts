@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const snapshotPendingHookRecordsMock = vi.fn();
 const snapshotPendingBytesMock = vi.fn();
@@ -70,7 +71,7 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-const credentials = { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 };
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 } }, 'https://api');
 
 /** A spool line as the daemon stores it: the envelope around the wire event built at hook time. */
 function spoolLine(wireEvent: Record<string, unknown>): string {
@@ -156,7 +157,7 @@ describe('forwardSession (hooks)', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://api.example.com/v1/analytics/cli-analytics/event-hooks');
     expect(init.body).toBe(`${JSON.stringify({ type: 'agent.session.end', session_id: 's1' })}\n`);
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', 110);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', 110, undefined, expect.any(Number));
     expect(markSessionEndedMock).toHaveBeenCalledWith('s1');
   });
 
@@ -205,7 +206,7 @@ describe('forwardSession (hooks)', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body);
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', 110);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', 110, undefined, expect.any(Number));
   });
 
   it('leaves the cursor untouched and marks credentials stale after two 403s', async () => {
@@ -560,7 +561,7 @@ describe('forwardSession (OTEL JSON streams)', () => {
     expect(logsCalls).toHaveLength(1);
     expect(logsCalls[0][1].body).toBe(record);
     expect(logsCalls[0][1].headers['Content-Type']).toBe('application/json');
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', 100 + Buffer.byteLength(record, 'utf8') + 1);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', 100 + Buffer.byteLength(record, 'utf8') + 1, undefined, expect.any(Number));
   });
 
   it('(CR-004) acknowledges a multi-record batch one record at a time, in order', async () => {
@@ -579,8 +580,8 @@ describe('forwardSession (OTEL JSON streams)', () => {
 
     const r1End = 100 + Buffer.byteLength(r1, 'utf8') + 1;
     const r2End = r1End + Buffer.byteLength(r2, 'utf8') + 1;
-    expect(advanceCursorMock).toHaveBeenNthCalledWith(1, 's1', 'logsJson', r1End);
-    expect(advanceCursorMock).toHaveBeenNthCalledWith(2, 's1', 'logsJson', r2End);
+    expect(advanceCursorMock).toHaveBeenNthCalledWith(1, 's1', 'logsJson', r1End, undefined, expect.any(Number));
+    expect(advanceCursorMock).toHaveBeenNthCalledWith(2, 's1', 'logsJson', r2End, undefined, expect.any(Number));
   });
 
   it('(CR-004) stops at the first failing record and never resends the records already confirmed', async () => {
@@ -603,7 +604,7 @@ describe('forwardSession (OTEL JSON streams)', () => {
 
     const r1End = Buffer.byteLength(r1, 'utf8') + 1;
     expect(advanceCursorMock).toHaveBeenCalledTimes(1);
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', r1End);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', r1End, undefined, expect.any(Number));
   });
 
   describe('a record the backend permanently rejects', () => {
@@ -677,7 +678,7 @@ describe('forwardSession (OTEL JSON streams)', () => {
 
         expect(logsCalls()).toEqual([r1, r2]);
         expect(advanceCursorMock).toHaveBeenCalledTimes(1);
-        expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', byteEnd(r1));
+        expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', byteEnd(r1), undefined, expect.any(Number));
         expect(logger.warn).not.toHaveBeenCalled();
       }
     );
@@ -784,7 +785,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(headersOf(0)['X-CodeMie-Session-Id']).toBe('s1');
     expect(headersOf(0)['X-CodeMie-Subscription-Type']).toBe('corporate');
     expect(fetchMock.mock.calls[0][1].body).toBe(recordJson);
-    if (status === 200) expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', 4 + Buffer.byteLength(recordJson) + 1);
+    if (status === 200) expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', 4 + Buffer.byteLength(recordJson) + 1, undefined, expect.any(Number));
     else expect(advanceCursorMock).not.toHaveBeenCalled();
     // An unacknowledged request starts the range's retention clock, keyed by the range start; an ack does not.
     if (status === 200) expect(noteDeliveryFailureMock).not.toHaveBeenCalled();
@@ -870,7 +871,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     readStatusMock.mockResolvedValue({ sendMode: 'legacy' });
     await forwardSession('s1', false, credentials);
     expect(headersOf(0)).not.toHaveProperty('X-CodeMie-Session-Id');
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength, undefined, expect.any(Number));
 
     advanceCursorMock.mockClear();
     readStatusMock.mockResolvedValue({ sendMode: 'evidence' });
@@ -888,7 +889,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
       'X-CodeMie-Subscription-Type': 'corporate', 'X-CodeMie-Policy-Version': 'v1',
       'X-CodeMie-Project': 'Proj A', 'X-CodeMie-Project-Source': 'linked_folder', 'X-CodeMie-Repo-Remote': 'git.example.com/a/b',
     });
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength, undefined, expect.any(Number));
   });
 
   it('no project: no Project headers; no organization: no Organization header, sent as unknown', async () => {
@@ -961,7 +962,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(advanceCursorMock).not.toHaveBeenCalled();
     fetchMock.mockImplementationOnce(async () => new Response(null, { status: 200, headers: { 'content-type': 'application/x-protobuf' } }));
     await forwardSession('s1', false, credentials);
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logs', 3);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logs', 3, undefined, expect.any(Number));
   });
 
   it('CR003: a backlog over the cap drains in bounded windows with exact cursors', async () => {
@@ -981,7 +982,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', false, credentials);
     expect(fetchMock.mock.calls.map((c) => (c[1].body as Buffer).toString())).toEqual(['aaaa', 'bb']);
-    expect(advanceCursorMock.mock.calls).toEqual([['s1', 'logs', 4], ['s1', 'logs', 6]]);
+    expect(advanceCursorMock.mock.calls).toEqual([['s1', 'logs', 4, undefined, expect.any(Number)], ['s1', 'logs', 6, undefined, expect.any(Number)]]);
     // A window cut inside an entry is not a hold.
     expect(noteStreamHoldMock).toHaveBeenCalledWith('s1', 'logs', null);
   });
@@ -1027,13 +1028,64 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(markSessionEndedMock).not.toHaveBeenCalled();
   });
 
+  it('stamps the accepted time on an accepted hooks batch and on a partly rejected one', async () => {
+    fetchMock.mockImplementation(async () => json({ accepted: 1, dropped: 0 }));
+    const { forwardSession } = await import('../forwarder.js');
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock).toHaveBeenLastCalledWith('s1', 'hooks', expect.any(Number), undefined, expect.any(Number));
+
+    advanceCursorMock.mockClear();
+    fetchMock.mockImplementation(async () => json({ accepted: 1, dropped: 1, reason: 'session_project_conflict' }));
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock).toHaveBeenLastCalledWith('s1', 'hooks', expect.any(Number), undefined, expect.any(Number));
+  });
+
+  it('does not stamp it for a fully rejected hooks batch or a cursor moved with no request', async () => {
+    fetchMock.mockImplementation(async () => json({ accepted: 0, dropped: 1, reason: 'session_project_conflict' }));
+    const { forwardSession } = await import('../forwarder.js');
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock).toHaveBeenCalledTimes(1);
+    expect(advanceCursorMock.mock.calls[0]).toHaveLength(4);
+
+    advanceCursorMock.mockClear();
+    snapshotPendingHookRecordsMock.mockResolvedValue({ project: 'Proj A', records: ['nope'], cursor: 5, byteLength: 4 });
+    await forwardSession('s1', true, credentials);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', 9);
+  });
+
+  it('does not stamp it for a hooks answer that accepts nothing and names no reason', async () => {
+    fetchMock.mockImplementation(async () => json({ accepted: 0, dropped: 1 }));
+    const { forwardSession } = await import('../forwarder.js');
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock.mock.calls).toEqual([['s1', 'hooks', expect.any(Number)]]);
+  });
+
+  it.each([
+    ['partly rejected: stamped beside its discard', '1', 5],
+    ['fully rejected: not stamped', '2', 4],
+  ])('an OTLP partial success of a two-record batch, %s', async (_name, rejectedLogRecords, argCount) => {
+    snapshotPendingHookRecordsMock.mockResolvedValue(null);
+    const logRecord = { attributes: [{ key: 'session.id', value: { stringValue: 's1' } }] };
+    const recordJson = JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [logRecord, logRecord] }] }] });
+    snapshotPendingNdjsonRecordsMock.mockImplementation(async (_id: string, stream: string) => stream === 'logsJson'
+      ? { project: 'Proj A', cursor: 0, records: [recordJson], byteLength: Buffer.byteLength(recordJson) + 1 } : null);
+    fetchMock.mockImplementation(async () => json({ partialSuccess: { rejectedLogRecords, errorMessage: 'some_records_refused' } }));
+    const { forwardSession } = await import('../forwarder.js');
+    await forwardSession('s1', false, credentials);
+    expect(advanceCursorMock).toHaveBeenCalledTimes(1);
+    const call = advanceCursorMock.mock.calls[0];
+    expect(call).toHaveLength(argCount);
+    expect(call[3]).toMatchObject({ reason: 'some_records_refused', stream: 'logsJson' });
+    if (argCount === 5) expect(call[4]).toEqual(expect.any(Number));
+  });
+
   it('uses the classification decided by the tick, without re-reading the policy', async () => {
     fetchMock.mockImplementation(async () => json({}));
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', true, credentials, { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v9' });
     expect(headersOf(0)).toMatchObject({ 'X-CodeMie-Subscription-Type': 'personal', 'X-CodeMie-Policy-Version': 'v9' });
     expect(getPolicyStateMock).not.toHaveBeenCalled();
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength, undefined, expect.any(Number));
   });
 
   it.each([
@@ -1144,7 +1196,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(Buffer.from(fetchMock.mock.calls[0][1].body).toString()).toBe('0123');
     expect(isSendAllowedMock).toHaveBeenCalledWith('s1', 'logs', 'Proj A', { cursor: 5, end: 9, filtered: false });
     expect(noteStreamHoldMock).toHaveBeenCalledWith('s1', 'logs', 'session_mismatch');
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logs', 9);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logs', 9, undefined, expect.any(Number));
   });
 
   it('a fully verified OTLP range clears the stream hold; nothing verified sends nothing', async () => {
@@ -1174,6 +1226,6 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     await forwardSession('s1', true, credentials);
     expect(fetchMock.mock.calls[0][1].body).toBe(`${JSON.parse(good).hookEvent}\n`);
     expect(noteStreamHoldMock).toHaveBeenCalledWith('s1', 'hooks', 'session_mismatch');
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', Buffer.byteLength(good) + 1);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', Buffer.byteLength(good) + 1, undefined, expect.any(Number));
   });
 });

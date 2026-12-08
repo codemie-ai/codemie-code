@@ -28,8 +28,29 @@ vi.mock('../../src/providers/plugins/sso/sso.http-client.js', () => ({
   }
 }));
 
+// The hook path reads the proxy daemon state and verifies the login's owner by email; both are
+// outside the credential resolution under test, so they are stubbed (no state file, no network).
+vi.mock('../../src/cli/commands/proxy/daemon-manager.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/commands/proxy/daemon-manager.js')>()),
+  readState: vi.fn(async () => null),
+}));
+vi.mock('../../src/providers/core/credential-owner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/providers/core/credential-owner.js')>()),
+  withVerifiedOwner: vi.fn(async (auth: unknown) => auth),
+}));
+
 import { CredentialStore } from '../../src/utils/security.js';
-import { CodeMieSSO } from '../../src/providers/plugins/sso/sso.auth.js';
+import {
+  resolveSSOAuthForUrl,
+  resolveSSOAuth,
+  resolveAnalyticsSSOAuth,
+  storeSSOAuth,
+  clearSSOAuth,
+} from '../../src/providers/plugins/sso/auth/index.js';
+import { resolveHookCredentials } from '../../src/agents/core/hook-credentials.js';
+import { readState } from '../../src/cli/commands/proxy/daemon-manager.js';
+import type { DaemonState } from '../../src/cli/commands/proxy/daemon-manager.js';
+import type { CookieSSOAuth } from '../../src/providers/plugins/sso/auth/index.js';
 import { SSOSetupSteps } from '../../src/providers/plugins/sso/sso.setup-steps.js';
 import { CODEMIE_ENDPOINTS } from '../../src/providers/plugins/sso/sso.http-client.js';
 import type { SSOCredentials } from '../../src/providers/core/types.js';
@@ -163,13 +184,12 @@ describe('SSO Per-URL Credential Management', () => {
 
     it('should fallback to global credentials when URL-specific not found', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store only global credentials
       await store.storeSSOCredentials(GLOBAL_CREDENTIALS);
 
       // Try to retrieve for specific URL (should fallback to global via SSO)
-      const retrieved = await sso.getStoredCredentials(TEST_BASE_URL_1);
+      const retrieved = await resolveSSOAuthForUrl(TEST_BASE_URL_1);
 
       expect(retrieved).toMatchObject({
         apiUrl: TEST_API_URL_1,
@@ -212,13 +232,12 @@ describe('SSO Per-URL Credential Management', () => {
   describe('CodeMieSSO - URL Normalization', () => {
     it('should normalize API URL to base URL when retrieving credentials', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store credentials with base URL
       await store.storeSSOCredentials(VALID_CREDENTIALS_1, TEST_BASE_URL_1);
 
       // Retrieve using full API URL (should normalize to base)
-      const retrieved = await sso.getStoredCredentials(TEST_API_URL_1);
+      const retrieved = await resolveSSOAuthForUrl(TEST_API_URL_1);
 
       expect(retrieved).not.toBeNull();
       expect(retrieved?.apiUrl).toBe(TEST_API_URL_1);
@@ -226,26 +245,24 @@ describe('SSO Per-URL Credential Management', () => {
 
     it('should handle URLs with trailing slashes', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store with base URL
       await store.storeSSOCredentials(VALID_CREDENTIALS_1, TEST_BASE_URL_1);
 
       // Retrieve with trailing slash
-      const retrieved = await sso.getStoredCredentials(`${TEST_BASE_URL_1}/`);
+      const retrieved = await resolveSSOAuthForUrl(`${TEST_BASE_URL_1}/`);
 
       expect(retrieved).not.toBeNull();
     });
 
     it('should handle URLs with different paths', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store with base URL
       await store.storeSSOCredentials(VALID_CREDENTIALS_1, TEST_BASE_URL_1);
 
       // Retrieve with different path
-      const retrieved = await sso.getStoredCredentials(`${TEST_BASE_URL_1}/some/path`);
+      const retrieved = await resolveSSOAuthForUrl(`${TEST_BASE_URL_1}/some/path`);
 
       expect(retrieved).not.toBeNull();
     });
@@ -398,13 +415,12 @@ describe('SSO Per-URL Credential Management', () => {
   describe('Credential Expiration Handling', () => {
     it('should automatically clear expired credentials on retrieval', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store expired credentials
       await store.storeSSOCredentials(EXPIRED_CREDENTIALS, TEST_BASE_URL_1);
 
       // Retrieve should return null and clear the expired credentials
-      const retrieved = await sso.getStoredCredentials(TEST_BASE_URL_1);
+      const retrieved = await resolveSSOAuthForUrl(TEST_BASE_URL_1);
       expect(retrieved).toBeNull();
 
       // Verify credentials were actually cleared
@@ -414,13 +430,12 @@ describe('SSO Per-URL Credential Management', () => {
 
     it('should not clear or expire cookie-only credentials locally', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       await store.storeSSOCredentials(COOKIE_ONLY_CREDENTIALS, TEST_BASE_URL_1);
 
-      const retrieved = await sso.getStoredCredentials(TEST_BASE_URL_1);
+      const retrieved = await resolveSSOAuthForUrl(TEST_BASE_URL_1);
       expect(retrieved).not.toBeNull();
-      expect(retrieved?.cookies.session).toBe('cookie-only-session');
+      expect((retrieved as CookieSSOAuth).cookies.session).toBe('cookie-only-session');
 
       const config: CodeMieConfigOptions = {
         provider: 'ai-run-sso',
@@ -472,6 +487,48 @@ describe('SSO Per-URL Credential Management', () => {
     });
   });
 
+  describe('Unified resolver - one stored SSO JWT for every consumer', () => {
+    // @case sso-plugin-authenticate-requests-with_TC_003
+    it('resolves the same bearer token through the URL, profile, hook and analytics entry points', async () => {
+      const token = makeJwt(VALID_EXPIRES_AT);
+      try {
+        const stored = await storeSSOAuth({ success: true, apiUrl: TEST_API_URL_1, jwt: token }, TEST_BASE_URL_1);
+        expect(stored?.type).toBe('jwt');
+
+        // The JWT slot for the URL holds the token (jwt-<storage key>)
+        const record = await CredentialStore.getInstance().retrieveJWTCredentials(TEST_BASE_URL_1);
+        expect(record?.token).toBe(token);
+        expect(record?.authType).toBe('jwt');
+
+        vi.mocked(readState).mockResolvedValue({ targetUrl: TEST_BASE_URL_1 } as DaemonState);
+        const profileConfig: CodeMieConfigOptions = {
+          provider: 'ai-run-sso',
+          codeMieUrl: TEST_BASE_URL_1,
+          baseUrl: TEST_API_URL_1,
+          apiKey: 'sso-provided',
+          model: 'test-model'
+        };
+
+        const consumers = {
+          url: await resolveSSOAuthForUrl(TEST_API_URL_1),
+          profile: await resolveSSOAuth(profileConfig),
+          hook: await resolveHookCredentials(),
+          analytics: await resolveAnalyticsSSOAuth(TEST_BASE_URL_1, {}),
+        };
+
+        for (const auth of Object.values(consumers)) {
+          expect(auth?.type).toBe('jwt');
+          expect(auth?.headers).toEqual({ authorization: `Bearer ${token}` });
+        }
+        expect(readState).toHaveBeenCalled();
+      } finally {
+        await clearSSOAuth(TEST_BASE_URL_1);
+        // Back to the module mock's default (no daemon state), so later tests do not depend on order.
+        vi.mocked(readState).mockReset();
+      }
+    });
+  });
+
   describe('Backward Compatibility - Global Credentials', () => {
     it('should still support global credentials when no URL specified', async () => {
       const store = CredentialStore.getInstance();
@@ -490,41 +547,38 @@ describe('SSO Per-URL Credential Management', () => {
 
     it('should prefer URL-specific over global when both exist', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store both global and URL-specific credentials
       await store.storeSSOCredentials(GLOBAL_CREDENTIALS);
       await store.storeSSOCredentials(VALID_CREDENTIALS_1, TEST_BASE_URL_1);
 
       // Should get URL-specific credentials
-      const retrieved = await sso.getStoredCredentials(TEST_BASE_URL_1);
+      const retrieved = await resolveSSOAuthForUrl(TEST_BASE_URL_1);
 
-      expect(retrieved?.cookies.session).toBe('test-session-1');
+      expect((retrieved as CookieSSOAuth).cookies.session).toBe('test-session-1');
     });
 
     it('should fallback to global if URL-specific not found and URLs match', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store only global credentials for URL 1
       await store.storeSSOCredentials(VALID_CREDENTIALS_1);
 
       // Retrieve for URL 1 (should fallback to global)
-      const retrieved = await sso.getStoredCredentials(TEST_BASE_URL_1, true);
+      const retrieved = await resolveSSOAuthForUrl(TEST_BASE_URL_1);
 
       expect(retrieved).not.toBeNull();
-      expect(retrieved?.cookies.session).toBe('test-session-1');
+      expect((retrieved as CookieSSOAuth).cookies.session).toBe('test-session-1');
     });
 
     it('should not fallback to global if allowFallback is false', async () => {
       const store = CredentialStore.getInstance();
-      const sso = new CodeMieSSO();
 
       // Store only global credentials
       await store.storeSSOCredentials(VALID_CREDENTIALS_1);
 
       // Retrieve with allowFallback=false
-      const retrieved = await sso.getStoredCredentials(TEST_BASE_URL_1, false);
+      const retrieved = await resolveSSOAuthForUrl(TEST_BASE_URL_1, { allowGlobalFallback: false });
 
       expect(retrieved).toBeNull();
     });

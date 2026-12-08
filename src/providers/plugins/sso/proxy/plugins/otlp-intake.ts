@@ -4,14 +4,17 @@
  * comes in as `OtlpIntakeParts`.
  */
 import type { ServerResponse } from 'http';
-import type { ProxyContext } from '../proxy-types.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { ProxyContext, SessionAnalyticsDestination } from '../proxy-types.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { maskOtlpJson } from './otlp-json-masking.js';
-import { OTEL_JSON_STREAM_BY_SIGNAL } from './otlp-spool/spool-paths.js';
+import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
+import { claimSessionDestination } from './otlp-spool/session-destination.js';
 import { appendSpool } from './otlp-spool/spool-io.js';
 import type { OtlpHookBatchRequest, OtlpHookSpoolData } from './otlp.plugin.js';
+import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
 
 const UUID_V4_RE = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
 
@@ -42,6 +45,12 @@ export interface OtlpIntakeParts {
    * without it the whole export goes to the file of the first session id in its text.
    */
   splitJsonBySession?: boolean;
+  /**
+   * A session proxy's own intake: a request is accepted only with `Authorization: Bearer <key>` and no browser
+   * `Origin`, and each session is spooled in the segment of its recorded destination — `destination` recorded for a
+   * session that has none. Absent (the background daemon): the gateway key decides and the spool root is used.
+   */
+  sessionAnalytics?: { key: string; destination: SessionAnalyticsDestination };
 }
 
 export interface OtlpIntake {
@@ -143,6 +152,14 @@ function sessionLines(masked: unknown, signal: 'logs' | 'metrics' | 'traces', fa
   });
 }
 
+/** Constant-time comparison of a request's bearer value with the launch key (both hashed, so lengths never leak). */
+function bearerMatches(header: string | undefined, key: string): boolean {
+  const match = /^Bearer\s+(.+)$/i.exec(header?.trim() ?? '');
+  if (!match) return false;
+  const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(match[1].trim()), digest(key));
+}
+
 function sendError(res: ServerResponse, status: number, type: string, message: string): true {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json');
@@ -153,15 +170,81 @@ function sendError(res: ServerResponse, status: number, type: string, message: s
 class SpoolIntake implements OtlpIntake {
   constructor(private readonly parts: OtlpIntakeParts) {}
 
+  /** The refusal already sent for a request this intake does not accept, else `undefined`. */
+  private refuse(ctx: ProxyContext, res: ServerResponse, what: string): true | undefined {
+    const session = this.parts.sessionAnalytics;
+    if (!session) {
+      if (ctx.metadata.gatewayKeyValidated) return undefined;
+      logger.warn(`[otlp-ingest] Rejected ${what} request: gateway key not validated`);
+      return sendError(res, 401, 'authentication_error', 'Unauthorized');
+    }
+    if (ctx.headers['origin'] ?? ctx.headers['Origin']) {
+      logger.warn(`[otlp-ingest] Rejected ${what} request: browser origin`);
+      return sendError(res, 403, 'permission_error', 'Forbidden');
+    }
+    if (!bearerMatches(ctx.headers['authorization'] ?? ctx.headers['Authorization'], session.key)) {
+      logger.warn(`[otlp-ingest] Rejected ${what} request: analytics key missing or invalid`);
+      return sendError(res, 401, 'authentication_error', 'Unauthorized');
+    }
+    return undefined;
+  }
+
+  /**
+   * Runs a spool write of `sessionId` where the session belongs: on a session proxy, inside the segment of the
+   * session's recorded destination (recorded from the proxy's config when it has none — never from the request);
+   * otherwise at the spool root.
+   */
+  private async inSessionSegment<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const session = this.parts.sessionAnalytics;
+    if (!session) return fn();
+    // The id may come from a request body and names a file: one that is not a safe file name is refused here, whatever
+    // the caller checked.
+    if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
+    const destination = await claimSessionDestination(sessionId, session.destination);
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    return withSpoolSegment(spoolSegment(destination), fn);
+  }
+
+  /**
+   * Holds a batch its hook could not stamp for the owner of the session's destination: the hold is bound to the
+   * destination this proxy recorded for the session (never to anything the request names), and the proxy of that owner
+   * on that environment stamps and spools it once signed in (`owner-pending-replay.ts`). `true` when it is on disk.
+   */
+  private async holdForDestinationOwner(
+    sessionId: string,
+    batch: OtlpHookBatchRequest,
+    events: Record<string, unknown>[],
+    destination: SessionAnalyticsDestination
+  ): Promise<boolean> {
+    const hold = batch.owner_pending;
+    if (!hold || typeof hold.fields !== 'object' || hold.fields === null || Array.isArray(hold.fields)) return false;
+    const [{ spoolSegment }, { enqueuePendingOwner }, { apiIdentity }] = await Promise.all([
+      import('@/cli/commands/shared/analytics-collection/destination.js'),
+      import('@/agents/core/evidence/owner-pending.js'),
+      import('@/agents/core/evidence/api-identity.js'),
+    ]);
+    const recorded = await claimSessionDestination(sessionId, destination);
+    const api = apiIdentity(recorded.environmentUrl);
+    return enqueuePendingOwner({
+      fp: spoolSegment(recorded),
+      agentName: batch.agentName,
+      api_identity: api,
+      session_id: sessionId,
+      // Hook-time facts as the hook captured them; the session and the environment are this proxy's own.
+      fields: { ...(hold.fields as unknown as PendingFields), session_id: sessionId, api_identity: api },
+      ...(typeof hold.cwd === 'string' ? { cwd: hold.cwd } : {}),
+      ...(typeof hold.project_at_cwd === 'string' ? { project_at_cwd: hold.project_at_cwd } : {}),
+      events,
+    });
+  }
+
   /**
    * One hook invocation's batch, appended to the spool as one write so the client's
    * commit decision (advance its transcript cursor or not) can be a single boolean.
    */
   async handleHooks(ctx: ProxyContext, res: ServerResponse): Promise<true> {
-    if (!ctx.metadata.gatewayKeyValidated) {
-      logger.warn('[otlp-ingest] Rejected hooks request: gateway key not validated');
-      return sendError(res, 401, 'authentication_error', 'Unauthorized');
-    }
+    const refused = this.refuse(ctx, res, 'hooks');
+    if (refused) return refused;
 
     if (!ctx.requestBody) {
       return sendError(res, 400, 'invalid_request_error', 'Empty body');
@@ -194,11 +277,11 @@ class SpoolIntake implements OtlpIntake {
         return sendError(res, 400, 'invalid_request_error', 'Invalid evidence_loss');
       }
       try {
-        await this.parts.recordStampLoss({
+        await this.inSessionSegment(loss.session_id, () => this.parts.recordStampLoss({
           session_id: loss.session_id,
           reason: loss.reason,
           events: Number.isInteger(loss.events) && loss.events > 0 ? loss.events : 1,
-        });
+        }));
       } catch (err) {
         logger.warn('[otlp-ingest] stamp loss record error', ...sanitizeLogArgs({ sessionId: loss.session_id, err: err instanceof Error ? err.message : String(err) }));
         return sendError(res, 500, 'api_error', 'Failed to record evidence loss');
@@ -242,9 +325,36 @@ class SpoolIntake implements OtlpIntake {
       return true;
     }
 
+    if (batch.owner_pending) {
+      const session = this.parts.sessionAnalytics;
+      // Only a session proxy holds a batch for its destination's owner; the daemon's hooks hold theirs themselves.
+      if (!session) return sendError(res, 400, 'invalid_request_error', 'owner_pending is not accepted here');
+      let held = false;
+      try {
+        held = await this.holdForDestinationOwner(sessionId, batch, written, session.destination);
+      } catch (err) {
+        logger.warn('[otlp-ingest] owner-pending hold error', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.name : 'error' }));
+      }
+      if (!held) return sendError(res, 500, 'api_error', 'Failed to hold hooks batch');
+      res.statusCode = 202;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ accepted: true, held: true }));
+      return true;
+    }
+
+    // The after-write step runs in the same segment scope as the write, and so does any work it schedules (the scope
+    // travels with the async call chain): its spool paths are the session's segment, never the root.
+    let afterWriteError: unknown;
     try {
-      await appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
-        skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
+      await this.inSessionSegment(sessionId, async () => {
+        await appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
+          skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
+        });
+        try {
+          await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
+        } catch (err) {
+          afterWriteError = err;
+        }
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -252,9 +362,8 @@ class SpoolIntake implements OtlpIntake {
       return sendError(res, 500, 'api_error', 'Failed to persist hooks batch');
     }
 
-    try {
-      await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
-    } catch (err) {
+    if (afterWriteError !== undefined) {
+      const err = afterWriteError;
       logger.warn('[otlp-ingest] after-write step failed', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
     }
 
@@ -269,10 +378,8 @@ class SpoolIntake implements OtlpIntake {
     res: ServerResponse,
     signal: 'logs' | 'metrics' | 'traces'
   ): Promise<true> {
-    if (!ctx.metadata.gatewayKeyValidated) {
-      logger.warn(`[otlp-ingest] Rejected ${signal} request: gateway key not validated`);
-      return sendError(res, 401, 'authentication_error', 'Unauthorized');
-    }
+    const refused = this.refuse(ctx, res, signal);
+    if (refused) return refused;
 
     if (!ctx.requestBody) {
       res.statusCode = 200;
@@ -318,7 +425,7 @@ class SpoolIntake implements OtlpIntake {
       const masked = maskOtlpJson(parsed);
       const lines = this.parts.splitJsonBySession ? sessionLines(masked, signal, sessionId) : [[sessionId, JSON.stringify(masked)]];
       for (const [lineSession, line] of lines) {
-        await appendSpool(lineSession, OTEL_JSON_STREAM_BY_SIGNAL[signal], line + '\n');
+        await this.inSessionSegment(lineSession, () => appendSpool(lineSession, OTEL_JSON_STREAM_BY_SIGNAL[signal], line + '\n'));
       }
     } catch (err) {
       // Masking is the guarantee this path exists for: a parse/mask/spool failure drops
@@ -355,7 +462,7 @@ class SpoolIntake implements OtlpIntake {
     }
 
     try {
-      await appendSpool(sessionId, signal, bytes);
+      await this.inSessionSegment(sessionId, () => appendSpool(sessionId, signal, bytes));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn(`[otlp-ingest] ${signal} disk write error`, ...sanitizeLogArgs({ sessionId, err: msg }));

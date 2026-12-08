@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SSOCredentials } from '../../../../../../core/types.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import { readSessionState, updateSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
 
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
@@ -29,7 +29,7 @@ const SID = 'c73ecba6-c21a-415d-b40f-cb0cdb416155';
 const T0 = Date.parse('2026-10-20T06:25:00.000Z');
 const at = (ms: number): string => new Date(T0 + ms).toISOString();
 const NOW = T0 + 10 * 60_000;
-const credentials = { cookies: {}, apiUrl: 'https://api.example.com' } as unknown as SSOCredentials;
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: {}, apiUrl: 'https://api.example.com' } }, 'https://api.example.com');
 
 const identity = { developer_name: 'dev@example.com', codemie_project_name: 'proj', platform: 'copilot-cli', entrypoint: 'managed' };
 const hook = (type: string, ms: number, extra: Record<string, unknown> = {}): Record<string, unknown> =>
@@ -129,7 +129,8 @@ describe('tick: recovered session end reaches the analytics API', () => {
     registerCorePlugins();
     const plugin = getPluginRegistry().getAll().find((item) => item.id === '@codemie/otlp');
     expect(plugin).toBeDefined();
-    const interceptor = await plugin!.createInterceptor({ credentials } as PluginContext);
+    const credentialRefresher = { get: () => credentials } as unknown as PluginContext['credentialRefresher'];
+    const interceptor = await plugin!.createInterceptor({ credentialRefresher } as PluginContext);
     await (interceptor as unknown as { tick(): Promise<void> }).tick();
 
     await vi.waitFor(async () => {

@@ -22,3 +22,13 @@ export class BackendPolicy implements CollectionPolicy {
     return 'connector scope configuration is corrupt; repair it and reconnect';
   }
 }
+
+/**
+ * The policy of a hook run that carries a session-proxy destination: the backend's steps, and every session tracked
+ * whatever the developer's filters say (Behaviour 8 and 11): the launch itself asked for the analytics.
+ */
+export class SessionProxyPolicy extends BackendPolicy {
+  alwaysTracked(): boolean {
+    return true;
+  }
+}

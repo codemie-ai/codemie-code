@@ -142,6 +142,21 @@ describe('evaluateClaudeAnalyticsGate', () => {
     expect(await evaluateClaudeAnalyticsGate(undefined)).toEqual({ tracked: false, reason: 'project-excluded' });
   });
 
+  it('excluded folder, project scope and disabled analytics still track a session-proxy session', async () => {
+    const { SessionProxyPolicy, BackendPolicy } = await import('@/agents/core/collection-policy.js');
+    const { evaluateClaudeAnalyticsGate } = await import('../claude-code-otlp.gate.js');
+    const cases: Array<() => void> = [
+      () => isProjectExcluded.mockResolvedValue(true),
+      () => isProjectTracked.mockResolvedValue(false),
+      () => readClaudeAnalyticsPreferences.mockResolvedValue({ kind: 'ok', value: { version: 1, enabled: false, excludedProjects: [] } }),
+    ];
+    for (const filter of cases) {
+      filter();
+      expect(await evaluateClaudeAnalyticsGate('/proj', new SessionProxyPolicy())).toEqual({ tracked: true, reason: 'tracked' });
+      expect((await evaluateClaudeAnalyticsGate('/proj', new BackendPolicy())).tracked).toBe(false);
+    }
+  });
+
   it('cwd undefined with nothing excluded falls through to the allowlist check (unchanged)', async () => {
     isProjectExcluded.mockResolvedValue(false);
     isProjectTracked.mockResolvedValue(true);
