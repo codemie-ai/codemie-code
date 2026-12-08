@@ -51,6 +51,7 @@ import {
 } from '../event-fields/session-env-fields.js';
 import { readNewLines } from './transcript-reader.js';
 import { parseUsageLine, mergeUsageRequest, buildUsageRequestEvent, usageRequestKey } from './usage-request.js';
+import { attachPriceMetaToUsage, summaryPriceMeta } from './price-meta-attach.js';
 import { isSyntheticModel } from './synthetic-model.js';
 import {
   updateBranchCounts,
@@ -731,6 +732,7 @@ async function deriveMainEvents(
         events.push(buildUsageRequestEvent(sessionId, request));
       }
     }
+    attachPriceMetaToUsage(events, state);
   }
 
   if (trigger === 'Stop' || trigger === 'SessionEnd') {
@@ -761,6 +763,10 @@ async function deriveMainEvents(
     summaryEvent.api_calls = Object.values(state.openRequests).filter(
       (r) => (r.scopeKind === 'main' || r.scopeKind === 'skill') && !r.agentId && !r.isApiError
     ).length;
+    const priceMeta = summaryPriceMeta(state);
+    if (priceMeta) {
+      summaryEvent.price_meta = priceMeta;
+    }
     events.push(summaryEvent);
   }
 
@@ -1511,6 +1517,7 @@ async function deriveSubagentEvents(
       events.push(buildUsageRequestEvent(sessionId, request));
     }
   }
+  attachPriceMetaToUsage(events, state);
 
   // Cumulative usage for this agent — every record of its own scope_kind ('skill' for a forked
   // skill, 'agent' otherwise) known for it so far, not just the ones touched this pass

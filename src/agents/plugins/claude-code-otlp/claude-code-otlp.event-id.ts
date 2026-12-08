@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '@/utils/canonical-json.js';
+import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
 
 /**
  * Deterministic `event_id` templates for the Claude Code adapter.
@@ -31,17 +32,28 @@ function contentKey(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
 
+/** The summary id's meta part: `[]` without a `price_meta` object, else its discriminator. */
+function priceMetaPart(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || !('models' in value)) {
+    return [];
+  }
+  return [priceMetaDiscriminator(value as PriceMeta)];
+}
+
 const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
   'agent.git.snapshot': (payload) => keyed('git-snapshot', str(payload['git_head_end'])),
   // These two are cumulative: a later pass re-sends them with more tokens/usage, and the backend
   // must store the newer row (it groups by request id / takes the latest subagent row).
   'agent.usage.request': (payload) => contentKey(payload),
   'agent.subagent.usage': (payload) => contentKey(payload),
+  // A summary re-sent with a changed `price_meta` must be stored again, so its meta key joins the
+  // natural key; without a meta the id is unchanged.
   'agent.session.summary': (payload) =>
     keyed(
       'summary',
       payload['is_final'] === true ? 'final' : 'incremental',
-      str(payload['timestamp']) || str(payload['started_at'])
+      str(payload['timestamp']) || str(payload['started_at']),
+      ...priceMetaPart(payload['price_meta'])
     ),
   'agent.session.compact.done': (payload) => keyed('compact-done', str(payload['timestamp'])),
 };

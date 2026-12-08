@@ -328,7 +328,8 @@ describe('CoworkEventProducer.run', () => {
     expect(grown[0]).toMatchObject({ message_id: 'msg_synthetic_D' });
     expect(grown[2]).toMatchObject({ event_id: `agent.prompt.submit:${CLI}:00000000-0000-4000-8000-0000000000d1` });
     expect(ended.map((event) => event['event_id'])).toEqual([
-      `agent.session.summary:${CLI}:summary:final:2026-11-10T10:20:05.000Z`,
+      // The summary carries the session's price_meta, whose discriminator ends its id.
+      expect.stringMatching(new RegExp(`^agent\\.session\\.summary:${CLI}:summary:final:2026-11-10T10:20:05\\.000Z:[0-9a-f]{12}$`)),
       `agent.session.end:${CLI}:2026-11-10T10:20:05.000Z`,
     ]);
   });
@@ -1066,7 +1067,8 @@ describe('CoworkEventProducer while Desktop is not connected', () => {
     expect(grown.map((event) => event['type'])).toEqual(['agent.usage.request', 'agent.session.summary', 'agent.prompt.submit']);
     expect(grown[0]).toMatchObject({ message_id: 'msg_synthetic_D' });
     expect(ended.map((event) => event['event_id'])).toEqual([
-      `agent.session.summary:${CLI}:summary:final:2026-11-10T10:20:05.000Z`,
+      // The summary carries the session's price_meta, whose discriminator ends its id.
+      expect.stringMatching(new RegExp(`^agent\\.session\\.summary:${CLI}:summary:final:2026-11-10T10:20:05\\.000Z:[0-9a-f]{12}$`)),
       `agent.session.end:${CLI}:2026-11-10T10:20:05.000Z`,
     ]);
   });
