@@ -1,5 +1,5 @@
 /**
- * codemie-claude with the user's own --plugin-dir — CLI contract tests (EPMCDME-17667)
+ * codemie-claude with the user's own --plugin-dir — CLI contract tests
  *
  * codemie-claude passes Claude Code its extension (the codemie plugin) as a --plugin-dir. Until
  * #867 any --plugin-dir of the user's own dropped it: the session got no CodeMie record, no sync,
@@ -222,7 +222,7 @@ function report(run: CliRun, workspace: Workspace): string {
 
 // POSIX only: the stub `claude` is an extensionless script with a shebang, which the wrapper cannot start through
 // cmd.exe on Windows. The argument handling under test has no platform branch.
-describe.skipIf(process.platform === 'win32')('codemie-claude with a --plugin-dir of the user (EPMCDME-17667)', () => {
+describe.skipIf(process.platform === 'win32')('codemie-claude with a --plugin-dir of the user', () => {
   it(
     'passes the extension next to one user plugin directory, so the session is tracked and resumable',
     async () => {

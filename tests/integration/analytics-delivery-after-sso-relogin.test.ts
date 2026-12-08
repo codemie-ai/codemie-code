@@ -1,5 +1,5 @@
 /**
- * Analytics delivery after SSO re-authentication — CLI contract tests (EPMCDME-16085)
+ * Analytics delivery after SSO re-authentication — CLI contract tests
  *
  * When the backend rejects the proxy daemon's SSO session, Claude Code analytics stay in the local
  * spool. Once the user signs in again, the running daemon must pick up the new login and deliver
@@ -76,7 +76,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('analytics delivery after SSO re-authe
     for (const close of closers.splice(0)) await close();
   });
 
-  // The bug of EPMCDME-16085: after a re-login, delivery stayed suspended until the daemon was restarted.
+  // The regression: after a re-login, delivery stayed suspended until the daemon was restarted.
   it(
     'resumes delivery with the new login on the same daemon, sending the spooled backlog and new activity',
     async () => {

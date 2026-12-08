@@ -1,5 +1,5 @@
 /**
- * Prompt auth gate within Claude Code's hook timeout — CLI contract tests (EPMCDME-15378)
+ * Prompt auth gate within Claude Code's hook timeout — CLI contract tests
  *
  * When the SSO session is rejected, the claude-code-otlp UserPromptSubmit hook blocks the prompt and
  * may wait for a browser sign-in. Claude Code kills a hook that outlives the timeout installed in
@@ -149,7 +149,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('prompt auth gate within the installed
     expect(block.reason).toContain(REJECTED);
   }
 
-  // The bug of EPMCDME-15378: the hook waited for the sign-in past Claude Code's 30 s timeout, was killed, and the prompt went through.
+  // The regression: the hook waited for the sign-in past Claude Code's 30 s timeout, was killed, and the prompt went through.
   it(
     'with the 30 s timeout of older settings, blocks at once instead of waiting for the sign-in',
     async () => {

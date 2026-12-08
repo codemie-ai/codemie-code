@@ -1,5 +1,5 @@
 /**
- * Claude Code analytics on an oauth2-proxy SSO login — CLI contract tests (EPMCDME-16776)
+ * Claude Code analytics on an oauth2-proxy SSO login — CLI contract tests
  *
  * An oauth2-proxy login stores only the `_oauth2_proxy` cookie: no token carries the user's email.
  * The hook must learn the owner from the backend's own `GET /v1/user` answer, stamp it on every
@@ -104,7 +104,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Claude Code analytics on an oauth2-pr
     expect(JSON.stringify(events)).not.toContain(OWNER.username);
   }
 
-  // The bug of EPMCDME-16776: an oauth2-proxy login has no token claim, so its events went out with no owner and were dropped.
+  // The regression: an oauth2-proxy login has no token claim, so its events went out with no owner and were dropped.
   it(
     'learns the owner from GET /v1/user with the oauth2-proxy cookie and delivers the session stamped with that email',
     async () => {

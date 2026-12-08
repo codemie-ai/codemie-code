@@ -1,5 +1,5 @@
 /**
- * Claude Code analytics connected for one project — CLI contract tests (EPMCDME-15423)
+ * Claude Code analytics connected for one project — CLI contract tests
  *
  * Claude Code exports OpenTelemetry only from the `env` block of the user settings, not from a
  * project's `.claude/settings.json`. `codemie proxy connect --claude-otlp --scope project` must
@@ -137,7 +137,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Claude Code analytics connected for o
     return backend.requests.filter((r) => r.method === 'POST' && r.path.startsWith('/v1/analytics/') && r.body.includes(sessionId));
   }
 
-  // The bug of EPMCDME-15423: project scope wrote the OTel export settings to the project's settings file, which Claude Code ignores, so the session had hooks only and never reached CLI Analytics.
+  // The regression: project scope wrote the OTel export settings to the project's settings file, which Claude Code ignores, so the session had hooks only and never reached CLI Analytics.
   it(
     'writes the hooks and OTel export to the user settings, tracks only the current project, and delivers its session with hooks and telemetry',
     async () => {

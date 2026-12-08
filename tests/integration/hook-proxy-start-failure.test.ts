@@ -1,5 +1,5 @@
 /**
- * Claude Code hooks when the proxy daemon cannot start — CLI contract tests (EPMCDME-15369)
+ * Claude Code hooks when the proxy daemon cannot start — CLI contract tests
  *
  * The claude-code-otlp hook starts the analytics proxy daemon when none runs. That start is
  * best effort: when the daemon cannot come up, the hook logs the failure and carries on, with exit
@@ -72,7 +72,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Claude Code hooks when the proxy daem
     return { env: { NODE_OPTIONS: `${hookEnv(home).NODE_OPTIONS} ${importFlag(home, CRASH_DAEMON_MODULE)}` } };
   }
 
-  // The bug of EPMCDME-15369: the daemon start error reached the hook, which printed it and exited with code 1.
+  // The regression: the daemon start error reached the hook, which printed it and exited with code 1.
   it(
     'exits 0 with no output when the daemon fails to start, logs the failure, and the next session starts the daemon and delivers',
     async () => {

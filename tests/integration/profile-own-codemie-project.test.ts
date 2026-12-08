@@ -1,9 +1,9 @@
 /**
- * Per-profile CodeMie identity of global profiles — CLI contract tests (EPMCDME-15411, EPMCDME-16519)
+ * Per-profile CodeMie identity of global profiles — CLI contract tests
  *
- * EPMCDME-15411: global profiles shared one CodeMie URL and project, the one the last `codemie setup`
+ * The first bug: global profiles shared one CodeMie URL and project, the one the last `codemie setup`
  * saved, so a session on another profile billed and reported analytics to the wrong environment.
- * EPMCDME-16519: the first fix's upgrade copied that last saved project into every global profile.
+ * The second bug: the first fix's upgrade copied that last saved project into every global profile.
  *
  * Drives the built `bin/codemie.js` in isolated temp homes: `codemie profile` and `profile switch`
  * read and write the real config files, and a Claude Code hook session cold-starts the real proxy
@@ -78,13 +78,13 @@ describe.skipIf(!existsSync(DAEMON_DIST))('per-profile CodeMie identity of globa
     return profileCards(run.stdout);
   }
 
-  describe('each global profile keeps its own URL and project (EPMCDME-15411)', () => {
+  describe('each global profile keeps its own URL and project', () => {
     const PROFILES: Record<string, GlobalProfile> = {
       'profile-a': { baseUrl: 'http://127.0.0.1:9/env-a', codeMieUrl: 'http://127.0.0.1:9/env-a', codeMieProject: 'project-a' },
       'profile-b': { baseUrl: 'http://127.0.0.1:9/env-b', codeMieUrl: 'http://127.0.0.1:9/env-b', codeMieProject: 'project-b' },
     };
 
-    // The bug of EPMCDME-15411: every global profile resolved the URL and project the last setup saved.
+    // The regression: every global profile resolved the URL and project the last setup saved.
     it('shows each profile with its own URL and project, and switching A → B → A changes neither', async () => {
       const home = createCliHome(homes);
       // The shared identity holds what the last setup saved, for profile B.
@@ -157,8 +157,8 @@ describe.skipIf(!existsSync(DAEMON_DIST))('per-profile CodeMie identity of globa
     );
   });
 
-  describe('an upgrade gives the last saved project to no profile (EPMCDME-16519)', () => {
-    // The bug of EPMCDME-16519: the upgrade wrote the last saved project into every global profile.
+  describe('an upgrade gives the last saved project to no profile', () => {
+    // The regression: the upgrade wrote the last saved project into every global profile.
     it('on an install that never ran the first fix, migration 010 and `codemie profile` give no profile the last saved project', async () => {
       // An install from before per-profile projects that never ran #701: migration 010 is the only one pending, and it
       // must leave these profiles alone. Every other migration is recorded as applied when the home is warmed, so this

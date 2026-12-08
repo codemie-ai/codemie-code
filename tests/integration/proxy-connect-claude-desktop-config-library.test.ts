@@ -1,5 +1,5 @@
 /**
- * `codemie proxy connect --claude-desktop` with several Claude Desktop configurations — CLI contract tests (EPMCDME-17708)
+ * `codemie proxy connect --claude-desktop` with several Claude Desktop configurations — CLI contract tests
  *
  * Claude Desktop keeps its inference configurations in `configLibrary/`: `_meta.json` lists them and names the applied
  * one (`appliedId`), and each has its own `<id>.json`. Connect must find the "CodeMie Proxy" entry through `_meta.json`,
@@ -171,7 +171,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('proxy connect --claude-desktop with s
     expect(servers.length, 'CodeMie MCP servers written next to the user one').toBeGreaterThan(1);
   }
 
-  // The bug of EPMCDME-17708: connect wrote CodeMie's gateway, key and MCP servers into "QA Other Gateway", left the
+  // The regression: connect wrote CodeMie's gateway, key and MCP servers into "QA Other Gateway", left the
   // CodeMie entry on its old port and did not switch Desktop to it.
   it(
     'while another configuration is applied, updates and applies the CodeMie Proxy entry and leaves the other one untouched',

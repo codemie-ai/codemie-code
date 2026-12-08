@@ -1,5 +1,5 @@
 /**
- * Secrets in Claude Code hook payloads — CLI contract tests (EPMCDME-16383)
+ * Secrets in Claude Code hook payloads — CLI contract tests
  *
  * Claude Code hands its hooks free text: the prompt, tool input and output, errors, notifications,
  * the final assistant message, scheduled prompts, background task commands and /compact
@@ -141,7 +141,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('secrets in Claude Code hook payloads'
     );
   }
 
-  // The bug of EPMCDME-16383: free-text hook fields were forwarded to analytics with their secrets, some in full.
+  // The regression: free-text hook fields were forwarded to analytics with their secrets, some in full.
   it(
     'delivers every hook event with no secret in any field, masking the fields analytics use and dropping the rest',
     async () => {

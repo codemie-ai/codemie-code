@@ -1,5 +1,5 @@
 /**
- * Git branch of Claude Code analytics in a repository without commits — CLI contract tests (EPMCDME-16530)
+ * Git branch of Claude Code analytics in a repository without commits — CLI contract tests
  *
  * Repository analytics attribute a session's usage by its git branch. In a repository created with
  * `git init` and no commit yet (an unborn HEAD) the branch must still be the one HEAD names, the
@@ -102,7 +102,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('git branch of Claude Code analytics i
     );
   }
 
-  // The bug of EPMCDME-16530: in a repository without commits the branch was not detected, so the session's tokens matched no branch.
+  // The regression: in a repository without commits the branch was not detected, so the session's tokens matched no branch.
   it(
     'stamps the branch HEAD names on every event of a session in a repository without commits, as in one with a commit',
     async () => {

@@ -1,5 +1,5 @@
 /**
- * Prompt auth gate after `codemie profile logout` — CLI contract tests (EPMCDME-17855)
+ * Prompt auth gate after `codemie profile logout` — CLI contract tests
  *
  * With Claude Code connected (`codemie proxy connect --claude-otlp`) and no valid login, every prompt must be blocked
  * and a browser sign-in started. After a logout there is no owner to make the session's evidence record from, and the
@@ -148,7 +148,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('prompt auth gate of a new Claude Code
   }
 
   for (const [state, signOut] of Object.entries(SIGNED_OUT)) {
-    // The bug of EPMCDME-17855: the hook exited 0 with no output, so the prompt went to the model.
+    // The regression: the hook exited 0 with no output, so the prompt went to the model.
     it(
       `${state}, blocks the prompt of a new session and points at the browser sign-in`,
       async () => {
