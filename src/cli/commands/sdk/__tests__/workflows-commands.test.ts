@@ -168,6 +168,15 @@ describe("workflows validate", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it("bounds the 404 details to a short excerpt", async () => {
+    svc.validateWorkflow.mockRejectedValue(new ApiError("n".repeat(3000), 404));
+    const cfg = file("f.yaml", "a");
+    await run("validate", "--config", cfg, "--project", "P");
+    expect(err).toContain("too old to support validation");
+    expect(err.length).toBeLessThan(1500);
+    expect(process.exitCode).toBe(1);
+  });
+
   it("prints a hint on 404 and exits 1", async () => {
     svc.validateWorkflow.mockRejectedValue(new ApiError("nf", 404));
     const cfg = file("f.yaml", "a");

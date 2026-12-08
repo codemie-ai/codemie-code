@@ -93,7 +93,7 @@ function reportMissingEndpoint(error: ApiError): void {
   process.stderr.write(
     error.statusCode === 405
       ? "The platform does not support validation yet (dry-run endpoint not available). Upgrade the platform or use create/update.\n"
-      : `The validation endpoint or a resource was not found: the base URL may be wrong, or the platform may be too old to support validation. Details: ${sanitizeText(error.message)}\n`,
+      : `The validation endpoint or a resource was not found: the base URL may be wrong, or the platform may be too old to support validation. Details: ${apiErrorText(error)}\n`,
   );
 }
 
