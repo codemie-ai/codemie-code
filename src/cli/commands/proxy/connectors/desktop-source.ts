@@ -55,7 +55,7 @@ export async function pickSource(
   library: Library,
   kinds: Map<string, ProfileKind>,
   record: DesktopState | null
-): Promise<{ source: Candidate | null; cancelled: boolean }> {
+): Promise<{ source: Candidate | null; cancelled: boolean; unchosen?: string }> {
   const candidates: Candidate[] = [...library.profiles]
     .filter(([id]) => kinds.get(id) === 'user')
     .map(([id, profile]) => ({ id, name: profile.name, profile }));
@@ -74,6 +74,9 @@ export async function pickSource(
     const known = remembered.map((id) => candidates.find((candidate) => candidate.id === id)).find((candidate) => candidate !== undefined);
     return { source: known ?? null, cancelled: false };
   }
+
+  // No terminal and no --import imports nothing (story AC4); a source is needed only when something is imported.
+  if (!options.interactive && options.import === undefined) return { source: null, cancelled: false, unchosen: names(candidates) };
 
   if (!options.interactive) {
     throw new ConfigurationError(

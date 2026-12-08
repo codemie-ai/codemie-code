@@ -403,6 +403,12 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   const picked = await pickSource(options, seams, library, kinds, record);
   if (picked.cancelled) return { ...result, status: 'cancelled' };
   const source = picked.source;
+  if (picked.unchosen !== undefined) {
+    say(
+      `Claude Desktop has gateway profiles of yours (${picked.unchosen}) and none is applied, so nothing was imported.\n` +
+      '  To import from one, run: codemie proxy connect --claude-desktop --from <profile> --import <mcp,plugins,settings>'
+    );
+  }
 
   // 4-5. Fetch (a failure changes nothing), list, choose
   await checkModels(state, seams);

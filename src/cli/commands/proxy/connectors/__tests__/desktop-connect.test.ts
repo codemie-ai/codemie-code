@@ -254,11 +254,33 @@ describe('connectDesktop', () => {
       expect(confirmCategory).not.toHaveBeenCalled();
     });
 
-    it('the no-terminal error names --import none as the way to import nothing', async () => {
+    it('no terminal, no --import, several profiles and none applied: connects, imports nothing, and prints the profiles and the option that imports', async () => {
       await seed(TWO_USERS.meta, TWO_USERS.profiles);
-      const error = await connectDesktop(options(), seams()).catch((e: unknown) => e);
+
+      const result = await connectDesktop(options(), seams());
+
+      expect(result.status).toBe('applied');
+      expect(servers((await codemieProfile()).profile).map((s) => s.name)).not.toContain('from-alpha');
+      expect(pickSource).not.toHaveBeenCalled();
+      const text = result.listing.join('\n');
+      expect(text).toContain('Alpha');
+      expect(text).toContain('Beta');
+      expect(text).toContain('--from <profile> --import');
+    });
+
+    it('no terminal, categories given, several profiles and none applied: a source is needed, so it stops naming --from and --import none', async () => {
+      await seed(TWO_USERS.meta, TWO_USERS.profiles);
+      const before = await snapshotLibrary();
+
+      const error = await connectDesktop(options({ import: ['mcp'] }), seams()).catch((e: unknown) => e);
+
       expect((error as Error).message).toContain('none of your own profiles is applied');
+      expect((error as Error).message).toContain('--from');
       expect((error as Error).message).toContain('--import none');
+      expect((error as Error).message).toContain('Alpha');
+      expect((error as Error).message).toContain('Beta');
+      expect(await snapshotLibrary()).toEqual(before);
+      expect(existsSync(getDesktopStatePath())).toBe(false);
     });
 
     it('takes --from by raw name or by id without asking', async () => {
@@ -294,20 +316,6 @@ describe('connectDesktop', () => {
       const result = await connectDesktop(options({ import: 'none' }), seams());
       expect(result.status).toBe('applied');
       expect(pickSource).not.toHaveBeenCalled();
-    });
-
-    it('with no terminal and no --from writes nothing and lists the names and the option', async () => {
-      await seed(TWO_USERS.meta, TWO_USERS.profiles);
-      const before = await snapshotLibrary();
-
-      const error = await connectDesktop(options(), seams()).catch((e: unknown) => e);
-
-      expect(error).toBeInstanceOf(ConfigurationError);
-      expect((error as Error).message).toContain('Alpha');
-      expect((error as Error).message).toContain('Beta');
-      expect((error as Error).message).toContain('--from');
-      expect(await snapshotLibrary()).toEqual(before);
-      expect(existsSync(getDesktopStatePath())).toBe(false);
     });
 
     it('--from naming a legacy profile or a name nobody has is an error with no change', async () => {
