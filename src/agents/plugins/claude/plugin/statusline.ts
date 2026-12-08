@@ -34,6 +34,18 @@ import type { RecordCandidate } from '@/providers/plugins/sso/auth/selection.js'
 // Model-id → rate-card-key resolution is the same module src/utils/pricing.ts's resolvePrice() uses,
 // so the live statusline cost and the analytics report cannot price one id differently.
 import { priceTableKey, resolvePriceKey } from '@/utils/price-resolution.js';
+// One cost formula in the CLI: the statusline prices a turn with the analytics report's own
+// calculator, and picks/converts the LiteLLM price file with the same pure helpers the report's
+// loader uses (litellm-rows.ts is logger-free, so it bundles).
+import { costBreakdown } from '@/cli/commands/analytics/cost/cost-calculator.js';
+import {
+  CODEMIE_PRICES,
+  foldPriceKeys,
+  rawPricesFromLiteLlm,
+  readNewestCachedLiteLlmFile,
+  unpackLiteLlmRows,
+  type LiteLlmRow,
+} from '@/utils/litellm-rows.js';
 
 const HOME = process.env.CODEMIE_HOME || path.join(os.homedir(), '.codemie');
 const CACHE_FILE = path.join(HOME, 'budget-cache.json');
@@ -365,15 +377,22 @@ export async function resolveActualModel(transcriptPath, { readTail = defaultRea
 //      upstream populates it, split into 5m/1h buckets that bill at different rates. Prefer the
 //      split when it is non-zero, since 1h writes cost more than the flat rate assumes.
 //
-// The rate card is inlined into the bundle at build time by scripts/bundle-statusline.mjs (the same
-// priceTable() the analytics report prices with), so there is no sibling file to go missing or stale.
-// Run unbundled (unit tests, ts sources) there is no embedded card and callers inject `readPrices`.
+// Prices come from the same LiteLLM price file the analytics report and `price_meta` use: the newest
+// valid downloaded copy in <codemie home>/cache/litellm-prices (same selection rule as
+// loadLiteLlmPrices()), else a fallback inlined into the bundle at build time by
+// scripts/bundle-statusline.mjs — the bundled file's claude/anthropic rows only, CodeMie's own rows
+// come from CODEMIE_PRICES. Run unbundled (unit tests, ts sources) there is no inlined fallback and
+// callers inject `readPrices`.
 
-// Replaced by esbuild `define` with the serialized rate card; absent outside the bundle.
-declare const __CODEMIE_PRICE_TABLE__: string | undefined;
+// Replaced by esbuild `define` with `{ sourceDate, rows }` (rows packed by packLiteLlmRows());
+// absent outside the bundle.
+declare const __CODEMIE_FALLBACK_PRICES__: string | undefined;
 
 const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
-const COST_CACHE_SCHEMA = 2; // bump when the cached shape changes, to discard pre-upgrade entries
+// Bump when the cached shape or the cost formula changes, to discard pre-upgrade entries.
+// 3: the shared Formula (no 1.6x 1h fallback; missing cache rates charged at input).
+const COST_CACHE_SCHEMA = 3;
+const PRICE_CACHE_DIR = path.join(HOME, 'cache', 'litellm-prices');
 
 /**
  * Identity of the transcript set as it is on disk right now: path, size and mtime of each file.
@@ -393,9 +412,34 @@ async function sourceSignature(paths, stat) {
   return parts.join('|');
 }
 
+const perMillion = (rate: number | undefined): number | undefined => (rate === undefined ? undefined : rate * 1_000_000);
+
+/**
+ * The statusline's rate card from LiteLLM rows, built like the report's table (pricing.ts): the
+ * same row filter and bare-key aliases (rawPricesFromLiteLlm()), CODEMIE_PRICES merged over them,
+ * keys folded with the same keep-canonical conflict policy (foldPriceKeys()); rates per 1,000,000
+ * tokens.
+ */
+export function rateCardFromLiteLlm(rows: Record<string, LiteLlmRow>) {
+  const card: Record<string, { input?: number; output?: number; cacheRead?: number; cacheCreation?: number; cacheWrite1h?: number }> = {};
+  for (const [key, raw] of Object.entries(foldPriceKeys({ ...rawPricesFromLiteLlm(rows), ...CODEMIE_PRICES }))) {
+    card[key] = {
+      input: perMillion(raw.input),
+      output: perMillion(raw.output),
+      cacheRead: perMillion(raw.cache_read),
+      cacheCreation: perMillion(raw.cache_write),
+      cacheWrite1h: perMillion(raw.cache_write_1h),
+    };
+  }
+  return card;
+}
+
 async function defaultReadPrices() {
-  if (typeof __CODEMIE_PRICE_TABLE__ === 'undefined') throw new Error('no embedded rate card');
-  return JSON.parse(__CODEMIE_PRICE_TABLE__);
+  if (typeof __CODEMIE_FALLBACK_PRICES__ === 'undefined') throw new Error('no embedded rate card');
+  const fallback = JSON.parse(__CODEMIE_FALLBACK_PRICES__);
+  // A missing, unreadable or corrupt cache file yields undefined (never throws): use the fallback.
+  const cached = readNewestCachedLiteLlmFile(PRICE_CACHE_DIR, fallback.sourceDate);
+  return rateCardFromLiteLlm(cached?.rows ?? unpackLiteLlmRows(fallback.rows));
 }
 
 // Both sides of the lookup must be folded the same way: the id through canonicalizeModelId(), the
@@ -436,23 +480,35 @@ export function lookupRate(table, modelId) {
   return hit ? applyBedrockRegionalPremium(hit.value, modelId) : null;
 }
 
-function messageCost(rate, usage) {
-  // The embedded card is the built table, whose cache-write field is `cacheCreation`. Accept the raw
-  // `cacheWrite` spelling too, so a hand-made rate card still prices cache writes
-  // instead of silently charging zero for them.
-  const cacheWriteRate = rate.cacheCreation ?? rate.cacheWrite ?? 0;
+/**
+ * USD for one assistant turn through the shared cost calculator (cost-calculator.ts), so the
+ * statusline and the analytics report apply one formula. Null when the rate prices nothing
+ * (no input rate, or every rate 0).
+ */
+function messageCost(rate, usage): number | null {
   const split = usage.cache_creation;
   const write5m = split?.ephemeral_5m_input_tokens ?? 0;
   const write1h = split?.ephemeral_1h_input_tokens ?? 0;
-  const cacheWrite = write5m || write1h
-    ? write5m * cacheWriteRate + write1h * (rate.cacheWrite1h ?? cacheWriteRate)
-    : (usage.cache_creation_input_tokens ?? 0) * cacheWriteRate;
-  return (
-    (usage.input_tokens ?? 0) * (rate.input ?? 0) +
-    (usage.output_tokens ?? 0) * (rate.output ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) * (rate.cacheRead ?? 0) +
-    cacheWrite
-  ) / 1_000_000;
+  // Prefer the TTL split when it is non-zero; otherwise the flat field is all 5m writes.
+  const cacheCreation = write5m || write1h ? write5m + write1h : (usage.cache_creation_input_tokens ?? 0);
+  const tokens = {
+    input: usage.input_tokens ?? 0,
+    output: usage.output_tokens ?? 0,
+    cacheRead: usage.cache_read_input_tokens ?? 0,
+    cacheCreation,
+    cacheCreation1h: write1h,
+    total: 0, // not read by the calculator
+  };
+  // The deployed card's cache-write field is `cacheCreation`. Accept the raw `cacheWrite` spelling
+  // too, so a hand-made rate card still prices cache writes at their own rate.
+  const breakdown = costBreakdown(tokens, {
+    input: rate.input,
+    output: rate.output,
+    cacheRead: rate.cacheRead,
+    cacheCreation: rate.cacheCreation ?? rate.cacheWrite,
+    cacheWrite1h: rate.cacheWrite1h,
+  });
+  return breakdown.status === 'unpriced' ? null : breakdown.total;
 }
 
 /**
@@ -470,18 +526,6 @@ export async function computeSessionCost(transcriptPath, {
   readPrices = defaultReadPrices,
 } = {}) {
   if (!transcriptPath) return null;
-
-  // Only a missing rate card leaves us unable to price at all — that is the one case that falls
-  // back to Claude Code's figure. An unreadable transcript does NOT: Claude Code writes the file
-  // lazily, so a session that has not made a billable call yet has no transcript on disk. Treating
-  // that as "cannot price" marked every fresh session `~$0.0000`, implying an estimate where the
-  // honest answer is simply zero.
-  let table;
-  try {
-    table = await readPrices();
-  } catch {
-    return null;
-  }
 
   // Subagents bill against the session but are written to their own transcripts, in a sibling
   // directory named for the session: <dir>/<sessionId>/subagents/agent-<id>.jsonl. They never
@@ -521,6 +565,19 @@ export async function computeSessionCost(transcriptPath, {
     }
   } catch {
     // No cache, unreadable, or a stale schema — recompute below.
+  }
+
+  // Read the rate card only on a cache miss: with a downloaded price file it is a multi-MB parse.
+  // Only a missing rate card leaves us unable to price at all — that is the one case that falls
+  // back to Claude Code's figure. An unreadable transcript does NOT: Claude Code writes the file
+  // lazily, so a session that has not made a billable call yet has no transcript on disk. Treating
+  // that as "cannot price" marked every fresh session `~$0.0000`, implying an estimate where the
+  // honest answer is simply zero.
+  let table;
+  try {
+    table = await readPrices();
+  } catch {
+    return null;
   }
 
   const sources: string[] = [];
@@ -569,8 +626,9 @@ export async function computeSessionCost(transcriptPath, {
     // even when the generation model has no rate card entry.
     cost += classifierCost;
     const rate = lookupRate(table, model);
-    if (!rate) { exact = false; continue; }
-    cost += messageCost(rate, usage);
+    const turnCost = rate ? messageCost(rate, usage) : null;
+    if (turnCost === null) { exact = false; continue; }
+    cost += turnCost;
     pricedTurns++;
   }
 

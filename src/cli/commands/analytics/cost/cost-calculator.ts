@@ -1,9 +1,9 @@
 /**
- * Pure cost/token math. No I/O — safe to unit test in isolation.
+ * Pure cost/token math. No I/O — safe to unit test in isolation, and dependency-free so the
+ * standalone Claude statusline bundles it: one cost formula for the report and the statusline.
  */
 
 import type { TokenUsage } from './types.js';
-import type { ModelPrice } from '@/utils/pricing.js';
 
 export function emptyUsage(): TokenUsage {
   return { input: 0, output: 0, cacheRead: 0, cacheCreation: 0, cacheCreation1h: 0, total: 0 };
@@ -20,46 +20,93 @@ export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   };
 }
 
-/** USD cost split by token component. Components sum to {@link costForUsage}. */
+/**
+ * How completely a model's rates priced a usage row (the shared Formula, see
+ * `src/utils/__tests__/fixtures/cost-vectors.json`):
+ * - `priced`: every token present had its own rate;
+ * - `partial`: a fallback rate priced tokens that are present (a missing cache rate charged at a
+ *   cheaper/neighbouring rate, or a missing output rate charged at 0);
+ * - `unpriced`: the row has no input rate or every rate is 0, so there is no cost at all.
+ */
+export type CostStatus = 'priced' | 'partial' | 'unpriced';
+
+/**
+ * Rates per 1,000,000 tokens. An absent field means the rate is missing (not zero).
+ * `ModelPrice` (src/utils/pricing.ts) satisfies it, so does any plain rate-card row with these fields.
+ */
+export interface CostRates {
+  readonly input?: number;
+  readonly output?: number;
+  readonly cacheRead?: number;
+  /** Cache-write rate for the 5m TTL. */
+  readonly cacheCreation?: number;
+  /** Cache-write rate for the 1h TTL. */
+  readonly cacheWrite1h?: number;
+}
+
+/**
+ * USD cost split by token component. Components sum to {@link costForUsage}. When `status` is
+ * `unpriced` every component is 0 and the caller must treat the cost as unknown, not free.
+ */
 export interface CostBreakdown {
   input: number;
   output: number;
   cacheRead: number;
   cacheCreation: number;
   total: number;
+  status: CostStatus;
 }
+
+/** A model is priced only when it has an input rate and at least one non-zero rate. */
+function isPriced(price: CostRates): price is CostRates & { readonly input: number } {
+  if (typeof price.input !== 'number') return false;
+  return [price.input, price.output, price.cacheRead, price.cacheCreation, price.cacheWrite1h]
+    .some((rate) => typeof rate === 'number' && rate > 0);
+}
+
+const UNPRICED: CostBreakdown = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0, total: 0, status: 'unpriced' };
 
 /**
- * Anthropic prices a 1h-TTL cache write at 2× base input and a 5m-TTL write at
- * 1.25× base input, so a 1h write costs 2.0 / 1.25 = 1.6× the 5m write. Used as a
- * fallback when a model's pricing row has no explicit `cacheWrite1h`.
+ * Per-component USD for one usage row; rates are per 1,000,000 tokens. Applies the shared Formula:
+ * the 1h-TTL subset is `min(cacheCreation1h, cacheCreation)` and the rest bills at the 5m rate; a
+ * missing 1h rate falls back to the 5m rate, then input; a missing 5m or cache-read rate falls back
+ * to input; a missing output rate is 0. Any fallback that prices tokens actually present makes the
+ * row `partial`.
  */
-const CACHE_WRITE_1H_TO_5M_RATIO = 1.6;
+export function costBreakdown(usage: TokenUsage, price: CostRates): CostBreakdown {
+  if (!isPriced(price)) return { ...UNPRICED };
+  let partial = false;
+  const fallback = (rate: number | undefined, otherwise: number, tokens: number): number => {
+    if (rate !== undefined) return rate;
+    if (tokens > 0) partial = true;
+    return otherwise;
+  };
 
-/** USD for cache-creation tokens, split by TTL bucket. Per 1,000,000 tokens. */
-function cacheCreationCost(usage: TokenUsage, price: ModelPrice): number {
-  // cacheCreation1h is the 1h-TTL subset of the aggregate cacheCreation; the rest
-  // is the 5m-TTL bucket. Clamp the subset to the aggregate so a malformed transcript
-  // (1h > aggregate) can never price more tokens than were actually written.
+  // cacheCreation1h is the 1h-TTL subset of the aggregate cacheCreation; clamp it so a malformed
+  // transcript (1h > aggregate) can never price more tokens than were actually written.
   const tokens1h = Math.min(usage.cacheCreation1h, usage.cacheCreation);
   const tokens5m = usage.cacheCreation - tokens1h;
-  // An absent rate prices as 0, as it did when the table stored missing fields as 0.
-  const rate5m = price.cacheCreation ?? 0;
-  const rate1h = price.cacheWrite1h ?? rate5m * CACHE_WRITE_1H_TO_5M_RATIO;
-  return (tokens1h * rate1h + tokens5m * rate5m) / 1_000_000;
+
+  const outputRate = fallback(price.output, 0, usage.output);
+  const cacheReadRate = fallback(price.cacheRead, price.input, usage.cacheRead);
+  const rate5m = fallback(price.cacheCreation, price.input, tokens5m);
+  const rate1h = fallback(price.cacheWrite1h, price.cacheCreation ?? price.input, tokens1h);
+
+  const input = (usage.input * price.input) / 1_000_000;
+  const output = (usage.output * outputRate) / 1_000_000;
+  const cacheRead = (usage.cacheRead * cacheReadRate) / 1_000_000;
+  const cacheCreation = (tokens1h * rate1h + tokens5m * rate5m) / 1_000_000;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheCreation,
+    total: input + output + cacheRead + cacheCreation,
+    status: partial ? 'partial' : 'priced',
+  };
 }
 
-/** Per-component USD; price is per 1,000,000 tokens. */
-export function costBreakdown(usage: TokenUsage, price: ModelPrice): CostBreakdown {
-  // An absent rate prices as 0, as it did when the table stored missing fields as 0.
-  const input = (usage.input * (price.input ?? 0)) / 1_000_000;
-  const output = (usage.output * (price.output ?? 0)) / 1_000_000;
-  const cacheRead = (usage.cacheRead * (price.cacheRead ?? 0)) / 1_000_000;
-  const cacheCreation = cacheCreationCost(usage, price);
-  return { input, output, cacheRead, cacheCreation, total: input + output + cacheRead + cacheCreation };
-}
-
-/** USD; price is per 1,000,000 tokens. */
-export function costForUsage(usage: TokenUsage, price: ModelPrice): number {
+/** USD; price is per 1,000,000 tokens. 0 for an unpriced row (see {@link costBreakdown}). */
+export function costForUsage(usage: TokenUsage, price: CostRates): number {
   return costBreakdown(usage, price).total;
 }

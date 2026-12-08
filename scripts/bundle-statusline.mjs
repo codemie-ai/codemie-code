@@ -19,21 +19,42 @@
 import * as esbuild from 'esbuild';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join } from 'path';
+import { readFileSync } from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
 
-// The rate card is built by the same code the analytics report prices with (priceTable() merges
-// the LiteLLM price file with CodeMie-only rows such as `claude-smart-router`) and inlined into the bundle,
-// so the statusline has no runtime dependency on a sibling file that can be missing or stale.
-// Runs after `tsc`, which is where dist/utils/pricing.js comes from (see the `build` script).
-const pricingModule = join(rootDir, 'dist/utils/pricing.js');
-let priceTable;
+// Fallback prices inlined into the bundle. At run time the statusline first reads the newest valid
+// downloaded LiteLLM file from <codemie home>/cache/litellm-prices (the same selection rule as
+// loadLiteLlmPrices(), so it prices with the same file as price_meta); this fallback covers a
+// missing or corrupt cache. It holds only the bundled LiteLLM file's rows whose key contains
+// `claude` or `anthropic`, packed to their price fields — the full 5 MB card would make the bundle
+// ~1 MB. CodeMie's own rows (CODEMIE_PRICES) are compiled into the bundle from litellm-rows.ts.
+// The bundled file is read directly (never through loadLiteLlmPrices()), so a developer's own
+// downloaded cache file cannot leak into the build. Runs after `tsc`, which is where
+// dist/utils/litellm-rows.js comes from (see the `build` script).
+const rowsModule = join(rootDir, 'dist/utils/litellm-rows.js');
+let packLiteLlmRows;
+let isUsableLiteLlmFile;
 try {
-  ({ priceTable } = await import(pathToFileURL(pricingModule).href));
+  ({ packLiteLlmRows, isUsableLiteLlmFile } = await import(pathToFileURL(rowsModule).href));
 } catch (error) {
-  throw new Error(`Cannot embed the rate card: ${pricingModule} is missing — run \`tsc\` (npm run build) first. ${error.message}`);
+  throw new Error(`Cannot embed the fallback prices: ${rowsModule} is missing — run \`tsc\` (npm run build) first. ${error.message}`);
 }
+
+const litellmDir = join(rootDir, 'src/utils/litellm');
+const allRows = JSON.parse(readFileSync(join(litellmDir, 'model_prices.json'), 'utf-8'));
+const { source_date: sourceDate } = JSON.parse(readFileSync(join(litellmDir, 'model_prices.source.json'), 'utf-8'));
+if (typeof sourceDate !== 'string' || !isUsableLiteLlmFile(allRows)) {
+  throw new Error(`Cannot embed the fallback prices: ${litellmDir} holds no usable LiteLLM price file`);
+}
+const anthropicRows = Object.fromEntries(
+  Object.entries(allRows).filter(([key]) => {
+    const lower = key.toLowerCase();
+    return lower.includes('claude') || lower.includes('anthropic');
+  }),
+);
+const fallbackPrices = { sourceDate, rows: packLiteLlmRows(anthropicRows) };
 
 await esbuild.build({
   entryPoints: [join(rootDir, 'src/agents/plugins/claude/plugin/statusline.ts')],
@@ -43,7 +64,7 @@ await esbuild.build({
   format: 'esm',
   target: 'node20',
   tsconfig: join(rootDir, 'tsconfig.json'),
-  define: { __CODEMIE_PRICE_TABLE__: JSON.stringify(JSON.stringify(priceTable())) },
+  define: { __CODEMIE_FALLBACK_PRICES__: JSON.stringify(JSON.stringify(fallbackPrices)) },
   logLevel: 'info',
 });
 

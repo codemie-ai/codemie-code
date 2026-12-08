@@ -25,6 +25,11 @@ export interface ModelCost {
   estimated?: boolean;
   /** True when the model runs locally (e.g. a non-cloud Ollama model) — priced at $0, not unpriced. */
   local?: boolean;
+  /**
+   * True when a fallback rate priced tokens that are present (status `partial` in cost-calculator.ts):
+   * e.g. cache reads charged at the input rate because the row has no cache-read rate.
+   */
+  partial?: boolean;
 }
 
 /** One cumulative point in a session's token & cost growth series. */
