@@ -41,6 +41,7 @@ import { costBreakdown } from '@/cli/commands/analytics/cost/cost-calculator.js'
 import {
   CODEMIE_PRICES,
   foldPriceKeys,
+  pricesRefreshDisabled,
   rawPricesFromLiteLlm,
   readNewestCachedLiteLlmFile,
   unpackLiteLlmRows,
@@ -438,7 +439,8 @@ async function defaultReadPrices() {
   if (typeof __CODEMIE_FALLBACK_PRICES__ === 'undefined') throw new Error('no embedded rate card');
   const fallback = JSON.parse(__CODEMIE_FALLBACK_PRICES__);
   // A missing, unreadable or corrupt cache file yields undefined (never throws): use the fallback.
-  const cached = readNewestCachedLiteLlmFile(PRICE_CACHE_DIR, fallback.sourceDate);
+  // CODEMIE_PRICES_REFRESH=off: the bundled copy only, as the report does.
+  const cached = pricesRefreshDisabled() ? undefined : readNewestCachedLiteLlmFile(PRICE_CACHE_DIR, fallback.sourceDate);
   return rateCardFromLiteLlm(cached?.rows ?? unpackLiteLlmRows(fallback.rows));
 }
 

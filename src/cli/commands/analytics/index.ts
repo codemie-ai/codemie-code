@@ -15,6 +15,8 @@ import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
 import { logger } from '../../../utils/logger.js';
+import { recheckLiteLlmPrices } from '../../../utils/litellm-prices.js';
+import { refreshLiteLlmPrices } from '../../../utils/litellm-prices-refresh.js';
 import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
@@ -73,6 +75,19 @@ function resolveIncludeExternal(raw: string | true | undefined, json: boolean): 
   return null;
 }
 
+/**
+ * Refreshes the cached LiteLLM price file (at most one 3 s attempt per day) so the report prices
+ * with the newest rates. Best effort: it never fails or delays the command beyond its timeout.
+ */
+async function refreshPricesBeforeReport(): Promise<void> {
+  try {
+    await refreshLiteLlmPrices({ timeoutMs: 3000 });
+    recheckLiteLlmPrices();
+  } catch (error) {
+    logger.debug('[analytics] price file refresh failed', error);
+  }
+}
+
 export function createAnalyticsCommand(): Command {
   const command = new Command('analytics')
     .description('Display aggregated metrics and analytics from sessions')
@@ -88,9 +103,10 @@ export function createAnalyticsCommand(): Command {
       '--include-external [policy]',
       `Also count native agent sessions CodeMie did not launch (e.g. plain \`claude\`): ${INCLUDE_EXTERNAL_ACCEPTED}`
     )
-    .action((options: AnalyticsOptions & { includeExternal?: string | true }) => {
+    .action(async (options: AnalyticsOptions & { includeExternal?: string | true }) => {
       const includeExternal = resolveIncludeExternal(options.includeExternal, false);
       if (includeExternal === null) return;
+      await refreshPricesBeforeReport();
       return runAnalytics({ ...options, includeExternal }, new SessionsSource());
     });
   registerDeprecation(BARE_INCLUDE_EXTERNAL);
@@ -101,11 +117,12 @@ export function createAnalyticsCommand(): Command {
   applyCommonOptions(otel)
     .requiredOption('--file <path>', 'Path to the flattened OTEL events file')
     .option('--user <id>', 'Scope to one user (native user.email or user.id)')
-    .action((_options: OtelCommandOptions, command: Command) => {
+    .action(async (_options: OtelCommandOptions, command: Command) => {
       // The shared options (--export, --from, …) are registered on BOTH the parent and this
       // subcommand, so commander binds them to the PARENT when they appear after `otel`.
       // optsWithGlobals() merges parent + subcommand options into the full set the runner needs.
       const opts = command.optsWithGlobals() as OtelCommandOptions;
+      await refreshPricesBeforeReport();
       return runAnalytics(opts, new OtelSource(opts.file, opts.user));
     });
   command.addCommand(otel);

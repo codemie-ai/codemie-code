@@ -55,6 +55,24 @@ const MIN_ENTRIES = 500;
 const SAMPLE_SPEC_KEY = 'sample_spec';
 const CACHE_FILE_RE = /^model_prices\.(\d{4}-\d{2}-\d{2})\.json$/;
 
+/** Name of the cache file holding the price file taken on `date` (`YYYY-MM-DD`). */
+export function cachedLiteLlmFileName(date: string): string {
+  return `model_prices.${date}.json`;
+}
+
+/** The `YYYY-MM-DD` of a cache file name, or undefined for any other name. */
+export function cachedLiteLlmFileDate(name: string): string | undefined {
+  return CACHE_FILE_RE.exec(name)?.[1];
+}
+
+/**
+ * The kill switch: `CODEMIE_PRICES_REFRESH=off` stops the daily download and makes every reader
+ * (report, daemon, statusline) ignore cache files and use only the copy bundled with the package.
+ */
+export function pricesRefreshDisabled(): boolean {
+  return process.env.CODEMIE_PRICES_REFRESH?.trim().toLowerCase() === 'off';
+}
+
 /** LiteLLM modes whose rows price chat-style token usage. A row without `mode` is kept too. */
 const PRICED_MODES = new Set(['chat', 'completion', 'responses']);
 
@@ -114,7 +132,7 @@ export function readNewestCachedLiteLlmFile(
   let dates: string[];
   try {
     dates = readdirSync(dir)
-      .map((name) => CACHE_FILE_RE.exec(name)?.[1])
+      .map(cachedLiteLlmFileDate)
       .filter((date): date is string => date !== undefined)
       .filter((date) => date >= minDate && date <= today)
       .sort()
@@ -126,7 +144,7 @@ export function readNewestCachedLiteLlmFile(
 
   for (const date of dates) {
     try {
-      const rows: unknown = JSON.parse(readFileSync(join(dir, `model_prices.${date}.json`), 'utf-8'));
+      const rows: unknown = JSON.parse(readFileSync(join(dir, cachedLiteLlmFileName(date)), 'utf-8'));
       if (isUsableLiteLlmFile(rows)) {
         return { sourceDate: date, rows: withoutSampleSpec(rows) };
       }
