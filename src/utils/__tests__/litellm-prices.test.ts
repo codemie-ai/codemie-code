@@ -90,6 +90,32 @@ describe('litellm-prices', () => {
     expect(file.rows).not.toHaveProperty('sample_spec');
   });
 
+  it('does not parse the bundled price file when a cache file wins (reads only its sidecar)', async () => {
+    writeCache('2030-06-10', makeUsableFile(0.000007));
+    const bundledFile = join('litellm', 'model_prices.json');
+    const reads: string[] = [];
+    vi.resetModules();
+    vi.doMock('node:fs', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs')>();
+      return {
+        ...actual,
+        readFileSync: ((path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
+          reads.push(String(path));
+          return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest);
+        }) as typeof actual.readFileSync,
+      };
+    });
+    try {
+      const { loadLiteLlmPrices } = await import('../litellm-prices.js');
+
+      expect(loadLiteLlmPrices().origin).toBe('cache');
+      expect(reads.some((path) => path.endsWith('model_prices.source.json'))).toBe(true);
+      expect(reads.filter((path) => path.endsWith(bundledFile))).toEqual([]);
+    } finally {
+      vi.doUnmock('node:fs');
+    }
+  });
+
   it('picks the newest of several valid cache files', async () => {
     writeCache('2030-06-01', makeUsableFile(0.000001));
     writeCache('2030-06-12', makeUsableFile(0.000002));

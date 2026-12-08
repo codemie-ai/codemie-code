@@ -28,8 +28,9 @@ const rootDir = join(__dirname, '..');
 // downloaded LiteLLM file from <codemie home>/cache/litellm-prices (the same selection rule as
 // loadLiteLlmPrices(), so it prices with the same file as price_meta); this fallback covers a
 // missing or corrupt cache. It holds only the bundled LiteLLM file's rows whose key contains
-// `claude` or `anthropic`, packed to their price fields — the full 5 MB card would make the bundle
-// ~1 MB. CodeMie's own rows (CODEMIE_PRICES) are compiled into the bundle from litellm-rows.ts.
+// `claude` or `anthropic`, packed to their price fields — the statusline prices Claude turns only,
+// so the rest of the card would only grow the bundle. CodeMie's own rows (CODEMIE_PRICES) are
+// compiled into the bundle from litellm-rows.ts.
 // The bundled file is read directly (never through loadLiteLlmPrices()), so a developer's own
 // downloaded cache file cannot leak into the build. Runs after `tsc`, which is where
 // dist/utils/litellm-rows.js comes from (see the `build` script).
