@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { ApiError, ContractValidationError } from "codemie-sdk";
 import {
+  apiErrorText,
   toReport,
   renderReport,
   sanitizeText,
@@ -124,6 +125,24 @@ describe("toReport", () => {
     expect(toReport(new ApiError("u", 401))).toBeUndefined();
     expect(toReport(new ApiError("s", 500))).toBeUndefined();
     expect(toReport(new Error("plain"))).toBeUndefined();
+  });
+});
+
+describe("apiErrorText", () => {
+  const long = "x".repeat(2000);
+
+  it("caps a structured-body message", () => {
+    const text = apiErrorText(new ApiError(long, 404, {}, undefined, { error: { message: long } }));
+    expect(text).toBe(`${"x".repeat(500)}...`);
+  });
+
+  it("caps a string body and keeps the status prefix", () => {
+    const text = apiErrorText(new ApiError("m", 502, long));
+    expect(text).toBe(`HTTP 502 error: ${"x".repeat(500)}...`);
+  });
+
+  it("strips control characters from a message", () => {
+    expect(apiErrorText(new ApiError("a\u001b[31mb\nc", 404, {}, undefined, {}))).toBe("a[31mb c");
   });
 });
 

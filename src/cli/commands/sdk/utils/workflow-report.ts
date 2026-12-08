@@ -28,18 +28,22 @@ const MAX_BODY_TEXT_LENGTH = 500;
 
 const HTML_BODY = /<(?:!doctype\s+html|html|head|body)[\s>]/i;
 
+function capText(text: string): string {
+  return text.length > MAX_BODY_TEXT_LENGTH ? `${text.slice(0, MAX_BODY_TEXT_LENGTH)}...` : text;
+}
+
 /**
  * Message of an API error, safe to print. The SDK uses a whole text body (a gateway's
  * HTML page, for example) as the message; keep the status and a bounded excerpt instead.
+ * Every branch returns sanitized text capped at MAX_BODY_TEXT_LENGTH.
  */
 export function apiErrorText(error: ApiError): string {
   const { body, statusCode } = error;
-  if (typeof body !== 'string' || body === '') return error.message;
+  if (typeof body !== 'string' || body === '') return capText(sanitizeText(error.message).trim());
   const status = statusCode === undefined ? 'HTTP error' : `HTTP ${statusCode} error`;
   const text = sanitizeText(body).trim();
   if (text === '' || HTML_BODY.test(body)) return status;
-  const excerpt = text.length > MAX_BODY_TEXT_LENGTH ? `${text.slice(0, MAX_BODY_TEXT_LENGTH)}...` : text;
-  return `${status}: ${excerpt}`;
+  return `${status}: ${capText(text)}`;
 }
 
 /** Keep records, turn non-empty strings into messages and drop anything else. */
