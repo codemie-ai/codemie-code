@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,19 @@ import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'cop-otlp-price-meta-'));
 process.env.CODEMIE_HOME = join(root, 'codemie');
 process.env.COPILOT_HOME = join(root, 'copilot');
+
+// Lets a test make price_meta building fail, as a missing or unusable bundled price file does.
+const priceMetaFault = vi.hoisted(() => ({ throw: false }));
+vi.mock('@/utils/price-meta.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/price-meta.js')>();
+  return {
+    ...actual,
+    buildPriceMeta: (...args: Parameters<typeof actual.buildPriceMeta>) => {
+      if (priceMetaFault.throw) throw new Error('Bundled LiteLLM price file is missing or unusable');
+      return actual.buildPriceMeta(...args);
+    },
+  };
+});
 
 import { buildStopPass } from '../copilot-cli-otlp.stop-pass.js';
 import { buildDeferredUsageEvents, buildSessionSummaryEvent, EMPTY_COUNTERS, stableEventId } from '../copilot-cli-otlp.usage.js';
@@ -61,6 +74,23 @@ describe('agentStop price_meta', () => {
     const third = usageRows(buildStopPass(SID)?.events ?? []);
     expect(modelsOf(third[0].price_meta)).toEqual(['claude-haiku-4-5', 'claude-sonnet-4-5', 'gpt-5.2']);
     expect(third[1]).not.toHaveProperty('price_meta');
+  });
+
+  it('still builds the usage rows and the summary, without meta, when the price file cannot be used', async () => {
+    priceMetaFault.throw = true;
+    try {
+      const pass = buildStopPass(SID);
+      const events = pass?.events ?? [];
+
+      expect(usageRows(events)).toHaveLength(2);
+      expect(events.some((e) => 'price_meta' in e)).toBe(false);
+      expect(events.at(-1)?.type).toBe(SUMMARY);
+      await pass?.commit();
+      // Nothing was sent, so nothing counts as covered: the next working pass sends the meta.
+      expect(readSessionState(SID).priceMetaModels ?? []).toEqual([]);
+    } finally {
+      priceMetaFault.throw = false;
+    }
   });
 
   it('an uncommitted pass leaves the coverage untouched, so the next pass sends the meta again', () => {

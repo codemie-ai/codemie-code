@@ -48,6 +48,19 @@ vi.mock('../parse-state.js', async (importOriginal) => {
   };
 });
 
+// Lets a test make price_meta building fail, as a missing or unusable bundled price file does.
+const priceMetaFault = vi.hoisted(() => ({ throw: false }));
+vi.mock('@/utils/price-meta.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/price-meta.js')>();
+  return {
+    ...actual,
+    buildPriceMeta: (...args: Parameters<typeof actual.buildPriceMeta>) => {
+      if (priceMetaFault.throw) throw new Error('Bundled LiteLLM price file is missing or unusable');
+      return actual.buildPriceMeta(...args);
+    },
+  };
+});
+
 import {
   openMainTranscriptPass,
   openPostCompactPass,
@@ -4505,6 +4518,40 @@ describe('price_meta on usage requests and session summaries', () => {
     // A pass with nothing new still carries the full meta on its summary.
     const third = (await mainEvents(sessionId, transcriptPath, trigger)).find((e) => e.type === 'agent.session.summary');
     expect(metaModels(third)).toEqual([HAIKU, SONNET]);
+  });
+
+  it('still sends usage rows and the summary, without price_meta, when the price file cannot be used', async () => {
+    const sessionId = 'session-price-meta-fault';
+    const transcriptPath = writeTranscript('transcript-price-meta-fault.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    priceMetaFault.throw = true;
+    try {
+      const events = await mainEvents(sessionId, transcriptPath, 'Stop');
+      const summary = events.find((e) => e.type === 'agent.session.summary');
+
+      expect(usageOf(events)).toHaveLength(1);
+      expect(usageOf(events)[0]).not.toHaveProperty('price_meta');
+      expect(summary).toBeDefined();
+      expect(summary).not.toHaveProperty('price_meta');
+    } finally {
+      priceMetaFault.throw = false;
+    }
+  });
+
+  it('covers a model first used by a SessionEnd backstop subagent on the final summary', async () => {
+    const sessionId = 'session-price-meta-backstop';
+    const transcriptPath = writeTranscript(`${sessionId}.jsonl`, [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    writeSubagentFixture(sessionId, 'late', [
+      usageLine({ uuid: 's1', messageId: 'msg-s1', outputTokens: 10, model: HAIKU }),
+    ]);
+
+    const pass = await openSessionEndPass(sessionId, transcriptPath, '/repo');
+    await pass.finalize(true);
+
+    expect(metaModels(pass.events.find((e) => e.type === 'agent.session.summary'))).toEqual([HAIKU, SONNET]);
   });
 
   it('leaves price_meta off a summary when no model of the session is priceable', async () => {

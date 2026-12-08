@@ -657,6 +657,15 @@ describe('lookupRate parity with resolvePrice', () => {
     // The card the statusline builds at run time from the same LiteLLM file prices it the same way.
     expect(ratesOf(lookupRate(RUNTIME_CARD, modelId))).toEqual(ratesOf(resolvePrice(modelId)?.price ?? null));
   });
+
+  it.each([
+    'bedrock/converse/us.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'bedrock/converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+  ])('prices the regional Bedrock id %s at its regional row (1.1x global)', (modelId) => {
+    expect(lookupRate(RUNTIME_CARD, modelId)?.input).toBeCloseTo(1.1, 10);
+    expect(lookupRate(RUNTIME_CARD, 'claude-haiku-4-5')?.input).toBeCloseTo(1, 10);
+  });
 });
 
 describe('canonicalizeModelId', () => {
