@@ -260,7 +260,10 @@ describe('disconnectTargets — the analytics aggregates', () => {
    */
   async function machine(
     found: Array<'desktop' | 'vscode' | 'vscodeInsiders' | 'claude'>,
-    configured: Array<'desktop' | 'desktopProxy' | 'desktopThrows' | 'claudeCode' | 'routeStable' | 'routeInsiders' | 'routeStableThrows'> = [],
+    configured: Array<
+      'desktop' | 'desktopProxy' | 'desktopThrows' | 'claudeCode' | 'routeStable' | 'routeInsiders'
+      | 'routeStableThrows' | 'foreignStable' | 'foreignInsiders'
+    > = [],
   ): Promise<void> {
     if (found.includes('desktop')) await mkdir(join(home, 'Applications', 'Claude.app'), { recursive: true });
     vi.doMock('@/telemetry/clients/claude-desktop/claude-desktop.paths.js', async (importOriginal) => ({
@@ -306,6 +309,12 @@ describe('disconnectTargets — the analytics aggregates', () => {
       readVsCodeClaudeCodeGateway: async (_key: string, insiders = false) => {
         if (!insiders && configured.includes('routeStableThrows')) throw new Error('settings.json unreadable');
         return configured.includes(insiders ? 'routeInsiders' : 'routeStable') ? { port: 4001, key: 'named' } : null;
+      },
+      // What the client-target table asks: the route is CodeMie's (`ours`), another gateway's (`foreign`) or none.
+      readVsCodeClaudeCodeRouteState: async (_key: string, insiders = false) => {
+        if (!insiders && configured.includes('routeStableThrows')) throw new Error('settings.json unreadable');
+        if (configured.includes(insiders ? 'routeInsiders' : 'routeStable')) return 'ours';
+        return configured.includes(insiders ? 'foreignInsiders' : 'foreignStable') ? 'foreign' : 'none';
       },
     }));
     vi.doMock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
@@ -450,6 +459,16 @@ describe('disconnectTargets — the analytics aggregates', () => {
 
     it('an installed edition with no route: nothing to disconnect for that edition', async () => {
       await machine(['vscode', 'vscodeInsiders'], ['routeInsiders']);
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(removers.vscode.mock.calls).toEqual([['codemie-proxy', true]]);
+      expect(lines()).toContain('VS Code Claude Code extension: nothing to disconnect.');
+    });
+
+    it('an edition on another tool\'s gateway is not removed: nothing to disconnect for it', async () => {
+      await machine(['vscode', 'vscodeInsiders'], ['routeInsiders', 'foreignStable']);
       const { disconnectTargets } = await import('../disconnect-orchestrator.js');
 
       await disconnectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
