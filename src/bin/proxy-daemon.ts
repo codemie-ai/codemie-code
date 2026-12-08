@@ -23,6 +23,7 @@ import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors
 import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
 import { startDetachedSsoLogin, type DetachedLoginOutcome } from '../providers/plugins/sso/sso.detached-login.js';
 import { sessionExpiredMessage } from '../providers/plugins/sso/proxy/plugins/sso-session-expiry.plugin.js';
+import { startLiteLlmPricesRefresh } from '../utils/litellm-prices-refresh.js';
 import { markAnalyticsAuthInvalid } from '../utils/analytics-auth-status.js';
 import { CLAUDE_DESKTOP, defaultClientOf } from '../providers/plugins/sso/proxy/proxy-clients.js';
 
@@ -96,6 +97,8 @@ installSystemProxyDispatcher();
 let proxy = new CodeMieProxy(config);
 let telemetryRuntime: DesktopTelemetryRuntime | undefined;
 let watcher: ProxyWatcher | undefined;
+// Stops the daily LiteLLM price file refresh (started once the daemon is up).
+let stopPricesRefresh: (() => void) | undefined;
 // Set while the real proxy could not start for want of SSO credentials: this listener holds the port.
 let awaitingLogin: AwaitingLoginListener | undefined;
 let currentState: Record<string, unknown> = {};
@@ -191,6 +194,7 @@ async function credentialsAvailable(): Promise<boolean> {
 async function cleanup(): Promise<void> {
   closing = true;
   watcher?.stop();
+  stopPricesRefresh?.();
   try { await awaitingLogin?.stop(); } catch { /* ignore */ }
   try { await telemetryRuntime?.stop(); } catch { /* ignore */ }
   try { await proxy.stop(); } catch { /* ignore */ }
@@ -325,6 +329,10 @@ try {
     }
   );
   watcher.start();
+
+  // The daemon's own timer (not the OTLP sweep, which every session proxy runs too): first run in
+  // 60 s, then every 6 h; at most one download per 24 h is allowed by the refresh itself.
+  stopPricesRefresh = startLiteLlmPricesRefresh();
 
   logger.debug(`[proxy-daemon] Started on ${url} (profile: ${profile})`);
 } catch (error) {

@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -153,6 +153,60 @@ describe('litellm-prices', () => {
 
     resetLiteLlmPricesCache();
     expect(loadLiteLlmPrices().origin).toBe('cache');
+  });
+
+  describe('CODEMIE_PRICES_REFRESH=off', () => {
+    afterEach(() => {
+      delete process.env.CODEMIE_PRICES_REFRESH;
+    });
+
+    it('ignores cache files and uses only the bundled copy', async () => {
+      writeCache('2030-06-10', makeUsableFile(0.000007));
+      process.env.CODEMIE_PRICES_REFRESH = 'off';
+      const { loadLiteLlmPrices } = await load();
+
+      const file = loadLiteLlmPrices();
+
+      expect(file.origin).toBe('bundled');
+      expect(file.rows).not.toHaveProperty('claude-test-model');
+    });
+  });
+
+  describe('recheckLiteLlmPrices', () => {
+    it('keeps the memoised object while the cache dir is unchanged', async () => {
+      writeCache('2030-06-10', makeUsableFile(0.000007));
+      const { loadLiteLlmPrices, recheckLiteLlmPrices } = await load();
+      const first = loadLiteLlmPrices();
+
+      recheckLiteLlmPrices();
+
+      expect(loadLiteLlmPrices()).toBe(first);
+    });
+
+    it('picks up a newer cache file that appeared after the first load', async () => {
+      const { loadLiteLlmPrices, recheckLiteLlmPrices } = await load();
+      expect(loadLiteLlmPrices().origin).toBe('bundled');
+      writeCache('2030-06-12', makeUsableFile(0.000009));
+
+      recheckLiteLlmPrices();
+
+      const file = loadLiteLlmPrices();
+      expect(file.origin).toBe('cache');
+      expect(file.sourceDate).toBe('2030-06-12');
+    });
+
+    it('picks up a cache file rewritten in place (mtime changed)', async () => {
+      writeCache('2030-06-10', makeUsableFile(0.000007));
+      const { loadLiteLlmPrices, recheckLiteLlmPrices } = await load();
+      expect(loadLiteLlmPrices().rows['claude-test-model'].input_cost_per_token).toBe(0.000007);
+      writeCache('2030-06-10', makeUsableFile(0.000011));
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(join(cacheDir, 'model_prices.2030-06-10.json'), later, later);
+
+      recheckLiteLlmPrices();
+
+      expect(loadLiteLlmPrices().rows['claude-test-model'].input_cost_per_token).toBe(0.000011);
+    });
   });
 
   describe('isUsableLiteLlmFile', () => {
