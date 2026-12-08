@@ -34,7 +34,10 @@ export interface LiteLlmPriceFile {
   rows: Record<string, LiteLlmRow>;
 }
 
-const BUNDLED_DIR = join(getDirname(import.meta.url), 'litellm');
+/** Resolved on first use, so importing this module has no side effect on `paths.js`. */
+function bundledDir(): string {
+  return join(getDirname(import.meta.url), 'litellm');
+}
 
 let memo: LiteLlmPriceFile | undefined;
 /** What the cache dir looked like when {@link memo} was selected; see {@link cacheSignature}. */
@@ -48,10 +51,11 @@ export function litellmCacheDir(): string {
 
 function loadBundled(): LiteLlmPriceFile {
   if (bundledMemo) return bundledMemo;
+  const dir = bundledDir();
   const sidecar = JSON.parse(
-    readFileSync(join(BUNDLED_DIR, 'model_prices.source.json'), 'utf-8')
+    readFileSync(join(dir, 'model_prices.source.json'), 'utf-8')
   ) as { source_date?: unknown };
-  const rows: unknown = JSON.parse(readFileSync(join(BUNDLED_DIR, 'model_prices.json'), 'utf-8'));
+  const rows: unknown = JSON.parse(readFileSync(join(dir, 'model_prices.json'), 'utf-8'));
   if (typeof sidecar.source_date !== 'string' || !isUsableLiteLlmFile(rows)) {
     throw new ConfigurationError('Bundled LiteLLM price file is missing or unusable');
   }
