@@ -173,6 +173,8 @@ interface Composition {
   composed: ComposeResult;
   orgFetchSucceeded: boolean;
   displacedDefaults: string[];
+  /** The bundled defaults written this run; their names are matched by exact spelling. */
+  bundledNames: string[];
 }
 
 /** Steps 5-6 groundwork: the managed set (defaults narrowed on a failed fetch, none when the stored list is unreadable, merged with the org catalog) and the composed profile. */
@@ -201,7 +203,7 @@ function composeProfile(
     { org: (org ?? []).map(asRecord), bundled: bundled.map(asRecord) },
     existingShape
   );
-  return { managed, composed, orgFetchSucceeded, displacedDefaults };
+  return { managed, composed, orgFetchSucceeded, displacedDefaults, bundledNames: bundled.map((entry) => entry.name) };
 }
 
 /**
@@ -216,10 +218,10 @@ function withoutDroppedImports(
   written: unknown[]
 ): ComposeResult {
   const writtenNames = new Set(written.map((server) => (typeof server === 'object' && server !== null ? (server as { name?: unknown }).name : undefined)));
-  const reasons = new Map(dropped.filter(({ name }) => name !== '').map(({ name, reason }) => [displayName(name).toLowerCase(), reason]));
+  const reasons = new Map(dropped.filter(({ name }) => name !== '').map(({ name, reason }) => [displayName(name), reason]));
   const lost = composed.imported.mcp.filter((name) => !writtenNames.has(name));
   if (lost.length === 0) return composed;
-  const reasonOf = (name: string): string => reasons.get(name.toLowerCase()) ?? 'CodeMie manages a server of that name';
+  const reasonOf = (name: string): string => reasons.get(name) ?? 'CodeMie manages a server of that name';
   return {
     ...composed,
     imported: { ...composed.imported, mcp: composed.imported.mcp.filter((name) => writtenNames.has(name)) },
@@ -419,7 +421,7 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
   if (choice.cancelled) return { ...result, status: 'cancelled' };
 
   // 6. Warn, then apply
-  const { managed, composed: first, orgFetchSucceeded, displacedDefaults } = composeProfile(source, choice.accepted, org, existing?.shape);
+  const { managed, composed: first, orgFetchSucceeded, displacedDefaults, bundledNames } = composeProfile(source, choice.accepted, org, existing?.shape);
   const written = first.shape.marketplaces ?? [];
   const lost = unique([...lostPlugins(appliedProfileShape(library, kinds), written), ...lostPlugins(source?.profile.shape ?? null, written)]);
   if (lost.length > 0) warn(pluginLossLine(lost));
@@ -432,7 +434,8 @@ export async function connectDesktop(options: DesktopConnectOptions, seams: Desk
     managed,
     history.managedNames,
     history.fingerprints,
-    history.pendingFingerprints
+    history.pendingFingerprints,
+    bundledNames
   );
   const composed = withoutDroppedImports(first, reconciled.dropped, reconciled.servers);
   const profile = buildProfile(state, composed, reconciled.servers, existing?.raw);

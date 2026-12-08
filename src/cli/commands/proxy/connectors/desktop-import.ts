@@ -149,7 +149,14 @@ function importMcp(source: NormalizedProfile, managed: { org: Record<string, unk
   const managedEntries = [...orgEntries, ...bundledEntries];
   const orgLower = new Set(orgEntries.map((entry) => entry.name.toLowerCase()));
 
-  const { servers, dropped } = reconcileManagedMcpServers(source.mcpServers, managedEntries, []);
+  const { servers, dropped } = reconcileManagedMcpServers(
+    source.mcpServers,
+    managedEntries,
+    [],
+    {},
+    {},
+    bundledEntries.map((entry) => entry.name)
+  );
   const reconciled = servers.slice(managedEntries.length).filter(isRecord);
   const keptJson = new Set(reconciled.map((server) => JSON.stringify(server)));
   const kept = reconciled.filter((server) => !containsSealedValue(server));

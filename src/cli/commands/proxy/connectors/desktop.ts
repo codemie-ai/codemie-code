@@ -602,11 +602,18 @@ function partitionManagedMcpServers(
   managed: ManagedMcpServerEntry[],
   previouslyManagedNames: string[],
   fingerprints: Record<string, string>,
-  pendingFingerprints: Record<string, string> = {}
+  pendingFingerprints: Record<string, string> = {},
+  exactNames: readonly string[] = []
 ): ManagedMcpPartition {
-  const ownedLower = new Set(
-    [...previouslyManagedNames, ...managed.map((s) => s.name)].map((n) => n.toLowerCase()),
-  );
+  // A name in `exactNames` (a bundled default) is matched by its exact spelling, as Desktop matches it, so a user's
+  // `notion` stays beside the bundled `Notion`; every other managed name is matched ignoring case.
+  const exact = new Set(exactNames);
+  const matcher = (names: string[]): ((name: string) => boolean) => {
+    const spelled = new Set(names);
+    const folded = new Set(names.filter((n) => !exact.has(n)).map((n) => n.toLowerCase()));
+    return (name) => spelled.has(name) || folded.has(name.toLowerCase());
+  };
+  const isOwned = matcher([...previouslyManagedNames, ...managed.map((s) => s.name)]);
   const existing = parseJsonArray(existingServers);
 
   const editedNames = new Set<string>();
@@ -629,7 +636,7 @@ function partitionManagedMcpServers(
     }
     // Two entries of one name: the edited one decides, whichever comes first.
     retained.set(lower, recorded);
-    if (ownedLower.has(lower)) {
+    if (isOwned(name)) {
       editedNames.add(lower);
       editedEntries.add(server);
     }
@@ -654,9 +661,10 @@ function partitionManagedMcpServers(
   // written back into a field Desktop reads as an array — so [] is the
   // conservative answer to *this* question, not an inconsistency with the other.
   // The only home of the user-vs-managed collision rule: a name equal to a managed (or previously managed) one,
-  // ignoring case, is superseded and reported in `dropped`. There is no name-validity filter and no URL rule for
-  // named user entries; an entry the user edited since CodeMie wrote it stays whatever its name.
-  const currentLower = new Set(managed.map((s) => s.name.toLowerCase()));
+  // ignoring case unless it is in `exactNames`, is superseded and reported in `dropped`. There is no name-validity
+  // filter and no URL rule for named user entries; an entry the user edited since CodeMie wrote it stays whatever its name.
+  const isCurrent = matcher(managed.map((s) => s.name));
+  const currentSpelled = new Set(managed.map((s) => s.name));
   const kept: unknown[] = [];
   const dropped: DroppedServer[] = [];
   for (const server of existing) {
@@ -676,12 +684,14 @@ function partitionManagedMcpServers(
       }
       continue;
     }
-    if (ownedLower.has(name.toLowerCase())) {
+    if (isOwned(name)) {
       dropped.push({
         name,
-        reason: currentLower.has(name.toLowerCase())
-          ? 'same name as a managed server (letter case ignored); the managed entry wins'
-          : 'name CodeMie managed before and no longer does',
+        reason: !isCurrent(name)
+          ? 'name CodeMie managed before and no longer does'
+          : currentSpelled.has(name)
+            ? 'same name as a managed server; the managed entry wins'
+            : 'same name as a managed server (letter case ignored); the managed entry wins',
       });
       continue;
     }
@@ -707,6 +717,8 @@ function partitionManagedMcpServers(
  * - `pendingFingerprints`: what a run that did not finish was about to write. An entry that matches either
  *   `fingerprints` or this is CodeMie's, not an edit: the config may or may not have been replaced before
  *   that run stopped.
+ * - `exactNames`: the bundled defaults' names. They supersede an existing entry of the same exact spelling only,
+ *   as Desktop keeps `notion` beside `Notion`; the org catalog's names supersede one ignoring case.
  *
  * Genuine user-added entries (never managed by us) are preserved.
  * Managed entries appear first in the returned array; user entries follow.
@@ -717,6 +729,7 @@ export function reconcileManagedMcpServers(
   previouslyManagedNames: string[] = [],
   fingerprints: Record<string, string> = {},
   pendingFingerprints: Record<string, string> = {},
+  exactNames: readonly string[] = [],
 ): ReconcileResult {
   const managedNames = managed.map((s) => s.name);
   const { written, preserved, retained, baseline, dropped } = partitionManagedMcpServers(
@@ -725,6 +738,7 @@ export function reconcileManagedMcpServers(
     previouslyManagedNames,
     fingerprints,
     pendingFingerprints,
+    exactNames,
   );
 
   const next = new Map<string, string>(retained);
@@ -1299,7 +1313,8 @@ async function removeDesktopConfigLocked(baseDir: string, managedStatePath: stri
     [...DEFAULT_MANAGED_MCP_SERVERS],
     history.managedNames,
     history.fingerprints,
-    history.pendingFingerprints
+    history.pendingFingerprints,
+    DEFAULT_MANAGED_MCP_SERVERS.map((s) => s.name)
   );
 
   let nothingLeft: boolean;

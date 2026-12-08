@@ -20,7 +20,7 @@ Commit per task using the repository's existing convention (Conventional Commits
 - Every profile-derived name shown or put in a prompt goes through one `displayName()` (strip control characters, cap length); `--from` is compared against the raw value.
 - Marker only in `~/.codemie/proxy/desktop-profile-state.json`; nothing CodeMie-specific inside Desktop's files. No port check, no override for legacy profiles.
 - `requiredEgressHosts()` returns the placeholder `['127.0.0.1']`, in exactly one function.
-- Case-insensitive import-time collision check against org and bundled names; user servers among themselves are not deduplicated (`Foo` and `foo` both import); no URL rule and no name-validity filter for user servers.
+- Import-time collision check: case-insensitive against org names, exact against bundled names (spec revision 7, after the PR review); user servers among themselves are not deduplicated (`Foo` and `foo` both import); no URL rule and no name-validity filter for user servers.
 
 ## Merge gates (not tasks)
 
@@ -84,7 +84,7 @@ Test-first: yes — `classify` returns `legacy` for a loopback gateway profile n
 
 **Files:**
 - Create: `connectors/desktop-import.ts`
-- Modify: `connectors/desktop.ts:573-611` (`reconcileManagedMcpServers`: remove the URL drop `:603` and the name-validity filter `:601`; keep case-insensitive `ownedLower` `:580,:602`; return `{servers, dropped: {name, reason}[]}`; update callers `:813`, `:1047`), `desktop.ts:94` (egress default stays only as the "no limit" value)
+- Modify: `connectors/desktop.ts:573-611` (`reconcileManagedMcpServers`: remove the URL drop `:603` and the name-validity filter `:601`; the owned-name test `:580,:602` matches the bundled defaults' names (`exactNames`) exactly and the rest ignoring case; return `{servers, dropped: {name, reason}[]}`; update callers `:813`, `:1047`), `desktop.ts:94` (egress default stays only as the "no limit" value)
 - Test: `connectors/__tests__/desktop-import.test.ts`; update `connectors/__tests__/desktop.test.ts` (`reconcileManagedMcpServers` describe ~1715 and `writeDesktopConfig` MCP cases ~1031-1090: space/dot/managed-URL servers now kept)
 
 **Interfaces:**
@@ -100,12 +100,12 @@ export interface ComposeResult { shape: Partial<NormalizedProfile>; imported: {m
 export function compose(source: NormalizedProfile | null, accepted: Set<Category>, managed: {org: Record<string,unknown>[]; bundled: Record<string,unknown>[]}, existingCodemie?: NormalizedProfile): ComposeResult;
 ```
 
-- [ ] **Step 1: Write failing tests** for `compose`: verbatim server objects keep their key order (`name,url,transport,oauth`); names with space/dot import; user `notion` vs bundled `Notion` and `Heroes` vs org `heroes` are skipped and named in `collisions`; `Foo` and `foo` both import; no URL rule; sealed key values skipped with reason; hosts: source `["github.com","*.corp.example"]` all accepted -> list plus `127.0.0.1` named in `addedHosts`; everything declined with a limited source -> `["127.0.0.1"]`; no source limit or no source -> `["*"]`; no user gateway profile -> both switches on; plugins declined with marketplaces (or `unrecognisedPlugin`) -> `markerLossWarning` names them; reconnect: accepted category replaces same-named entries, declined leaves existing content.
+- [ ] **Step 1: Write failing tests** for `compose`: verbatim server objects keep their key order (`name,url,transport,oauth`); names with space/dot import; user `Notion` vs bundled `Notion` and `Heroes` vs org `heroes` are skipped and named in `collisions`, user `notion` vs bundled `Notion` imports; `Foo` and `foo` both import; no URL rule; sealed key values skipped with reason; hosts: source `["github.com","*.corp.example"]` all accepted -> list plus `127.0.0.1` named in `addedHosts`; everything declined with a limited source -> `["127.0.0.1"]`; no source limit or no source -> `["*"]`; no user gateway profile -> both switches on; plugins declined with marketplaces (or `unrecognisedPlugin`) -> `markerLossWarning` names them; reconnect: accepted category replaces same-named entries, declined leaves existing content.
 - [ ] **Step 2: Run** `npx vitest run src/cli/commands/proxy/connectors/__tests__/desktop-import.test.ts`; expect FAIL.
 - [ ] **Step 3: Implement** `desktop-import.ts` and the `reconcileManagedMcpServers` change (it is the only home of the user-vs-managed collision rule; composer and report read `dropped`, also on reconnect). Connection-critical settings are never taken from the source.
 - [ ] **Step 4: Update** the `desktop.test.ts` cases named above and run it; expect PASS.
 
-Test-first: yes — `compose` with user servers `notion` and `Foo`/`foo` against bundled `Notion` skips and names `notion`, imports both `Foo` and `foo` in source key order.
+Test-first: yes — `compose` with user servers `notion` and `Foo`/`foo` against bundled `Notion` imports `notion`, `Foo` and `foo` in source key order; a user `Notion` is skipped and named.
 
 ### Task 3: Library I/O: lock, state record, apply
 

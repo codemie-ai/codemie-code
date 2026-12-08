@@ -163,7 +163,7 @@ describe('connectDesktop managed MCP list (ported from writeDesktopConfig)', () 
     expect((await h.writtenServers()).map((s) => s.name)).toEqual(BUNDLED_ORDER);
   });
 
-  it('keeps user servers with spaces, dots or a managed url, and drops one named like a bundled default (:1276)', async () => {
+  it('keeps user servers with spaces, dots, a managed url, or a bundled default\'s name in another letter case (:1276)', async () => {
     await h.seed(CODEMIE_ENTRY, {
       'reuse-id': {
         managedMcpServers: JSON.stringify([
@@ -179,8 +179,22 @@ describe('connectDesktop managed MCP list (ported from writeDesktopConfig)', () 
     const names = (await h.writtenServers()).map((s) => s.name);
     expect(names).toContain('my server');
     expect(names).toContain('corp.tools');
-    expect(names).not.toContain('notion');
+    expect(names).toContain('notion');
     expect(names).toContain('Notion');
+  });
+
+  it('keeps a user server named like a bundled default in another letter case on a reconnect that wrote that default before', async () => {
+    await h.seed(CODEMIE_ENTRY, {
+      'reuse-id': {
+        managedMcpServers: JSON.stringify([{ name: 'notion', url: 'https://c.example', transport: 'http' }]),
+      },
+    });
+    await h.connect();
+    await h.connect();
+
+    const names = (await h.writtenServers()).map((s) => s.name);
+    expect(names.filter((name) => name === 'notion')).toHaveLength(1);
+    expect(names.filter((name) => name === 'Notion')).toHaveLength(1);
   });
 
   it('forwards a backend entry with no auth verbatim when it collides with a default by url, and warns of the downgrade (:1330)', async () => {

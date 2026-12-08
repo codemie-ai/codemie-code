@@ -811,6 +811,24 @@ describe('removeDesktopConfig', () => {
     });
   });
 
+  it('keeps a user server named like a bundled default apart from letter case when it removes CodeMie\'s settings with no record', async () => {
+    await writeFile(metaPath, JSON.stringify({ appliedId: 'a', entries: [{ id: 'a', name: 'CodeMie Proxy' }] }), 'utf-8');
+    await writeFile(join(libDir, 'a.json'), JSON.stringify({
+      ...JSON.parse(LOOPBACK_GATEWAY_CONFIG),
+      managedMcpServers: JSON.stringify([
+        { name: 'Notion', url: 'https://mcp.notion.com/mcp', transport: 'http', oauth: true },
+        { name: 'notion', url: 'https://mine.example.com', transport: 'http' },
+      ]),
+    }), 'utf-8');
+
+    const result = await removeDesktopConfig(baseDir, statePath);
+
+    expect(result).toMatchObject({ removed: true, deletedConfigFile: false });
+    expect(JSON.parse(await readFile(join(libDir, 'a.json'), 'utf-8'))).toEqual({
+      managedMcpServers: JSON.stringify([{ name: 'notion', url: 'https://mine.example.com', transport: 'http' }]),
+    });
+  });
+
   it('deletes an applied v2 profile that holds nothing but CodeMie\'s settings, and drops its entry', async () => {
     await writeFile(metaPath, JSON.stringify({ appliedId: 'a', entries: [{ id: 'a', name: 'Foundry Proxy' }], future: 1 }), 'utf-8');
     await writeFile(join(libDir, 'a.json'), JSON.stringify({
@@ -1190,6 +1208,26 @@ describe('reconcileManagedMcpServers', () => {
     const { servers, dropped } = reconcileManagedMcpServers(existing, managed, []);
     expect(dropped).toEqual([{ name: 'SAMPLE', reason: expect.any(String) }]);
     expect(servers.map((s) => (s as { name: string }).name)).toEqual(['sample', 'mine']);
+  });
+
+  it('keeps a user entry named like a bundled one apart from letter case, and drops the exact name', () => {
+    const bundled = { name: 'Notion', url: 'https://mcp.notion.com/mcp', transport: 'http' as const, oauth: true };
+    const existing = [
+      { name: 'notion', url: 'https://mine', transport: 'http' },
+      { name: 'Notion', url: 'https://old', transport: 'http' },
+      { name: 'SAMPLE', url: 'https://old-sample', transport: 'http' },
+    ];
+    const { servers, dropped } = reconcileManagedMcpServers(existing, [...managed, bundled], [], {}, {}, ['Notion']);
+    expect(dropped.map(({ name }) => name)).toEqual(['Notion', 'SAMPLE']);
+    expect(servers.map((s) => (s as { name: string }).name)).toEqual(['sample', 'Notion', 'notion']);
+  });
+
+  it('keeps a user entry named like a bundled one apart from letter case on reconnect, when CodeMie wrote that name before', () => {
+    const bundled = { name: 'Notion', url: 'https://mcp.notion.com/mcp', transport: 'http' as const, oauth: true };
+    const existing = [bundled, { name: 'notion', url: 'https://mine', transport: 'http' }];
+    const { servers, dropped } = reconcileManagedMcpServers(existing, [bundled], ['Notion'], {}, {}, ['Notion']);
+    expect(dropped.map(({ name }) => name)).toEqual(['Notion']);
+    expect(servers.map((s) => (s as { name: string }).name)).toEqual(['Notion', 'notion']);
   });
 
   it('names a previously managed entry that is revoked', () => {

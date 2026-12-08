@@ -68,7 +68,7 @@ describe('requiredEgressHosts', () => {
 });
 
 describe('compose MCP servers', () => {
-  it('skips a user server named like a bundled one, ignoring case, and imports Foo and foo in source key order', () => {
+  it('imports a user server named like a bundled one apart from letter case, and Foo and foo, in source key order', () => {
     const source = shape({
       mcpServers: [
         { name: 'notion', url: 'https://mine.example/notion', transport: 'http' },
@@ -79,9 +79,18 @@ describe('compose MCP servers', () => {
 
     const result = compose(source, new Set<Category>(['mcp']), managed);
 
-    expect(result.collisions).toEqual([{ name: 'notion', with: 'bundled' }]);
-    expect(result.imported.mcp).toEqual(['Foo', 'foo']);
-    expect((result.shape.mcpServers ?? []).map((s) => s.name)).toEqual(['Foo', 'foo']);
+    expect(result.collisions).toEqual([]);
+    expect(result.imported.mcp).toEqual(['notion', 'Foo', 'foo']);
+    expect((result.shape.mcpServers ?? []).map((s) => s.name)).toEqual(['notion', 'Foo', 'foo']);
+  });
+
+  it('skips a user server with the exact name of a bundled one and names the collision', () => {
+    const source = shape({ mcpServers: [{ name: 'Notion', url: 'https://mine.example/notion', transport: 'http' }] });
+
+    const result = compose(source, new Set<Category>(['mcp']), managed);
+
+    expect(result.collisions).toEqual([{ name: 'Notion', with: 'bundled' }]);
+    expect(result.imported.mcp).toEqual([]);
   });
 
   it('skips a user server named like an org one, ignoring case, and names the collision', () => {
@@ -464,11 +473,11 @@ describe('compose on reconnect', () => {
   });
 
   it('still names collisions of a re-imported server', () => {
-    const source = shape({ mcpServers: [{ name: 'NOTION', url: 'https://x.example' }] });
+    const source = shape({ mcpServers: [{ name: 'Notion', url: 'https://x.example' }] });
 
     const result = compose(source, new Set<Category>(['mcp']), managed, existing);
 
-    expect(result.collisions).toEqual([{ name: 'NOTION', with: 'bundled' }]);
+    expect(result.collisions).toEqual([{ name: 'Notion', with: 'bundled' }]);
   });
 });
 
