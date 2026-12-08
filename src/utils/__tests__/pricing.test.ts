@@ -36,6 +36,10 @@ const fixture = vi.hoisted((): LiteLlmPriceFile => ({
       cache_creation_input_token_cost: 1.25e-6,
       mode: 'chat',
     },
+    // LiteLLM's unprefixed Bedrock geo rows: regional (us/eu) at 1.1x, global at 1x.
+    'us.anthropic.claude-haiku-4-5-20251001-v1:0': { input_cost_per_token: 1.1e-6, output_cost_per_token: 5.5e-6, mode: 'chat' },
+    'eu.anthropic.claude-haiku-4-5-20251001-v1:0': { input_cost_per_token: 1.1e-6, output_cost_per_token: 5.5e-6, mode: 'chat' },
+    'global.anthropic.claude-haiku-4-5-20251001-v1:0': { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, mode: 'chat' },
     'claude-opus-4-6': { input_cost_per_token: 5e-6, output_cost_per_token: 2.5e-5, mode: 'chat' },
     'claude-3-5-sonnet': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, mode: 'chat' },
     'claude-3-7-sonnet-20250219': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, mode: 'chat' },
@@ -278,10 +282,17 @@ describe('resolvePrice', () => {
     expect(resolution!.match).toBe('exact');
   });
 
-  it('resolves the combined bedrock/converse/ prefix through snapshot stripping', () => {
+  it('resolves a provider-prefixed regional Bedrock id to its own regional row', () => {
     const resolution = resolvePrice('bedrock/converse/us.anthropic.claude-haiku-4-5-20251001-v1:0');
     expect(resolution).not.toBeNull();
-    expect(resolution!.key).toBe('claude-haiku-4-5');
+    expect(resolution!.key).toBe('us-anthropic-claude-haiku-4-5-20251001-v1:0');
+    expect(resolution!.match).toBe('exact');
+    expect(resolution!.perToken.input).toBe(1.1e-6);
+  });
+
+  it('resolves a converse/-prefixed geo id to its regional row, and a global id to the global rate', () => {
+    expect(resolvePrice('converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0')!.perToken.input).toBe(1.1e-6);
+    expect(resolvePrice('bedrock/converse/global.anthropic.claude-haiku-4-5-20251001-v1:0')!.perToken.input).toBe(1e-6);
   });
 
   it.each([

@@ -89,6 +89,9 @@ function withoutSnapshot(key: string): string | null {
  *   0. The raw id itself, only folded to table-key form ({@link priceTableKey}: lowercase, dots to
  *      dashes) with no prefix stripping — so a Bedrock/Vertex id such as `us.anthropic.…` or
  *      `bedrock/…` hits its own row (LiteLLM prices regional endpoints under their own keys).
+ *   0b. The raw id after its last `/`, folded the same way — so a provider-prefixed regional id
+ *      such as `bedrock/converse/eu.anthropic.…` hits LiteLLM's unprefixed geo row
+ *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row.
  * Then, against its {@link canonicalizeModelId} form:
  *   1. Exact match — keeps distinct dated rows (e.g. `gpt-4o-2024-05-13`) authoritative.
  *   2. Exact match after stripping one trailing snapshot suffix — e.g. `claude-opus-4-6-20260205`
@@ -103,11 +106,14 @@ function withoutSnapshot(key: string): string | null {
 function priceKeyCandidates(model: string): Array<{ key: string; match: PriceMatch }> {
   const canonical = canonicalizeModelId(model);
   const raw = priceTableKey(model);
-  const candidates: Array<{ key: string; match: PriceMatch }> = [];
-  if (raw !== canonical) {
-    candidates.push({ key: raw, match: 'exact' });
+  const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: raw, match: 'exact' }];
+  const unprefixed = raw.slice(raw.lastIndexOf('/') + 1);
+  if (unprefixed !== raw && unprefixed !== canonical) {
+    candidates.push({ key: unprefixed, match: 'exact' });
   }
-  candidates.push({ key: canonical, match: 'exact' });
+  if (canonical !== raw) {
+    candidates.push({ key: canonical, match: 'exact' });
+  }
   const snapshot = withoutSnapshot(canonical);
   if (snapshot) {
     candidates.push({ key: snapshot, match: 'snapshot' });
