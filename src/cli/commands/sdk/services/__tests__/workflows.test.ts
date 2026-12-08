@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import type { CodeMieClient } from "codemie-sdk";
 import {
   createWorkflow,
+  updateWorkflow,
   validateWorkflow,
 } from "../workflows.js";
 
@@ -63,6 +64,49 @@ describe("createWorkflow", () => {
     await createWorkflow(client, { name: "n", project: "p" } as never, "y: 1");
     expect(workflows.create).toHaveBeenCalledWith(
       expect.objectContaining({ mode: "Sequential", yaml_config: "y: 1" }),
+      { typedErrors: true },
+    );
+  });
+
+  it("omits yaml_config when the config file is empty", async () => {
+    const { client, workflows } = makeClient();
+    await createWorkflow(client, { name: "n", project: "p" } as never, "");
+    expect(workflows.create.mock.calls[0][0]).not.toHaveProperty("yaml_config");
+  });
+
+  it("keeps the yaml_config from the params when the config file is empty", async () => {
+    const { client, workflows } = makeClient();
+    await createWorkflow(
+      client,
+      { name: "n", project: "p", yaml_config: "from: data" } as never,
+      "",
+    );
+    expect(workflows.create).toHaveBeenCalledWith(
+      expect.objectContaining({ yaml_config: "from: data" }),
+      { typedErrors: true },
+    );
+  });
+});
+
+describe("updateWorkflow", () => {
+  it("keeps the stored yaml_config when the config file is empty", async () => {
+    const { client, workflows } = makeClient();
+    workflows.get.mockResolvedValue({ id: "w1", name: "n", yaml_config: "stored: 1" });
+    await updateWorkflow(client, "w1", { name: "n2" } as never, "");
+    expect(workflows.update).toHaveBeenCalledWith(
+      "w1",
+      expect.objectContaining({ yaml_config: "stored: 1" }),
+      { typedErrors: true },
+    );
+  });
+
+  it("replaces the stored yaml_config with a non-empty config file", async () => {
+    const { client, workflows } = makeClient();
+    workflows.get.mockResolvedValue({ id: "w1", name: "n", yaml_config: "stored: 1" });
+    await updateWorkflow(client, "w1", { name: "n2" } as never, "new: 2");
+    expect(workflows.update).toHaveBeenCalledWith(
+      "w1",
+      expect.objectContaining({ yaml_config: "new: 2" }),
       { typedErrors: true },
     );
   });
