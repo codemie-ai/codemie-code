@@ -51,7 +51,7 @@ export class FirstTimeExperience {
 
     console.log(chalk.bold('🚀 What Makes CodeMie Special:\n'));
     console.log(chalk.white('  ✓ ') + chalk.green('Seamless Setup') + chalk.white(' - Get started in minutes with any AI provider'));
-    console.log(chalk.white('  ✓ ') + chalk.green('Multiple Agents') + chalk.white(' - Built-in CodeMie agents plus Claude Code, Gemini CLI, and more'));
+    console.log(chalk.white('  ✓ ') + chalk.green('Multiple Agents') + chalk.white(' - Built-in CodeMie agents plus Claude Code, Antigravity CLI, and more'));
     console.log(chalk.white('  ✓ ') + chalk.green('Complete Ecosystem') + chalk.white(' - CLI, platform, and frameworks working together'));
     console.log(chalk.white('  ✓ ') + chalk.green('Full Visibility') + chalk.white(' - All your conversations and analytics in one place\n'));
 

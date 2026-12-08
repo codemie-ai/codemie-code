@@ -21,16 +21,28 @@ vi.mock('@/utils/processes.js', async (orig) => ({
   ...(await orig<typeof import('@/utils/processes.js')>()),
   getRawGitOrigin: async () => 'https://git.example.com/org/repo.git',
 }));
-vi.mock('../../hook-credentials.js', () => ({
-  resolveHookCredentials: async () => ({
-    cookies: { codemie_access_token: `h.${Buffer.from(JSON.stringify({ email: 'dev@example.com' })).toString('base64url')}.s` },
-    apiUrl: 'https://analytics.example.com',
-    timestamp: 0,
-  }),
-}));
+vi.mock('../../hook-credentials.js', async () => {
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+  return {
+    resolveHookCredentials: async () =>
+      toSSOAuth(
+        {
+          type: 'cookie',
+          record: {
+            cookies: { codemie_access_token: `h.${Buffer.from(JSON.stringify({ email: 'dev@example.com' })).toString('base64url')}.s` },
+            apiUrl: 'https://analytics.example.com',
+          },
+        },
+        'https://analytics.example.com',
+      ),
+  };
+});
+// This contract covers the launcher-exported inputs: the proxy has no target profile (no daemon state, no connection record), so its
+// analytics project never decides; otherwise the cwd tier of the target would pick the test folder's active profile.
+vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: async () => undefined }));
 vi.mock('../../session-project-pin.js', () => ({
-  readPinnedProjectName: async () => pin.project,
-  pinProjectName: async (_s: string, p: string) => p,
+  readPinnedProjectName: async () => (pin.project ? { project: pin.project } : undefined),
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('@/agents/plugins/claude-code-otlp/event-fields/claude-settings-env.js', () => ({
   readClaudeSettingsEnv: async () => ({ env: claude.env, complete: true, ...(claude.apiKeyHelper ? { apiKeyHelper: true } : {}) }),

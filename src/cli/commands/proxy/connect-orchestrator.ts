@@ -9,16 +9,17 @@
 import chalk from 'chalk';
 import { ConfigLoader } from '../../../utils/config.js';
 import { resolveLoginUrl, resolveProfileCodeMieUrl } from '../../../providers/core/login-url.js';
-import { ProviderRegistry } from '../../../providers/index.js';
 import { displaySetupInstructions } from '../../../providers/integration/setup-ui.js';
 import {
   ClientNotInstalledError,
   ConfigurationError,
   createErrorContext,
   formatErrorForUser,
+  ToolExecutionError,
 } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
+import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '../../deprecation.js';
 import { syncRegisteredSkills } from '../skills/setup/sync.js';
 import { syncPluginSkills } from '../skills/setup/sync-plugin.js';
 import {
@@ -26,13 +27,14 @@ import {
   clearLegacyClientIdentity,
   hasLegacyClientIdentity,
   isOlderDaemon,
+  lacksConsentProtocol,
   readConnectionRecord,
   readState,
+  spawnDaemon,
   stopDaemon,
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
-import { spawnDaemon } from './daemon-spawn.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, DaemonLockError, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { describeProjectBinding, sanitizeDisplayText, type ProjectBindingState } from '../../../utils/project-binding.js';
@@ -62,7 +64,8 @@ import {
   writeCodexDesktopConfig,
 } from './connectors/codex-desktop.js';
 import { confirmClaudeCodeOtlp, runClaudeCodeOtlp, type ClaudeCodeOtlpAgreement, type ClaudeCodeOtlpDisplay } from './claude-code-otlp-flow.js';
-import { printEnableLaterHint, recordConnectConsent } from './connect-consent.js';
+import { printStoredNoLine, recordConnectConsent } from './connect-consent.js';
+import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
 import { writeCopilotChatOtlpConfig } from './connectors/copilot-chat-otlp.js';
 import { writeCopilotCliOtlpConfig } from './connectors/copilot-cli-otlp.js';
 import { isOmpExtensionInstalled, writeOmpExtension } from './connectors/omp.js';
@@ -106,6 +109,18 @@ import {
   type AnalyticsTargetKey,
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
+import { printAnalyticsProject } from './analytics-project-report.js';
+import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
+import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import {
+  PROFILE_SOURCE_LABELS,
+  confirmConnectDestination,
+  destinationSaver,
+  hasBackgroundConnector,
+  resolveConnectProfile,
+  type ConnectDestination,
+} from './connect-destination.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -159,7 +174,18 @@ export interface ConnectOptions {
    * aggregate: they are routed through the proxy whatever they are configured with. Absent is none typed.
    */
   explicitRoutes?: ExplicitRoutes;
+  /** Runs before connect ends the process on a failure (the credential check, `printProxyError`). */
+  beforeExit?: () => Promise<void>;
 }
+
+/** What a connect run wired: `wired` — a client was (the connection recorded); `targets` — the targets whose writer succeeded. */
+export interface ConnectOutcome {
+  wired: boolean;
+  targets: ReadonlySet<keyof ConnectTargets>;
+}
+
+/** A connect run that wired nothing. */
+const NOTHING_WIRED: ConnectOutcome = { wired: false, targets: new Set() };
 
 /** The Claude clients whose route through the proxy was asked for by their own flag. */
 export interface ExplicitRoutes {
@@ -172,10 +198,22 @@ interface ClaudeRoutePlan {
   /** Clients whose model requests go through the CodeMie proxy: a first route and a refreshed one. */
   routed: AnalyticsMember[];
   /** Clients left as configured, with the line that says so; their target is cleared. */
-  skipped: { member: AnalyticsMember; line: string }[];
+  skipped: { member: AnalyticsMember; line: string; notInstalled?: true }[];
   /** For a refreshed route: the way back to the client's own login. */
-  refreshHints: string[];
+  refreshHints: { member: AnalyticsMember; line: string }[];
 }
+
+/**
+ * `--claude-otlp` keeps routing Claude Desktop and the VS Code extension while this entry is registered; the per-client
+ * flags replace it. There is no run-time date check: the release gate (`findPastDue`) fails a build that still registers the entry after its removal date, which forces the removal in code.
+ */
+export const CLAUDE_OTLP_APP_ROUTING_DEPRECATION: DeprecationEntry = {
+  kind: 'deprecated',
+  old: 'codemie proxy connect --claude-otlp routing Claude Desktop and the VS Code extension',
+  replacement: '--claude-desktop / --vscode-claude-code',
+  removeOn: DEPRECATION_REMOVE_ON,
+};
+registerDeprecation(CLAUDE_OTLP_APP_ROUTING_DEPRECATION);
 
 /** The line printed under a client's `configured` line once its model requests go through the proxy. */
 export function routeBillingLine(): string {
@@ -183,12 +221,20 @@ export function routeBillingLine(): string {
 }
 
 const EXTENSION_SKIP_LINE =
-  '✓ VS Code Claude Code extension: analytics on (uses your Claude login; model routing unchanged)';
+  '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
 const EXTENSION_OTHER_GATEWAY_SKIP_LINE =
-  '✓ VS Code Claude Code extension: analytics on (uses another gateway or key; model routing unchanged)';
-const EXTENSION_SWITCH_HINT = '  To route it through the proxy: codemie proxy connect --vscode-claude-code';
-const DESKTOP_SWITCH_HINT =
-  'Desktop analytics needs the gateway; to switch it: codemie proxy connect --claude-desktop';
+  '✓ VS Code Claude Code extension configured (uses another gateway or key; model routing unchanged)';
+const DESKTOP_PERSONAL_ROUTE_SKIP =
+  'Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
+  'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+const DESKTOP_OTHER_GATEWAY_ROUTE_SKIP =
+  'Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
+  'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+
+/** The command that routes the extension through the proxy, in the VS Code edition of this run. */
+function extensionSwitchHint(insiders: boolean): string {
+  return `  To route it through the proxy: codemie proxy connect --vscode-claude-code${insiders ? ' --insiders' : ''}`;
+}
 
 function disconnectToLoginHint(flag: string): string {
   return `To use your Claude login instead: codemie proxy disconnect ${flag}`;
@@ -211,13 +257,26 @@ async function resolveClaudeRoutes(
 
   if (members.has('vscodeClaudeCode') && activeTargets.vscodeClaudeCode && !explicitRoutes?.vscodeClaudeCode) {
     const decision = await decideVsCodeRoute(insiders);
-    if (decision === 'skip' || decision === 'skip-other-gateway') {
+    if (decision === 'not-installed') {
+      // Nothing to route, and no later step may treat the extension as a target.
+      activeTargets.vscodeClaudeCode = false;
+      plan.skipped.push({
+        member: 'vscodeClaudeCode',
+        line: vscodeClaudeCodeNotInstalledLine(insiders ? 'VS Code Insiders' : 'VS Code', extensionRerunCommand(insiders)),
+        notInstalled: true,
+      });
+    } else if (decision === 'skip' || decision === 'skip-other-gateway') {
       activeTargets.vscodeClaudeCode = false;
       const line = decision === 'skip' ? EXTENSION_SKIP_LINE : EXTENSION_OTHER_GATEWAY_SKIP_LINE;
       plan.skipped.push({ member: 'vscodeClaudeCode', line });
     } else {
       plan.routed.push('vscodeClaudeCode');
-      if (decision === 'refresh') plan.refreshHints.push(disconnectToLoginHint('--vscode-claude-code'));
+      if (decision === 'refresh') {
+        plan.refreshHints.push({
+          member: 'vscodeClaudeCode',
+          line: disconnectToLoginHint(insiders ? '--vscode-claude-code --insiders' : '--vscode-claude-code'),
+        });
+      }
     }
   }
 
@@ -231,11 +290,18 @@ async function resolveClaudeRoutes(
     }
     if (decision === 'skip-1p' || decision === 'skip-other-gateway') {
       activeTargets.claudeDesktop = false;
-      const why = decision === 'skip-1p' ? 'uses your own Claude account' : 'it uses another gateway';
-      plan.skipped.push({ member: 'claudeDesktop', line: `– Claude Desktop: skipped — ${why}. ${DESKTOP_SWITCH_HINT}` });
+      const line = decision === 'skip-1p'
+        ? DESKTOP_PERSONAL_ROUTE_SKIP
+        : DESKTOP_OTHER_GATEWAY_ROUTE_SKIP;
+      plan.skipped.push({ member: 'claudeDesktop', line });
     } else {
       plan.routed.push('claudeDesktop');
-      if (decision === 'refresh') plan.refreshHints.push(disconnectToLoginHint('--claude-desktop'));
+      if (decision === 'refresh') {
+        plan.refreshHints.push({
+          member: 'claudeDesktop',
+          line: disconnectToLoginHint('--claude-desktop'),
+        });
+      }
     }
   }
   return plan;
@@ -262,16 +328,16 @@ function dropDeclinedClaudeRoutes(
   console.log(chalk.yellow(`${dropped.map((member) => MEMBER_LABELS[member]).join(' and ')}: not routed through the proxy.`));
 }
 
-function printClaudeRoutePlan(plan: ClaudeRoutePlan): void {
-  for (const { member, line } of plan.skipped) {
-    if (member !== 'vscodeClaudeCode') {
-      console.log(chalk.yellow(line));
+/** The skip lines. A refresh hint is printed by its client's writer, once the route is written. */
+function printClaudeRoutePlan(plan: ClaudeRoutePlan, insiders: boolean): void {
+  for (const { member, line, notInstalled } of plan.skipped) {
+    if (member !== 'vscodeClaudeCode' || notInstalled) {
+      console.log(chalk.yellow(`  ${line}`));
       continue;
     }
     console.log(chalk.green(line));
-    console.log(chalk.dim(EXTENSION_SWITCH_HINT));
+    console.log(chalk.dim(extensionSwitchHint(insiders)));
   }
-  for (const hint of plan.refreshHints) console.log(chalk.dim(hint));
 }
 
 /**
@@ -314,7 +380,8 @@ export function normalizeDaemonModel(model: string | undefined): string | undefi
 
 /**
  * Strict daemon match — the single reconciled matcher used for every target (spec §3.2): profile, port and
- * project, and provider, target URL and model when requested. The daemon serves every client, so no client
+ * project, and provider, target URL and model when requested. The project is the daemon's request project (the
+ * profile's), never the stored background destination's. The daemon serves every client, so no client
  * type is compared.
  */
 export function daemonMatchesRequest(
@@ -333,82 +400,6 @@ export function daemonMatchesRequest(
 // ── Config resolution + credential/error helpers ─────────────────────────────
 
 /**
- * Resolve an SSO-backed CodeMie profile for the proxy. `commandExample` is the
- * base command echoed back in remediation messages (e.g.
- * `codemie proxy connect --claude-desktop`).
- */
-export async function resolveSsoProxyConfig(
-  profileName: string | undefined,
-  clientLabel: string,
-  commandExample: string
-): Promise<{
-  config: Awaited<ReturnType<typeof ConfigLoader.load>>;
-  profileSource: 'explicit' | 'active';
-}> {
-  const listCodeMieProfiles = async (): Promise<string[]> => {
-    const profiles = await ConfigLoader.listProfiles(process.cwd());
-    return profiles
-      .filter(({ profile }) => {
-        const provider = ProviderRegistry.getProvider(profile.provider ?? '');
-        return provider?.authType === 'sso';
-      })
-      .map(({ name }) => name);
-  };
-
-  if (profileName) {
-    const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
-    const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
-
-    if (explicitProvider?.authType !== 'sso') {
-      const available = await listCodeMieProfiles();
-      const details = available.length > 0
-        ? `Profiles to try:\n- ${available.join('\n- ')}`
-        : renderHint({ reason: 'No SSO-backed CodeMie profiles were found', command: 'codemie setup' });
-
-      throw new ConfigurationError(
-        `Profile "${profileName}" cannot be used for ${clientLabel} proxy because it is not SSO-backed.\n\n` +
-        `${renderHint({ reason: 'Use an SSO-backed profile', command: `${commandExample} --profile <name>` })}\n\n` +
-        `${details}`
-      );
-    }
-
-    return {
-      config: explicitConfig,
-      profileSource: 'explicit'
-    };
-  }
-
-  // Resolve the active profile by name first so ConfigLoader.load()'s
-  // profile-protection branch engages - otherwise env vars like
-  // CODEMIE_BASE_URL silently clobber the profile's baseUrl below.
-  const activeProfileName = await ConfigLoader.getActiveProfileName(process.cwd());
-  const activeConfig = await ConfigLoader.load(
-    process.cwd(),
-    activeProfileName ? { name: activeProfileName } : undefined
-  );
-  const activeProvider = ProviderRegistry.getProvider(activeConfig.provider ?? '');
-  if (activeProvider?.authType === 'sso') {
-    return { config: activeConfig, profileSource: 'active' };
-  }
-
-  const available = await listCodeMieProfiles();
-  const providerName = activeConfig.provider ?? 'unknown';
-  const details = available.length > 0
-    ? `${renderHint({ reason: 'Switch to an SSO-backed profile', command: `codemie profile switch <codemie-profile> && ${commandExample}` })}\n\n` +
-    `Or run once with a specific profile:\n` +
-    `  ${commandExample} --profile <codemie-profile>\n\n` +
-    `Profiles to try:\n- ${available.join('\n- ')}`
-    : `No SSO-backed CodeMie profiles were found.\n\n` +
-    renderHint({ reason: 'Set up a profile', command: 'codemie setup' });
-
-  throw new ConfigurationError(
-    `${clientLabel} proxy needs an SSO-backed CodeMie profile.\n` +
-    `Current active profile: "${activeProfileName ?? 'unknown'}" (provider: ${providerName})\n\n` +
-    `${details}`
-  );
-}
-
-/**
  * Throwing, non-exiting credential check: safe on hook paths (no console, no process.exit).
  * Expired credentials read as missing.
  */
@@ -420,9 +411,10 @@ export async function assertSsoCredentials(
 ): Promise<void> {
   let loginUrl: string | null = null;
   try {
-    const { getStoredPlatformCredentials } = await import('../../../providers/core/codemie-auth-helpers.js');
-    const creds = await getStoredPlatformCredentials({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
-    if (!creds) {
+    const { resolveSSOAuth } = await import('../../../providers/plugins/sso/auth/index.js');
+    // Any stored login counts, whichever credential type it holds.
+    const auth = await resolveSSOAuth({ provider: provider ?? 'ai-run-sso', baseUrl, codeMieUrl });
+    if (!auth) {
       // Bare `profile login` targets the active profile; any other profile needs its own host.
       const activeProfileName = await resolveActiveProfileName();
       loginUrl = activeProfileName === profileName ? '' : ` --url ${resolveLoginUrl(baseUrl, codeMieUrl)}`;
@@ -445,12 +437,12 @@ export async function verifySsoCredentials(
   profileName: string,
   codeMieUrl?: string,
   provider?: string,
-  beforeExit?: () => void
+  beforeExit?: () => void | Promise<void>
 ): Promise<void> {
   try {
     await assertSsoCredentials(baseUrl, profileName, codeMieUrl, provider);
   } catch (err) {
-    beforeExit?.();
+    await beforeExit?.();
     const [firstLine, ...rest] = (err as Error).message.split('\n');
     console.error(chalk.red(`✗ ${firstLine}`));
     for (const line of rest) {
@@ -629,8 +621,14 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * or restarting it as needed (the reconciled strict-match lifecycle, spec §3.2).
  * A running daemon that differs, was started by an older CLI, fails the deep
  * check, or `restartDaemon` is replaced; `adoptLive` takes any running daemon as it is.
- * `writeRecord: false` writes nothing into the connection record. Called under
- * the daemon lock.
+ * `writeRecord: false` writes nothing into the connection record. With
+ * `killOlder` (a consent "no" is being recorded or already stands), a daemon
+ * that cannot enforce the answer (`lacksConsentProtocol`; an earlier version at
+ * the current protocol enforces it and is stopped gracefully) is killed, not sent SIGTERM:
+ * its final spool flush would send under rules this CLI no longer applies; its
+ * spool stays for the daemon started here. One that is still alive afterwards
+ * throws, so nothing is started and no answer is confirmed while it can send.
+ * Called under the daemon lock.
  */
 export async function ensureDaemon(
   requested: RequestedDaemonConfig,
@@ -638,7 +636,9 @@ export async function ensureDaemon(
   restartDaemon?: boolean,
   verbose?: boolean,
   writeRecord = true,
-  adoptLive = false
+  adoptLive = false,
+  destination?: Omit<StoredDestination, 'savedAt'>,
+  killOlder = false
 ): Promise<{ state: DaemonState; startedInThisRun: boolean }> {
   let { running, state } = await checkStatus();
   if (adoptLive && running && state) {
@@ -674,7 +674,14 @@ export async function ensureDaemon(
     } else if (!matches) {
       logger.status('Restarting proxy to match the requested profile, port, project, provider, target URL and model...');
     }
-    await stopDaemon();
+    if (killOlder && state && lacksConsentProtocol(state)) {
+      // A "no" is at stake: a daemon that survives the kill can still send under the old rules, so nothing goes on.
+      if (!(await stopDaemon({ graceful: false }))) {
+        throw new ToolExecutionError('proxy-daemon', 'the running proxy daemon could not be stopped, so the consent answer is not enforced yet; stop it and run connect again');
+      }
+    } else {
+      await stopDaemon();
+    }
     running = false;
     state = null;
   }
@@ -690,8 +697,7 @@ export async function ensureDaemon(
       port: requested.port,
       project: config.codeMieProject,
       ...(requested.projectBinding ? { projectBinding: requested.projectBinding } : {}),
-      syncApiUrl: config.ssoConfig?.apiUrl,
-      syncCodeMieUrl: config.codeMieUrl,
+      ...(await daemonAnalyticsOf(config, destination)), // the sync URLs: the destination's, else the profile's
       writeRecord,
       recordPort: writeRecord,
     });
@@ -704,6 +710,7 @@ export async function ensureDaemon(
 
 export type LoadedConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
+/** What a daemon for `profile` must run with: the profile's upstream and its own project (never the stored destination's). */
 export function buildRequestedConfig(
   profile: string,
   config: LoadedConfig,
@@ -756,13 +763,20 @@ export interface TargetResult {
   skipped?: true;
 }
 
-/**
- * The outcome of a vendor-flag member whose writer threw `ClientNotInstalledError`: one `skipped` line naming the host
- * application and the command to re-run once it is installed.
- */
-function skippedResult(label: string, host: string, rerun: string): TargetResult {
-  console.log(chalk.yellow(`${label}: skipped — ${host} not installed; re-run \`${rerun}\` after installing`));
-  return { label, ok: false, skipped: true };
+function vscodeClaudeCodeNotInstalledLine(host: string, rerun: string): string {
+  return `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
+    `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`;
+}
+
+/** The command that connects the extension once VS Code is installed, in the edition of this run. */
+function extensionRerunCommand(insiders: boolean): string {
+  return `codemie proxy connect ${insiders ? `${aggregateFlagOf('vscodeClaudeCode')} --insiders` : aggregateFlagOf('vscodeClaudeCode')}`;
+}
+
+/** A write that finds VS Code gone after the decision (it was removed meanwhile): the same skip, not a failure. */
+function vscodeClaudeCodeNotInstalledResult(host: string, rerun: string): TargetResult {
+  console.log(chalk.yellow(`  ${vscodeClaudeCodeNotInstalledLine(host, rerun)}`));
+  return { label: 'VS Code Claude Code extension', ok: false, skipped: true };
 }
 
 function printFailures(results: TargetResult[]): void {
@@ -777,7 +791,8 @@ function printFailures(results: TargetResult[]): void {
 async function runClaudeDesktop(
   state: DaemonState,
   verbose: boolean,
-  desktopConfigFile: string | undefined
+  desktopConfigFile: string | undefined,
+  refreshHint?: string
 ): Promise<TargetResult> {
   try {
     const canonical = state.syncCodeMieUrl
@@ -838,6 +853,7 @@ async function runClaudeDesktop(
       ));
     }
     console.log(chalk.yellow('  Restart Claude Desktop to apply changes.'));
+    if (refreshHint) console.log(chalk.dim(`  ${refreshHint}`));
     return { label: 'Claude Desktop', ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -915,17 +931,23 @@ async function runVscodeByok(
  * `skipRerun`, given when a vendor flag set the extension, is the command to re-run: a missing VS Code then skips the
  * extension instead of failing it. Under `--vscode-claude-code` itself a missing VS Code stays a failure.
  */
-async function runVscodeClaudeCode(state: DaemonState, insiders: boolean, skipRerun?: string): Promise<TargetResult> {
+async function runVscodeClaudeCode(
+  state: DaemonState,
+  insiders: boolean,
+  skipRerun?: string,
+  refreshHint?: string
+): Promise<TargetResult> {
   try {
     const vsCodeResult = await writeVsCodeClaudeCodeConfig(state.url, state.gatewayKey, insiders);
     console.log(chalk.green(`✓ VS Code Claude Code extension configured (${vsCodeResult.path})`));
     console.log(chalk.yellow(routeBillingLine()));
     console.log(chalk.yellow('  Reload VS Code to apply changes.'));
+    if (refreshHint) console.log(chalk.dim(`  ${refreshHint}`));
     return { label: 'VS Code Claude Code extension', ok: true };
   } catch (error) {
     if (skipRerun && error instanceof ClientNotInstalledError) {
       logger.debug('[proxy] VS Code Claude Code extension skipped: VS Code is not installed', ...sanitizeLogArgs({ insiders }));
-      return skippedResult('VS Code Claude Code extension', insiders ? 'VS Code Insiders' : 'VS Code', skipRerun);
+      return vscodeClaudeCodeNotInstalledResult(insiders ? 'VS Code Insiders' : 'VS Code', skipRerun);
     }
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(
@@ -1151,15 +1173,16 @@ export async function moveClientsToNamedKeys(state: DaemonState, targetOk: Reado
  * Once a target succeeded, the configs of the other clients that hold the shared key as text move to their named
  * keys, and so does Claude Desktop's on this daemon's port while the record holds an older CLI's client identity;
  * the record loses that identity once no client holds or may hold the shared key any more.
+ * Answers what was wired (`ConnectOutcome`); a failure that ends the process runs `beforeExit` first.
  */
-export async function connectTargets(opts: ConnectOptions): Promise<void> {
+export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutcome> {
   const { targets } = opts;
   const aggregates = opts.aggregates ?? [];
 
   if (!hasAnyTarget(targets)) {
     console.log(CONNECT_TARGET_LIST);
     process.exitCode = 1;
-    return;
+    return NOTHING_WIRED;
   }
 
   const verbose = Boolean(opts.verbose);
@@ -1176,6 +1199,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   }
 
   warnIgnoredAnalyticsFlags(targets, opts.scope, Boolean(opts.yes), Boolean(opts.includePersonalSubscriptions));
+  // A project scope narrows only the sessions the connector tracks; CodeMie-inference launches are always reported.
+  if (opts.scope === 'project' && ANALYTICS_TARGETS.some((t) => targets[t.key])) printSessionAnalyticsNotice();
+  // `--scope project` keeps limiting the folders; the consent answer is per project, valid in every folder.
+  if (opts.scope === 'project' && targets.claudeCodeOtlp) printPlainNotice(SCOPE_PROJECT_CONSENT_NOTICE);
   // Coalesced only after the ignored-flag checks above, which need to see an omitted --scope.
   const scope: AllowlistScope = opts.scope ?? 'user';
 
@@ -1192,9 +1219,10 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   const { label, commandExample } = describeTargets(activeTargets, aggregates);
   // Every target's outcome; a target that fails before the dispatch lands here first.
   const results: TargetResult[] = [];
-  const failBeforeDispatch = (): void => {
+  const failBeforeDispatch = (): ConnectOutcome => {
     printFailures(results);
     if (results.length > 0) process.exitCode = 1;
+    return NOTHING_WIRED;
   };
 
   let startedInThisRun = false;
@@ -1205,6 +1233,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
+  /** The destination this connect saves (its owner owns the consent answer); none without a background connector. */
+  let connectDestination: ConnectDestination | null | undefined;
   /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
   let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
@@ -1212,7 +1242,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     // Pre-lock phase: the scope confirmation runs before SSO, the daemon or any config is touched,
     // and sees the raw (possibly omitted) --scope.
     const baselines = await confirmScopeDrops(activeTargets, opts.scope, Boolean(opts.yes), keptLists);
-    if (!baselines || !hasAnyTarget(activeTargets)) return;
+    if (!baselines || !hasAnyTarget(activeTargets)) return NOTHING_WIRED;
     scopeBaselines = baselines;
 
     // Without a TTY the confirmation cannot be shown; --yes is the only
@@ -1224,7 +1254,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       }));
     }
 
-    const resolved = await resolveSsoProxyConfig(opts.profile, label, commandExample);
+    // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
+    const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
+    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets), destinationOptions);
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1249,7 +1281,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     const printProfileLine = () => console.log(verbose
       ? chalk.cyan(
         `Using profile: ${profile} ` +
-        `(source: ${resolved.profileSource === 'explicit' ? '--profile' : 'active profile'})`
+        `(source: ${PROFILE_SOURCE_LABELS[resolved.profileSource]})`
       )
       : chalk.cyan(`Using profile: ${profile}`));
     // The confirmation prompt opens with its own `Using profile:` summary line, so this
@@ -1265,8 +1297,15 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       profile,
       config.codeMieUrl,
       config.provider,
-      () => printFailures(results)
+      async () => {
+        printFailures(results);
+        await opts.beforeExit?.();
+      }
     );
+
+    // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
+    connectDestination = 'stored' in resolved ? await confirmConnectDestination(resolved, destinationOptions) : undefined;
+    if (connectDestination === null) return failBeforeDispatch();
 
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
@@ -1279,12 +1318,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       { silent: Boolean(opts.yes), insiders, desktopConfigFile }
     );
 
-    if (activeTargets.claudeCodeOtlp && otlpDisplay) {
+    if (activeTargets.claudeCodeOtlp && otlpDisplay && connectDestination) {
       const confirmed = await confirmClaudeCodeOtlp(
         scope,
         Boolean(opts.overwrite),
         Boolean(opts.yes),
         otlpDisplay,
+        answerKeyOf(connectDestination.destination),
         Boolean(opts.includePersonalSubscriptions),
       ).catch((error: unknown) => failAggregateInvalidProjectList(error, members, results, () => {
         // The list is checked before the prompt opens, so the prompt never named the profile.
@@ -1296,7 +1336,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
       if (confirmed) agreement = confirmed;
       // The prompt printed the profile line; the route lines come after it. A declined run turns no analytics on and
       // routes nothing the aggregate set, so its skip and hint lines would describe something that does not happen.
-      if (!declined) printClaudeRoutePlan(routePlan);
+      if (!declined) printClaudeRoutePlan(routePlan, insiders);
       routePlanPrinted = true;
       if (!confirmed) {
         activeTargets.claudeCodeOtlp = false;
@@ -1307,7 +1347,11 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
         if (!hasAnyTarget(activeTargets)) return failBeforeDispatch();
       }
     }
-    if (!routePlanPrinted) printClaudeRoutePlan(routePlan);
+    if (!routePlanPrinted) printClaudeRoutePlan(routePlan, insiders);
+    // Once per run, when the aggregate (not an own flag) routes or refreshes Desktop or the extension.
+    if (routePlan.routed.some((member) => activeTargets[member as keyof ConnectTargets] && !opts.explicitRoutes?.[member as keyof ExplicitRoutes])) {
+      deprecate(CLAUDE_OTLP_APP_ROUTING_DEPRECATION);
+    }
 
     await settingsSwitch?.apply();
 
@@ -1322,9 +1366,14 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
       buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
       config,
-      Boolean(opts.restartDaemon),
+      // A replaced destination restarts the daemon: the match does not compare the environment or login it reports to.
+      Boolean(opts.restartDaemon) || Boolean(connectDestination?.replaced),
       verbose,
-      false
+      false,
+      false,
+      connectDestination?.destination,
+      // A "no" answered now or already stored: an older daemon must not run its shutdown flush under the old rules.
+      agreement?.answer === 'no' || agreement?.storedNo === true
     ));
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
@@ -1334,39 +1383,64 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     }
     printFailures(results);
     settingsSwitch?.printBackupNote();
+    await opts.beforeExit?.();
     printProxyError(error, 'Failed to connect proxy');
     // printProxyError calls process.exit and never returns; this explicit return
     // guarantees control can never fall through to the dispatch below with
     // `state`/`config` unassigned, independent of process.exit behavior.
-    return;
+    return NOTHING_WIRED;
   }
+
+  // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
+  const savedDestination = connectDestination;
+  const saveDestination = destinationSaver(savedDestination, results);
 
   // Per-target dispatch (spec §3.4) — each writer runs independently.
   // The `proxy connect` flags of the client configs this run wrote, and whether each write succeeded.
   const targetOk = new Map<string, boolean>();
   /** Whether each analytics member's writer succeeded, for the `configured (not installed yet)` lines. */
   const memberOk = new Map<AnalyticsMember, boolean>();
-  const runClient = async (flag: string, result: Promise<TargetResult>, member?: AnalyticsMember): Promise<void> => {
+  /** The targets whose writer succeeded. */
+  const wiredTargets = new Set<keyof ConnectTargets>();
+  const runClient = async (
+    key: keyof ConnectTargets,
+    flag: string,
+    result: Promise<TargetResult>,
+    member?: AnalyticsMember
+  ): Promise<void> => {
     const r = await result;
     results.push(r);
     targetOk.set(flag, r.ok);
+    if (r.ok) wiredTargets.add(key);
     if (member) memberOk.set(member, r.ok);
   };
   const editionFlag = (flag: string): string => (insiders ? `${flag} --insiders` : flag);
   if (activeTargets.claudeDesktop) {
-    await runClient('--claude-desktop', runClaudeDesktop(state, verbose, desktopConfigFile), 'claudeDesktop');
+    const desktopRefreshHint = routePlan.refreshHints.find(({ member }) => member === 'claudeDesktop')?.line;
+    await runClient(
+      'claudeDesktop',
+      '--claude-desktop',
+      runClaudeDesktop(state, verbose, desktopConfigFile, desktopRefreshHint),
+      'claudeDesktop'
+    );
   }
   if (activeTargets.vscode) {
-    await runClient(editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));
+    await runClient('vscode', editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));
   }
   if (activeTargets.vscodeClaudeCode) {
     const skipRerun = members.has('vscodeClaudeCode')
-      ? `codemie proxy connect ${editionFlag(aggregateFlagOf('vscodeClaudeCode'))}`
+      ? extensionRerunCommand(insiders)
       : undefined;
-    await runClient(editionFlag('--vscode-claude-code'), runVscodeClaudeCode(state, insiders, skipRerun), 'vscodeClaudeCode');
+    const extensionRefreshHint = routePlan.refreshHints.find(({ member }) => member === 'vscodeClaudeCode')?.line;
+    await runClient(
+      'vscodeClaudeCode',
+      editionFlag('--vscode-claude-code'),
+      runVscodeClaudeCode(state, insiders, skipRerun, extensionRefreshHint),
+      'vscodeClaudeCode'
+    );
   }
   if (activeTargets.codexDesktop) {
-    await runClient('--codex-desktop', runCodexDesktop(state, {
+    await runClient('codexDesktop', '--codex-desktop', runCodexDesktop(state, {
       overwrite: Boolean(opts.overwrite),
       model: opts.model,
       profileModel: config.model,
@@ -1384,28 +1458,52 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
     const r = await runIfScopeUnchanged(target, scopeBaselines, analyticsWriters[target.key]);
     results.push(r);
     memberOk.set(target.key, r.ok);
-    // The consent is recorded only once Claude Code settings are written; a denied question leaves the way to grant it later.
+    if (r.ok) wiredTargets.add(target.key);
+    // The answer is recorded only once Claude Code settings are written (a "no" too); a stored "no" is said with the grant command.
     if (target.key === 'claudeCodeOtlp' && r.ok && agreement) {
-      if (agreement.workConsent) results.push(await recordConnectConsent(scope));
-      else if (agreement.deniedQuestion) printEnableLaterHint(scope);
+      await saveDestination();
+      if (agreement.answer && savedDestination) results.push(await recordConnectConsent(answerKeyOf(savedDestination.destination), agreement.answer));
+      else if (agreement.storedNo) printStoredNoLine();
     }
   }
   for (const member of notFound) {
-    if (memberOk.get(member)) console.log(chalk.yellow(notInstalledLine(member)));
+    if (memberOk.get(member)) console.log(chalk.yellow(`  ${notInstalledLine(member)}`));
   }
   if (activeTargets.omp) {
-    await runClient('--omp', runOmp(Boolean(opts.overwrite)));
+    await runClient('omp', '--omp', runOmp(Boolean(opts.overwrite)));
   }
 
+  const wired = await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  return { wired, targets: wiredTargets };
+}
+
+/**
+ * The end of a connect run, once every requested target ran: the destination is saved and the connection recorded only
+ * when something was wired, the failed targets are listed with the exit code, and a daemon this run started is rolled
+ * back when nothing was. Answers whether something was wired.
+ */
+async function finishConnect(run: {
+  results: TargetResult[];
+  state: DaemonState;
+  profile: string;
+  targetOk: ReadonlyMap<string, boolean>;
+  saveDestination: () => Promise<void>;
+  settingsSwitch: ProviderSettingsSwitch | null;
+  startedInThisRun: boolean;
+}): Promise<boolean> {
+  const { results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
   const anyFailed = results.some((r) => !r.ok && !r.skipped);
   const allFailed = results.every((r) => !r.ok);
+  const wired = results.some((r) => r.ok);
 
   // Record the connection only once something was actually wired, so a connect that
   // configured nothing never redirects hook cold starts. A refused write only warns.
   // Only such a connect moves the other clients off the shared key, as `proxy start` and `proxy restart` do.
-  if (results.some((r) => r.ok)) {
+  if (wired) {
+    await saveDestination();
     await writeConnectionRecord(state, profile, { port: state.port });
     await moveClientsToNamedKeys(state, targetOk);
+    await printAnalyticsProject({ profile: state.profile });
   }
 
   // Spec §3.4: after all requested targets run, list the ones that failed; successes
@@ -1422,4 +1520,5 @@ export async function connectTargets(opts: ConnectOptions): Promise<void> {
   if (allFailed && startedInThisRun) {
     await rollbackOwnDaemon(state.pid);
   }
+  return wired;
 }

@@ -19,6 +19,8 @@ const AGENT_LABELS: Record<string, string> = {
   'codemie-codex': 'CodeMie Codex',
   gemini: 'Gemini CLI',
   'gemini-acp': 'Gemini CLI ACP',
+  agy: 'Antigravity CLI',
+  'agy-acp': 'Antigravity CLI ACP',
   opencode: 'OpenCode',
   'opencode-acp': 'OpenCode ACP',
   kimi: 'Kimi Code',

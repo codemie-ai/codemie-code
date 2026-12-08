@@ -8,13 +8,15 @@ import chalk from 'chalk';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
-import { CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE, writeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
+import { writeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
 import type { AllowlistScope } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { readAllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import { resolveRepositoryName } from '@/utils/processes.js';
 import { buildAnalyticsDetailLines, promptAnalyticsConfirmation } from './prompts/analytics-confirmation.js';
-import { resolveConsentProject } from './consent-project.js';
+import { projectConsentPath, type AnswerKey } from '@/agents/core/evidence/project-consent.js';
+import { CONSENT_GRANT_COMMAND, readConnectConsent } from './connect-consent.js';
+import { printPlainNotice } from './session-analytics-notice.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
 /** Profile and CodeMie URL shown to the user, resolved once by the caller. */
@@ -44,7 +46,6 @@ export async function runClaudeCodeOtlp(options: ClaudeCodeOtlpRunOptions): Prom
   const label = CLAUDE_CODE_OTLP_LABEL;
   try {
     await writeClaudeCodeOtlpConfig({
-      promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE,
       overwrite: options.overwrite,
       scope: options.scope,
       keepProjectList: options.keepProjectList,
@@ -59,28 +60,41 @@ export async function runClaudeCodeOtlp(options: ClaudeCodeOtlpRunOptions): Prom
   }
 }
 
-/** What the user agreed to: `workConsent` records the work consent; `deniedQuestion` is a Decline to the consent question. */
+/**
+ * What connect does about consent once Claude Code settings are written: `answer` is the answer it records for the
+ * destination (absent records none); `storedNo` is a "no" that stands, which connect says with the grant command.
+ */
 export interface ClaudeCodeOtlpAgreement {
-  workConsent: boolean;
-  deniedQuestion: boolean;
+  answer?: 'yes' | 'no';
+  storedNo: boolean;
 }
 
+/** `--include-personal-subscriptions` against a stored "no": nothing is recorded (AC7). */
+export const STORED_NO_FLAG_NOTICE =
+  `--include-personal-subscriptions was not applied: a "no" is stored for this project. To change it: ${CONSENT_GRANT_COMMAND}`;
+
+/** `--include-personal-subscriptions` now records consent for the chosen project, whatever the scope. */
+export const INCLUDE_PERSONAL_NOTICE =
+  '--include-personal-subscriptions now records consent for the whole project, in every folder, whatever --scope says.';
+
 /**
- * Guards the Claude Code analytics write. The invalid-allowlist check runs on
- * every path; the prompt is skipped only for `--yes`, which counts as consent.
- * Returns `false` when the user declined (a decline must leave the allowlist, settings
- * and any running daemon untouched), else what they agreed to. `display` feeds the prompt
- * header, or the same URL and project lines printed in place of the prompt for `--yes`.
+ * Guards the Claude Code analytics write. The invalid-allowlist check runs on every path; the prompt is skipped only
+ * for `--yes`. Returns `false` when the user declined (a decline must leave the allowlist, settings and any running
+ * daemon untouched), else what connect records. `display` feeds the prompt header, or the same URL and project lines
+ * printed in place of the prompt for `--yes`.
  *
- * With `includePersonalSubscriptions` the work consent is part of the agreement and no question is asked; in
- * project scope its project must resolve (a `ConfigurationError` otherwise, before anything is touched). Without
- * it an interactive run asks the question first, unless project scope has no project to ask about.
+ * Consent is keyed by `answerKey` (the destination connect saves). The question is asked only when no answer is stored
+ * and no old all-folders agreement carries over. With no answer, a carry-over or `includePersonalSubscriptions` records
+ * a yes without asking (also under `--yes`); `--yes` alone records nothing; Decline on the question records a "no". A
+ * stored answer is never asked again: a "no" stands against `--yes` and the flag (a notice names it and the grant
+ * command), and the hooks are still wired.
  */
 export async function confirmClaudeCodeOtlp(
   scope: AllowlistScope,
   overwrite: boolean,
   yes: boolean,
   display: ClaudeCodeOtlpDisplay,
+  answerKey: AnswerKey,
   includePersonalSubscriptions = false,
 ): Promise<false | ClaudeCodeOtlpAgreement> {
   const allowlist = await readAllowlistState();
@@ -93,50 +107,34 @@ export async function confirmClaudeCodeOtlp(
 
   const repositoryName = scope === 'project' ? await resolveRepositoryName(resolveProjectRoot()) : undefined;
 
-  if (includePersonalSubscriptions && scope === 'project') {
-    await resolveConsentProject(resolveProjectRoot());
+  const consent = await readConnectConsent(answerKey);
+  const storedNo = consent.kind === 'no';
+  if (includePersonalSubscriptions) printPlainNotice(storedNo ? STORED_NO_FLAG_NOTICE : INCLUDE_PERSONAL_NOTICE);
+  if (consent.kind === 'unreadable') {
+    console.log(chalk.yellow(`The consent answers cannot be read (${projectConsentPath()}); nothing about consent is asked or recorded.`));
   }
+  // A yes connect records without asking: no answer yet, and an old all-folders agreement or the flag.
+  const settled = consent.kind === 'none' && (consent.carryOver || includePersonalSubscriptions) ? 'yes' : undefined;
 
   if (yes) {
     // The caller already printed `Using profile:`; the prompt that carries these lines is skipped.
     for (const line of buildAnalyticsDetailLines({ codeMieUrl: display.codeMieUrl, repositoryName })) {
       console.log(line);
     }
-    return { workConsent: includePersonalSubscriptions, deniedQuestion: false };
+    return { answer: settled, storedNo };
   }
 
-  const askConsent = !includePersonalSubscriptions && (await canAskWorkConsent(scope));
+  const askConsent = consent.kind === 'none' && settled === undefined;
   const confirmation = await promptAnalyticsConfirmation({
     profile: display.profile,
     codeMieUrl: display.codeMieUrl,
     allowlist,
     repositoryName,
     routedClients: display.routedClients,
-    ...(askConsent && { workConsentQuestion: { scope } }),
+    ...(askConsent && { workConsentQuestion: true as const }),
   });
 
   if (confirmation === 'cancel') return false;
-  return {
-    workConsent: includePersonalSubscriptions || confirmation === 'enable-with-consent',
-    deniedQuestion: askConsent && confirmation === 'enable',
-  };
-}
-
-/**
- * Whether the consent question can be put: always for every folder, for this repository only when its project resolves.
- * A `ConfigurationError` is the expected "no usable project" answer; any other failure (config or filesystem) is logged
- * and also skips the question, so the connect itself keeps working.
- */
-async function canAskWorkConsent(scope: AllowlistScope): Promise<boolean> {
-  if (scope === 'user') return true;
-  try {
-    await resolveConsentProject(resolveProjectRoot());
-    return true;
-  } catch (error) {
-    if (!(error instanceof ConfigurationError)) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.debug('[proxy] Could not resolve the consent project; skipping the work-consent question', ...sanitizeLogArgs({ error: message }));
-    }
-    return false;
-  }
+  const asked = askConsent ? (confirmation === 'enable-with-consent' ? 'yes' : 'no') : undefined;
+  return { answer: settled ?? asked, storedNo };
 }

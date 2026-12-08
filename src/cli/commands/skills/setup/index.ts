@@ -6,7 +6,7 @@ import { ConfigLoader } from '@/utils/config.js';
 import { getAuthenticatedClient } from '@/utils/auth.js';
 import { createSkillDataFetcher } from './data.js';
 import { promptSkillSelection } from './selection/index.js';
-import { determineChanges, registerSkill, resolveMissingSkills, unregisterSkill } from './helpers.js';
+import { determineChanges, registerSkill, resolveMissingSkills, SKILL_REGISTRATION_MERGE, unregisterSkill } from './helpers.js';
 import { ACTION_TYPE } from './constants.js';
 import {
   enableVerboseLogging,
@@ -17,6 +17,7 @@ import {
 import { promptStorageScope } from '@/cli/commands/shared/prompts/storage-scope.js';
 import { SHARED_MESSAGES } from '@/cli/commands/shared/constants.js';
 import {
+  AGENT_TARGET_OPTION_DESCRIPTION,
   resolveAgentSetupTargets,
   formatAgentSetupTarget,
   type AgentSetupTarget,
@@ -31,6 +32,8 @@ import {
   resolveHeadlessAgentTarget,
 } from '@/cli/commands/shared/headless.js';
 import { resolveIdentifiers } from '@/cli/commands/shared/identifier-resolution.js';
+import { missingTargets, RegistrationList } from '@/cli/commands/shared/registration-targets.js';
+import { registeredFor, sharedTargets } from '@/utils/skill-registrations.js';
 import { RegistrationItemNotFoundError } from '@/utils/errors.js';
 import { StorageScope, type CodemieSkill } from '@/env/types.js';
 
@@ -51,7 +54,7 @@ export function createSkillsSetupCommand(hostAgent?: TargetAgent): Command {
   command
     .description('Manage CodeMie platform skills (view, register, unregister)')
     .option('--profile <name>', 'Profile to use')
-    .option('--agent <agents>', 'Target agent(s), comma-separated: claude, codex, gemini')
+    .option('--agent <agents>', AGENT_TARGET_OPTION_DESCRIPTION)
     .option('--skill <ids>', 'Skill identifier(s) to register, comma-separated (id or exact name); enables non-interactive mode')
     .option('--scope <scope>', 'Storage scope for non-interactive registration: global or local')
     .option('-y, --yes', 'Run non-interactively; requires --skill, --scope and --agent')
@@ -144,7 +147,10 @@ async function setupSkills(options: SetupCommandOptions, hostAgent?: TargetAgent
 
   const config = await ConfigLoader.load(workingDir, { name: profileName });
   const client = await getAuthenticatedClient(config);
-  const registeredSkills: CodemieSkill[] = await ConfigLoader.loadSkillsByScope(storageScope, workingDir, profileName);
+  const scopeSkills = await ConfigLoader.loadSkillsByScope(storageScope, workingDir, profileName);
+  // Only the agents being set up decide what counts as registered: a skill another agent has is
+  // offered again, and deselecting it here leaves that agent's copy alone.
+  const registeredSkills: CodemieSkill[] = registeredFor(scopeSkills, target);
 
   const { selectedIds, action } = await promptSkillSelection(registeredSkills, client);
 
@@ -161,8 +167,17 @@ async function setupSkills(options: SetupCommandOptions, hostAgent?: TargetAgent
   }
 
   const { toRegister, toUnregister } = determineChanges(selectedIds, selectedSkills, registeredSkills);
+  const selectedSet = new Set(selectedIds);
+  // A kept skill that only some of the agents being set up have is written for the others.
+  const toComplete = registeredSkills.filter(
+    s => selectedSet.has(s.id) && missingTargets(s, target).length > 0 && selectedSkills.some(found => found.id === s.id)
+  );
+  const writes: SkillWrite[] = [
+    ...toRegister.map(skill => ({ id: skill.id, name: skill.name, agents: target })),
+    ...toComplete.map(skill => ({ id: skill.id, name: skill.name, agents: missingTargets(skill, target) })),
+  ];
 
-  if (toRegister.length === 0 && toUnregister.length === 0) {
+  if (writes.length === 0 && toUnregister.length === 0) {
     console.log(chalk.yellow('\nNo changes to apply.\n'));
     return;
   }
@@ -170,15 +185,18 @@ async function setupSkills(options: SetupCommandOptions, hostAgent?: TargetAgent
   // Pre-flight: fetchSkillsByIds already read every selected skill's details, so
   // any unreadable one has aborted the run before the first write.
   const details = new Map(selectedSkills.map(skill => [skill.id, skill]));
+  const list = new RegistrationList(scopeSkills, SKILL_REGISTRATION_MERGE);
 
   for (const skill of toUnregister) {
-    await unregisterSkill(skill, storageScope, workingDir, target);
+    const agents = sharedTargets(skill, target);
+    await unregisterSkill(skill, storageScope, workingDir, agents);
+    list.removed(skill, agents);
   }
 
   await registerAndSaveSkills({
-    toRegister,
+    writes,
     details,
-    carriedOver: registeredSkills.filter(s => selectedIds.includes(s.id)),
+    list,
     unregisteredCount: toUnregister.length,
     scope: storageScope,
     workingDir,
@@ -186,11 +204,18 @@ async function setupSkills(options: SetupCommandOptions, hostAgent?: TargetAgent
   });
 }
 
+/** One skill to write, and the agents to write it for. */
+interface SkillWrite {
+  id: string;
+  name: string;
+  agents: AgentSetupTarget;
+}
+
 interface RegisterAndSaveParams {
-  toRegister: SkillListItem[];
+  writes: SkillWrite[];
   details: Map<string, SkillDetail>;
-  /** Registrations that must survive the save regardless of this batch. */
-  carriedOver: CodemieSkill[];
+  /** The saved registrations of the scope, with what this run already removed. */
+  list: RegistrationList<CodemieSkill>;
   unregisteredCount: number;
   scope: StorageScope;
   workingDir: string;
@@ -203,31 +228,25 @@ interface RegisterAndSaveParams {
  * the error propagates, so the config never claims less than what exists.
  */
 async function registerAndSaveSkills(params: RegisterAndSaveParams): Promise<void> {
-  const { toRegister, details, carriedOver, scope, workingDir, target } = params;
-  const written: CodemieSkill[] = [];
+  const { writes, details, list, scope, workingDir, target } = params;
   const save = (items: CodemieSkill[]): Promise<void> =>
     ConfigLoader.saveSkillsToProjectConfig(workingDir, scope, items);
 
   try {
     const newlyRegistered = await registerAllOrAbort(
-      toRegister,
-      (skill) => skill.name,
-      async (skill) => {
-        const registration = await registerSkill(
-          requireSkillDetail(details, skill.id),
-          scope,
-          workingDir,
-          target
-        );
-        written.push(registration);
+      writes,
+      (write) => write.name,
+      async (write) => {
+        const registration = await registerSkill(requireSkillDetail(details, write.id), scope, workingDir, write.agents);
+        list.added(registration);
         return registration;
       }
     );
 
-    await save([...carriedOver, ...newlyRegistered]);
+    await save(list.items);
     printSkillsSummary(newlyRegistered.length, params.unregisteredCount, scope, workingDir, target);
   } catch (error) {
-    await persistPartialWrites(written, carriedOver, save);
+    await persistPartialWrites(list, save);
     throw error;
   }
 }
@@ -326,29 +345,25 @@ export async function setupSkillsHeadless(options: SetupCommandOptions, hostAgen
   const { inScope } = partitionRegisteredByRequest(registeredSkills, selectedIds);
 
   // Headless registration is purely additive: every already-registered skill the
-  // request does not name survives the save untouched.
-  const carryOver = (written: CodemieSkill[]): CodemieSkill[] => {
-    const writtenIds = new Set(written.map(skill => skill.id));
-    return registeredSkills.filter(skill => !writtenIds.has(skill.id));
-  };
-  const written: CodemieSkill[] = [];
+  // request does not name, and every agent it does not name, keeps its registration.
+  const list = new RegistrationList(registeredSkills, SKILL_REGISTRATION_MERGE);
   const save = (items: CodemieSkill[]): Promise<void> =>
     ConfigLoader.saveSkillsToProjectConfig(workingDir, storageScope, items);
 
   try {
     const { newlyRegistered, unregistered } = await applySkillChanges(
       { selectedIds, catalog, registeredSkills: inScope, scope: storageScope, workingDir, target, fetcher },
-      written
+      list
     );
 
     if (newlyRegistered.length === 0 && unregistered.length === 0) {
       return;
     }
 
-    await save([...carryOver(newlyRegistered), ...newlyRegistered]);
+    await save(list.items);
     printSkillsSummary(newlyRegistered.length, unregistered.length, storageScope, workingDir, target);
   } catch (error) {
-    await persistPartialWrites(written, carryOver(written), save);
+    await persistPartialWrites(list, save);
     throw error;
   }
 }
@@ -392,8 +407,8 @@ interface ApplySkillChangesParams {
 
 async function applySkillChanges(
   params: ApplySkillChangesParams,
-  /** Collects each registration as it reaches disk, so a caller can record a partial batch. */
-  writeSink?: CodemieSkill[]
+  /** Records each write and removal as it reaches disk, so a caller can record a partial batch. */
+  list: RegistrationList<CodemieSkill>
 ): Promise<ApplySkillChangesResult> {
   const { selectedIds, catalog, registeredSkills, scope, workingDir, target, fetcher } = params;
   const { toRegister, toUnregister } = determineChanges(selectedIds, catalog, registeredSkills);
@@ -412,7 +427,9 @@ async function applySkillChanges(
   const details = await prefetchSkillDetails(allToRegister, fetcher);
 
   for (const skill of toUnregister) {
-    await unregisterSkill(skill, scope, workingDir, target);
+    const agents = sharedTargets(skill, target);
+    await unregisterSkill(skill, scope, workingDir, agents);
+    list.removed(skill, agents);
   }
 
   const previousById = new Map(toReregister.map(skill => [skill.id, skill]));
@@ -426,7 +443,7 @@ async function applySkillChanges(
       scope,
       workingDir,
       target,
-      writeSink,
+      list,
     })
   );
 
@@ -440,21 +457,23 @@ interface WriteSkillContext {
   scope: StorageScope;
   workingDir: string;
   target: AgentSetupTarget;
-  writeSink?: CodemieSkill[];
+  list: RegistrationList<CodemieSkill>;
 }
 
 async function writeOneSkill(skill: SkillListItem, context: WriteSkillContext): Promise<CodemieSkill> {
-  const { details, previous, scope, workingDir, target, writeSink } = context;
+  const { details, previous, scope, workingDir, target, list } = context;
 
   // A re-registration removes its previous artifacts immediately before the
   // replacement is written, never up front for the whole batch: an earlier
   // failure would otherwise leave a working skill deleted and unwritten.
-  if (previous) {
-    await unregisterSkill(previous, scope, workingDir, target);
+  const previousAgents = previous ? sharedTargets(previous, target) : [];
+  if (previous && previousAgents.length > 0) {
+    await unregisterSkill(previous, scope, workingDir, previousAgents);
+    list.removed(previous, previousAgents);
   }
 
   const registration = await registerSkill(requireSkillDetail(details, skill.id), scope, workingDir, target);
-  writeSink?.push(registration);
+  list.added(registration);
 
   return registration;
 }

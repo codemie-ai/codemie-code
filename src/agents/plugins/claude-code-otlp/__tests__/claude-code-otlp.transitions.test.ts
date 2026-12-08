@@ -1,7 +1,7 @@
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const backendPolicy = new BackendPolicy();
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,12 +12,14 @@ const prefsMock = vi.fn();
 const authGateMock = vi.fn();
 const authProfileMock = vi.fn();
 const credsMock = vi.fn();
+const targetMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => undefined));
 
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identityMock }));
 vi.mock('../claude-code-otlp.gate.js', () => ({ evaluateClaudeAnalyticsGate: gateMock }));
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuthOrWait: authGateMock }));
 vi.mock('@/agents/core/hook-auth-profile.js', () => ({ resolveHookAuthProfile: authProfileMock }));
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: credsMock }));
+vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: targetMock }));
 vi.mock('@/agents/core/event-fields/identity-fields.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveProjectAtCwd: projectMock,
@@ -72,6 +74,7 @@ beforeEach(() => {
   authGateMock.mockResolvedValue({ ok: true });
   credsMock.mockReset();
   credsMock.mockResolvedValue(null); // signed out unless a test signs in
+  targetMock.mockReset().mockResolvedValue(undefined); // no proxy profile unless a test names one
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 afterEach(async () => {
@@ -275,7 +278,18 @@ describe('hook-side transitions', () => {
     const token = (email: string) => `h.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.s`;
     const signInAs = async (email: string) => {
       const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
-      credsMock.mockResolvedValue({ cookies: { codemie_access_token: token(email) }, apiUrl: api, timestamp: 0 });
+      const accessToken = token(email);
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: `codemie_access_token=${accessToken}` },
+        authValue: `codemie_access_token=${accessToken}`,
+        fingerprint: 'fp',
+        identityToken: accessToken,
+        source: 'store',
+        cookies: { codemie_access_token: accessToken },
+      });
       const id = { api_identity: apiIdentity(api), owner_hash: ownerHash(email) };
       identityMock.mockResolvedValue(id);
       projectMock.mockResolvedValue(''); // the real stamp records no project for this folder; the live check must agree
@@ -345,7 +359,16 @@ describe('hook-side transitions', () => {
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
 
       // signed in, but /v1/user failed: credentials without an owner
-      credsMock.mockResolvedValue({ cookies: { _oauth2_proxy: 'cookie' }, apiUrl: api, timestamp: 0 });
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: '_oauth2_proxy=cookie' },
+        authValue: '_oauth2_proxy=cookie',
+        fingerprint: 'fp-no-owner',
+        source: 'store',
+        cookies: { _oauth2_proxy: 'cookie' },
+      });
       const held = await runHook();
       expect(forwardedSessions(held)).toEqual([]); // not sent: it waits for its owner
       const pending = await import('@/agents/core/evidence/owner-pending.js');
@@ -357,6 +380,110 @@ describe('hook-side transitions', () => {
       const next = await runHook();
       expect(forwardedSessions(next)).toContain('s1');
       expect(await recordOf(id)).toBeDefined(); // made by the forwarded prompt
+    });
+
+    it('a proxy-profile session pinned before sign-in is stamped from the proxy, and its folder is not compared', async () => {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
+        version: 2, activeProfile: 'px', profiles: { px: { provider: 'ai-run-sso', baseUrl: api, model: 'm', codeMieProject: 'P' } },
+      }));
+      targetMock.mockResolvedValue({ kind: 'record', profile: 'px' });
+      identityMock.mockResolvedValue(null);
+      await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
+
+      // signed in, but no owner yet: the first stamp pins the proxy project and holds the events
+      credsMock.mockResolvedValue({
+        type: 'cookie',
+        apiUrl: api,
+        url: api,
+        headers: { cookie: '_oauth2_proxy=cookie' },
+        authValue: '_oauth2_proxy=cookie',
+        fingerprint: 'fp-no-owner-proxy',
+        source: 'store',
+        cookies: { _oauth2_proxy: 'cookie' },
+      });
+      await runHook();
+      const pending = await import('@/agents/core/evidence/owner-pending.js');
+      expect(await pending.hasPendingOwnerSession('s1')).toBe(true);
+
+      const id = await signInAs('dev@example.com'); // the folder now resolves to no project at all
+      targetMock.mockResolvedValue({ kind: 'record', profile: 'other' }); // a later proxy switch cannot move the pinned project
+      const next = await runHook();
+      expect(forwardedSessions(next)).toContain('s1');
+      const made = await recordOf(id);
+      expect(made && 'record' in made && made.record).toMatchObject({ project: 'P', project_source: 'profile', po: 'p' });
+      // the next hook is judged on the record: the folder's project ('') differs, and that is not a folder change
+      const after = await runHook();
+      expect(forwardedSessions(after)).toContain('s1');
+      const rs = await import('@/agents/core/evidence/record-store.js');
+      const sm = await import('@/agents/core/evidence/stop-marker.js');
+      expect(await sm.isStopped(rs.recordKey(id.api_identity, id.owner_hash, 's1'))).toBe(false);
+    });
+
+    describe('analytics project lookup failed at the session start', () => {
+      const configPath = () => join(home, 'codemie-cli.config.json');
+      const validConfig = JSON.stringify({
+        version: 2, activeProfile: 'px', profiles: { px: { provider: 'ai-run-sso', baseUrl: api, model: 'm', codeMieProject: 'P' } },
+      });
+      const heldStarts = () => {
+        try { return readdirSync(join(home, 'analytics', 'state', 'unresolved-starts')); } catch { return []; }
+      };
+      // Own session ids: the pin module outlives vi.resetModules (it is loaded through a mocked module), so `s1` may carry an earlier test's pin.
+      const forwardedEvents = (deps: Awaited<ReturnType<typeof runHook>>) =>
+        deps.forwardOtlpEventsToSpool.mock.calls.flatMap((c) => c[0] as Record<string, unknown>[]);
+
+      it.each([
+        ['unparsable', () => writeFileSync(configPath(), `${validConfig.slice(0, -1)},}`)],
+        ['unreadable', () => mkdirSync(configPath())], // EISDIR: a read error other than ENOENT, on every platform
+      ])('an %s global config holds the start; once it is readable the next prompt makes the record and sends the start', async (kind, breakConfig) => {
+        const session = `unresolved-${kind}`;
+        breakConfig();
+        targetMock.mockResolvedValue({ kind: 'record', profile: 'px' });
+        const id = await signInAs('dev@example.com');
+
+        const start = await runHook({ hook_event_name: 'SessionStart', source: 'startup', session_id: session });
+        expect(forwardedEvents(start)).toEqual([]); // no record from a fallback project
+        expect(await recordOf(id, session)).toBeUndefined();
+        expect(heldStarts()).toHaveLength(1);
+        expect(ownerlessMarkers()).toHaveLength(1);
+
+        rmSync(configPath(), { recursive: true, force: true });
+        writeFileSync(configPath(), validConfig);
+        const prompt = await runHook({ session_id: session });
+
+        const sent = forwardedEvents(prompt);
+        expect(sent.some((e) => e['hook_event_name'] === 'SessionStart')).toBe(true);
+        expect(sent.some((e) => e['hook_event_name'] === 'UserPromptSubmit')).toBe(true);
+        expect(sent.every((e) => e['codemie_project_name'] === 'P')).toBe(true);
+        const made = await recordOf(id, session);
+        expect(made && 'record' in made && made.record).toMatchObject({ project: 'P', project_source: 'profile', po: 'p' });
+        const rs = await import('@/agents/core/evidence/record-store.js');
+        const sm = await import('@/agents/core/evidence/stop-marker.js');
+        expect(await sm.isStopped(rs.recordKey(id.api_identity, id.owner_hash, session))).toBe(false);
+        expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('paused for this session'));
+        expect(heldStarts()).toHaveLength(0);
+        expect(ownerlessMarkers()).toHaveLength(0);
+
+        const next = await runHook({ session_id: session });
+        expect(forwardedEvents(next).some((e) => e['hook_event_name'] === 'SessionStart')).toBe(false); // sent once
+      });
+
+      it('a prompt while the config is still broken is not sent, and the session is still admitted afterwards', async () => {
+        writeFileSync(configPath(), '{');
+        targetMock.mockResolvedValue({ kind: 'record', profile: 'px' });
+        const id = await signInAs('dev@example.com');
+        const session = 'unresolved-still-broken';
+        await runHook({ hook_event_name: 'SessionStart', source: 'startup', session_id: session });
+
+        const early = await runHook({ session_id: session });
+        expect(forwardedEvents(early).filter((e) => e['session_id'] === session)).toEqual([]);
+        expect(await recordOf(id, session)).toBeUndefined();
+
+        writeFileSync(configPath(), validConfig);
+        const later = await runHook({ session_id: session });
+        expect(forwardedEvents(later).some((e) => e['hook_event_name'] === 'SessionStart')).toBe(true);
+        expect(await recordOf(id, session)).toBeDefined();
+      });
     });
 
     it("the new session's prompt is forwarded while a resumed session's is not and leaves no record", async () => {
@@ -377,6 +504,8 @@ describe('hook-side transitions', () => {
     });
 
     it('the marker admits only the first record: a later change of account cannot create a second one mid-session', async () => {
+      // A home with a connection record: the signed-out start is not held (with neither record nor destination it would be).
+      writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: 'px', updatedAt: 'x' }));
       identityMock.mockResolvedValue(null);
       await runHook({ hook_event_name: 'SessionStart', source: 'startup' });
       const a = await signInAs('a@example.com');
@@ -447,6 +576,39 @@ describe('hook-side transitions', () => {
       await t.gate(hook());
       projectMock.mockResolvedValue('proj');
       expect(await recordGate(t, rec)).toBe('continue');
+    });
+
+    it('a consent that cannot be told stops nothing: no marker, no notice, and the session continues once it can be told', async () => {
+      const t = await setup();
+      const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
+      const { consentStorePath, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+      const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+      const id = { api_identity: apiIdentity(api), owner_hash: ownerHash('dev@example.com') };
+      const scope = { ...id, project: 'proj' };
+      identityMock.mockResolvedValue(id);
+      await connectFolder(scope, hook().cwd);
+      const consent_ref = (await resolveConsent(scope, hook().cwd))!;
+      await writeAnswer(scope, 'yes');
+      const key = t.rs.recordKey(id.api_identity, id.owner_hash, 's1');
+      const rec = (await t.rs.createOrRead(key, fields({ ...id, po: 'p', consent_ref }) as never) as { record: object }).record;
+      const stored = readFileSync(consentStorePath(), 'utf-8');
+      const notice = () => (t.plugin as unknown as { pendingNotice?: string }).pendingNotice;
+
+      writeFileSync(consentStorePath(), 'garbage');
+      const before = evidenceFiles();
+      expect(await t.gate(hook())).toBe('stop');
+      identityMock.mockResolvedValue(null); // the post-stamp check runs only after a gate that could not name the owner
+      await t.gate(hook());
+      expect(await recordGate(t, rec)).toBe('stop');
+      expect(await t.sm.isStopped(key)).toBe(false);
+      expect(evidenceFiles()).toEqual(before);
+      expect(notice()).toBeUndefined();
+
+      writeFileSync(consentStorePath(), stored);
+      expect(await recordGate(t, rec)).toBe('continue');
+      identityMock.mockResolvedValue(id);
+      expect(await t.gate(hook())).toBe('continue');
     });
   });
 

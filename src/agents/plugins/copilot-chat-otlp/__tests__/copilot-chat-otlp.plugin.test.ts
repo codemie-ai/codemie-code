@@ -3,14 +3,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalPolicy } from '@/cli/commands/shared/analytics-collection/local-policy.js';
 const backendPolicy = new BackendPolicy();
 
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuth: vi.fn() }));
 vi.mock('@/agents/core/hook-auth-profile.js', () => ({ resolveHookAuthProfile: vi.fn(async () => ({})) }));
-vi.mock('@/utils/config.js', () => ({
-  ConfigLoader: { load: vi.fn(async () => ({})), getActiveProfileName: vi.fn(async () => null), hasLocalConfig: vi.fn(async () => false) },
+const proxy = vi.hoisted(() => ({
+  target: vi.fn(async (): Promise<unknown> => undefined),
+  analyticsProjectOf: vi.fn(async (name: string | undefined): Promise<string | undefined> => ({ A: 'P', B: 'Q' } as Record<string, string>)[name ?? '']),
 }));
+vi.mock('@/utils/config.js', () => ({
+  ConfigLoader: {
+    load: vi.fn(async () => ({})), getActiveProfileName: vi.fn(async () => null), hasLocalConfig: vi.fn(async () => false),
+    analyticsProjectOf: proxy.analyticsProjectOf,
+  },
+}));
+vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: proxy.target }));
 vi.mock('@/agents/core/copilot-connector-scope.js', async (importOriginal) => ({
   getCopilotConnectorsConfigPath: (await importOriginal<typeof import('@/agents/core/copilot-connector-scope.js')>()).getCopilotConnectorsConfigPath,
   isCopilotProjectTracked: vi.fn(),
@@ -178,6 +185,23 @@ describe('CopilotChatOtlpPlugin', () => {
     expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
   });
 
+  it('a proxy restart on another profile mid-session does not change the project of its events', async () => {
+    vi.mocked(ensureCodeMieSsoAuth).mockResolvedValue({ ok: true } as never);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const sessionId = `sid-proxy-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const deps = { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool };
+
+    proxy.target.mockResolvedValue({ kind: 'state', profile: 'A', state: {} });
+    await plugin.processOtlpEvent(hookInput({ hook_event_name: 'PreToolUse', session_id: sessionId }), deps);
+    proxy.target.mockResolvedValue({ kind: 'state', profile: 'B', state: {} });
+    await plugin.processOtlpEvent(hookInput({ hook_event_name: 'PreToolUse', session_id: sessionId }), deps);
+
+    const projects = (forwardOtlpEventsToSpool.mock.calls as unknown as Array<[Record<string, unknown>[]]>)
+      .flatMap(([events]) => events.map((e) => e['codemie_project_name']));
+    expect(projects).toEqual(['P', 'P']);
+    proxy.target.mockResolvedValue(undefined);
+  });
+
   it('emits a permissionDecision:deny shape for PreToolUse on internal error (not an auth-failure message)', async () => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
     const { captured } = log();
@@ -245,23 +269,6 @@ describe('CopilotChatOtlpPlugin', () => {
     }
 
     const PATH_EVENTS = PATHS.flatMap((path) => ENFORCED.map((event) => [path, event] as const));
-
-    it.each(PATH_EVENTS)('local policy, %s path, %s: names the scope file and the install, no reconnect', async (path, event) => {
-      corruptScope(path);
-      const { captured } = log();
-
-      await plugin.processOtlpEvent(hookInput({ hook_event_name: event, prompt: 'hi' }), {
-        policy: new LocalPolicy(true),
-        ensureOtlpProxy,
-        forwardOtlpEventsToSpool,
-      });
-
-      const reason = reasonOf(captured());
-      expect(reason).toBe(
-        `CodeMie cannot safely process this event (connector scope configuration is corrupt; fix or delete ${join(home, 'copilot-connectors.json')} and run \`codemie analytics sync install\`). Fix the issue, then re-send your prompt.`
-      );
-      expect(reason).not.toContain('reconnect');
-    });
 
     it.each(PATH_EVENTS)('backend policy, %s path, %s: today\'s reconnect reason', async (path, event) => {
       corruptScope(path);

@@ -174,6 +174,8 @@ with `scripts/build.mjs` in codemie-html-report's own folder
 node <codemie-html-report folder>/scripts/build.mjs deck.src.html --out deck.html
 ```
 
+For a deck that goes to a hosted app, add `--hosted` (never `--cdn`) and publish it as `codemie-sdk` `examples/hosted-apps.md` says.
+
 The source stays small: fix in it and build again; the slop scan's line numbers point into it.
 Tell the user both files. Beyond the page checks of SKILL.md Step 4, a deck gets:
 

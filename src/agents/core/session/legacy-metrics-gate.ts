@@ -58,6 +58,20 @@ export function isLegacyGatedProvider(provider: string | undefined): boolean {
   return provider === ProviderName.ANTHROPIC_SUBSCRIPTION;
 }
 
+/**
+ * The project of the legacy /v1/metrics path: the analytics project frozen at start, else (an older record, a provider
+ * without the gate) the launcher's. The gate's consent and destination checks and the metrics themselves all name it, so
+ * the legacy path publishes only to the project the new pipeline's backend accepted.
+ */
+export function legacyMetricsProject(session: Pick<Session, 'project' | 'analyticsProject'> | null | undefined): string | undefined {
+  return session?.analyticsProject?.trim() || session?.project;
+}
+
+/** Whether the legacy project is the proxy profile's analytics project, for which a folder consent gives a new session no consent. */
+function legacyProjectFromProxy(session: Pick<Session, 'analyticsProject' | 'analyticsProjectOrigin'>): boolean {
+  return session.analyticsProjectOrigin === 'proxy' && !!session.analyticsProject?.trim();
+}
+
 type FrozenConsent = Pick<Session, 'legacyMetricsConsent' | 'legacyMetricsConsentUnresolved'>;
 
 /**
@@ -69,7 +83,8 @@ type FrozenConsent = Pick<Session, 'legacyMetricsConsent' | 'legacyMetricsConsen
 export async function freezeLegacyMetricsConsent(
   provider: string | undefined,
   project: string | undefined,
-  cwd: string
+  cwd: string,
+  proxyProject = false
 ): Promise<FrozenConsent> {
   if (!isLegacyGatedProvider(provider) || !project?.trim()) return {};
   try {
@@ -77,7 +92,7 @@ export async function freezeLegacyMetricsConsent(
     const identity = await currentEvidenceIdentity();
     if (!identity) return {};
     const { lookupConsent } = await import('@/agents/core/evidence/consent-store.js');
-    const found = await lookupConsent({ ...identity, project }, cwd);
+    const found = await lookupConsent({ ...identity, project, ...(proxyProject && { proxyProject }) }, cwd);
     if (found.kind === 'unknown') {
       return { legacyMetricsConsentUnresolved: { apiIdentity: identity.api_identity, ownerHash: identity.owner_hash } };
     }
@@ -91,7 +106,7 @@ export async function freezeLegacyMetricsConsent(
 }
 
 type GateInput = Pick<Session, 'provider' | 'project' | 'workingDirectory' | 'legacyMetricsConsent'> &
-  Partial<Pick<Session, 'legacyMetricsConsentUnresolved' | 'legacyMetricsWithheld' | 'startTime'>> & {
+  Partial<Pick<Session, 'analyticsProject' | 'analyticsProjectOrigin' | 'legacyMetricsConsentUnresolved' | 'legacyMetricsWithheld' | 'startTime'>> & {
     correlation?: { agentSessionId?: string };
   };
 
@@ -151,10 +166,11 @@ async function destinationState(
 async function consentToCheck(session: GateInput): Promise<NonNullable<Session['legacyMetricsConsent']> | LegacyMetricsVerdict> {
   if (session.legacyMetricsConsent) return session.legacyMetricsConsent;
   const identity = session.legacyMetricsConsentUnresolved;
-  if (!identity || !session.project?.trim()) return { publish: false, reason: 'no-work-consent' };
+  const project = legacyMetricsProject(session)?.trim();
+  if (!identity || !project) return { publish: false, reason: 'no-work-consent' };
   const { lookupConsent } = await import('@/agents/core/evidence/consent-store.js');
   const found = await lookupConsent(
-    { owner_hash: identity.ownerHash, api_identity: identity.apiIdentity, project: session.project },
+    { owner_hash: identity.ownerHash, api_identity: identity.apiIdentity, project, proxyProject: legacyProjectFromProxy(session) },
     session.workingDirectory
   );
   if (found.kind === 'unknown') return { publish: false, reason: 'verdict-unavailable', transient: true };
@@ -175,7 +191,12 @@ export async function legacyMetricsVerdict(session: GateInput): Promise<LegacyMe
     const consent = await consentToCheck(session);
     if ('publish' in consent) return consent;
     const { consentStatus } = await import('@/agents/core/evidence/consent-store.js');
-    const scope = { owner_hash: consent.ownerHash, api_identity: consent.apiIdentity, project: session.project ?? '' };
+    const scope = {
+      owner_hash: consent.ownerHash,
+      api_identity: consent.apiIdentity,
+      project: legacyMetricsProject(session) ?? '',
+      proxyProject: legacyProjectFromProxy(session),
+    };
     const held = await consentStatus(consent.ref, scope, session.workingDirectory);
     if (held === 'revoked') return { publish: false, reason: 'consent-revoked' };
     if (held === 'unknown') return { publish: false, reason: 'verdict-unavailable', transient: true };
@@ -200,4 +221,82 @@ export async function persistLegacyMetricsWithheld(sessionId: string, reason: Le
   } catch (error) {
     logger.debug('[legacy-metrics-gate] Final verdict could not be persisted', error instanceof Error ? error.name : 'unknown');
   }
+}
+
+const canonProject = (project: string | undefined): string => (project ?? '').trim().toLowerCase();
+
+/**
+ * Send time, before the verdict and the metrics: the project of the session's OTLP evidence record wins over the one
+ * SessionStart froze. The two are resolved apart (the stamp may reuse a record older than the pin, as on a resume
+ * after the pin expired or of a session started before the upgrade, and a failed proxy lookup leaves one side on the
+ * fallback), while the gate waits for the acceptance the forwarder writes for the record's project. When they differ,
+ * the record's project and origin replace the frozen ones, the consent is looked up again for it (an entry connected
+ * after the session started never counts, unless it is the one frozen at start), and the change is persisted.
+ * No record yet, no identity, or any error leaves the session as it is. Never throws.
+ */
+export async function alignLegacyMetricsProject<T extends Session>(session: T): Promise<T> {
+  if (!isLegacyGatedProvider(session.provider)) return session;
+  const nativeId = session.correlation?.agentSessionId;
+  const identity = session.legacyMetricsConsent ?? session.legacyMetricsConsentUnresolved;
+  if (!identity || !nativeId || nativeId === 'unknown' || !isSafeSessionId(nativeId)) return session;
+  try {
+    const { readRecord, recordKey, isProxyOrigin } = await import('@/agents/core/evidence/record-store.js');
+    const found = await readRecord(recordKey(identity.apiIdentity, identity.ownerHash, nativeId));
+    if (found?.kind !== 'existing' || !found.record.project?.trim()) return session;
+    const project = found.record.project.trim();
+    const fromProxy = isProxyOrigin(found.record);
+    if (canonProject(project) === canonProject(legacyMetricsProject(session)) && fromProxy === legacyProjectFromProxy(session)) {
+      return session;
+    }
+    const { lookupConsent } = await import('@/agents/core/evidence/consent-store.js');
+    const consent = await lookupConsent(
+      { owner_hash: identity.ownerHash, api_identity: identity.apiIdentity, project, proxyProject: fromProxy },
+      session.workingDirectory
+    );
+    const owner = { apiIdentity: identity.apiIdentity, ownerHash: identity.ownerHash };
+    // The entry frozen at start was in force then; any other one counts only if it was connected before the start
+    const retroactive =
+      consent.kind === 'found' &&
+      consent.ref !== session.legacyMetricsConsent?.ref &&
+      consent.connectedAt !== undefined &&
+      consent.connectedAt > session.startTime;
+    const frozen: FrozenConsent =
+      consent.kind === 'unknown'
+        ? { legacyMetricsConsentUnresolved: owner }
+        : consent.kind === 'found' && !retroactive
+          ? { legacyMetricsConsent: { ref: consent.ref, ...owner } }
+          : {};
+    const patch: Partial<Session> = {
+      analyticsProject: project,
+      analyticsProjectOrigin: fromProxy ? 'proxy' : undefined,
+      legacyMetricsConsent: undefined,
+      legacyMetricsConsentUnresolved: undefined,
+      ...frozen,
+    };
+    logger.debug('[legacy-metrics-gate] Analytics project aligned with the evidence record');
+    await persistPatch(session.sessionId, patch);
+    return withPatch(session, patch);
+  } catch (error) {
+    logger.debug('[legacy-metrics-gate] Analytics project could not be aligned', error instanceof Error ? error.name : 'unknown');
+    return session;
+  }
+}
+
+/** Applies `patch` to the stored session (best effort): the next sender then starts from the aligned project. */
+async function persistPatch(sessionId: string, patch: Partial<Session>): Promise<void> {
+  try {
+    const { SessionStore } = await import('./SessionStore.js');
+    const store = new SessionStore();
+    const latest = await store.loadSession(sessionId);
+    if (latest) await store.saveSession(withPatch(latest, patch));
+  } catch (error) {
+    logger.debug('[legacy-metrics-gate] Aligned project could not be persisted', error instanceof Error ? error.name : 'unknown');
+  }
+}
+
+/** The session with `patch` applied; a field set to undefined is removed, so the stored JSON never carries it. */
+function withPatch<T extends Session>(session: T, patch: Partial<Session>): T {
+  const next = { ...session, ...patch } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(patch)) if (value === undefined) delete next[key];
+  return next as unknown as T;
 }

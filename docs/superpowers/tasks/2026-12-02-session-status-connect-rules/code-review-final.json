@@ -1,0 +1,1415 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Check round: 20 of 20 fix-set ids resolved; CR-003/CR-005 rest on the orchestrator's recorded decision under the user's standing instruction (release gate, no run-time date check); confidence medium"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "59 findings, 20 blocking; two decision_needed; confidence low"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Check round: 20 of 20 fix-set ids resolved; CR-003/CR-005 rest on the orchestrator's recorded decision under the user's standing instruction (release gate, no run-time date check); confidence medium"
+    }
+  ],
+  "reviewed_head": "74e1a6681d4cb56018fcdf9b3fe6190db3547f82",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Check round: all 20 blocking findings of the fix set are resolved in the current source (18 code findings read at their locations, 2 decision findings by their mapped decision record). Confidence is medium because CR-003 and CR-005 rest on a decision the orchestrator recorded as a best guess under a standing instruction, not one the user gave in person, and CR-008 was fixed in the recommended test file while its own path (proxy/index.ts) is unchanged. business_review and standards_review are carried forward unchanged; the 39 advisory and 2 deferred items of the final round were not in the fix set and were not re-checked; the brief was written.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change",
+    "public-api",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 18,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 60,
+      "title": "Failed session read reported as zero held",
+      "problem": "heldCounter() takes its counts from projectSessionLines(), which never rejects and answers an empty list on any failure (session-lines.ts:185-191). A failed read is therefore counted as 0: the '(N session(s) held)' suffix and the 'waiting for consent' finding are not printed, and nothing says the count could not be read. Same root cause as CR-010.",
+      "impact": "status, doctor and the start/restart/connect totals report nothing waiting while sessions are held; the user sees no warning to act on. Trigger: any throw inside collect(), see CR-010.",
+      "recommendation": "Let the counter tell a failed read from an empty list (for example a `failed` flag on SessionReport) and omit the count text, or say it could not be read, instead of printing nothing.",
+      "status": "resolved",
+      "check_notes": "projectSessionLines marks a failed read `failed: true` (session-lines.ts:205); heldCounter answers undefined for it, heldCount prints '(held sessions could not be counted)' and consentFindings warns that the waiting sessions could not be counted.",
+      "fix": {
+        "change": "SessionReport gains `failed`; projectSessionLines sets it on a failed read and the report's held counter prints '(held sessions could not be counted)' / a 'could not be counted' consent finding instead of nothing.",
+        "test": "analytics-project-report.test.ts 'a session read that failed ...' (two tests); session-lines.test.ts 'a read that fails is marked failed ...'"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 126,
+      "title": "Mixed resend output is not asserted",
+      "problem": "Regression gap: after a confirmed release resendHeld prints printResults([...results, ...notShown]), the released sessions plus the dry-run verdicts of the held sessions it did not show. No test asserts that a not-released session is still named with its reason in a mixed run; the earlier mixed-case assertion was rewritten into the nothing-releasable case, which returns early. Evidence per the verification lens: the only mixed test asserts absence of wording, which passes when the kept session is not printed at all.",
+      "impact": "Consumer: the `codemie proxy analytics resend` action. Dropping notShown from the call would print only 'Released N' and hide every session still held and the grant hint, with all tests green. Reachability unconfirmed: the test file was not opened (budget).",
+      "recommendation": "In analytics-resend-command.test.ts add a --yes run with one released and one kept (no_consent) session and assert 'Released 1 held session', the kept session's reason line and the consent grant hint.",
+      "status": "resolved",
+      "check_notes": "analytics-resend-command.test.ts gains the mixed --yes case: 'Released 1 held session.', the kept session's 'Not released: s2: …' line and the grant hint are asserted. Not run by this round.",
+      "fix": {
+        "change": "Test only: a --yes run with one released and one kept session asserts the released count, the kept session's reason line and the grant hint.",
+        "test": "analytics-resend-command.test.ts 'a mixed run names the released count, each session still held with its reason, and the grant hint'"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/confirm-action.ts",
+      "line": 24,
+      "title": "Unattended runs never stop after the removal date",
+      "problem": "Behaviour 8 and 9 say an unattended `resend` and `disconnect --claude-otlp` without --yes go on with a notice and stop after 2026-12-31. confirmAction() returns true for every non-interactive run after deprecate(), and deprecate() only writes a stderr line (src/cli/deprecation.ts:65-70); no code compares the date. The spec words it 'as connect does', and the existing connect entry has no run-time stop either: the repo's mechanism is the release gate (findPastDue) failing a build that still registers a past-due form.",
+      "impact": "After the removal date unattended scripts keep releasing held sessions and removing app routes unless the code is removed by hand; whether that meets the spec depends on which reading the author meant.",
+      "recommendation": "Decide whether 'stops after 2026-12-31' means a run-time date check in confirmAction (refuse an unattended run without --yes once the entry's removeOn has passed) or the existing release gate (findPastDue) that forces the code to be removed; record the answer, and add the check if it is the first.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence with outcome and rationale: the stop is the release gate (findPastDue), no run-time date check; the comments on confirmAction and both deprecation entries now say so. The record names the orchestrator's best guess under a standing instruction, not the user in person.",
+      "fix": {
+        "change": "Decision recorded: the release gate (findPastDue) is the stop, no run-time date check; comments on confirmAction and the two unattended deprecation entries say so.",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "\"Stops after 2026-12-31\" is met by the repo's existing mechanism, the release gate (findPastDue), which fails a build that still registers a past-due form and so forces its removal in code. No run-time date check is added to confirmAction.",
+        "rationale": "Orchestrator's recorded choice under the user's standing instruction to apply best-guess decisions while away. It matches the existing connect entry and the deprecations registered by earlier slices, none of which has a run-time stop. The comments on confirmAction's `unattended` option, RESEND_UNATTENDED_DEPRECATION and DISCONNECT_CLAUDE_OTLP_UNATTENDED_DEPRECATION now state the release gate instead of a run-time stop; no test claimed a run-time stop."
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 316,
+      "title": "Raw error message logged unsanitized",
+      "problem": "The security guide's 'Data Sanitization for Logging' rule requires sanitizeLogArgs() on every log call. checkProjectAccess() passes { error: error.message } from a failed fetchCodeMieUserInfo(credentials.apiUrl, credentials.cookies, ...) straight to logger.debug.",
+      "impact": "The message of a request made with the SSO cookies can carry the request URL or response text into the debug log unredacted; the logging rule is a blocking standard.",
+      "recommendation": "Wrap the payload: logger.debug('[connect] project access not checked', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) })).",
+      "status": "resolved",
+      "check_notes": "connect-destination.ts checkProjectAccess now logs through ...sanitizeLogArgs({ error }).",
+      "fix": {
+        "change": "checkProjectAccess logs the failed user-info error through sanitizeLogArgs.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1289,
+      "title": "App routing never stops on the removal date",
+      "problem": "Behaviour 7 says routing Claude Desktop and the VS Code extension by --claude-otlp stops on the removal date. The change registers CLAUDE_OTLP_APP_ROUTING_DEPRECATION and prints the notice; nothing compares the date, so the aggregate keeps routing the apps after 2026-12-31 until the code is removed.",
+      "impact": "The spec's stop is not implemented at run time; whether the release gate (findPastDue) forcing the removal in code is the intended mechanism needs the author's answer.",
+      "recommendation": "Decide whether 'routing by --claude-otlp stops on the removal date' requires a run-time date check that drops the aggregate's app routes after 2026-12-31, or is met by the release gate (findPastDue) forcing the removal in code; record the answer, and add the check if it is the first.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence with outcome and rationale: routing stops by the release gate forcing the removal in code; the comment on CLAUDE_OTLP_APP_ROUTING_DEPRECATION says so. Same provenance as CR-003: the orchestrator's recorded best guess.",
+      "fix": {
+        "change": "Decision recorded: the release gate (findPastDue) is the stop, no run-time date check; the comment on CLAUDE_OTLP_APP_ROUTING_DEPRECATION says so.",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "\"Routing by --claude-otlp stops on the removal date\" is met by the release gate (findPastDue) forcing the removal of the aggregate's app routing in code. No run-time date check drops the app routes after 2026-12-31.",
+        "rationale": "Orchestrator's recorded choice under the user's standing instruction to apply best-guess decisions while away; the same mechanism as CR-003 and as every deprecation already registered. The comment on CLAUDE_OTLP_APP_ROUTING_DEPRECATION now states the release gate instead of a run-time stop."
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 318,
+      "title": "Failed Desktop check listed as routed",
+      "problem": "Behaviour 9 requires an app whose check failed to be listed as 'could not be checked'. planAggregateDisconnect() plans Claude Desktop with check 'routed' whenever isMemberConfigured answers true, and the comment beside it states that a failed read already counts as configured; only the extension editions can be 'unchecked'.",
+      "impact": "The list shown before the question states as fact that Claude Desktop is routed when its config could not be read; the user confirms a removal on wrong information.",
+      "recommendation": "Tell a failed Claude Desktop config read from a configured one and plan it with check 'unchecked', so plannedAppLines prints '(could not be checked)' for it as it does for the extension editions.",
+      "status": "resolved",
+      "check_notes": "memberConfiguration answers 'unchecked' for a failed read (analytics-clients.ts); planAggregateDisconnect plans Claude Desktop with check 'unchecked' (disconnect-orchestrator.ts:322) and plannedAppLines prints '(could not be checked)'. Test added.",
+      "fix": {
+        "change": "New three-valued memberConfiguration() (configured / absent / unchecked); planAggregateDisconnect plans a Claude Desktop whose config read failed as 'unchecked', so it is listed '(could not be checked)'.",
+        "test": "disconnect-orchestrator.test.ts 'Claude Desktop whose config read fails: listed as could not be checked, asked about, removed on Confirm'"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/doctor/delivery-sections.ts",
+      "line": 163,
+      "title": "On hold rows not derived from session list",
+      "problem": "Behaviour 1 (totals) says the doctor's On hold rows become counts by state over the same list. Per the acceptance, blind and edge lenses the rows and their byte amounts still come from the daemon's heldByReason reply; only the work_consent_required row gets a session count, read by the CLI from files at a later moment and over a different scope (root and all segments, by state rather than by hold reason).",
+      "impact": "One row pairs bytes and a session count from two sources and moments, and shows bytes with no count when the scan fails. Reachability unconfirmed: delivery-sections.ts was not opened (budget).",
+      "recommendation": "Derive the On hold rows and their counts from the session lines by state (one report per doctor run), or omit the count when the list could not be read and label the byte amounts as the daemon's.",
+      "status": "resolved",
+      "check_notes": "The recommendation's second option: deliverySections passes 'unread' when the report is failed and the On hold row prints 'session count could not be read; the amount above is the proxy daemon's' instead of a count. Byte amounts stay the daemon's, now labelled.",
+      "fix": {
+        "change": "The doctor's On hold row prints no count when the session list could not be read and says the amount above is the proxy daemon's; doc comments name the two sources.",
+        "test": "doctor-compose.test.ts 'a session list that could not be read: the row says so instead of a count, and whose amount it is'"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/index.ts",
+      "line": 453,
+      "title": "disconnect --yes wiring is untested",
+      "problem": "Regression gap: the new `proxy disconnect --yes` option and its forwarding `yes: Boolean(opts.yes)` into disconnectTargets are not exercised through the command. Evidence per the verification lens: every disconnect expectation in connect-wiring.test.ts pins `yes: false`; the orchestrator test passes yes: true directly, bypassing the command.",
+      "impact": "Consumer: the `proxy disconnect` action. If the option is dropped or forwarded as false, the replacement the CHANGELOG names (`disconnect --claude-otlp --yes`) fails or still asks, with all tests green. Reachability unconfirmed: index.ts and the test were not opened (budget).",
+      "recommendation": "In connect-wiring.test.ts parse ['disconnect', '--claude-otlp', '--yes'] through createProxyCommand() and expect disconnectTargets to have been called with an object containing yes: true.",
+      "status": "resolved",
+      "check_notes": "connect-wiring.test.ts parses ['disconnect','--claude-otlp','--yes'] and expects disconnectTargets with yes: true. The finding's path proxy/index.ts is not in changed_files; read at HEAD it declares --yes (line 453) and forwards yes: Boolean(opts.yes) (line 504). Not run by this round.",
+      "fix": {
+        "change": "Test only: `proxy disconnect --claude-otlp --yes` parsed through createProxyCommand() reaches disconnectTargets with yes: true.",
+        "test": "connect-wiring.test.ts 'routes `proxy disconnect --claude-otlp --yes` to disconnectTargets with yes: true'"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 48,
+      "title": "Sent sessions still queued have no line",
+      "problem": "Behaviour 1 / AC1 require a line for every session the queue still holds, and AC2 requires the line to show the last delivery time. spoolSessionsHere() keeps a spool session only when facts.unsentBytes > 0, so a session that is sent but still in the spool has no line, the table's last row ('Nothing unsent -> no state', session-state.ts:119) can never apply to a spool session, and a session whose accepted batch left nothing unsent drops out before its delivery time can be shown. A test pins this behaviour.",
+      "impact": "status and doctor cannot show the delivery time of a fully delivered session, which is the case AC2 describes.",
+      "recommendation": "List every session the spool still holds, including one with nothing unsent (state null, 'no state'), so the line shows its last delivery; update the test 'leaves out a session with nothing unsent'.",
+      "status": "resolved",
+      "check_notes": "spoolSessionsHere keeps every session the spool holds (session-lines.ts:47); a drained one renders 'no state' with its last delivery (stateText, line 215). The old test was replaced by one asserting the line.",
+      "fix": {
+        "change": "spoolSessionsHere lists every session the spool still holds, one with nothing unsent included (state null, 'no state', with its last delivery).",
+        "test": "session-lines.test.ts 'lists a session the spool still holds with nothing unsent: no state, with its last delivery'"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 170,
+      "title": "One malformed session empties the report",
+      "problem": "collect() calls lineOf() for each session with no per-session guard, and projectSessionLines() answers an empty list on any throw. Throws reachable from one session's files: named() calls value.trim() on values read from JSON (a pending entry's fields.project is not checked to be a string, owner-pending.ts:112); HOLD_ROWS[reason] / FAILURE_ROWS[reason] are called with a reason read from a status file (session-state.ts:115,117), so a reason this build does not know is 'undefined is not a function'; new Date(lastDeliveryAt).toISOString() (line 133) and retryRow's new Date(nextAt).toISOString() (session-state.ts:97) throw RangeError on an out-of-range number; readSessionDestination(id) is unguarded.",
+      "impact": "A single malformed or newer-format session blanks every session line and every held count in status and doctor. Trigger: a status or queue file written by a daemon of another version, or a damaged file; whether the status reader normalises unknown reasons was not confirmed, so reachability is unconfirmed.",
+      "recommendation": "Guard each session: wrap the lineOf call in try/catch that logs a sanitized debug entry and skips (or emits an 'unknown' line for) that session; make named() accept unknown and test typeof string; look the hold and failure rows up with a fallback to notSent(reason); bound the two toISOString() calls.",
+      "status": "resolved",
+      "check_notes": "guardedLineOf wraps each session (line 151) and emits a not_sent / session_unreadable line; named() accepts unknown; HOLD_ROWS and FAILURE_ROWS lookups fall back; isoTime bounds both toISOString calls.",
+      "fix": {
+        "change": "Per-session guard in collect() (an unreadable session keeps a 'not sent' line, reason session_unreadable); named() accepts unknown; hold and failure rows fall back for an unknown reason; ISO times are bounded by isoTime().",
+        "test": "session-lines.test.ts 'one malformed session does not empty the report ...'; session-state.test.ts 'a hold or failure reason this build does not know ...' and 'a retry time outside the date range ...'"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 189,
+      "title": "Raw error message logged unsanitized",
+      "problem": "The security guide's 'Data Sanitization for Logging' rule requires sanitizeLogArgs() before logging. projectSessionLines() interpolates a raw error.message into the logger.debug string; the collect() failure can come from credential, identity, stored-destination or spool reads. The sibling log in local-doctor.ts:241 is sanitized.",
+      "impact": "An unsanitized error message from identity and destination reads reaches the debug log; the logging rule is a blocking standard.",
+      "recommendation": "Log the message as a sanitized argument: logger.debug('[session-lines] unavailable', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })).",
+      "status": "resolved",
+      "check_notes": "projectSessionLines logs '[session-lines] unavailable' with ...sanitizeLogArgs({ err }) (session-lines.ts:204); the per-session log does the same.",
+      "fix": {
+        "change": "projectSessionLines logs the failure message as a sanitizeLogArgs argument, no longer interpolated into the text.",
+        "test": "session-lines.test.ts 'a read that fails is marked failed, and its message is logged as a sanitized argument'"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 8,
+      "title": "Exported session types lack JSDoc",
+      "problem": "The code-quality guide requires JSDoc on all public APIs. The exported SessionStateId, SessionFacts, SessionVerdict and SessionLine of this new file carry none (only trailing line comments on some fields) and the file has no header comment, while SessionReport and sessionState() in the same file are documented.",
+      "impact": "A documented project rule is unmet in a new module whose types are the --json contract of status; no automated gate was shown to enforce it.",
+      "recommendation": "Add a one-line JSDoc block above each of SessionStateId, SessionFacts, SessionVerdict and SessionLine.",
+      "status": "resolved",
+      "check_notes": "session-state.ts has a file header and a JSDoc line above SessionStateId, SessionFacts, SessionVerdict and SessionLine.",
+      "fix": {
+        "change": "File header and JSDoc added for SessionStateId, SessionFacts, SessionVerdict and SessionLine.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 67,
+      "title": "Status omits the resend step after consent",
+      "problem": "Behaviour 3's consent row carries the text 'resend once a yes stands' with no 'doctor:' prefix, so it belongs to both commands. HOLD_ROWS.work_consent_required stores it as doctorDetail, which stateText() prints with doctor: true only (session-lines.ts:199-204); status prints the grant command alone, and a test asserts that.",
+      "impact": "A user who follows status grants the consent and is not told that held sessions stay held until `codemie proxy analytics resend` runs.",
+      "recommendation": "Print the consent row's resend step in status too (carry it in the verdict's command or reason text rather than doctorDetail), and update the status text assertion that expects the grant command alone.",
+      "status": "resolved",
+      "check_notes": "The consent row's command is now '<grant>, then <resend> once a yes stands' with no doctorDetail, so status and doctor both print it; the status, doctor and state tests were updated.",
+      "fix": {
+        "change": "The consent row's command is 'codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands', so status prints the resend step too; it is no longer a doctor-only detail.",
+        "test": "session-state.test.ts 'work_consent_required: ... the command carries the resend step'; session-lines.test.ts 'status and doctor both print the resend step ...'; analytics-status.test.ts and doctor-compose.test.ts fixtures updated"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 91,
+      "title": "Generic Error thrown at module load",
+      "problem": "AGENTS.md Common Pitfalls and the git-workflow review checklist forbid throwing a generic Error. The module-load guard does `throw new Error('session-state: no row for hold reason ...')`. The module is imported by status, doctor, the project report and the local mode, so the throw would fail every one of those commands at import; HOLD_ROWS is already typed Record<HoldReason, HoldRow>, which makes the loop redundant.",
+      "impact": "A documented project rule is broken in a new file, and the guard's failure mode is a whole-command crash rather than one line.",
+      "recommendation": "Drop the runtime loop (Record<HoldReason, HoldRow> already enforces completeness at compile time), or throw a project error class such as ConfigurationError.",
+      "status": "resolved",
+      "check_notes": "The module-load loop and its generic Error are removed; Record<HoldReason, HoldRow> keeps completeness at compile time and an unknown reason reads as not sent.",
+      "fix": {
+        "change": "The load-time loop throwing a generic Error is removed; Record<HoldReason, HoldRow> enforces completeness at compile time.",
+        "test": "session-state.test.ts 'every hold reason has a state' (existing)"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/local-doctor.ts",
+      "line": 56,
+      "title": "Local sessions group membership untested",
+      "problem": "Regression gap: LOCAL_GROUPS 'Local analytics' ids changed from ['local'] to ['local', 'sessions'], the only thing that makes the local mode's `sessions` sections render in `codemie proxy doctor`. Evidence per the verification lens: tests assert the sections exist in extraSections() and the local plan's group titles, never that 'sessions' belongs to a local group.",
+      "impact": "Consumer: the doctor group renderer (doctor/command.ts:51). Reverting the ids leaves the local session lines produced and never printed, with all tests green. Reachability unconfirmed: the lines were not opened (budget).",
+      "recommendation": "Add to the local plan's tests: the groups whose ids include 'sessions' are exactly ['Local analytics'], mirroring the backend assertion in doctor-compose.test.ts.",
+      "status": "resolved",
+      "check_notes": "local-doctor.test.ts asserts the groups whose ids include 'sessions' are exactly ['Local analytics']. Not run by this round.",
+      "fix": {
+        "change": "Test only: the local plan's groups whose ids include 'sessions' are exactly ['Local analytics'].",
+        "test": "local-doctor.test.ts 'the `sessions` sections belong to the Local analytics group, and to no other'"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/local-doctor.ts",
+      "line": 187,
+      "title": "Process-wide spool root swapped across await",
+      "problem": "localSpoolSessionIds() saves spoolBaseRoot(), calls useSpoolRoot(localSpoolRoot()), awaits listSessionIds(), then restores. namedRoot is module state (spool-paths.ts:7,18), documented as set by an analytics plugin at start 'and by nothing else'. Any spool read running in the same process during the await resolves against the local spool; two overlapping calls make the second save the local root as 'previous' and leave it in place; and when no root was named, the restore pins the proxy path computed at call time.",
+      "impact": "Other spool readers of the same process can read the wrong directory, and the process can be left on the local root. Trigger: two localSessionReport() calls overlapping (the plan's sessionLines and extraSections both call it); whether they run concurrently was not confirmed, so reachability is unconfirmed.",
+      "recommendation": "Read the local spool by explicit path (list the files of localSpoolRoot() directly, or give listSessionIds a root parameter) instead of calling useSpoolRoot() around an await.",
+      "status": "resolved",
+      "check_notes": "localSpoolSessionIds reads by path through the new listSessionIdsIn(localSpoolRoot()); useSpoolRoot is no longer called around an await. A test runs two overlapping reports and checks the root is not named.",
+      "fix": {
+        "change": "New listSessionIdsIn(root) in spool-paths.ts; the local doctor reads the local spool by path and no longer calls useSpoolRoot() around an await.",
+        "test": "local-doctor.test.ts 'reading the local spool leaves the spool root of this process as it was'"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-hold-releaser.ts",
+      "line": 22,
+      "title": "Folder-consent wording and lookup remain",
+      "problem": "AC17 says no code or text remains for folder-consent wording in resend. The releaser resend runs keeps the comment 'No stored folder (recorded by an older build): only the all-folders consent can cover it' and still calls lookupConsent(..., record.session_folder), while the user-facing texts (KEPT_TEXT, the grant hint, the doctor Fix line) now say 'no consent covers its project' and 'grant the consent for the project first'.",
+      "impact": "The AC is unmet as written, and a session not covered for a folder reason is told to grant a project consent that may not release it. What lookupConsent does with an absent folder was not read, so that second effect is unconfirmed.",
+      "recommendation": "Remove the all-folders comment and make the releaser's lookup match the project-only texts; if a session recorded without a folder is still covered only by an all-folders consent, keep that fact in the kept reason instead of telling the user to grant a project consent.",
+      "status": "resolved",
+      "check_notes": "The all-folders comment is gone and the header comment states the lookup order. lookupConsent (consent-store.ts:141-143) answers a project yes in any folder, so the 'grant the consent for the project' text holds; the session folder is still passed for agreements stored by older CLIs.",
+      "fix": {
+        "change": "The all-folders comment and the folder wording are removed from the releaser; its lookup stays the stamp's own, with a test proving that the consent granted for the project releases a session recorded without a folder (so the project-only texts are true for it).",
+        "test": "work-consent-publication.test.ts 'a session recorded by an older build is released by the consent granted for its project'"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.ts",
+      "line": 184,
+      "title": "Backend rejection hidden by a sooner retry",
+      "problem": "Behaviour 3 / AC5: first match wins, and delivery_rejected ('Rejected by backend') stands above the other pending failures. sessionDeliveryFacts() reduces the per-stream live failures to the single one that retries first, so a session with delivery_rejected on one stream and a sooner-retrying failure on another reaches sessionState() with the other reason and reads 'Not sent yet'. A test asserts that selection.",
+      "impact": "A session the backend refused is shown as merely not sent. Trigger: two streams of one session failing at once, one of them rejected; whether a rejected record stays live beside another was not confirmed (liveDelivery not read), so reachability is unconfirmed.",
+      "recommendation": "Pick the failure by the table's order, not by retry time: prefer a live delivery_rejected record over the others, then the one that retries first; update the test 'answers the live failure that retries first'.",
+      "status": "resolved",
+      "check_notes": "sessionDeliveryFacts picks the failure with failureBefore: delivery_rejected first, then the sooner retry (delivery-summary.ts). Test added for a rejection beside a sooner-retrying failure.",
+      "fix": {
+        "change": "sessionDeliveryFacts picks the failure in table order: a live delivery_rejected record before any other, then the sooner retry.",
+        "test": "delivery-summary.test.ts 'answers a backend rejection before a failure of another stream that retries sooner'"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.ts",
+      "line": 314,
+      "title": "Hooks answer accepting nothing is stamped",
+      "problem": "Behaviour 2: an answer that accepts none does not set lastDeliveryAt. A hooks 2xx with accepted: 0 and no reason is decoded as kind 'ok' with accepted 0 (response.ts:202); acknowledge() stamps for kind 'ok' whenever there is no reason and never looks at o.accepted. Same root cause as CR-020.",
+      "impact": "status and doctor show a last delivery time for a batch of which the backend accepted no record.",
+      "recommendation": "Do not stamp when the answer states accepted: 0: add `o.accepted !== 0` to the accepted-time condition in acknowledge, with a test for a hooks 2xx carrying accepted 0 and no reason.",
+      "status": "resolved",
+      "check_notes": "acceptedSome returns o.accepted !== 0 for kind 'ok' (forwarder.ts:328), so a hooks answer with accepted 0 and no reason is not stamped. Test added.",
+      "fix": {
+        "change": "acknowledge does not stamp lastDeliveryAt for an accepted answer that states accepted: 0.",
+        "test": "forwarder.test.ts 'does not stamp it for a hooks answer that accepts nothing and names no reason'"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.ts",
+      "line": 314,
+      "title": "OTLP partial success never stamps delivery",
+      "problem": "Behaviour 2 / AC2: an answer that accepts some records and rejects others counts as a delivery. An OTLP partial success with rejected > 0 is decoded as kind 'discarded' (response.ts:207-208), and acknowledge() stamps only for kind 'ok', so the `o.rejected < records` clause is dead: no 'ok' outcome carries a rejected count. The OTLP callers also pass records = 1 (lines 503 and 548) for a byte window that can hold many records, so the comparison could not recognise partial acceptance even if it ran.",
+      "impact": "A partly accepted OTLP batch leaves 'no delivery recorded' on the session line although the backend took part of it.",
+      "recommendation": "Stamp a partly accepted OTLP batch: treat kind 'discarded' with a rejected count below the batch's record count as accepted, and pass the real record count of the payload from forwardOtelStream and forwardOtelJsonStream instead of the literal 1.",
+      "status": "resolved",
+      "check_notes": "acceptedSome stamps kind 'discarded' when rejected < records (forwarder.ts:329); both OTLP callers pass countOtlpRecords(...) instead of 1, and an unreadable payload is not stamped. response.ts:207 carries the rejected count. Tests added.",
+      "fix": {
+        "change": "A partial OTLP success (decoded as a discard) stamps lastDeliveryAt when it rejected fewer records than the batch carried; the OTLP callers pass the real record count from the new countOtlpRecords() (log records, spans, metric data points; JSON and protobuf).",
+        "test": "forwarder.test.ts 'an OTLP partial success of a two-record batch, ...' (two cases); otlp-record-count.test.ts"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "CHANGELOG.md",
+      "title": "CHANGELOG edited ahead of slice 3c",
+      "problem": "The spec's non-goal leaves docs and CHANGELOG to slice 3c; the diff adds three rows to the CHANGELOG deprecation table.",
+      "impact": "No behaviour consequence; correct only if the author meant the rows to ship with the code that registers them. CHANGELOG.md was not opened.",
+      "recommendation": "Question: are the three deprecation rows meant to land in this slice (for example because a check ties the table to the registry), or should they move to 3c?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "CHANGELOG.md",
+      "title": "Deprecation notice period under one month",
+      "problem": "Three behaviours are newly deprecated with the shared removal date 2026-12-31 (deprecation.ts:18); shipped in December 2026, unattended scripts get under a month of notice.",
+      "impact": "No behaviour consequence today; the task asks to deprecate released flags with notice, and how long that notice must be is the author's call.",
+      "recommendation": "Question: is the shared 2026-12-31 date intended for these three new entries, or do they need a later removeOn?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "CHANGELOG.md",
+      "title": "Deprecation table recommends deprecated routing",
+      "problem": "The new row deprecating --claude-otlp routing of Claude Desktop and the VS Code extension sits above an existing row that recommends --claude-otlp because it also connects those apps, with the same removal date.",
+      "impact": "A reader following the older row adopts the behaviour the new row deprecates. Documentation only; CHANGELOG.md was not opened, reachability unconfirmed.",
+      "recommendation": "Reword the existing --claude-code-otlp row so it no longer recommends --claude-otlp for routing the apps.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/evidence/owner-pending.ts",
+      "line": 103,
+      "title": "Pending queue parsed whole with loose validation",
+      "problem": "listPendingOwnerEntries() parses and keeps every queue entry in full, events included, to obtain a session id and a project, and accepts any object (an array too) as fields.",
+      "impact": "No behaviour consequence today: the queue is capped by OWNER_PENDING_MAX_BYTES; a malformed entry is listed with an unknown project. Trigger: a large queue on every status and doctor run.",
+      "recommendation": "Return only session_id, fields and binding, and skip an entry whose fields is an array.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/analytics-project-report.test.ts",
+      "title": "Mocks of unused helpers left in test",
+      "problem": "The report no longer imports countPendingOwnerSessions and summarizeSpoolDelivery, yet the test still mocks both and sets return values; countPendingOwnerSessions (owner-pending.ts:85) may be left without a caller.",
+      "impact": "Dead code with no behaviour consequence; the mocks assert nothing. The test file was not opened, reachability unconfirmed.",
+      "recommendation": "Remove the two mocks, and countPendingOwnerSessions if nothing else calls it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/session-lines.test.ts",
+      "title": "Tests leave process-wide state set",
+      "problem": "session-lines.test.ts calls useSpoolRoot(base) in beforeEach and never restores it; the disconnect tests spy on process.stderr.write with no visible restore.",
+      "impact": "Later tests in the same worker can read the wrong spool root. Trigger: test ordering within one worker; the files were not opened, reachability unconfirmed.",
+      "recommendation": "Restore the spool root and the stderr spy in afterEach.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 105,
+      "title": "Unreadable-destination held count is untested",
+      "problem": "Regression gap: unreadableFinding() now takes its count from held('waiting_login'); the test of that branch asserts the file path and the fix command only, per the verification lens.",
+      "impact": "Consumer: analyticsProjectFindings. A wrong state passed in this one branch would ship unnoticed. Trigger: a home whose destination file is unreadable, an uncommon state.",
+      "recommendation": "In the unreadable-destination test give one waiting_login and one waiting_consent line and expect '(1 session(s) held)'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 101,
+      "title": "Session held in two places counted twice",
+      "problem": "When the same session id is held in the spool root and in the signed-in segment, the dry run may answer it twice and the list, the question and the Released total count it twice.",
+      "impact": "A wrong count in the confirmation. Trigger: one id present in two spool locations; hold-release.ts was not read, reachability unconfirmed.",
+      "recommendation": "Dedupe the dry-run verdicts by session id before listing and pass unique ids to the real run.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 119,
+      "title": "Decline hides sessions that cannot be released",
+      "problem": "On Decline resendHeld() prints 'Nothing was released.' and returns; the kept, busy and unavailable verdicts of the dry run and the consent grant hint are never shown.",
+      "impact": "The user is not told which sessions need a consent. Trigger: declining a run with both releasable and kept sessions; workaround: run the command again.",
+      "recommendation": "On Decline print the not-released verdicts of the dry run before 'Nothing was released.'",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 123,
+      "title": "Confirmed session can vanish from the summary",
+      "problem": "A shown session that the real run no longer returns (its hold cleared between the dry run and the Confirm) drops out of the summary without a line.",
+      "impact": "The summary reports fewer released sessions than were confirmed. Trigger: a proxy pass between the list and the answer; hold-release.ts was not read, reachability unconfirmed.",
+      "recommendation": "Print 'no longer held' for each shown id the real run did not return.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/confirm-action.ts",
+      "line": 7,
+      "title": "Shared prompt helper imports connect-destination",
+      "problem": "confirmAction() asks through confirmReplace imported from connect-destination.ts, so resend and the disconnect orchestrator now statically depend on the connect modules; disconnect-orchestrator already notes a load-order cycle with client-targets.ts.",
+      "impact": "No behaviour consequence today; a wider import graph for a small prompt helper.",
+      "recommendation": "Move confirmReplace into confirm-action.ts and import it from there in connect-destination.ts.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/confirm-action.ts",
+      "line": 24,
+      "title": "Piped stdin may reach the prompt",
+      "problem": "If isNonInteractiveEnvironment() answers false while stdin is not a TTY, confirmAction() opens the inquirer prompt, which can hang or reject with an error confirmReplace rethrows.",
+      "impact": "A piped run could hang instead of taking the unattended path. isNonInteractiveEnvironment() was not read, reachability unconfirmed.",
+      "recommendation": "Confirm that isNonInteractiveEnvironment() covers a non-TTY stdin, or add `!process.stdin.isTTY` to the unattended branch.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 263,
+      "title": "destinationOfProfile now returns credentials",
+      "problem": "The exported destinationOfProfile() changed its return type from DestinationValue to { destination, credentials }, so the verified cookies now travel to every caller.",
+      "impact": "No behaviour consequence seen: the one caller read (line 384) destructures both, and the type checker catches the rest. Other callers were not searched, reachability unconfirmed.",
+      "recommendation": "Keep the credentials internal: split a private helper that returns both and leave the exported function returning the destination.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 307,
+      "title": "Sign-in page answered 200 passes unchecked",
+      "problem": "A user-info answer of 200 with an HTML sign-in page makes JSON.parse throw a SyntaxError (codemie-auth-helpers.ts:332), which is not a CodeMieUserInfoError, so an expired login is reported as 'access was not checked' and the destination is saved.",
+      "impact": "An expired login is saved as a destination. Trigger: a deployment that serves its sign-in page with 200 rather than a redirect; reachability unconfirmed.",
+      "recommendation": "Treat a 2xx body that is not JSON as a refused login, or name it separately from a network failure.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 387,
+      "title": "Access check precedes the replace question",
+      "problem": "When replacing a stored destination, checkProjectAccess() runs (up to 5 s, and may stop connect) before the replace question the user might decline.",
+      "impact": "A wait and a possible hard stop for a change the user was about to decline. Trigger: connect --profile onto a different destination; workaround: none needed, nothing is saved.",
+      "recommendation": "Ask the replace question first, or state in the error that the stored destination is unchanged.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1289,
+      "title": "Notice condition ignores the aggregate",
+      "problem": "The deprecation notice fires on routePlan.routed having an active member without an explicit route, with no check that the claude-otlp aggregate was given; the `as keyof` casts hide whether the member names match the key sets.",
+      "impact": "A run routing those apps by another path would print a notice naming a flag the user did not type. No such path was found in what was read, reachability unconfirmed.",
+      "recommendation": "Add the aggregate to the condition and type the route plan's members so the casts are not needed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1290,
+      "title": "Notice printed before the apps are routed",
+      "problem": "deprecate() runs before settingsSwitch.apply() and the dispatch, so the notice prints for a run whose routing then fails or is skipped.",
+      "impact": "A notice about routing the apps on a run that routed none. Trigger: a dispatch failure after the plan; no other consequence.",
+      "recommendation": "Call deprecate() after dispatch, when a routed member's result succeeded.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 319,
+      "title": "Unconfigured Desktop runs without being listed",
+      "problem": "A Claude Desktop that is found but not configured stays 'run', so disconnectClaudeDesktop() still runs although the list shown before the question did not name it.",
+      "impact": "No behaviour consequence seen: there is no route to remove. Trigger: Desktop installed and not routed.",
+      "recommendation": "Plan a found, unconfigured Desktop as 'nothing' so it prints 'nothing to disconnect' and is not run.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 359,
+      "title": "Edition state can change while the prompt is open",
+      "problem": "The edition plan is computed before the question; an extension routed while the prompt is open is reported as 'nothing to disconnect' and keeps its route.",
+      "impact": "A route left in place after a confirmed disconnect. Trigger: routing the extension during the open prompt, a rare sequence; workaround: run the command again.",
+      "recommendation": "Re-check isConnected() in disconnectExtensionEditions before printing 'nothing to disconnect'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-040",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 426,
+      "title": "Apps named by own flag still asked",
+      "problem": "The question and the unattended deprecation notice fire whenever the claude-otlp aggregate is present, also for apps the user named with --claude-desktop or --vscode-claude-code in the same run.",
+      "impact": "A notice and a question about apps the user named explicitly. Trigger: combining the aggregate with an app's own flag.",
+      "recommendation": "Pass the explicit routes as connect does and leave apps named by their own flag out of the question.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-041",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 426,
+      "title": "Other removal paths skip the question",
+      "problem": "The question is asked only when opts.aggregates includes claude-otlp; the same Desktop and extension routes removed through another path that sets those targets are removed without the list or the question.",
+      "impact": "Inconsistent confirmation between paths. No such path was confirmed (index.ts not read), reachability unconfirmed.",
+      "recommendation": "Confirm which options set those targets and whether each should ask.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-042",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 433,
+      "title": "Decline skips every target of the run",
+      "problem": "Declining the app question returns before every target, so other targets given in the same run (--codex-desktop, --copilot-otlp, --omp, the Claude Code hook connector) are skipped too; the command resolves true, and 'Nothing changed.' prints after planAggregateDisconnect already printed '<client>: nothing to disconnect.' lines.",
+      "impact": "AC15 says Decline changes nothing, which this does; whether that should cover targets unrelated to the question is the author's call.",
+      "recommendation": "Question: should Decline skip only the listed apps and go on with the other targets, or leave the whole run unchanged as it does now?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-043",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/doctor/backend-plan.ts",
+      "line": 70,
+      "title": "Rejected sessions never change doctor result",
+      "problem": "Every `sessions` section is status 'info', a session 'Rejected by backend' included, so a rejection never changes the doctor's result.",
+      "impact": "Correct only if the session lines are meant as a listing; backend-plan.ts was not opened.",
+      "recommendation": "Question: should a rejected session line be a warning in the doctor's result, or stay informational?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-044",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/doctor/backend-plan.ts",
+      "line": 70,
+      "title": "Session lines scanned three times per run",
+      "problem": "One doctor run reads the session lines up to three times (session sections, the delivery row, the project findings' counter), each a full spool and queue walk at a different moment.",
+      "impact": "Avoidable repeated work, and the listed sessions and the two counts of one report can disagree. Trigger: a session changing state during the run.",
+      "recommendation": "Read one report per doctor run and hand it to all three readers.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-045",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/doctor/compose.ts",
+      "line": 407,
+      "title": "Group with only session rows gets no own line",
+      "problem": "A group whose first id has no empty-group line and that holds only `sessions` sections renders the listings with no line of its own.",
+      "impact": "A formatting gap in the doctor output. compose.ts was not opened and no trigger was built, reachability unconfirmed.",
+      "recommendation": "Fall back to a generic info line when emptyGroupSection answers nothing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-046",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/doctor/delivery-sections.ts",
+      "line": 7,
+      "title": "Doctor imports helper from the report module",
+      "problem": "delivery-sections.ts imports sessionCountsByState from analytics-project-report.ts, a module that itself imports doctor types and the whole report's dependencies, for a five-line pure helper.",
+      "impact": "No behaviour consequence today; a dependency loop risk between doctor and the report.",
+      "recommendation": "Move sessionCountsByState beside the session types in session-state.ts.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-047",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 44,
+      "title": "Second copy of a session id is not reported",
+      "problem": "spoolSessionsHere() skips an id already seen, so a session id present in the root and in a segment (or in two segments) is reported from the first place only; the pending map likewise keeps the first binding in name order.",
+      "impact": "The other copy's unsent data and hold are not shown or counted. Trigger: one session id in two spool locations; whether that occurs was not confirmed, reachability unconfirmed.",
+      "recommendation": "Merge the facts of both locations for one id, or key the map by segment and id.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-048",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 48,
+      "title": "Never-sent stream keeps a session listed",
+      "problem": "A session is listed while unsentBytes > 0 across all streams; a stream that is queued but never sent in the session's send mode would keep the session listed as 'Not sent yet' with no end.",
+      "impact": "A stale line that never clears. No trigger was built from the code read, reachability unconfirmed.",
+      "recommendation": "Confirm whether any stream can stay queued unsent, and count only the streams the session's mode sends.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-049",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 107,
+      "title": "Signed out, a backend stop reads Not sent yet",
+      "problem": "The stop code is read only with a signed-in identity (key undefined otherwise), and an undefined stop code is treated as a local stop (session-state.ts:69-72), so a session the backend stopped shows 'Not sent yet (publication_stopped)'.",
+      "impact": "A backend rejection is under-reported. Trigger: running status signed out or under another account; workaround: sign in and run it again.",
+      "recommendation": "When no identity is available, say the stop reason could not be read instead of falling back to the local-stop row.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-050",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 49,
+      "title": "Command literals and state union duplicated",
+      "problem": "session-state.ts redeclares the connect, consent, resend and restart commands as local literals while the same constants are exported elsewhere, and SessionLine.state repeats the union instead of SessionStateId.",
+      "impact": "Duplication with no behaviour consequence today; the copies can drift.",
+      "recommendation": "Import the shared command constants and type SessionLine.state as SessionStateId | null.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-051",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 111,
+      "title": "Login URL placed unquoted in a command",
+      "problem": "The sign-in command is built as `codemie profile login --url ${storedLoginUrl}` from a value read out of the stored destination file with no quoting; text output passes it through sanitizeDisplayText, --json carries it raw.",
+      "impact": "A copy-paste command could break on a URL with shell characters. Trigger: an unusual login URL in the user's own stored destination, written by connect.",
+      "recommendation": "Quote the URL in the command text.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-052",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/__tests__/local-doctor.test.ts",
+      "title": "Unreadable-folder test covers ENOENT only",
+      "problem": "The test named 'never rejects: a folder that cannot be read gives an empty report' removes the folder, which is the ENOENT branch; the `throw error` branch for a folder that exists and cannot be read is not exercised.",
+      "impact": "The catch in localSessionReport() is untested for the case the test name states. The test file was not opened, reachability unconfirmed.",
+      "recommendation": "Add a case where readdir rejects with EACCES.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-053",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-doctor.ts",
+      "line": 204,
+      "title": "Unreadable folder drops spool sessions too",
+      "problem": "recentFolderSessions() rethrows any readdir error other than ENOENT, and localSessionReport() catches it around both reads, so the not-moved-yet spool sessions already listed are dropped as well.",
+      "impact": "An empty local report. Trigger: the analytics folder unreadable (EACCES), an uncommon state.",
+      "recommendation": "Catch the folder read on its own so the spool sessions are still reported.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-054",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/core/codemie-auth-helpers.ts",
+      "line": 281,
+      "title": "User-info error carries a new name",
+      "problem": "A non-2xx user-info answer is now a CodeMieUserInfoError whose name is 'CodeMieUserInfoError'; it still extends ConfigurationError, but a handler keyed on error.name === 'ConfigurationError' would no longer match.",
+      "impact": "A refused login could be treated as an unknown error by such a handler. No handler keyed on the name was searched for, reachability unconfirmed.",
+      "recommendation": "Check the handlers of fetchCodeMieUserInfo failures for comparisons on error.name.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-055",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/core/codemie-auth-helpers.ts",
+      "line": 372,
+      "title": "Administrator without listed project is blocked",
+      "problem": "projectMembership() answers from the two project arrays only; an account with isAdmin true whose project is not enumerated in either is 'not_member' and connect stops.",
+      "impact": "An administrator could be blocked from connecting. Whether the backend lists every project for administrators is not known, reachability unconfirmed.",
+      "recommendation": "Confirm the backend's answer for administrators and treat isAdmin as a member if the arrays are not exhaustive.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-056",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/core/codemie-auth-helpers.ts",
+      "line": 372,
+      "title": "Project match is case-sensitive",
+      "problem": "Membership is an exact includes(project) on untrimmed backend names against the trimmed profile value, while accountProjects() in the same function sorts case-insensitively.",
+      "impact": "Connect stops with 'does not hold project' for a project the account holds, and --yes does not bypass it. Trigger: a profile project typed with different case or spacing than the backend's name; workaround: `codemie setup`.",
+      "recommendation": "Compare trimmed names case-insensitively, as the sort beside it does, if the backend treats project names that way.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-057",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-hold-releaser.ts",
+      "line": 21,
+      "title": "Attached session reported released every run",
+      "problem": "A session whose record already has a consent_ref is answered 'released' by the dry run, so every later resend lists and counts it as released until the proxy sends it, although nothing is done for it.",
+      "impact": "A repeated 'Released N' for the same sessions. Trigger: running resend again before the proxy's next pass, or with the proxy stopped (the command then prints the start hint).",
+      "recommendation": "Answer an already-attached session with its own outcome text, for example 'already released, waiting for the proxy'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-058",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/hold-release.ts",
+      "title": "Session id filter scans the list per session",
+      "problem": "selected() scans options.sessionIds with includes once per listed session, and the dry-run branch runs before the cheap status pre-filter the real run uses.",
+      "impact": "Avoidable repeated work with no realistic user impact at spool sizes seen. hold-release.ts was not opened, reachability unconfirmed.",
+      "recommendation": "Build a Set of the ids once and apply the status pre-filter to the dry run too.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-059",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.ts",
+      "line": 467,
+      "title": "Last delivery time can move backwards",
+      "problem": "advanceCursor() assigns lastDeliveryAt = acceptedAt while the cursor beside it is kept monotonic with Math.max.",
+      "impact": "The shown last delivery time can go back. Trigger: a clock step back or two acknowledgements written out of order, a rare sequence; the hunk was not opened, reachability unconfirmed.",
+      "recommendation": "Assign Math.max(previous ?? 0, acceptedAt).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "title": "Four source files exceed the 500-line rule",
+      "problem": "connect-orchestrator.ts (1447 lines), proxy/index.ts (548), otlp-spool/forwarder.ts (649) and otlp-spool/session-status.ts (524) break the code-quality guide's file-size rule; this change added 3 to 15 lines to each.",
+      "preexisting": "All four were already over the limit at the diff base (1433, 545, 639, 509 lines)."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/cli/commands/proxy/disconnect-orchestrator.ts",
+      "line": 401,
+      "title": "disconnectTargets() exceeds the 50-line rule",
+      "problem": "The function spans about 72 lines against the code-quality guide's function-size rule; this change added the 13-line plan and confirmation block.",
+      "preexisting": "It was about 59 lines, already over the limit, before this change."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Behaviour 1: status and doctor list every session the queue still holds, waiting first, one state per line",
+      "status": "partial",
+      "notes": "A spool session is listed only while it has unsent bytes (session-lines.ts:48); a sent session still queued has no line. See CR-009."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1 (one producer): one plan member, project and local implementation, keyed by session id, queue state wins",
+      "status": "pass",
+      "notes": "DoctorPlan.sessionLines; projectSessionLines and localSessionReport; sessionState checks pending first."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1 (totals): held counts and the doctor's On hold rows become counts by state over the same list",
+      "status": "partial",
+      "notes": "Destination findings use the list; the doctor's On hold rows still come from the daemon's byte totals. See CR-007."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1 (project): destination record, else the session's own recorded project, else unknown",
+      "status": "pass",
+      "notes": "lineOf project chain in session-lines.ts; covered by session-lines.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1 (environment): destination record, else stored destination's environment, root marked current, else unknown",
+      "status": "pass",
+      "notes": "lineOf environment and environmentIsCurrent in session-lines.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 1 (bound): text prints at most 50 session lines then how many more; --json carries all",
+      "status": "pass",
+      "notes": "SESSION_LINE_LIMIT = 50 in renderSessionLines; --json emits the full list."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: lastDeliveryAt written with the cursor for an accepted batch; partly accepted counts; accepts none does not",
+      "status": "partial",
+      "notes": "An OTLP partial success is not stamped; a hooks answer with accepted 0 and no reason is stamped. See CR-019, CR-020."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: one table from facts to (state, command), first match wins, used by both commands and the totals",
+      "status": "partial",
+      "notes": "A delivery_rejected failure is hidden by a sooner retry (CR-018); the consent row's resend step is doctor-only (CR-013)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: local mode lists spool sessions as not moved yet and folder sessions of the last 24 hours as moved",
+      "status": "pass",
+      "notes": "localSessionReport and recentFolderSessions in local-doctor.ts; 50-line bound via renderSessionLines."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5: proxy analytics status --json gains top-level sessions, always present; existing keys unchanged",
+      "status": "pass",
+      "notes": "showStatus adds sessions after the existing keys; analytics-status.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 6: access check when connect is about to save a destination; non-member and refused login stop",
+      "status": "pass",
+      "notes": "checkProjectAccess in connect-destination.ts, called only when the destination is not kept."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 7: --claude-otlp keeps routing the apps until 2026-12-31 with a registered notice; routing stops on that date",
+      "status": "partial",
+      "notes": "Notice registered and printed; nothing stops the routing on the date. See CR-005."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 8: resend shows the stored destination, lists dry verdicts, asks, releases only the ids shown; unattended stops after the date",
+      "status": "partial",
+      "notes": "confirmAction goes on for every unattended run, with no date condition. See CR-003."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 9: disconnect --claude-otlp lists routed apps and asks; a failed check is listed as could not be checked",
+      "status": "partial",
+      "notes": "A failed Claude Desktop check is listed as routed (CR-006); no stop after the removal date (CR-003)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: one line per queued session with project, environment and last delivery; held totals equal the line counts",
+      "status": "partial",
+      "notes": "A queued spool session with nothing unsent gets no line. See CR-009."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: after an accepted batch, partly accepted included, the line shows that time; a discard alone does not change it",
+      "status": "partial",
+      "notes": "A fully sent session drops out of the list (CR-009); an OTLP partial success is not stamped (CR-020)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: no usable login shows Waiting for login with the sign-in command; no saved destination, with codemie proxy connect",
+      "status": "pass",
+      "notes": "Pending branch of sessionState; bindingOf in session-lines.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: a governed session with no consent answer shows Waiting for consent with the consent command",
+      "status": "pass",
+      "notes": "HOLD_ROWS.work_consent_required in session-state.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a session the backend refused shows Rejected by backend with the reason; a local stop does not",
+      "status": "partial",
+      "notes": "A delivery_rejected failure is hidden when another stream's failure retries sooner. See CR-018."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: a session held for any other reason shows Not sent yet in status and the technical reason in doctor only",
+      "status": "pass",
+      "notes": "notSent() and doctorDetail in session-state.ts; stateText in session-lines.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: an older status shows no delivery recorded, unknown project shows unknown, older daemon shows unknown with restart",
+      "status": "pass",
+      "notes": "lastDeliveryText and renderLine in session-lines.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: local-folder machine: spool session not moved yet, folder session of the last 24 hours with its moved time",
+      "status": "pass",
+      "notes": "localSessionReport in local-doctor.ts; local-doctor.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: --json carries sessions in the Behaviour 5 shape, also with the daemon stopped; earlier keys unchanged",
+      "status": "pass",
+      "notes": "analytics-command.ts JSON output; key-order assertions in the status tests."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: connect with a project the account does not hold, or an expired login, stops with and without --yes",
+      "status": "pass",
+      "notes": "checkProjectAccess throws before any save; connect-destination.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: connect proceeds with the one-line note when the project list cannot be fetched for a network failure",
+      "status": "pass",
+      "notes": "membership unknown prints the notice and goes on."
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: connect --claude-otlp routes the apps as in 0.17.5 and prints the registered deprecation notice",
+      "status": "pass",
+      "notes": "Route planning untouched; deprecate() call in connect-orchestrator.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: resend in a terminal shows header and sessions, releases only after Confirm; --yes asks nothing",
+      "status": "pass",
+      "notes": "resendHeld passes the shown session ids to the real run."
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: resend unattended without --yes releases as in 0.17.5 and prints the deprecation notice",
+      "status": "pass",
+      "notes": "Non-interactive branch of confirmAction."
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: disconnect --claude-otlp lists routed apps and asks; Decline changes nothing; destination and consent remain",
+      "status": "pass",
+      "notes": "confirmAction before any removal in disconnect-orchestrator.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: Copilot sessions on a GitHub login are reported as before, with no consent question",
+      "status": "pass",
+      "notes": "No hunk touches the Copilot adapters; no new test covers it."
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: no code, text or test remains for folder-consent wording in resend or the doctor's consent remedy",
+      "status": "partial",
+      "notes": "The releaser resend runs keeps the all-folders comment and a folder-keyed lookup. See CR-017."
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: the project sent on proxied model requests has the same source as before",
+      "status": "pass",
+      "notes": "No hunk touches model-request attribution."
+    },
+    {
+      "kind": "spec",
+      "item": "AC19: real sessions in an isolated home show AC1, AC2, AC12 and AC14",
+      "status": "pending-stage-7",
+      "notes": "Execution evidence only."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no per-session lines in proxy status or after start/restart/connect",
+      "status": "pass",
+      "notes": "analyticsProjectSections stays separate from sessionSections."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: hold reasons, retention, retry, the sweep and intake destination recording are not changed",
+      "status": "pass",
+      "notes": "session-status.ts adds one field and one parameter only."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: the targets --claude-otlp implies and the explicit app flags' behaviour are not changed",
+      "status": "pass",
+      "notes": "Only the deprecation entry and the deprecate() call were added."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: docs and CHANGELOG are left to slice 3c",
+      "status": "fail",
+      "notes": "CHANGELOG.md gains three rows in the deprecation table. See CR-021 (question, not a required criterion)."
+    },
+    {
+      "kind": "spec",
+      "item": "Plan note: /v1/user at connect with a 5 s timeout and no retries; one three-valued membership function",
+      "status": "pass",
+      "notes": "ACCESS_CHECK_OPTIONS and projectMembership."
+    },
+    {
+      "kind": "spec",
+      "item": "Plan note: one helper beside confirmReplace for show / ask / --yes / no terminal",
+      "status": "pass",
+      "notes": "confirm-action.ts used by resend and disconnect."
+    },
+    {
+      "kind": "spec",
+      "item": "Plan note: acknowledge passes an explicit accepted time into the same advanceCursor write",
+      "status": "pass",
+      "notes": "forwarder.ts acknowledge; normalizeStatus parses the field."
+    },
+    {
+      "kind": "spec",
+      "item": "Plan note: the reason table is a full record over the hold reasons",
+      "status": "pass",
+      "notes": "HOLD_ROWS and FAILURE_ROWS are full Record types."
+    },
+    {
+      "kind": "spec",
+      "item": "Plan note: routeBillingLine and DELIVERY_REASONS stay",
+      "status": "pass",
+      "notes": "Neither was removed."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "11 subjects in 984faf60..HEAD match <type>(<scope>): <subject>; allowed types and scopes, under 100 chars, imperative, no ticket key."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: generic Error (session-state.ts:91), exported types without JSDoc, disconnectTargets() ~72 lines, four files over 500 lines grown, .then() in two places, type for an object shape."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "Unmet: raw error.message logged without sanitizeLogArgs at connect-destination.ts:316 and session-lines.ts:189. No other security defect seen in what was read."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 12 spec rows are partial or fail, and 2 decision_needed items remain (whether the three forms deprecated for 2026-12-31 must stop at run time: CR-003, CR-005). Reachability gap: the 30-call budget ended before doctor/delivery-sections.ts, the test files, hold-release.ts, local.ts and CHANGELOG.md were opened, so CR-002, CR-007, CR-008, CR-015 and part of the advisories keep their lens-derived grading. 59 findings (20 blocking, 39 advisory), 2 deferred to code-review-deferred.local.md (four files already over the 500-line rule; disconnectTargets() already over the 50-line rule), 23 dismissed.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "public-api",
+      "data-contract"
+    ]
+  }
+}

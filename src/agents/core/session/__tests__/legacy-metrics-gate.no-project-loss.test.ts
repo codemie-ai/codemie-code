@@ -8,7 +8,7 @@ vi.mock('@/agents/core/evidence/hook-identity.js', () => ({
 }));
 
 const { freezeLegacyMetricsConsent, legacyMetricsVerdict } = await import('../legacy-metrics-gate.js');
-const { connectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
 const { recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeAccepted } = await import('@/agents/core/evidence/accepted-marker.js');
 const { createStatus, writeStatus } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
