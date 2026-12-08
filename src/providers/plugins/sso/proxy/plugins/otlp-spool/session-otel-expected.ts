@@ -1,43 +1,54 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { OTEL_EXPECTING_AGENT_NAMES } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { streamFile } from './spool-paths.js';
 
-/** Positive results only: the wait is bounded and a positive result cannot flip back. */
-const expectedCache = new Map<string, true>();
-
-/** Drop the cached result for a session (session removed, or its id reused). */
-export function forgetSessionOtelExpected(sessionId: string): void {
-  expectedCache.delete(sessionId);
-}
+/** Positive results: the wait is bounded and a positive result cannot flip back. */
+const expectedCache = new Set<string>();
+/** Negative results, valid while the hooks file keeps the same size and mtime. */
+const notExpectedCache = new Map<string, string>();
 
 /**
  * Whether OTEL is expected for a session, from the agent names in its whole hooks file (not from
- * the cursor, so an already-sent prefix cannot hide the agent). A line with no readable string
- * `agentName` counts as expected, as does a listed agent. A missing or empty file is not expected.
+ * the cursor, so an already-sent prefix cannot hide the agent). A line marked `otel: false` is not
+ * expected. A line with no readable string `agentName` counts as expected, as does a listed agent.
+ * A missing or empty file is not expected; any other read error keeps the wait and is never cached.
  */
 export async function sessionOtelExpected(sessionId: string): Promise<boolean> {
   if (expectedCache.has(sessionId)) return true;
+  const path = streamFile(sessionId, 'hooks');
+  let fingerprint: string;
   let content: string;
   try {
-    content = await readFile(streamFile(sessionId, 'hooks'), 'utf8');
-  } catch {
-    return false;
+    const info = await stat(path);
+    fingerprint = `${info.size}:${info.mtimeMs}`;
+    if (notExpectedCache.get(sessionId) === fingerprint) return false;
+    content = await readFile(path, 'utf8');
+  } catch (error) {
+    return !isMissing(error);
   }
   for (const line of content.split('\n')) {
     if (line.trim() === '') continue;
     if (lineExpectsOtel(line)) {
-      expectedCache.set(sessionId, true);
+      expectedCache.add(sessionId);
+      notExpectedCache.delete(sessionId);
       return true;
     }
   }
+  notExpectedCache.set(sessionId, fingerprint);
   return false;
+}
+
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 }
 
 function lineExpectsOtel(line: string): boolean {
   try {
     const parsed: unknown = JSON.parse(line);
-    const name = parsed !== null && typeof parsed === 'object' ? (parsed as { agentName?: unknown }).agentName : undefined;
-    return typeof name !== 'string' || OTEL_EXPECTING_AGENT_NAMES.includes(name);
+    if (parsed === null || typeof parsed !== 'object') return true;
+    const { agentName, otel } = parsed as { agentName?: unknown; otel?: unknown };
+    if (otel === false) return false;
+    return typeof agentName !== 'string' || OTEL_EXPECTING_AGENT_NAMES.includes(agentName);
   } catch {
     return true;
   }

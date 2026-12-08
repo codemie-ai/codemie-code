@@ -297,8 +297,8 @@ describe('processSessionTick (project gate)', () => {
       await processSessionTick(SESSION, credentials);
     }
 
-    beforeEach(async () => {
-      (await import('../session-otel-expected.js')).forgetSessionOtelExpected(SESSION);
+    beforeEach(() => {
+      vi.resetModules(); // drops the per-session OTEL-expected cache between tests
     });
 
     afterEach(() => {
@@ -312,6 +312,80 @@ describe('processSessionTick (project gate)', () => {
 
       expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
       expect((await readStatusRaw()).waitTicks).toBe(0);
+    });
+
+    it('forwards a Cowork-style line (claude-code-otlp, otel:false) on the first tick', async () => {
+      const { forwardSession } = await import('../forwarder.js');
+      const event = JSON.stringify({ type: 'agent.tool.end', session_id: SESSION, codemie_project_name: 'A' });
+      await tickBound(JSON.stringify({ agentName: 'claude-code-otlp', otel: false, hookEvent: event }) + '\n');
+
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+    });
+
+    it('sends hooks and OTEL together for claude-code-otlp when OTEL arrives within the wait', async () => {
+      const { forwardSession } = await import('../forwarder.js');
+      await tickBound(hookLine('A', 'claude-code-otlp'));
+      expect(forwardSession).not.toHaveBeenCalled();
+
+      await seed({ [`${SESSION}.otel_logs.bin`]: 'abcde' });
+      const { processSessionTick } = await import('../tick-processor.js');
+      await processSessionTick(SESSION, credentials);
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, false, credentials, undefined, expect.anything());
+    });
+
+    it('never forwards an OTEL-only session, whatever the hooks expectation', async () => {
+      const { forwardSession } = await import('../forwarder.js');
+      process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+      const { writeStatus, createStatus } = await import('../session-status.js');
+      const { processSessionTick } = await import('../tick-processor.js');
+      const { hooksOnlyWaitTicks } = await import('../spool-config.js');
+      await seed({ [`${SESSION}.otel_logs.bin`]: 'abcde' });
+      await writeStatus(SESSION, { ...createStatus(), waitTicks: hooksOnlyWaitTicks() });
+      await processSessionTick(SESSION, credentials);
+      expect(forwardSession).not.toHaveBeenCalled();
+    });
+
+    it('the final flush forwards an ended hooks-only non-OTEL session', async () => {
+      process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+      const { forwardSession } = await import('../forwarder.js');
+      const { writeStatus, createStatus } = await import('../session-status.js');
+      const { processSessionTick } = await import('../tick-processor.js');
+      const end = JSON.stringify({ agentName: 'copilot-cli-otlp', hookEvent: JSON.stringify({ type: 'agent.session.end', session_id: SESSION, codemie_project_name: 'A' }) }) + '\n';
+      await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A', 'copilot-cli-otlp') + end });
+      await writeStatus(SESSION, { ...createStatus(), project: 'A', projectScanned: true });
+      await processSessionTick(SESSION, credentials, { final: true });
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+    });
+
+    it('AC6: an HTTP 5xx on the send follows deliveryBackoffMs and is not a completeness wait', async () => {
+      const { forwardSession } = await import('../forwarder.js');
+      const { noteDeliveryFailure } = await import('../delivery-state.js');
+      const { deliveryBackoffMs } = await import('../spool-config.js');
+      const { processSessionTick } = await import('../tick-processor.js');
+      await tickBound(hookLine('A', 'copilot-cli-otlp'));
+      expect(forwardSession).toHaveBeenCalledTimes(1);
+
+      const size = (await stat(join(state.root, `${SESSION}.hooks.ndjson`))).size;
+      const now = Date.now();
+      await noteDeliveryFailure(SESSION, 'hooks', { reason: 'destination_unavailable', detail: 'http_503' }, { cursor: 0, end: size }, now);
+      const status = await (await import('../session-status.js')).readStatus(SESSION);
+      expect(status?.delivery?.hooks?.nextAt).toBe(now + deliveryBackoffMs(1));
+
+      await processSessionTick(SESSION, credentials);
+      // The gate keeps handing the range to the forwarder, which owns the backoff; no wait tick is spent.
+      expect(forwardSession).toHaveBeenCalledTimes(2);
+      expect((await readStatusRaw()).waitTicks).toBe(0);
+    });
+
+    it('a late claude-code-otlp line makes the next batch wait (accepted mixed-session split)', async () => {
+      const { forwardSession } = await import('../forwarder.js');
+      await tickBound(hookLine('A', 'copilot-cli-otlp'));
+      expect(forwardSession).toHaveBeenCalledTimes(1);
+
+      await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A', 'copilot-cli-otlp') + hookLine('A', 'claude-code-otlp') });
+      const { processSessionTick } = await import('../tick-processor.js');
+      await processSessionTick(SESSION, credentials);
+      expect(forwardSession).toHaveBeenCalledTimes(1);
     });
 
     it('makes a claude-code-otlp hooks-only session wait', async () => {

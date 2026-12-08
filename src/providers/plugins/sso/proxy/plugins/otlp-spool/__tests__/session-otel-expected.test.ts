@@ -2,7 +2,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -48,6 +48,25 @@ describe('sessionOtelExpected', () => {
   });
   it('is true for an agent line after a long non-matching prefix', async () => {
     expect(await check(line('copilot-cli-otlp').repeat(5000) + line('claude-code-otlp'))).toBe(true);
+  });
+  it('is false for a claude-code-otlp line marked otel:false, true when an unmarked one follows', async () => {
+    const marked = JSON.stringify({ agentName: 'claude-code-otlp', otel: false, hookEvent: '{}' }) + '\n';
+    expect(await check(marked + marked)).toBe(false);
+    expect(await check(marked + line('claude-code-otlp'))).toBe(true);
+  });
+  it('re-reads a cached not-expected result when the file grows, and keeps the wait on a read error', async () => {
+    const { sessionOtelExpected } = await import('../session-otel-expected.js');
+    const id = `s${n++}`;
+    const file = join(state.root, `${id}.hooks.ndjson`);
+    await writeFile(file, line('copilot-cli-otlp'));
+    expect(await sessionOtelExpected(id)).toBe(false);
+    expect(await sessionOtelExpected(id)).toBe(false);
+    await writeFile(file, line('copilot-cli-otlp') + line('claude-code-otlp'));
+    expect(await sessionOtelExpected(id)).toBe(true);
+
+    const dirId = `s${n++}`;
+    await mkdir(join(state.root, `${dirId}.hooks.ndjson`)); // readFile fails with EISDIR, not ENOENT
+    expect(await sessionOtelExpected(dirId)).toBe(true);
   });
   it('is false for a missing file and an empty file', async () => {
     expect(await check()).toBe(false);

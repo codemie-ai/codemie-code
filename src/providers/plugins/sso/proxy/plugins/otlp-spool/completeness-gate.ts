@@ -39,6 +39,10 @@ export interface GateContext {
  *        (OTEL only, waited long enough)      -> 'skip' (cursors advanced, never sent)
  * Case D (neither group)                      -> 'noop'
  *
+ * Accepted: the OTEL expectation is read per tick. A session that first shows only non-OTEL hook
+ * lines is forwarded at once; if a claude-code-otlp line arrives later, the later batches wait
+ * on their own, so such a mixed session may be split but nothing is lost.
+ *
  * The other no-wait route to a hooks-only forward is the sealed prefix, handled in tick-processor
  * before this gate (see `policy.sealed`).
  *
