@@ -7,33 +7,29 @@
  * project, instead of holding the session as `analytics_endpoint_mismatch` until it is dropped after 24 hours.
  *
  * Drives the built `bin/codemie.js proxy connect` and `hook --agent claude-code-otlp`, and the real detached proxy daemon,
- * in an isolated temp home against a local mock backend. The logins are written to the credential store the way
+ * in isolated temp homes against a local mock backend. The logins are written to the credential store the way
  * `codemie profile login` saves them. No network, no LLM.
  *
  * Requires dist/ built. Run: npx vitest run --project cli tests/integration/analytics-held-hooks-after-relogin.test.ts
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { describeRun, snapshotDir } from '../helpers/isolated-cli.js';
+import { deliveredHookEvents, startMockBackend, type HookEvent } from '../helpers/mock-codemie-backend.js';
 import {
   DAEMON_DIST,
-  SECURITY_DIST,
-  createCliHome,
-  deliveredHookEvents,
-  disposeCliHome,
+  createAnalyticsHomes,
+  disposeAnalyticsHomes,
   fileLog,
-  hookEnv,
-  runCli,
+  runAnalyticsCli,
   runHook,
-  startMockBackend,
   storeSsoLogin,
   waitFor,
   writeGlobalConfig,
-  type HookEvent,
-} from '../helpers/otlp-hook-session.js';
+  type AnalyticsHomes,
+} from '../helpers/analytics-cli-home.js';
 
 const PROFILE = 'sso-profile';
 const PROJECT = 'held-hooks-project';
@@ -52,46 +48,23 @@ const OWNER = {
 const DELIVERY_TIMEOUT_MS = 45_000;
 // Chains CLI and hook processes and a wait on the daemon's delivery, so it outlives the `cli` project's 30s default.
 const TEST_TIMEOUT_MS = DELIVERY_TIMEOUT_MS + 90_000;
-/**
- * A native Claude Code session (no `codemie-claude` launch marks the hook's environment) paid with a work key through
- * the profile's CodeMie model route: work-funded, so it is sent with no consent question.
- */
-const workSession = (apiUrl: string) => ({
-  env: { CODEMIE_SESSION_ID: undefined, ANTHROPIC_BASE_URL: apiUrl, ANTHROPIC_AUTH_TOKEN: 'work-key-placeholder' },
-});
+/** A native Claude Code session paid with a work key through the profile's CodeMie model route: sent with no consent question. */
+const workSession = (apiUrl: string) => ({ env: { ANTHROPIC_BASE_URL: apiUrl, ANTHROPIC_AUTH_TOKEN: 'work-key-placeholder' } });
 
-/** Stores an SSO login for `apiUrl` that expired a minute ago, the way an old `codemie profile login` left it. */
-function storeExpiredSsoLogin(home: string, apiUrl: string, cookies: Record<string, string>): void {
-  execFileSync(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
-      `const { CredentialStore } = await import(${JSON.stringify(pathToFileURL(SECURITY_DIST).href)});
-await CredentialStore.getInstance().storeSSOCredentials(
-  { cookies: ${JSON.stringify(cookies)}, apiUrl: ${JSON.stringify(apiUrl)}, expiresAt: Date.now() - 60000 },
-  ${JSON.stringify(apiUrl)}
-);`,
-    ],
-    { env: hookEnv(home), stdio: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' }
-  );
-}
-
-/** Every file under `dir`, recursively; empty when it does not exist. */
+/** The files under `dir` (paths relative to it); empty when it does not exist. */
 function filesUnder(dir: string): string[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? filesUnder(path) : [path];
-  });
+  return snapshotDir(dir)
+    .filter((entry) => entry.includes(':'))
+    .map((entry) => entry.slice(0, entry.lastIndexOf(':')));
 }
 
 describe.skipIf(!existsSync(DAEMON_DIST))('hook events held while the login was unusable', () => {
-  const homes: string[] = [];
+  const homes: AnalyticsHomes[] = [];
   const closers: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
-    for (const home of homes.splice(0)) disposeCliHome(home);
+    for (const home of homes.splice(0)) disposeAnalyticsHomes(home);
     for (const close of closers.splice(0)) await close();
   });
 
@@ -102,29 +75,29 @@ describe.skipIf(!existsSync(DAEMON_DIST))('hook events held while the login was 
     async () => {
       const backend = await startMockBackend(OWNER);
       closers.push(backend.close);
-      const home = createCliHome(homes);
+      const home = createAnalyticsHomes(homes);
       writeGlobalConfig(home, PROFILE, {
         [PROFILE]: { baseUrl: backend.url, codeMieUrl: backend.url, codeMieProject: PROJECT },
       });
       storeSsoLogin(home, backend.url, COOKIE);
 
-      const connect = await runCli(home, ['proxy', 'connect', '--claude-otlp', '--yes', '--profile', PROFILE], '', { timeoutMs: 60_000 });
-      expect(connect.code, connect.stdout + connect.stderr).toBe(0);
-      const stored = JSON.parse(readFileSync(join(home, 'background-destination.json'), 'utf-8')) as { project?: string };
+      const connect = await runAnalyticsCli(home, ['proxy', 'connect', '--claude-otlp', '--yes', '--profile', PROFILE], { timeoutMs: 60_000 });
+      expect(connect.status, describeRun(connect)).toBe(0);
+      const stored = JSON.parse(readFileSync(join(home.codemieHome, 'background-destination.json'), 'utf-8')) as { project?: string };
       expect(stored.project).toBe(PROJECT);
 
       // The login expires; a native session runs meanwhile. Its prompt hook would start a browser sign-in, so the
       // session is stood in for by the hooks that run no sign-in: its start and its end of turn.
-      storeExpiredSsoLogin(home, backend.url, COOKIE);
+      storeSsoLogin(home, backend.url, COOKIE, Date.now() - 60_000);
       for (const event of [
         { hook_event_name: 'SessionStart', source: 'startup' },
         { hook_event_name: 'Stop', stop_hook_active: false },
       ]) {
         const run = await runHook(home, SESSION_ID, event, workSession(backend.url));
-        expect(run.code).toBe(0);
+        expect(run.status, describeRun(run)).toBe(0);
         expect(run.stdout).toBe('');
       }
-      const held = filesUnder(join(home, 'analytics', 'state', 'owner-pending'));
+      const held = filesUnder(join(home.codemieHome, 'analytics', 'state', 'owner-pending'));
       expect(held.length, 'the hook held its batch for the login').toBeGreaterThan(0);
       expect(deliveredHookEvents(backend).filter((e) => e.session_id === SESSION_ID)).toEqual([]);
 
@@ -143,9 +116,9 @@ describe.skipIf(!existsSync(DAEMON_DIST))('hook events held while the login was 
       for (const request of backend.requests.filter((r) => r.method === 'POST' && r.body.includes(SESSION_ID))) {
         expect(request.project).toBe(PROJECT);
       }
-      const spool = filesUnder(join(home, 'proxy', 'otlp-spool'));
-      for (const status of spool.filter((path) => path.endsWith('.status'))) {
-        expect(readFileSync(status, 'utf-8')).not.toContain('analytics_endpoint_mismatch');
+      const spool = join(home.codemieHome, 'proxy', 'otlp-spool');
+      for (const status of filesUnder(spool).filter((path) => path.endsWith('.status'))) {
+        expect(readFileSync(join(spool, status), 'utf-8')).not.toContain('analytics_endpoint_mismatch');
       }
       expect(fileLog(home)).not.toContain('analytics endpoint does not match the credential identity');
     },

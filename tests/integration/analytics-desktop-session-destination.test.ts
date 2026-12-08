@@ -7,7 +7,7 @@
  * (`.codemie/codemie-cli.config.json`).
  *
  * Drives the built `bin/codemie.js proxy connect` and `proxy restart`, and the real detached proxy daemon, in an isolated
- * temp home against a local mock backend. Claude Desktop is stood in for: the test writes a Desktop Code session (its
+ * temp homes against a local mock backend. Claude Desktop is stood in for: the test writes a Desktop Code session (its
  * metadata under `Claude-3p/claude-code-sessions/` and its transcript under `~/.claude/projects/`) where the daemon's
  * Desktop poll discovers it. No network, no LLM.
  *
@@ -15,20 +15,20 @@
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { describeRun, realDir } from '../helpers/isolated-cli.js';
+import { startMockBackend, type MockBackend } from '../helpers/mock-codemie-backend.js';
 import {
   DAEMON_DIST,
-  createCliHome,
-  disposeCliHome,
-  runCli,
-  startMockBackend,
+  createAnalyticsHomes,
+  disposeAnalyticsHomes,
+  runAnalyticsCli,
   storeSsoLogin,
   waitFor,
   writeGlobalConfig,
-  type CliRunOptions,
-  type MockBackend,
-} from '../helpers/otlp-hook-session.js';
+  type AnalyticsHomes,
+} from '../helpers/analytics-cli-home.js';
 
 const SAVED_PROFILE = 'saved-profile';
 const SAVED_PROJECT = 'desktop-saved-project';
@@ -53,22 +53,19 @@ const DELIVERY_TIMEOUT_MS = 60_000;
 // Chains CLI processes and two waits on the daemon's Desktop poll, so it outlives the `cli` project's 30s default.
 const TEST_TIMEOUT_MS = DELIVERY_TIMEOUT_MS * 2 + 120_000;
 
-/** Every CLI process finds Claude Desktop's folder in the temp home (Linux reads it from XDG_CONFIG_HOME). */
-const desktopEnv = (home: string): CliRunOptions => ({ env: { XDG_CONFIG_HOME: join(home, '.config') } });
-
-/** Claude Desktop's `Claude-3p` folder in `home`, where `proxy connect` writes its config. */
-function claudeDesktopDir(home: string): string {
-  if (process.platform === 'win32') return join(home, 'AppData', 'Local', 'Claude-3p');
-  if (process.platform === 'darwin') return join(home, 'Library', 'Application Support', 'Claude-3p');
-  return join(home, '.config', 'Claude-3p');
+/** Claude Desktop's `Claude-3p` folder in the user home, where `proxy connect` writes its config. */
+function claudeDesktopDir(home: AnalyticsHomes): string {
+  if (process.platform === 'win32') return join(home.userHome, 'AppData', 'Local', 'Claude-3p');
+  if (process.platform === 'darwin') return join(home.userHome, 'Library', 'Application Support', 'Claude-3p');
+  return join(home.userHome, '.config', 'Claude-3p');
 }
 
 /** A Claude Desktop Code session in `folder` that has just been active, as Desktop and Claude Code write it. */
-function writeDesktopCodeSession(home: string, folder: string): void {
+function writeDesktopCodeSession(home: AnalyticsHomes, folder: string): void {
   const now = Date.now();
   const metadataDir = join(claudeDesktopDir(home), 'claude-code-sessions', 'account-id', 'organization-id');
   mkdirSync(metadataDir, { recursive: true });
-  const transcriptDir = join(home, '.claude', 'projects', 'desktop-fixture-project');
+  const transcriptDir = join(home.userHome, '.claude', 'projects', 'desktop-fixture-project');
   mkdirSync(transcriptDir, { recursive: true });
   writeFileSync(
     join(transcriptDir, `${CLI_SESSION_ID}.jsonl`),
@@ -99,11 +96,11 @@ function writeDesktopCodeSession(home: string, folder: string): void {
  * Waits until the daemon collects Claude Desktop's sessions: it takes only sessions active since its poll found Desktop's
  * config pointing at it, which it records as `desktopConnectedSince`.
  */
-async function waitForDesktopCollecting(home: string): Promise<void> {
+async function waitForDesktopCollecting(home: AnalyticsHomes): Promise<void> {
   const since = await waitFor(
     () => {
       try {
-        const state = JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8')) as { desktopConnectedSince?: string };
+        const state = JSON.parse(readFileSync(join(home.codemieHome, 'proxy-daemon.json'), 'utf-8')) as { desktopConnectedSince?: string };
         return state.desktopConnectedSince ? Date.parse(state.desktopConnectedSince) : undefined;
       } catch {
         return undefined; // the state file mid-write
@@ -121,37 +118,31 @@ function desktopMetrics(backend: MockBackend) {
 }
 
 describe.skipIf(!existsSync(DAEMON_DIST))('Claude Desktop session metrics and the saved background destination', () => {
-  const homes: string[] = [];
+  const homes: AnalyticsHomes[] = [];
   const closers: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
-    for (const home of homes.splice(0)) disposeCliHome(home);
+    for (const home of homes.splice(0)) disposeAnalyticsHomes(home);
     for (const close of closers.splice(0)) await close();
   });
 
   /** A home connected to Claude Desktop with the saved profile's project as the background destination, and a work folder. */
-  async function connectDesktop(): Promise<{ backend: MockBackend; home: string; folder: string }> {
+  async function connectDesktop(): Promise<{ backend: MockBackend; home: AnalyticsHomes; folder: string }> {
     const backend = await startMockBackend(OWNER);
     closers.push(backend.close);
-    const home = createCliHome(homes);
+    const home = createAnalyticsHomes(homes);
     writeGlobalConfig(home, SAVED_PROFILE, {
       [SAVED_PROFILE]: { baseUrl: backend.url, codeMieUrl: backend.url, codeMieProject: SAVED_PROJECT },
       [RESTART_PROFILE]: { baseUrl: backend.url, codeMieUrl: backend.url, codeMieProject: RESTART_PROJECT },
     });
     storeSsoLogin(home, backend.url, COOKIE);
-    const folder = join(home, 'work', 'desktop-repo');
-    mkdirSync(folder, { recursive: true });
+    const folder = realDir(join(home.userHome, 'work', 'desktop-repo'));
 
-    const connect = await runCli(
-      home,
-      ['proxy', 'connect', '--claude-desktop', '--claude-otlp', '--yes', '--profile', SAVED_PROFILE],
-      '',
-      { ...desktopEnv(home), timeoutMs: 60_000 }
-    );
-    expect(connect.code, connect.stdout + connect.stderr).toBe(0);
-    const stored = JSON.parse(readFileSync(join(home, 'background-destination.json'), 'utf-8')) as { project?: string };
+    const connect = await runAnalyticsCli(home, ['proxy', 'connect', '--claude-desktop', '--claude-otlp', '--yes', '--profile', SAVED_PROFILE], { timeoutMs: 60_000 });
+    expect(connect.status, describeRun(connect)).toBe(0);
+    const stored = JSON.parse(readFileSync(join(home.codemieHome, 'background-destination.json'), 'utf-8')) as { project?: string };
     expect(stored.project).toBe(SAVED_PROJECT);
-    return { backend, home, folder: realpathSync.native(folder) };
+    return { backend, home, folder };
   }
 
   /** Waits for the Desktop session's metrics and checks each names only the saved destination's project. */
@@ -177,9 +168,9 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Claude Desktop session metrics and th
     async () => {
       const { backend, home, folder } = await connectDesktop();
 
-      const restart = await runCli(home, ['proxy', 'restart', '--profile', RESTART_PROFILE], '', { ...desktopEnv(home), timeoutMs: 60_000 });
-      expect(restart.code, restart.stdout + restart.stderr).toBe(0);
-      const daemon = JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8')) as { profile?: string; project?: string };
+      const restart = await runAnalyticsCli(home, ['proxy', 'restart', '--profile', RESTART_PROFILE], { timeoutMs: 60_000 });
+      expect(restart.status, describeRun(restart)).toBe(0);
+      const daemon = JSON.parse(readFileSync(join(home.codemieHome, 'proxy-daemon.json'), 'utf-8')) as { profile?: string; project?: string };
       expect(daemon).toMatchObject({ profile: RESTART_PROFILE, project: RESTART_PROJECT });
 
       await waitForDesktopCollecting(home);
