@@ -9,7 +9,7 @@ codemie sdk workflows list
 # Search and filter
 codemie sdk workflows list --search 'Pipeline'
 codemie sdk workflows list --projects Engineering
-codemie sdk workflows list --page 0 --per-page 25 --json
+codemie sdk workflows list --page 0 --per-page 25 --format json
 ```
 
 **List columns:** ID, Name, Project, Mode, Shared
@@ -18,8 +18,10 @@ codemie sdk workflows list --page 0 --per-page 25 --json
 
 ```bash
 codemie sdk workflows get 1d3d69bb-3a53-495b-b0e7-61826d10a947
-codemie sdk workflows get 1d3d69bb-3a53-495b-b0e7-61826d10a947 --json
+codemie sdk workflows get 1d3d69bb-3a53-495b-b0e7-61826d10a947 --format json
 ```
+
+`list` and `get` accept `--format json` as well as the older `--json`; both print JSON instead of a table.
 
 **JSON fields:** `id`, `project`, `name`, `description`, `yaml_config`, `mode`, `shared`, `created_by`, `created_date`, `update_date`
 
@@ -165,7 +167,7 @@ codemie sdk workflows delete <id>
 
 ```bash
 # Export workflow config
-codemie sdk workflows get <id> --json > workflow-backup.json
+codemie sdk workflows get <id> --format json > workflow-backup.json
 
 # List workflows by project, get IDs
 codemie sdk workflows list --projects DataPipeline --json | jq -r '.[].id'
