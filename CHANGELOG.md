@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
+
 ## [0.17.7] - 2026-12-09
 
 ### Fixed
