@@ -225,8 +225,8 @@ treats it as a foreign job. The checks run before any existing job is removed, s
 leaves everything as it was.
 
 Reinstalling under a new name replaces the CLI's old job (and its default-name job), so one CLI
-job remains; a kept foreign job stays where it is. `sync uninstall` removes only the CLI's job
-under the saved name. `sync uninstall` and `sync status` resolve the name from the saved
+job remains; a kept foreign job stays where it is. `sync uninstall` removes the job under the saved
+name only when it runs the CodeMie CLI (see Uninstall). `sync uninstall` and `sync status` resolve the name from the saved
 settings; if the settings file can't be read, they report that instead of guessing a name.
 `sync status` prints the resolved name on an `OS job name` line.
 
@@ -265,6 +265,12 @@ codemie analytics sync uninstall
 This removes the scheduled job, the settings file that holds the webhook, and the git
 working copy (`analytics-sync-repo/`). It's safe to run when nothing is installed, and safe
 to run twice.
+
+The job is removed only when it is CodeMie's, decided the way install decides it: by what the
+task runs, not by its name. A task under the saved (or default) name that runs something else
+is kept, with one line saying it is not a CodeMie job; the settings file and working copy are
+still removed. A task whose definition cannot be read is removed only when the settings file
+names it; otherwise it is kept and the command to remove it by hand is printed.
 
 What stays:
 

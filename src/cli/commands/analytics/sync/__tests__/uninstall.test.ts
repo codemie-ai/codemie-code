@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { runUninstall } from '../uninstall.js';
 import type { UninstallDeps } from '../uninstall.js';
+import { defaultSchedulerName, manualRemoveCommand } from '../scheduler/index.js';
 import type { Scheduler } from '../scheduler/index.js';
+import type { SyncSettings } from '../types.js';
 
 function schedulerReturning(present: boolean): Scheduler {
   return {
@@ -36,6 +38,7 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       unregister: (...args: []) => unregister(...args),
       query: async () => 'disabled',
       exists: async () => 'absent',
+      readJobArgs: async () => null,
     })
   );
 
@@ -52,6 +55,90 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
 
   return { deps, printed, unregister, deleteSettings, removeWorkingCopy };
 }
+
+const CLI_ARGS = ['/usr/bin/node', '/home/dev/.codemie/bin/codemie.js', 'analytics', 'sync', 'run', '--scheduled'];
+const FOREIGN_ARGS = ['/usr/bin/node', 'other.exe'];
+const SETTINGS: SyncSettings = { webhookUrl: 'https://hooks.example.invalid/abc', at: '03:00' } as SyncSettings;
+
+/** A scheduler whose job exists and whose definition reads as `args` (`null` = unreadable). */
+function jobRunning(args: string[] | null): { scheduler: Scheduler; unregister: ReturnType<typeof vi.fn> } {
+  const unregister = vi.fn(async () => true);
+  const scheduler: Scheduler = {
+    preflight: async () => undefined,
+    register: async () => ({}),
+    unregister,
+    query: async () => 'enabled',
+    exists: async () => 'present',
+    readJobArgs: async () => args,
+  };
+  return { scheduler, unregister };
+}
+
+describe('runUninstall - job ownership', () => {
+  it('unregisters a job that runs the CLI scheduled sync', async () => {
+    const { scheduler, unregister } = jobRunning(CLI_ARGS);
+    const { deps } = makeDeps({ loadSettings: async () => SETTINGS, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a readable foreign job under the default name, says so, and still removes settings and working copy', async () => {
+    const { scheduler, unregister } = jobRunning(FOREIGN_ARGS);
+    const harness = makeDeps({ loadSettings: async () => null, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(harness.deps)).toBe(0);
+
+    expect(unregister).not.toHaveBeenCalled();
+    expect(harness.deleteSettings).toHaveBeenCalledTimes(1);
+    expect(harness.removeWorkingCopy).toHaveBeenCalledTimes(1);
+    const output = harness.printed.join('\n');
+    expect(output).toMatch(/kept.*not a CodeMie/i);
+    expect(output).not.toMatch(/The OS job and the sync settings were removed/);
+  });
+
+  it('keeps a readable foreign job even when the settings file names it', async () => {
+    const { scheduler, unregister } = jobRunning(FOREIGN_ARGS);
+    const { deps, printed } = makeDeps({ loadSettings: async () => SETTINGS, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(unregister).not.toHaveBeenCalled();
+    expect(printed.join('\n')).toMatch(/kept.*not a CodeMie/i);
+  });
+
+  it('removes an unreadable job when the settings file names it', async () => {
+    const { scheduler, unregister } = jobRunning(null);
+    const { deps } = makeDeps({ loadSettings: async () => SETTINGS, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unreadable job when no settings file names it, with the manual removal hint', async () => {
+    const { scheduler, unregister } = jobRunning(null);
+    const harness = makeDeps({ loadSettings: async () => null, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(harness.deps)).toBe(0);
+
+    expect(unregister).not.toHaveBeenCalled();
+    const output = harness.printed.join('\n');
+    expect(output).toMatch(/could not read what it runs/i);
+    expect(output).toContain(manualRemoveCommand(defaultSchedulerName(process.platform), process.platform));
+  });
+
+  it('does not say "nothing to remove" when a foreign job was kept', async () => {
+    const { scheduler } = jobRunning(FOREIGN_ARGS);
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      schedulerFor: () => scheduler,
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(printed.join('\n')).not.toMatch(/nothing to remove/i);
+  });
+});
 
 describe('runUninstall', () => {
   it('calls unregister, deleteSettings and removeWorkingCopy, and exits 0', async () => {

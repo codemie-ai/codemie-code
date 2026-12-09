@@ -46,12 +46,13 @@ import {
   manualRemoveCommand,
   resolveJobCommand,
   resolveSchedulerName,
-  runsScheduledSync,
   sameSchedulerName,
   assertNameSupportedOnPlatform,
   validateSchedulerName
 } from './scheduler/index.js';
 import type { JobCommand, RegisterResult, Scheduler } from './scheduler/index.js';
+import { classifyScheduler, recordedCliName } from './scheduler/ownership.js';
+import type { JobClass } from './scheduler/ownership.js';
 import { createGitRunner, gitHint } from './targets/git-client.js';
 import { GitTarget, gitWorkingCopyPath } from './targets/git-target.js';
 import type { GitSettings, InstallOptions, SyncSettings } from './types.js';
@@ -227,9 +228,6 @@ interface PreviousJob {
   at: string;
 }
 
-/** What a candidate job is, decided from what it runs (never from its name alone). */
-type JobClass = 'absent' | 'cli' | 'foreign-readable' | 'foreign-unreadable';
-
 /** A foreign candidate install leaves alone, and whether what it runs could be read. */
 interface KeptJob {
   name: string;
@@ -260,34 +258,6 @@ function previousTaskName(settingsRaw: string | null): string | undefined {
   }
 }
 
-/** The name of the job the stored settings record says the CLI installed: the saved
- * `taskName`, or the default name when the record has a delivery target and no `taskName`.
- * `undefined` when there is no such record (or the saved name is invalid). */
-function recordedCliName(settingsRaw: string | null, platform: NodeJS.Platform): string | undefined {
-  try {
-    const parsed: unknown = JSON.parse(settingsRaw ?? '{}');
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return undefined;
-    }
-    const record = parsed as { taskName?: unknown; webhookUrl?: unknown; git?: { repoUrl?: unknown } | null };
-    if (typeof record.taskName === 'string') {
-      return validateSchedulerName(record.taskName);
-    }
-    const hasTarget = typeof record.webhookUrl === 'string' || typeof record.git?.repoUrl === 'string';
-    return hasTarget ? defaultSchedulerName(platform) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Classifies one job. A readable job that does not run the scheduled sync is never the CLI,
- * whatever the settings record says; an unreadable one is the CLI only when the record names it. */
-function classifyJob(presence: 'present' | 'absent' | 'unknown', args: string[] | null, hasRecord: boolean): JobClass {
-  if (presence === 'absent') return 'absent';
-  if (args !== null) return runsScheduledSync(args) ? 'cli' : 'foreign-readable';
-  return hasRecord ? 'cli' : 'foreign-unreadable';
-}
-
 /** Classifies every candidate once and works out what install removes, what a rollback
  * registers again and what is kept. Never throws: a failed probe counts as unknown/unreadable. */
 async function snapshotPreviousInstall(deps: InstallDeps, chosenName: string): Promise<PreviousInstall> {
@@ -303,10 +273,8 @@ async function snapshotPreviousInstall(deps: InstallDeps, chosenName: string): P
   const kept: KeptJob[] = [];
   for (const name of names) {
     const scheduler = deps.schedulerFor(name);
-    const presence = await scheduler.exists().catch(() => 'unknown' as const);
-    const args = presence === 'absent' ? null : await scheduler.readJobArgs().catch(() => null);
     const hasRecord = recorded !== undefined && sameSchedulerName(recorded, name, platform);
-    const jobClass = classifyJob(presence, args, hasRecord);
+    const jobClass = await classifyScheduler(scheduler, hasRecord);
 
     if (sameSchedulerName(name, chosenName, platform)) {
       chosen = jobClass;

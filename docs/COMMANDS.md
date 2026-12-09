@@ -1081,7 +1081,9 @@ install under a custom `--task-name` leaves the collector's job running, and bot
 time, lookback, policy, the webhook host, the last run's time and outcome (parsed from the
 log), and the last successful send (the marker) — or "not installed"/"never" where nothing
 has run yet. **`uninstall`** removes the OS job and the settings file; the last-sent marker
-and the run log are kept.
+and the run log are kept. The job is removed only when it runs the CodeMie CLI: a task under
+the saved or default name that runs something else is kept (an unreadable one too, unless the
+settings file names it), and the settings file is still removed.
 
 See [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync) for the
 full per-platform scheduler detail, the run log line format, and the delivery contract.

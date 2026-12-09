@@ -16,7 +16,8 @@ import { rm, stat } from 'fs/promises';
 
 import { deleteSyncSettings, loadSyncSettings } from './config-store.js';
 import { errorMessage } from './redact.js';
-import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from './scheduler/index.js';
+import { createRealSchedulerDeps, createScheduler, manualRemoveCommand, resolveSchedulerName } from './scheduler/index.js';
+import { classifyScheduler } from './scheduler/ownership.js';
 import type { Scheduler } from './scheduler/index.js';
 import type { SyncSettings } from './types.js';
 import { gitWorkingCopyPath } from './targets/git-target.js';
@@ -39,14 +40,42 @@ export interface UninstallDeps {
   print(line: string): void;
 }
 
+/**
+ * Removes the job only when it is the CLI's own, decided from what it runs (same rule as
+ * install, `./scheduler/ownership.ts`): a job that runs something else is kept, and so is an
+ * unreadable one unless the settings file names it. Returns whether a job was removed and
+ * whether one was kept (after printing why).
+ */
+async function unregisterOwnJob(
+  deps: UninstallDeps,
+  name: string,
+  hasRecord: boolean
+): Promise<{ unregistered: boolean; kept: boolean }> {
+  const scheduler = deps.schedulerFor(name);
+  const jobClass = await classifyScheduler(scheduler, hasRecord);
+  if (jobClass === 'foreign-readable') {
+    deps.print(`Kept existing task "${name}": it is not a CodeMie CLI job.`);
+    return { unregistered: false, kept: true };
+  }
+  if (jobClass === 'foreign-unreadable') {
+    deps.print(
+      `Kept existing task "${name}": could not read what it runs. If it is CodeMie's, remove it by hand: ` +
+        manualRemoveCommand(name, process.platform)
+    );
+    return { unregistered: false, kept: true };
+  }
+  return { unregistered: await scheduler.unregister(), kept: false };
+}
+
 export async function runUninstall(deps: UninstallDeps): Promise<number> {
   let unregistered: boolean;
+  let kept: boolean;
   let deleted: boolean;
   let workingCopyRemoved: boolean;
   try {
     const settings = await deps.loadSettings();
     const name = resolveSchedulerName(settings ?? {}, process.platform);
-    unregistered = await deps.schedulerFor(name).unregister();
+    ({ unregistered, kept } = await unregisterOwnJob(deps, name, settings !== null));
     deleted = await deps.deleteSettings();
     workingCopyRemoved = await deps.removeWorkingCopy();
   } catch (err) {
@@ -56,13 +85,15 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     return 1;
   }
 
-  if (!unregistered && !deleted && !workingCopyRemoved) {
+  if (!unregistered && !kept && !deleted && !workingCopyRemoved) {
     deps.print('Nothing to remove: analytics sync is not installed.');
     return 0;
   }
 
   deps.print('Analytics sync uninstalled.');
-  deps.print('  The OS job and the sync settings were removed.');
+  deps.print(
+    unregistered ? '  The OS job and the sync settings were removed.' : '  The sync settings were removed; the OS task was kept.'
+  );
   if (workingCopyRemoved) {
     deps.print('  The local git working copy was removed.');
   }
