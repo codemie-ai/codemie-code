@@ -205,9 +205,10 @@ systemd accepts only letters, digits, `:`, `_`, `.` and `-`, and Task Scheduler 
 `taskName` in `analytics-sync.json`; a name equal to the platform default, or no name, writes
 nothing.
 
-**Existing tasks.** Before it replaces anything, install checks whether a scheduler task with
-the chosen name already exists, enabled or not. A task named like the previously installed job
-or the platform default is yours to replace and is replaced silently. Any other existing task
+**Existing tasks.** Install decides who owns a scheduler job by what it runs, not by its name.
+Before it replaces anything it checks three candidates, enabled or not: the chosen name, the
+saved name and the default name. A candidate that runs the CodeMie CLI is yours and is
+replaced silently. A job under the chosen name that does not (the default name included)
 triggers the warning `The following task already exists and will be deleted and overwritten
 by this one: <name>`:
 
@@ -216,14 +217,18 @@ by this one: <name>`:
 - With `--task-name`, or without a terminal, install refuses and exits non-zero. Re-run with
   `--force` to overwrite the task.
 
-If the check itself fails, install says it could not tell whether the task exists and treats
-it the same way. The check runs before any existing job is removed, so a refusal leaves
-everything as it was.
+A job under the saved or default name that is not the chosen name and does not run the CodeMie
+CLI is kept, with the notice `Kept existing task "<name>": it is not a CodeMie CLI job.` If the
+job cannot be read, install says so and prints the command to remove it by hand. If the check
+itself fails for the chosen name, install says it could not tell whether the task exists and
+treats it as a foreign job. The checks run before any existing job is removed, so a refusal
+leaves everything as it was.
 
-Reinstalling under a new name replaces the old job (and the default-name job), so one job
-remains. `sync uninstall` and `sync status` resolve the name from the saved settings; if the
-settings file can't be read, they report that instead of guessing a name. `sync status` prints
-the resolved name on an `OS job name` line.
+Reinstalling under a new name replaces the CLI's old job (and its default-name job), so one CLI
+job remains; a kept foreign job stays where it is. `sync uninstall` removes only the CLI's job
+under the saved name. `sync uninstall` and `sync status` resolve the name from the saved
+settings; if the settings file can't be read, they report that instead of guessing a name.
+`sync status` prints the resolved name on an `OS job name` line.
 
 ### See what it is doing
 
@@ -486,8 +491,10 @@ files and the same message shape, so the move is one command:
 
 - **Developers:** run the install command your team lead sends. Install unregisters the
   collector's job, keeps its last-sent marker, and registers the CLI's job, so the next run
-  neither re-sends nor leaves a gap. Then delete the collector's folder,
-  `~/.codemie/codemie-onboarding`.
+  neither re-sends nor leaves a gap. The collector's job uses the default name, so a default-name
+  install asks before replacing it (`--force` skips the question). An install under a custom
+  `--task-name` leaves the collector's job running, and both jobs deliver until you remove the
+  collector's. Then delete the collector's folder, `~/.codemie/codemie-onboarding`.
 - **Team leads:** your existing Power Automate flow keeps working. Run
   `codemie analytics sync bootstrap`, answer **yes** to "flow already imported?", paste the
   flow's trigger URL, and share the new install command. The collector's saved answers
