@@ -1,139 +1,28 @@
 {
   "schema": 1,
   "branch": "feat/EPMCDME-18028-profile-choice-at-startup",
-  "head": "7439b36933f054579d36960570c6c3790cb082ce",
+  "head": "bddc5bc43449e3ddb0ac4c0f24d9586b34989239",
   "runner": "npm",
-  "started_at": "2026-12-04T16:27:27Z",
-  "completed_at": "2026-12-04T16:42:06.599360Z",
+  "started_at": "2026-12-09T14:37:05Z",
+  "completed_at": "2026-12-09T14:50:00Z",
   "status": "PASSED",
   "drift_detected": false,
   "gates": [
-    {
-      "id": "license",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 1464,
-      "command": "npm run license-check",
-      "exit_code": 0
-    },
-    {
-      "id": "lint",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 4285,
-      "command": "npm run lint",
-      "exit_code": 0
-    },
-    {
-      "id": "typecheck",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 4903,
-      "command": "npm run typecheck",
-      "exit_code": 0
-    },
-    {
-      "id": "build",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 9115,
-      "command": "npm run build",
-      "exit_code": 0
-    },
-    {
-      "id": "unit",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 178979,
-      "command": "npx vitest run --project unit",
-      "exit_code": 0
-    },
-    {
-      "id": "integration",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 52080,
-      "command": "npx vitest run --project cli",
-      "exit_code": 0
-    },
-    {
-      "id": "secrets",
-      "source": "guide",
-      "status": "SKIPPED",
-      "duration_ms": 602,
-      "command": "npm run validate:secrets",
-      "exit_code": 0,
-      "notes": "Self-skip: output 'No staged changes to scan'; stage files (with Docker running) to enable locally; CI scans unconditionally"
-    },
-    {
-      "id": "commitlint",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 409,
-      "command": "npm run commitlint:last",
-      "exit_code": 0
-    },
-    {
-      "id": "pre-commit-aggregate",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 9216,
-      "command": "npm run check:pre-commit",
-      "exit_code": 0
-    },
-    {
-      "id": "full-ci",
-      "source": "guide",
-      "status": "PASS",
-      "duration_ms": 232893,
-      "command": "npm run ci",
-      "exit_code": 0
-    },
-    {
-      "id": "lint-staged",
-      "source": "hook",
-      "status": "SKIPPED",
-      "duration_ms": 542,
-      "command": "npx lint-staged",
-      "exit_code": 0,
-      "notes": "Self-skip: 'lint-staged could not find any staged files'; runs on staged files in .husky/pre-commit"
-    },
-    {
-      "id": "ci-secrets-detection",
-      "source": "ci",
-      "status": "N/A",
-      "duration_ms": 0,
-      "command": null,
-      "exit_code": null,
-      "notes": "CI-only Gitleaks job; needs CI environment"
-    },
-    {
-      "id": "ci-test-windows",
-      "source": "ci",
-      "status": "N/A",
-      "duration_ms": 0,
-      "command": null,
-      "exit_code": null,
-      "notes": "CI-only windows-latest job; no Windows runner locally"
-    },
-    {
-      "id": "ci-pr-title",
-      "source": "ci",
-      "status": "N/A",
-      "duration_ms": 0,
-      "command": null,
-      "exit_code": null,
-      "notes": "CI-only PR title check; no PR exists yet"
-    },
-    {
-      "id": "ci-codeql",
-      "source": "ci",
-      "status": "N/A",
-      "duration_ms": 0,
-      "command": null,
-      "exit_code": null,
-      "notes": "CI-only CodeQL analysis; runs on GitHub"
-    }
+    {"id": "license", "source": "guide", "status": "PASS", "duration_ms": 3000, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 6000, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 8000, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 11000, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 189000, "command": "npx vitest run --project unit", "exit_code": 0, "notes": "793 files; 15045 passed, 13 skipped (test-level skips, not gate-level)"},
+    {"id": "integration", "source": "guide", "status": "PASS", "duration_ms": 55000, "command": "npx vitest run --project cli", "exit_code": 0, "notes": "513 passed, 1 expected fail, 37 skipped"},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 0, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Self-skip: output 'No staged changes to scan'; nothing was scanned. gitleaks is not installed locally. To run locally, stage the changes and install gitleaks; CI scans unconditionally and is still owed."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "npm run commitlint:last", "exit_code": 0},
+    {"id": "pre-commit-aggregate", "source": "guide", "status": "PASS", "duration_ms": 10000, "command": "npm run check:pre-commit", "exit_code": 0},
+    {"id": "full-ci", "source": "guide", "status": "PASS", "duration_ms": 252000, "command": "npm run ci", "exit_code": 0},
+    {"id": "lint-staged", "source": "hook", "status": "N/A", "command": "npx lint-staged", "notes": "Operates only on staged files and none are staged; the same eslint rules ran over the full tree via the lint gate."},
+    {"id": "ci-secrets-detection", "source": "ci", "status": "N/A", "command": null, "exit_code": null, "notes": "Remote reusable Gitleaks workflow; needs CI environment. CI still owes this check."},
+    {"id": "ci-test-windows", "source": "ci", "status": "N/A", "command": null, "exit_code": null, "notes": "Requires a windows-latest runner. Local repro: convert changed files to CRLF and re-run affected tests. CI still owes this check."},
+    {"id": "ci-pr-title", "source": "ci", "status": "N/A", "command": null, "exit_code": null, "notes": "Validates the PR title, which does not exist until the MR is opened. CI still owes this check."},
+    {"id": "ci-codeql", "source": "ci", "status": "N/A", "command": null, "exit_code": null, "notes": "CodeQL analysis runs on GitHub; not runnable locally. CI still owes this check."}
   ],
   "failures": {}
 }
