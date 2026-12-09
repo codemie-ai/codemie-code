@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ConfigLoader } from '@/utils/config.js';
 import type { MultiProviderConfig } from '@/env/types.js';
+import type { ProfileInfo } from '@/cli/commands/profile/display.js';
 import { offerGlobalProfileInsteadOfLocal } from '../global-profile-offer.js';
 
 const globalConfig = (names: string[]): MultiProviderConfig => ({
@@ -16,7 +17,10 @@ const globalConfig = (names: string[]): MultiProviderConfig => ({
 function setup(localName: string | undefined, globalNames: string[]): void {
   vi.spyOn(ConfigLoader, 'getLocalProfileInUse').mockResolvedValue(localName);
   vi.spyOn(ConfigLoader, 'loadMultiProviderConfig').mockResolvedValue(globalConfig(globalNames));
+  vi.spyOn(ConfigLoader, 'listProfiles').mockResolvedValue([]);
 }
+
+const pick = (rows: ProfileInfo[], index: number): ProfileInfo => rows[index];
 
 describe('offerGlobalProfileInsteadOfLocal', () => {
   const writeStderr = vi.fn<(text: string) => void>();
@@ -31,23 +35,24 @@ describe('offerGlobalProfileInsteadOfLocal', () => {
 
   it('lists the local profile first, then the global ones, and returns the picked global name', async () => {
     setup('team', ['work', 'other']);
-    const prompt = vi.fn().mockResolvedValue('other');
+    const prompt = vi.fn(async (_message: string, rows: ProfileInfo[]) => pick(rows, 2));
 
     const picked = await offerGlobalProfileInsteadOfLocal({ configDir: '/repo', canPrompt: true }, { prompt, writeStderr });
 
     expect(picked).toBe('other');
     expect(prompt).toHaveBeenCalledOnce();
-    expect(prompt.mock.calls[0][0]).toEqual([
-      { name: 'Keep "team" [Local]', value: undefined },
-      { name: 'work [Global]', value: 'work' },
-      { name: 'other [Global]', value: 'other' },
+    const [message, rows] = prompt.mock.calls[0];
+    expect(message).toContain('team');
+    expect(rows.map((row) => [row.name, row.source, row.active])).toEqual([
+      ['team', 'local', true],
+      ['work', 'global', false],
+      ['other', 'global', false],
     ]);
-    expect(writeStderr).toHaveBeenCalledOnce();
   });
 
   it('returns undefined when the user keeps the local profile', async () => {
     setup('team', ['work']);
-    const prompt = vi.fn().mockResolvedValue(undefined);
+    const prompt = vi.fn(async (_message: string, rows: ProfileInfo[]) => pick(rows, 0));
 
     expect(await offerGlobalProfileInsteadOfLocal({ configDir: '/repo', canPrompt: true }, { prompt, writeStderr })).toBeUndefined();
   });
@@ -93,14 +98,14 @@ describe('offerGlobalProfileInsteadOfLocal', () => {
   it('strips control characters from the profile names it prints', async () => {
     const esc = String.fromCharCode(27);
     setup(`te${esc}am`, [`wo${esc}rk`]);
-    const prompt = vi.fn().mockResolvedValue(undefined);
+    const prompt = vi.fn(async (_message: string, rows: ProfileInfo[]) => pick(rows, 0));
 
     await offerGlobalProfileInsteadOfLocal({ configDir: '/repo', canPrompt: true }, { prompt, writeStderr });
 
-    // Colour codes from chalk legitimately contain ESC, so only the choice names are checked for it.
-    const choiceNames = (prompt.mock.calls[0][0] as { name: string }[]).map((item) => item.name).join('\n');
-    expect(choiceNames).not.toContain(esc);
-    expect(choiceNames).toContain('team');
-    expect(writeStderr.mock.calls[0][0]).toContain('team');
+    // Colour codes from chalk legitimately contain ESC, so only the row names are checked for it.
+    const rowNames = prompt.mock.calls[0][1].map((row) => row.name).join('\n');
+    expect(rowNames).not.toContain(esc);
+    expect(rowNames).toContain('team');
+    expect(rowNames).toContain('work');
   });
 });
