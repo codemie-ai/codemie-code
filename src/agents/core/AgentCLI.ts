@@ -476,6 +476,8 @@ export class AgentCLI {
 
       // Pass config info for welcome message display
       providerEnv.CODEMIE_PROFILE_NAME = config.name || 'default';
+      // Hooks reload the profile by name; tell them a global pick must not resolve to a same-named local one.
+      providerEnv.CODEMIE_IGNORE_LOCAL_PROFILE = startupChoice.ignoreLocalProfile ? '1' : '';
       // Binding state next to the profile name; clears inherited identity for own/none
       // and writes the one unowned warning (stderr) when no prompt was possible.
       finalizeLaunchIdentity(launchIdentity, providerEnv);

@@ -73,3 +73,20 @@ it('a managed launch started with the global profile does not reload the local a
   expect(loaded?.config.name).toBe('G');
   expect(loaded?.config.model).toBe('global-model');
 });
+
+it('a global pick with a same-named local profile reloads the global one in hooks', async () => {
+  const profile = (model: string) => ({ provider: 'ai-run-sso', baseUrl: 'https://api.example.com', model });
+  await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({
+    version: 2, activeProfile: 'default', profiles: { default: profile('global-model') },
+  }));
+  const cwd = join(home, 'repo');
+  await mkdir(join(cwd, '.codemie'), { recursive: true });
+  await writeFile(join(cwd, '.codemie', 'codemie-cli.config.json'), JSON.stringify({
+    version: 2, activeProfile: 'default', profiles: { default: profile('local-model') },
+  }));
+  vi.stubEnv('CODEMIE_SESSION_ID', 'sess-1');
+  vi.stubEnv('CODEMIE_PROFILE_NAME', 'default');
+  vi.stubEnv('CODEMIE_IGNORE_LOCAL_PROFILE', '1');
+  const { loadHookConfig } = await import('../identity-fields.js');
+  expect((await loadHookConfig(cwd))?.config.model).toBe('global-model');
+});

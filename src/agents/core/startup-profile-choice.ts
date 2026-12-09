@@ -44,7 +44,7 @@ export async function chooseStartupProfile(
   const localNames = localRows.map(row => sanitizeDisplayText(row.name)).join(', ');
   const message =
     `Local profile(s) available in this project: ${localNames}. ` +
-    `The global profile "${sanitizeDisplayText(globalName)}" is used unless you choose one.`;
+    `The global profile is "${sanitizeDisplayText(globalName)}"; a local active profile in this project may take precedence.`;
   const writeStderr = deps.writeStderr ?? ((text: string) => { process.stderr.write(text); });
   try {
     writeStderr(chalk.yellow(`⚠️  ${message}`) + '\n');
@@ -55,15 +55,21 @@ export async function chooseStartupProfile(
   if (!opts.canPrompt) return {};
 
   const globalRow: ProfileInfo = {
-    name: `Continue with ${globalName}`,
+    name: `Continue with ${sanitizeDisplayText(globalName)}`,
     active: true,
     profile: globalProfile,
     source: 'global'
   };
-  const rows: ProfileInfo[] = [globalRow, ...localRows.map(row => ({ ...row, active: false, source: 'local' as const }))];
+  // Rows show sanitized names; the real name is kept aside for the selection.
+  const realNames = new Map<ProfileInfo, string>();
+  const rows: ProfileInfo[] = [globalRow, ...localRows.map(row => {
+    const display: ProfileInfo = { ...row, name: sanitizeDisplayText(row.name), active: false, source: 'local' as const };
+    realNames.set(display, row.name);
+    return display;
+  })];
 
   const picked = await (deps.prompt ?? promptStartupProfile)(message, rows);
-  return picked === globalRow ? { name: globalName, ignoreLocalProfile: true } : { name: picked.name };
+  return picked === globalRow ? { name: globalName, ignoreLocalProfile: true } : { name: realNames.get(picked) ?? picked.name };
 }
 
 /** Up/Down move, Enter confirms, Esc/Ctrl-C exits 130; the cursor starts on the preselected row. */

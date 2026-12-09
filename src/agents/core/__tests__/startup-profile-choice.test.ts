@@ -45,6 +45,14 @@ describe('chooseStartupProfile', () => {
     ]);
   });
 
+  it('shows sanitized row names but returns the real name for a local pick', async () => {
+    mockConfigs({ locals: ['L\u001b[31m'] });
+    const prompt = vi.fn(async (_m: string, rows: ProfileInfo[]) => rows[1]);
+    const result = await chooseStartupProfile('/d', { canPrompt: true }, { prompt, writeStderr: vi.fn() });
+    expect(prompt.mock.calls[0][1][1].name).not.toContain('\u001b');
+    expect(result).toEqual({ name: 'L\u001b[31m' });
+  });
+
   it('returns only the name for a local pick', async () => {
     mockConfigs({ locals: ['L'] });
     const result = await chooseStartupProfile('/d', { canPrompt: true }, {
