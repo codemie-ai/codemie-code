@@ -131,7 +131,7 @@ describe('SSOSetupSteps platform URL resolution', () => {
       mockPrompt.mockResolvedValue({ codeMieUrl: P });
       mockAuthenticate.mockResolvedValue({ success: false, error: 'x' });
       await expect(SSOSetupSteps.getCredentials(false, { headless: true })).rejects.toThrow();
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 300000, headless: true });
     });
 
     it('getCredentials without options is unchanged', async () => {
@@ -157,7 +157,7 @@ describe('SSOSetupSteps platform URL resolution', () => {
       mockAuthenticate.mockResolvedValue({ success: true });
       const ok = await SSOSetupSteps.promptForReauth!({ provider: 'ai-run-sso', baseUrl: P } as never);
       expect(ok).toBe(true);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 300000, headless: true });
     });
 
     it('no choice declines without authenticating', async () => {

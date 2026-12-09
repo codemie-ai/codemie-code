@@ -65,7 +65,7 @@ The CLI prints the sign-in URL and does not open a browser:
 
 A pasted address must point at `localhost`, `127.0.0.1` or `[::1]`, which is where the browser redirects after sign-in. An address on any other host is rejected, so a token from another site is never stored. The raw token is accepted in any case.
 
-The CLI allows up to 3 paste attempts within one 2-minute deadline. Credentials are stored only after a successful paste. A failed `profile refresh` keeps the existing credentials.
+The CLI allows up to 3 paste attempts within one 5-minute deadline. The browser callback path waits 2 minutes. Credentials are stored only after a successful paste. A failed `profile refresh` keeps the existing credentials.
 
 **Security:** the pasted redirect address carries your login token. After pasting, close the browser tab and clear the address from browser history. Anything listening on the local callback port could read it. Headless login needs an interactive terminal and cannot be combined with `--quiet`, because the sign-in URL must be printed.
 

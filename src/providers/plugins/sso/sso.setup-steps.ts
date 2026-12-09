@@ -28,6 +28,7 @@ import { SSOModelProxy } from './sso.models.js';
 import { fetchCodeMieModels, fetchCodeMieIntegrations } from './sso.http-client.js';
 import type { CodeMieIntegration } from '../../core/types.js';
 import { logger } from '../../../utils/logger.js';
+import { HEADLESS_LOGIN_TIMEOUT_MS } from '../../core/login-timeouts.js';
 import {
   DEFAULT_CODEMIE_BASE_URL,
   authenticateWithCodeMie,
@@ -137,8 +138,7 @@ export async function selectIntegrationForProject(
 async function chooseProject(
   authResult: SSOLoginResult
 ): Promise<{ selectedProject: string | undefined; selectedUserEmail: string | undefined }> {
-  console.log(chalk.cyan('📂 Fetching available projects...
-'));
+  console.log(chalk.cyan('📂 Fetching available projects...\n'));
   try {
     // The login result carries the credential the resolver stored (cookie or JWT)
     if (!authResult.apiUrl || !authResult.auth) {
@@ -153,6 +153,32 @@ async function chooseProject(
 
     // Fail fast - project selection is required
     throw new Error(`Project selection required: ${errorMsg}`);
+  }
+}
+
+/**
+ * Run the SSO login chosen at re-auth and report the outcome. Headless login prompts for input,
+ * so it gets no spinner.
+ */
+async function runReauthLogin(codeMieUrl: string, headless: boolean): Promise<boolean> {
+  const spinner = headless ? undefined : ora('Launching SSO authentication...').start();
+
+  const sso = new CodeMieSSO();
+  const result = await sso.authenticate({
+    codeMieUrl,
+    timeout: headless ? HEADLESS_LOGIN_TIMEOUT_MS : 120000,
+    ...(headless ? { headless: true } : {})
+  });
+
+  if (result.success) {
+    if (spinner) spinner.succeed(chalk.green('SSO authentication successful'));
+    else console.log(chalk.green('SSO authentication successful'));
+    return true;
+  } else {
+    if (spinner) spinner.fail(chalk.red('SSO authentication failed'));
+    else console.log(chalk.red('SSO authentication failed'));
+    console.log(chalk.red(`Error: ${result.error}`));
+    return false;
   }
 }
 
@@ -172,7 +198,7 @@ export const SSOSetupSteps: ProviderSetupSteps = {
       ? '\n🔐 Authenticating (paste-back, no browser launch)...\n'
       : '\n🔐 Authenticating via browser...\n'));
     const authResult = options?.headless
-      ? await authenticateWithCodeMie(codeMieUrl, 120000, true)
+      ? await authenticateWithCodeMie(codeMieUrl, HEADLESS_LOGIN_TIMEOUT_MS, true)
       : await authenticateWithCodeMie(codeMieUrl, 120000);
 
     if (!authResult.success) {
@@ -334,22 +360,7 @@ export const SSOSetupSteps: ProviderSetupSteps = {
         return false;
       }
 
-      // Headless login prompts for input, so no spinner
-      const spinner = headless ? undefined : ora('Launching SSO authentication...').start();
-
-      const sso = new CodeMieSSO();
-      const result = await sso.authenticate({ codeMieUrl, timeout: 120000, ...(headless ? { headless: true } : {}) });
-
-      if (result.success) {
-        if (spinner) spinner.succeed(chalk.green('SSO authentication successful'));
-        else console.log(chalk.green('SSO authentication successful'));
-        return true;
-      } else {
-        if (spinner) spinner.fail(chalk.red('SSO authentication failed'));
-        else console.log(chalk.red('SSO authentication failed'));
-        console.log(chalk.red(`Error: ${result.error}`));
-        return false;
-      }
+      return await runReauthLogin(codeMieUrl, headless);
     } catch (error) {
       logger.error('Re-authentication failed:', error);
       return false;

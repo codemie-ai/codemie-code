@@ -1,16 +1,25 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
-const { mockEnsure, mockStatus, mockLogin, mockPrompt } = vi.hoisted(() => ({
+const { mockEnsure, mockStatus, mockLogin, mockPrompt, mockAuthenticate, mockPromptUrl, mockSelectProject } = vi.hoisted(() => ({
   mockEnsure: vi.fn(),
   mockStatus: vi.fn(),
   mockLogin: vi.fn(),
   mockPrompt: vi.fn(),
+  mockAuthenticate: vi.fn(),
+  mockPromptUrl: vi.fn(),
+  mockSelectProject: vi.fn(),
 }));
 
 vi.mock('../anthropic-subscription.auth.js', () => ({
   ensureClaudeCliAvailable: mockEnsure,
   getClaudeAuthStatus: mockStatus,
   runClaudeBrowserLogin: mockLogin,
+}));
+vi.mock('../../../core/codemie-auth-helpers.js', () => ({
+  DEFAULT_CODEMIE_BASE_URL: 'https://codemie.example',
+  authenticateWithCodeMie: mockAuthenticate,
+  promptForCodeMieUrl: mockPromptUrl,
+  selectCodeMieProject: mockSelectProject,
 }));
 vi.mock('inquirer', () => ({ default: { prompt: mockPrompt } }));
 vi.mock('../../../../utils/logger.js', () => ({
@@ -122,5 +131,28 @@ describe('AnthropicSubscriptionSetupSteps headless login', () => {
 
     expect(mockLogin).toHaveBeenCalledTimes(1);
     expect(out).not.toContain('claude setup-token');
+  });
+
+  describe('CodeMie analytics login', () => {
+    beforeEach(() => {
+      mockStatus.mockResolvedValue({ loggedIn: true, authMethod: 'claude.ai' });
+      mockPrompt.mockResolvedValue({ enableCodeMieAnalytics: true });
+      mockPromptUrl.mockResolvedValue('https://codemie.example');
+      mockAuthenticate.mockResolvedValue({ success: true, auth: { apiUrl: 'https://codemie.example/api' } });
+      mockSelectProject.mockResolvedValue({ project: 'demo', userEmail: 'dev@example.com' });
+    });
+
+    it('authenticates with the headless flag when run headless', async () => {
+      const credentials = await AnthropicSubscriptionSetupSteps.getCredentials(false, { headless: true });
+
+      expect(mockAuthenticate).toHaveBeenCalledWith('https://codemie.example', 300000, true);
+      expect(credentials.additionalConfig?.codeMieProject).toBe('demo');
+    });
+
+    it('authenticates without the headless flag on the browser path', async () => {
+      await AnthropicSubscriptionSetupSteps.getCredentials(false);
+
+      expect(mockAuthenticate).toHaveBeenCalledWith('https://codemie.example', 120000);
+    });
   });
 });

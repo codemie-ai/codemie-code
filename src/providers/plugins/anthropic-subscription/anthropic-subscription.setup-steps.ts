@@ -12,6 +12,7 @@ import { logger } from '../../../utils/logger.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { hasInteractiveTerminal, NO_TTY_MESSAGE } from '../../../utils/interactive.js';
 import { AnthropicSubscriptionTemplate } from './anthropic-subscription.template.js';
+import { HEADLESS_LOGIN_TIMEOUT_MS } from '../../core/login-timeouts.js';
 import {
   DEFAULT_CODEMIE_BASE_URL,
   authenticateWithCodeMie,
@@ -113,7 +114,7 @@ export const AnthropicSubscriptionSetupSteps: ProviderSetupSteps = {
 
       logger.info('Authenticating to CodeMie platform...');
       const authResult = options?.headless
-        ? await authenticateWithCodeMie(codeMieUrl, 120000, true)
+        ? await authenticateWithCodeMie(codeMieUrl, HEADLESS_LOGIN_TIMEOUT_MS, true)
         : await authenticateWithCodeMie(codeMieUrl, 120000);
 
       if (!authResult.success) {

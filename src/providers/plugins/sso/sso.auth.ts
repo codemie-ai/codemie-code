@@ -22,9 +22,9 @@ import { parseSSOToken } from './sso.token-parser.js';
 import { promptForPastedToken, ABORT_MESSAGE } from './sso.paste-prompt.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { callbackResultPage, callbackErrorPage } from './sso.callback-pages.js';
+import { HEADLESS_LOGIN_TIMEOUT_MS } from '../../core/login-timeouts.js';
 
 const HEADLESS_MAX_ATTEMPTS = 3;
-const HEADLESS_DEFAULT_TIMEOUT_MS = 300000;
 
 export { deriveExpiresAt };
 
@@ -165,7 +165,7 @@ export class CodeMieSSO {
   private async authenticateHeadless(config: SSOAuthConfig): Promise<SSOAuthResult> {
     const signal = this.abortController!.signal;
     // Cross-device sign-in (open URL elsewhere, sign in, paste) takes longer than a local redirect
-    const deadline = Date.now() + (config.timeout || HEADLESS_DEFAULT_TIMEOUT_MS);
+    const deadline = Date.now() + (config.timeout || HEADLESS_LOGIN_TIMEOUT_MS);
     // Never bound: the backend only needs a plausible callback port to build the redirect
     const fakePort = 49152 + Math.floor(Math.random() * 16000);
     const ssoUrl = `${ensureApiBase(config.codeMieUrl)}/v1/auth/login/${fakePort}`;

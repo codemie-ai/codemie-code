@@ -97,6 +97,30 @@ function enterRawMode(): () => void {
   };
 }
 
+/** Attach the stdin listeners that drive one paste. detachStdin removes them again. */
+function attachStdin(
+  stdin: NodeJS.ReadStream,
+  onData: (chunk: Buffer | string) => void,
+  onEnd: () => void
+): void {
+  stdin.resume();
+  stdin.on('data', onData);
+  stdin.on('end', onEnd);
+  stdin.on('close', onEnd);
+  stdin.on('error', onEnd);
+}
+
+function detachStdin(
+  stdin: NodeJS.ReadStream,
+  onData: (chunk: Buffer | string) => void,
+  onEnd: () => void
+): void {
+  stdin.off('data', onData);
+  stdin.off('end', onEnd);
+  stdin.off('close', onEnd);
+  stdin.off('error', onEnd);
+}
+
 /**
  * Read one pasted line from the terminal without echoing it.
  *
@@ -119,10 +143,7 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
     const finish = (done: () => void): void => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
-      stdin.off('data', onData);
-      stdin.off('end', onEnd);
-      stdin.off('close', onEnd);
-      stdin.off('error', onEnd);
+      detachStdin(stdin, onData, onEnd);
       restore();
       // Pause only when this prompt started the stream; a caller already reading keeps it flowing
       if (!wasStarted) stdin.pause();
@@ -151,10 +172,6 @@ export async function promptForPastedToken(opts: PasteTokenOptions): Promise<str
     opts.signal?.addEventListener('abort', onAbort, { once: true });
 
     process.stdout.write(opts.message ?? 'Paste the address from your browser (input is hidden): ');
-    stdin.resume();
-    stdin.on('data', onData);
-    stdin.on('end', onEnd);
-    stdin.on('close', onEnd);
-    stdin.on('error', onEnd);
+    attachStdin(stdin, onData, onEnd);
   });
 }
