@@ -7,6 +7,11 @@
  * throwaway CODEMIE_HOME together with a copy of the stored SSO credentials (CI_IS_LOCAL_RUN=true,
  * the default). Skipped when SSO is unavailable.
  *
+ * The test creates, updates and deletes a real assistant, so it runs only against a destination
+ * someone chose for the test suite: the suite's default URL, or one set explicitly in
+ * CI_CODEMIE_URL. A URL inherited only through CODEMIE_URL (a shell CodeMie launched for a team
+ * instance) skips the suite instead of writing to that instance.
+ *
  * No mocks, and fully CLI-driven: every call — the project lookup (`codemie sdk users me`), create,
  * get, update, the id fallback (`assistants list --search`) and the cleanup delete — is a shelled
  * `codemie sdk ...` run with that home, so all of them hit the same environment. The working
@@ -16,7 +21,7 @@
  * CODEMIE_TEST_CLI_BIN points the test at another build of the CLI (e.g. an older checkout's
  * bin/codemie.js); it defaults to this repository's bin/codemie.js.
  *
- * TC-001: an assistant created without headroom settings (the platform stores headroom_config as
+ * TC-002: an assistant created without headroom settings (the platform stores headroom_config as
  *         null) can be updated with only system_prompt, description and conversation_starters, and
  *         headroom_config stays null.
  */
@@ -35,12 +40,23 @@ import {
   getTempDir,
   ssoCleanEnv,
   getTestEnvFlagOrDefault,
+  getTestEnvValue,
+  getCodemieTestUrl,
+  DEFAULT_CODEMIE_TEST_URL,
 } from '../helpers/index.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI_BIN = process.env.CODEMIE_TEST_CLI_BIN || join(REPO_ROOT, 'bin', 'codemie.js');
 
 const CI_IS_LOCAL_RUN = getTestEnvFlagOrDefault('CI_IS_LOCAL_RUN', true);
+
+/**
+ * The destination is approved for destructive testing when it is the suite's default URL or was set
+ * explicitly in CI_CODEMIE_URL — never when it only comes from the CODEMIE_URL fallback.
+ */
+const TEST_URL = getCodemieTestUrl();
+const EXPLICIT_TEST_URL = getTestEnvValue('CI_CODEMIE_URL').replace(/\/$/, '');
+const DESTINATION_APPROVED = TEST_URL === DEFAULT_CODEMIE_TEST_URL || TEST_URL === EXPLICIT_TEST_URL;
 
 /** Unique per-run suffix so concurrent runs and other users' leftover assistants never collide. */
 const RUN_SUFFIX = randomBytes(3).toString('hex');
@@ -67,7 +83,7 @@ interface AssistantDoc {
   headroom_config?: unknown;
 }
 
-describe.runIf(process.env.SSO_AVAILABLE !== 'false' && CI_IS_LOCAL_RUN)('Assistant update live tests', () => {
+describe.runIf(process.env.SSO_AVAILABLE !== 'false' && CI_IS_LOCAL_RUN && DESTINATION_APPROVED)('Assistant update live tests', () => {
   let testHome: string;
   let workDir: string;
   let project: string;
