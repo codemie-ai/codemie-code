@@ -27,7 +27,17 @@ import {
   type JobCommand
 } from './generators.js';
 
-export { assertNameSupportedOnPlatform, resolveJobCommand, validateSchedulerName } from './generators.js';
+export {
+  SCHEDULED_RUN_ARGS,
+  assertNameSupportedOnPlatform,
+  decodeSchedulerOutput,
+  parsePlistProgramArguments,
+  parseSystemdExecStart,
+  parseTaskXmlArguments,
+  resolveJobCommand,
+  runsScheduledSync,
+  validateSchedulerName
+} from './generators.js';
 
 /** Settings shape the name resolver needs (a subset of `SyncSettings`). */
 export interface SchedulerNameSettings {

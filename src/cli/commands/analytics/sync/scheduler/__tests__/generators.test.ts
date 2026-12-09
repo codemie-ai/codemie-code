@@ -8,8 +8,14 @@ import { isScheduledSyncRun } from '@/utils/scheduled-run.js';
 import { SyncConfigError } from '@/utils/errors.js';
 
 import {
+  SCHEDULED_RUN_ARGS,
   assertNameSupportedOnPlatform,
+  decodeSchedulerOutput,
   launchdPlist,
+  parsePlistProgramArguments,
+  parseSystemdExecStart,
+  parseTaskXmlArguments,
+  runsScheduledSync,
   resolveJobCommand,
   systemdUnits,
   taskSchedulerXml,
@@ -203,5 +209,63 @@ describe('assertNameSupportedOnPlatform', () => {
 
   it('accepts any validated name on darwin', () => {
     expect(() => assertNameSupportedOnPlatform('My Task: * ? | <x>', 'darwin')).not.toThrow();
+  });
+});
+
+describe('definition parsers', () => {
+  const NASTY: JobCommand = {
+    node: 'C:\\Program Files\\node js\\node.exe',
+    entry: '/opt/my "app" 100% $HOME\\dir & co\\codemie.js',
+    args: [...SCHEDULED_RUN_ARGS]
+  };
+  const expected = [NASTY.node, NASTY.entry, ...SCHEDULED_RUN_ARGS];
+
+  it('round-trips the launchd plist', () => {
+    expect(parsePlistProgramArguments(launchdPlist(NASTY, '07:05', '/tmp/l.log', 'x'))).toEqual(expected);
+  });
+
+  it('round-trips the systemd service', () => {
+    expect(parseSystemdExecStart(systemdUnits(NASTY, '07:05').service)).toEqual(expected);
+  });
+
+  it('round-trips the Task Scheduler XML', () => {
+    expect(parseTaskXmlArguments(taskSchedulerXml(NASTY, '07:05'))).toEqual(expected);
+  });
+
+  it('round-trips an entry ending in a backslash', () => {
+    const cmd = { ...NASTY, entry: 'C:\\dir with space\\' };
+    expect(parseTaskXmlArguments(taskSchedulerXml(cmd, '07:05'))).toEqual([cmd.node, cmd.entry, ...SCHEDULED_RUN_ARGS]);
+  });
+
+  it('returns null for unparseable input', () => {
+    expect(parsePlistProgramArguments('garbage')).toBeNull();
+    expect(parseSystemdExecStart('[Service]\nType=oneshot\n')).toBeNull();
+    expect(parseTaskXmlArguments('<Task></Task>')).toBeNull();
+  });
+});
+
+describe('runsScheduledSync', () => {
+  it('is true when the last four tokens are the scheduled-run args', () => {
+    expect(runsScheduledSync(['n', 'e', ...SCHEDULED_RUN_ARGS])).toBe(true);
+  });
+  it('is false for other commands', () => {
+    expect(runsScheduledSync(['n', 'collect.js'])).toBe(false);
+    expect(runsScheduledSync([])).toBe(false);
+  });
+});
+
+describe('decodeSchedulerOutput', () => {
+  const xml = '<?xml version="1.0"?><Task>\u00e9 x</Task>';
+  it('decodes UTF-8', () => {
+    expect(decodeSchedulerOutput(Buffer.from(xml, 'utf8'))).toBe(xml);
+  });
+  it('decodes UTF-16LE with a BOM', () => {
+    expect(decodeSchedulerOutput(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]))).toBe(xml);
+  });
+  it('decodes UTF-16LE without a BOM', () => {
+    expect(decodeSchedulerOutput(Buffer.from(xml, 'utf16le'))).toBe(xml);
+  });
+  it('strips a UTF-8 BOM', () => {
+    expect(decodeSchedulerOutput(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(xml, 'utf8')]))).toBe(xml);
   });
 });

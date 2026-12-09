@@ -79,6 +79,12 @@ export function assertNameSupportedOnPlatform(name: string, platform: NodeJS.Pla
   }
 }
 
+/**
+ * The argv tail every installed scheduler job runs. Installed jobs are matched against it
+ * (`runsScheduledSync`), so changing it orphans jobs installed by older versions.
+ */
+export const SCHEDULED_RUN_ARGS = ['analytics', 'sync', 'run', '--scheduled'] as const;
+
 /** The job command: absolute node binary, absolute CLI entry script, and its argv. */
 export interface JobCommand {
   node: string;
@@ -96,7 +102,7 @@ export async function resolveJobCommand(): Promise<JobCommand> {
   return {
     node: process.execPath,
     entry,
-    args: ['analytics', 'sync', 'run', '--scheduled']
+    args: [...SCHEDULED_RUN_ARGS]
   };
 }
 
@@ -276,4 +282,135 @@ export function taskSchedulerXml(cmd: JobCommand, at: string): string {
   </Actions>
 </Task>
 `;
+}
+
+function xmlUnescape(value: string): string {
+  return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|quot|apos|amp);/g, (_m, ent: string) => {
+    switch (ent) {
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'quot': return '"';
+      case 'apos': return "'";
+      case 'amp': return '&';
+      default:
+        return String.fromCodePoint(ent[1] === 'x' ? parseInt(ent.slice(2), 16) : parseInt(ent.slice(1), 10));
+    }
+  });
+}
+
+/** Read the `ProgramArguments` strings of a launchd plist; `null` when there are none. */
+export function parsePlistProgramArguments(xml: string): string[] | null {
+  const match = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(xml);
+  if (!match) return null;
+  const values = [...match[1].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => xmlUnescape(m[1]));
+  return values.length > 0 ? values : null;
+}
+
+/** Split an `ExecStart=` value by systemd rules (double quotes, `\\`, `\"`, `%%`, `$$`); inverts `systemdQuote`. */
+export function parseSystemdExecStart(unitText: string): string[] | null {
+  const match = /^ExecStart=(.*)$/m.exec(unitText);
+  if (!match) return null;
+  const line = match[1];
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (inQuotes && ch === '\\' && next !== undefined) {
+      current += next;
+      i++;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+      inToken = true;
+    } else if ((ch === '%' && next === '%') || (ch === '$' && next === '$')) {
+      current += ch;
+      i++;
+      inToken = true;
+    } else if (!inQuotes && /\s/.test(ch)) {
+      if (inToken) tokens.push(current);
+      current = '';
+      inToken = false;
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (inQuotes) return null;
+  if (inToken) tokens.push(current);
+  return tokens.length > 0 ? tokens : null;
+}
+
+/** Split a Windows command line by MSVCRT rules; inverts `windowsQuote`. */
+function splitWindowsArguments(line: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\') {
+      let count = 0;
+      while (line[i] === '\\') {
+        count++;
+        i++;
+      }
+      if (line[i] === '"') {
+        current += '\\'.repeat(Math.floor(count / 2));
+        if (count % 2 === 1) {
+          current += '"';
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else {
+        current += '\\'.repeat(count);
+        i--;
+      }
+      inToken = true;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+      inToken = true;
+    } else if (!inQuotes && /\s/.test(ch)) {
+      if (inToken) tokens.push(current);
+      current = '';
+      inToken = false;
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+/** `<Command>` plus the split `<Arguments>` of a Task Scheduler definition; `null` without a command. */
+export function parseTaskXmlArguments(xml: string): string[] | null {
+  const command = /<Command>([\s\S]*?)<\/Command>/.exec(xml);
+  if (!command) return null;
+  const args = /<Arguments>([\s\S]*?)<\/Arguments>/.exec(xml);
+  return [xmlUnescape(command[1]), ...(args ? splitWindowsArguments(xmlUnescape(args[1])) : [])];
+}
+
+/** True when the argv ends with the scheduled-run args. Never compares node or entry. */
+export function runsScheduledSync(args: readonly string[]): boolean {
+  const n = SCHEDULED_RUN_ARGS.length;
+  return args.length >= n && SCHEDULED_RUN_ARGS.every((token, i) => args[args.length - n + i] === token);
+}
+
+/** Decode `schtasks /Query /XML` style output: UTF-16LE (BOM or NULs at odd offsets) or UTF-8. */
+export function decodeSchedulerOutput(bytes: Buffer): string {
+  const hasBom = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
+  let utf16 = hasBom;
+  if (!utf16) {
+    const limit = Math.min(bytes.length, 64);
+    for (let i = 1; i < limit; i += 2) {
+      if (bytes[i] === 0) {
+        utf16 = true;
+        break;
+      }
+    }
+  }
+  const text = utf16 ? bytes.toString('utf16le') : bytes.toString('utf8');
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
