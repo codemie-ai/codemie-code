@@ -21,6 +21,10 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DIST_READY = existsSync(join(REPO_ROOT, 'dist', 'utils', 'invocation-context.js'))
   && existsSync(join(REPO_ROOT, 'dist', 'utils', 'model-origin.js'));
 
+if (!DIST_READY) {
+  console.warn('[skip] profile status model override tests: dist/ is not built (run `npm run build`)');
+}
+
 const PROFILE_NAME = 'litellm-status';
 const PROFILE_MODEL = 'profile-model-alpha';
 const ENV_MODEL = 'env-model-beta';
@@ -73,6 +77,8 @@ describe.skipIf(!DIST_READY)('codemie profile status - effective model and its s
   const status = (env: Record<string, string> = {}) =>
     runIsolatedCli(homes, ['profile', 'status'], { cwd: projectDir, env });
 
+  // TC_007 is a single case ("shell, .env and no override") checked in three scenarios, so the
+  // three tests below share its tag on purpose.
   // @case profile-status-model-override_TC_007
   it('names the shell env as the source when CODEMIE_MODEL is set in the environment', () => {
     const result = status({ CODEMIE_MODEL: ENV_MODEL });
