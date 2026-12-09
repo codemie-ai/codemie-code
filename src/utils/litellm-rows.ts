@@ -168,23 +168,35 @@ function rawPriceFromLiteLlm(row: LiteLlmRow): RawPrice {
   return raw;
 }
 
+/** A usable rate: a finite number that is not negative. */
+function isValidRate(rate: unknown): rate is number {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0;
+}
+
 /**
  * A row prices chat-style usage when its mode is absent or one of {@link PRICED_MODES}, its
- * `input_cost_per_token` is a number, and at least one rate is non-zero. An all-zero row (e.g.
- * LiteLLM's `ollama/…-cloud` entries) carries no price, so it stays "not priced" rather than "free".
+ * `input_cost_per_token` is a number, every rate the row carries (input, output, cache read, cache
+ * write, 1 h cache write) is a finite, non-negative number, and at least one rate is non-zero. A row
+ * with any malformed rate (negative, non-numeric, null, NaN, Infinity) is rejected whole: a single
+ * bad rate would otherwise give a negative or non-finite total, and `price_meta` built from it would
+ * be dropped by the server for the whole session. An all-zero row (e.g. LiteLLM's `ollama/…-cloud`
+ * entries) carries no price, so it stays "not priced" rather than "free".
+ *
+ * Keep scripts/litellm-trim.mjs `isPricedRow` in sync (litellm-trim.test.ts compares them).
  */
 export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmRow {
   if (row === null || typeof row !== 'object') return false;
   if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) return false;
   if (typeof row.input_cost_per_token !== 'number') return false;
-  const rates = [
+  const rates: unknown[] = [
     row.input_cost_per_token,
     row.output_cost_per_token,
     row.cache_read_input_token_cost,
     row.cache_creation_input_token_cost,
     row.cache_creation_input_token_cost_above_1hr,
   ];
-  return rates.some((rate) => typeof rate === 'number' && rate > 0);
+  if (rates.some((rate) => rate !== undefined && !isValidRate(rate))) return false;
+  return rates.some((rate) => isValidRate(rate) && rate > 0);
 }
 
 /**

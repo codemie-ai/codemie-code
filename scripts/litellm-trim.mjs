@@ -25,11 +25,18 @@ export const TRIMMED_FIELDS = [
 const RATE_FIELDS = TRIMMED_FIELDS.filter((field) => field !== 'mode');
 const PRICED_MODES = new Set(['chat', 'completion', 'responses']);
 
+/** A usable rate: a finite number that is not negative. */
+function isValidRate(rate) {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0;
+}
+
 function isPricedRow(row) {
   if (row === null || typeof row !== 'object' || Array.isArray(row)) return false;
   if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) return false;
   if (typeof row.input_cost_per_token !== 'number') return false;
-  return RATE_FIELDS.some((field) => typeof row[field] === 'number' && row[field] > 0);
+  // Every rate the row carries must be valid (a malformed one rejects the whole row), and at least one non-zero.
+  if (RATE_FIELDS.some((field) => row[field] !== undefined && !isValidRate(row[field]))) return false;
+  return RATE_FIELDS.some((field) => isValidRate(row[field]) && row[field] > 0);
 }
 
 /**
