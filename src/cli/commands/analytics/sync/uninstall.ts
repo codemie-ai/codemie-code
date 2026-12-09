@@ -91,9 +91,19 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
   }
 
   deps.print('Analytics sync uninstalled.');
-  deps.print(
-    unregistered ? '  The OS job and the sync settings were removed.' : '  The sync settings were removed; the OS task was kept.'
-  );
+  let removedText: string | null = null;
+  if (unregistered && deleted) {
+    removedText = 'The OS job and the sync settings were removed';
+  } else if (unregistered) {
+    removedText = 'The OS job was removed';
+  } else if (deleted) {
+    removedText = 'The sync settings were removed';
+  }
+  if (removedText !== null) {
+    deps.print(`  ${removedText}${kept ? '; the OS task was kept' : ''}.`);
+  } else if (kept) {
+    deps.print('  The OS task was kept.');
+  }
   if (workingCopyRemoved) {
     deps.print('  The local git working copy was removed.');
   }

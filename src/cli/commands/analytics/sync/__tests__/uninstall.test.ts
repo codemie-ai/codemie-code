@@ -233,6 +233,51 @@ describe('runUninstall', () => {
     expect(printed.join('\n')).not.toMatch(/nothing to remove/i);
   });
 
+  it('does not claim an OS task was kept when none existed (only the settings were removed)', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => ({ taskName: 'Mine' }) as SyncSettings,
+      schedulerFor: () => schedulerReturning(false),
+      deleteSettings: vi.fn(async () => true),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(code).toBe(0);
+    const output = printed.join('\n');
+    expect(output).toMatch(/The sync settings were removed\./);
+    expect(output).not.toMatch(/OS task was kept/);
+    expect(output).not.toMatch(/OS job/);
+  });
+
+  it('does not claim settings were removed when only the OS job existed', async () => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(true),
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    await runUninstall(deps);
+
+    const output = printed.join('\n');
+    expect(output).toMatch(/The OS job was removed\./);
+    expect(output).not.toMatch(/settings were removed/);
+  });
+
+  it('prints no removal line for the OS job or settings when only the working copy existed', async () => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(false),
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => true),
+    });
+
+    await runUninstall(deps);
+
+    const output = printed.join('\n');
+    expect(output).toMatch(/local git working copy was removed/);
+    expect(output).not.toMatch(/OS job|OS task|settings were removed/);
+  });
+
   it('keeps both last-sent markers and the run log (never calls anything related to them)', async () => {
     const { deps, printed } = makeDeps();
 
