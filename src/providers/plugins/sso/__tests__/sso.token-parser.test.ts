@@ -117,12 +117,12 @@ describe('parseSSOToken hardening', () => {
 
   it('rejects a cookies object with a non-string value', async () => {
     const bad = Buffer.from(JSON.stringify({ cookies: { a: { nested: 1 } } })).toString('base64');
-    await expect(parseSSOToken(bad, { codeMieUrl: BASE })).rejects.toThrow(/session cookies/);
+    await expect(parseSSOToken(bad, { codeMieUrl: BASE })).rejects.toThrow(/Token missing cookies and authorization fields/);
   });
 
   it('rejects an empty cookies object', async () => {
     const empty = Buffer.from(JSON.stringify({ cookies: {} })).toString('base64');
-    await expect(parseSSOToken(empty, { codeMieUrl: BASE })).rejects.toThrow(/session cookies/);
+    await expect(parseSSOToken(empty, { codeMieUrl: BASE })).rejects.toThrow(/Token missing cookies and authorization fields/);
   });
 
   it('does not store credentials when the caller aborts during the config.js fetch', async () => {
