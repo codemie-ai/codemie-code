@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readUsageByModel, gatherUsageDeduped, extractClaudeUsageRecords, gatherDedupedUsageRecords, sumUsageRecords, extractKimiUsageRecords, extractCodexUsageRecords, extractPiUsageRecords } from '../usage-readers.js';
+import { readUsageByModel, gatherUsageDeduped, extractClaudeUsageRecords, gatherDedupedUsageRecords, sumUsageRecords, extractKimiUsageRecords, extractCodexUsageRecords, extractPiUsageRecords, extractAgyUsageRecords } from '../usage-readers.js';
 
 const claudeParsed = {
   sessionId: 's1',
@@ -707,6 +707,93 @@ const piParsed = {
     piAssistant('a2', 'kimi-k2.7-code', { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, totalTokens: 100 }, { responseId: 'resp-2' }),
   ],
 } as never;
+
+const agyParsed = {
+  sessionId: 's-agy',
+  agentName: 'Antigravity CLI',
+  metadata: {},
+  messages: [
+    { step_index: 0, type: 'USER_INPUT', content: 'hi' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gw-model', input_tokens: 60, cache_read_tokens: 40, output_tokens: 3 },
+    { step_index: 2, type: 'GENERIC', status: 'DONE' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', model: 'gw-model', input_tokens: 100, output_tokens: 7 },
+    { step_index: 4, type: 'PLANNER_RESPONSE', model: 'other-model', input_tokens: 5, cache_read_tokens: 0, output_tokens: 1 },
+    { step_index: 5, type: 'PLANNER_RESPONSE', input_tokens: 2, output_tokens: 2 },
+  ],
+} as never;
+
+describe('readUsageByModel — agy', () => {
+  it('sums the token usage of each model call per model, input and cache reads kept apart', () => {
+    const m = readUsageByModel('agy', agyParsed);
+
+    expect(m.get('gw-model')).toEqual({ input: 160, output: 10, cacheRead: 40, cacheCreation: 0, cacheCreation1h: 0, total: 210 });
+    expect(m.get('other-model')).toEqual({ input: 5, output: 1, cacheRead: 0, cacheCreation: 0, cacheCreation1h: 0, total: 6 });
+  });
+
+  it('counts a call whose model is unknown under the agent name, and skips steps without usage', () => {
+    const m = readUsageByModel('agy', agyParsed);
+
+    expect([...m.keys()]).toEqual(['gw-model', 'other-model', 'agy']);
+    expect(m.get('agy')?.total).toBe(4);
+  });
+
+  it('reads agy-acp sessions and the deduped path the same way', () => {
+    const expected = readUsageByModel('agy', agyParsed);
+
+    expect(readUsageByModel('agy-acp', agyParsed)).toEqual(expected);
+    expect(gatherUsageDeduped('agy', agyParsed, new Set())).toEqual(expected);
+    expect(gatherUsageDeduped('agy-acp', agyParsed, new Set())).toEqual(expected);
+  });
+});
+
+describe('agy launches that resume one conversation', () => {
+  const T0 = Date.parse('2026-12-04T10:00:00Z');
+  const at = (minutes: number): string => new Date(T0 + minutes * 60_000).toISOString();
+  /** One transcript, as both launches parse it: the first launch's two calls, then the resumed launch's two. */
+  const shared = {
+    sessionId: 'codemie-session',
+    agentSessionId: 'conv-1',
+    agentName: 'Antigravity CLI',
+    metadata: {},
+    messages: [
+      { step_index: 1, type: 'PLANNER_RESPONSE', created_at: at(1), model: 'gw-model', input_tokens: 10, output_tokens: 1 },
+      { step_index: 3, type: 'PLANNER_RESPONSE', created_at: at(2), model: 'gw-model', input_tokens: 20, output_tokens: 2 },
+      { step_index: 5, type: 'PLANNER_RESPONSE', created_at: at(60), model: 'gw-model', input_tokens: 30, output_tokens: 3 },
+      { step_index: 7, type: 'PLANNER_RESPONSE', created_at: at(61), model: 'gw-model', input_tokens: 40, output_tokens: 4 },
+    ],
+  } as never;
+  const firstLaunchEnd = T0 + 5 * 60_000;
+  const resumedLaunchEnd = T0 + 65 * 60_000;
+
+  it('keys each model call by conversation and step, at the step time', () => {
+    expect(extractAgyUsageRecords(shared).map((r) => [r.key, r.ts])).toEqual([
+      ['agy::conv-1::1', T0 + 60_000],
+      ['agy::conv-1::3', T0 + 120_000],
+      ['agy::conv-1::5', T0 + 3_600_000],
+      ['agy::conv-1::7', T0 + 3_660_000],
+    ]);
+  });
+
+  it('prices each launch for its own calls only', () => {
+    const seen = new Set<string>();
+
+    const first = gatherUsageDeduped('agy', shared, seen, firstLaunchEnd);
+    const resumed = gatherUsageDeduped('agy', shared, seen, resumedLaunchEnd);
+
+    expect(first.get('gw-model')?.total).toBe(33);
+    expect(resumed.get('gw-model')?.total).toBe(77);
+  });
+
+  it('gives the per-turn series the same split', () => {
+    const seen = new Set<string>();
+
+    const first = gatherDedupedUsageRecords('agy', shared, seen, firstLaunchEnd);
+    const resumed = gatherDedupedUsageRecords('agy-acp', shared, seen, resumedLaunchEnd);
+
+    expect(first.map((r) => r.key)).toEqual(['agy::conv-1::1', 'agy::conv-1::3']);
+    expect(resumed.map((r) => r.key)).toEqual(['agy::conv-1::5', 'agy::conv-1::7']);
+  });
+});
 
 describe('readUsageByModel — pi pass-through', () => {
   it('maps Pi usage field-for-field without subtracting cached tokens', () => {

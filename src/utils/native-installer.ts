@@ -31,6 +31,8 @@ export interface NativeInstallOptions {
 	verifyPath?: string; // Full path to verify (e.g., '~/.local/bin/claude') - used instead of PATH-based verification
 	installFlags?: string[]; // Additional flags to pass to installer (e.g., ['--force'])
 	versionEnvVar?: string; // Env var used to pass a pinned version to a PowerShell installer (e.g., 'KIMI_VERSION')
+	runFailureHint?: string; // Cleanup guidance shown when a PowerShell installer fails while running
+	displayName?: string; // Agent name shown in installer failure messages (e.g., 'Kimi Code'); defaults to agentName
 }
 
 /**
@@ -164,20 +166,23 @@ export function buildPowerShellInstallerArgs(url: string): string[] {
 }
 
 /**
- * Build a step-aware error message for a failed Windows PowerShell installer run
+ * Build a step-aware error message for a failed Windows PowerShell installer run.
+ * What a half-finished run leaves behind is installer-specific, so the agent passes it as `runFailureHint`.
  */
-export function describeWindowsPowerShellFailure(output: string, code: number | null | undefined, url: string): string {
+export function describeWindowsPowerShellFailure(
+	output: string,
+	code: number | null | undefined,
+	url: string,
+	displayName: string,
+	runFailureHint?: string
+): string {
 	const step = output.match(/\[codemie-step:(download|run)\]/)?.[1];
 	if (step === 'download') {
-		return `Failed to download the Kimi installer from ${url} (check network/proxy/TLS access to code.kimi.com)`;
+		return `Failed to download the ${displayName} installer from ${url} (check network/proxy/TLS access to ${new URL(url).host})`;
 	}
 	if (step === 'run') {
-		return (
-			'Kimi installer script failed while running. kimi.exe may already be copied to ' +
-			'%USERPROFILE%\\.kimi-code\\bin, a kimi.exe.bak backup may exist, and the user PATH may have been modified. ' +
-			'To remove, delete that folder and its PATH entry, or restore the .bak. ' +
-			`Output: ${sanitizeValue(output.trim())}`
-		);
+		const hint = runFailureHint ? `${runFailureHint} ` : '';
+		return `${displayName} installer script failed while running. ${hint}Output: ${sanitizeValue(output.trim())}`;
 	}
 	return `Installer exited with code ${code}. Output: ${sanitizeValue(output.trim())}`;
 }
@@ -442,7 +447,13 @@ export async function installNativeAgent(
 					agentName,
 					isExecutionPolicyError(combinedOutput)
 						? 'PowerShell execution policy is blocking the installer. Run this in PowerShell and retry: Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser'
-						: describeWindowsPowerShellFailure(combinedOutput, result.code, windowsUrl)
+						: describeWindowsPowerShellFailure(
+								combinedOutput,
+								result.code,
+								windowsUrl,
+								options?.displayName ?? agentName,
+								options?.runFailureHint
+							)
 				);
 			}
 

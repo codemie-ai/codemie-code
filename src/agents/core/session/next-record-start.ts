@@ -52,10 +52,12 @@ async function sameTranscriptKeys(record: Session): Promise<string[]> {
     case 'claude':
     case 'gemini':
     case 'codex':
+    case 'agy':
       return file ? [`${record.agentName}:${file}`] : [];
     case 'claude-acp':
     case 'gemini-acp':
     case 'codex-acp':
+    case 'agy-acp':
       return file ? [`${record.agentName.slice(0, -'-acp'.length)}:${file}`] : [];
     case 'copilot-cli': {
       const id = record.correlation?.agentSessionId;

@@ -948,6 +948,7 @@ describe('proxy start', () => {
         provider: 'ai-run-sso',
         targetUrl: 'https://example.com/api',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       },
     });
@@ -991,6 +992,7 @@ describe('proxy start', () => {
         provider: 'ai-run-sso',
         targetUrl: 'https://example.com/api',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       },
     });
@@ -1101,7 +1103,7 @@ describe('proxy start', () => {
     const { readState } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: older });
     vi.mocked(readState).mockResolvedValue(older);
-    const replaced = { ...older, pid: 5151, version: '0.17.0' };
+    const replaced = { ...older, pid: 5151, version: '0.17.0', consentProtocol: 1 };
     vi.mocked(spawnDaemon).mockResolvedValue(replaced);
 
     try {
@@ -1134,7 +1136,7 @@ describe('proxy start', () => {
     };
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: older });
     vi.mocked(readState).mockResolvedValue(older);
-    const replaced = { ...older, pid: 5151, version: '0.17.0' };
+    const replaced = { ...older, pid: 5151, version: '0.17.0', consentProtocol: 1 };
     vi.mocked(spawnDaemon).mockResolvedValue(replaced);
 
     try {
@@ -1284,6 +1286,7 @@ describe('proxy start', () => {
       provider: 'ai-run-sso',
       targetUrl: 'https://example.com/api',
       version: '0.17.0',
+      consentProtocol: 1,
       startedAt: new Date().toISOString(),
     });
 
@@ -1431,6 +1434,7 @@ describe('proxy start', () => {
         targetUrl: 'https://example.com/api',
         clientType: 'codemie-daemon',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       };
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: running });
@@ -1456,6 +1460,7 @@ describe('proxy start', () => {
         targetUrl: 'https://example.com/api',
         clientType: 'codemie-daemon',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       };
       vi.mocked(daemon.checkStatus).mockResolvedValue({ running: true, state: running });
@@ -1670,6 +1675,7 @@ describe('proxy connect --vscode', () => {
         model: 'shared-profile-model',
         clientType: 'vscode-byok',
         version: '0.17.0',
+        consentProtocol: 1,
         startedAt: new Date().toISOString(),
       },
     });
@@ -1746,6 +1752,7 @@ describe('proxy status', () => {
     gatewayKey: 'local-key',
     project: 'team-project',
     version: '0.17.0',
+    consentProtocol: 1,
     startedAt: new Date().toISOString(),
   };
   type Sections = Awaited<ReturnType<(typeof import('../doctor/compose.js'))['composeProxyDoctor']>>['sections'];
@@ -1871,7 +1878,7 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.includes('run codemie proxy connect'))).toBe(true);
     });
 
-    it('folder consents for another project no longer cover the analytics project: governed sessions wait, with the grant command', async () => {
+    it('folder consents for another project no longer cover the analytics project for new sessions, which wait for consent: the grant command is named', async () => {
       const { currentEvidenceIdentity } = await import('@/agents/core/evidence/hook-identity.js');
       const { listConsents } = await import('@/agents/core/evidence/consent-store.js');
       vi.mocked(currentEvidenceIdentity).mockResolvedValueOnce({ api_identity: 'a', owner_hash: 'o' });
@@ -1880,7 +1887,7 @@ describe('proxy status', () => {
       vi.mocked(daemon.readConnectionRecord).mockResolvedValue({ version: 1, profile: 'work', updatedAt: '', port: 4001 });
       await arrangeRunning({ kind: 'state', profile: 'work', state: runningState }, 'P');
       const lines = (await runStatus(['status'])).map(plain);
-      expect(lines.some((line) => line.includes('Consent for project P: not answered') && line.includes('folder consents no longer cover it'))).toBe(true);
+      expect(lines.some((line) => line.includes('Consent for project P: not answered') && line.includes('folder consents no longer cover it for new sessions, which wait for consent'))).toBe(true);
       expect(lines.some((line) => line.includes('codemie proxy analytics consent grant'))).toBe(true);
     });
   });
@@ -2101,6 +2108,7 @@ describe('proxy status', () => {
       profile: 'work',
       gatewayKey: 'local-key',
       version: '0.17.0',
+      consentProtocol: 1,
       startedAt: new Date().toISOString(),
     };
 
@@ -2186,6 +2194,7 @@ describe('proxy status', () => {
       profile: 'work',
       gatewayKey: 'codemie-proxy',
       version: '0.17.0',
+      consentProtocol: 1,
       startedAt: new Date().toISOString(),
     };
 

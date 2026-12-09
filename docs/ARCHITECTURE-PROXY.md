@@ -58,7 +58,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         AI Coding Agent                         │
-│              (claude, codex, gemini, kimi, vscode-byok, ...)    │
+│           (claude, codex, agy, gemini, kimi, vscode-byok, ...)  │
 └────────────────────────────┬────────────────────────────────────┘
                              │ HTTP Request
                              ▼
@@ -582,13 +582,14 @@ It implements `handleRequest`, not `onRequest`: clients send these requests with
 ### 6.6 Per-Agent Request Normalizers
 
 **Priority**: 14
-**Files**: `claude-request-normalizer.plugin.ts`, `kimi-request-normalizer.plugin.ts`, `codex-request-normalizer.plugin.ts`
+**Files**: `claude-request-normalizer.plugin.ts`, `kimi-request-normalizer.plugin.ts`, `codex-request-normalizer.plugin.ts`, `tools-guard.plugin.ts` (helper: `claude-tools-guard.ts`)
 
 **Purpose**: Fix up agent-specific request body quirks before the request reaches upstream. A normalizer runs for the requests of its own clients; in the daemon a request's client is the one its gateway key names (§6.3):
 
 - **Claude**: normalizes `thinking` params for Claude models
 - **Kimi**: caps Kimi output-token requests to stay within upstream limits
 - **Codex**: maps the Codex app's undated model names onto dated CodeMie deployments
+- **Tools Guard** (clients: `codemie-code`, `codemie-claude`, `codemie-claude-acp`, `codemie-opencode`, `codemie-opencode-acp`, `codemie-copilot`, Claude Desktop, VS Code Claude Code; generation endpoints only — `/messages`, `/chat/completions`, `/responses`, so `count_tokens` is untouched): when a body carries tool history (Anthropic `tool_use`/`tool_result` blocks, OpenAI Chat `role: "tool"`/`tool_calls`, or OpenAI Responses `function_call`/`function_call_output` input items) but `tools` is absent or empty, injects one inert placeholder tool in the matching wire shape and drops any `tool_choice` that would force a tool call. The trigger is body shape only (no model or Bedrock detection), deliberately: the proxy sees client-side model aliases and cannot reliably tell Bedrock from other upstreams, and a request with tool history but no `tools` is invalid on most providers anyway, so a placeholder tool is low-risk there. "Non-Bedrock requests stay unchanged" therefore holds for requests that already define `tools`; the shape-only behavior for a non-Bedrock model is pinned by a test. The rejecting layer is LiteLLM's Bedrock Converse transformation. `modify_params: true` was added to the `codemie` repo's `litellm_config.yaml` for this same error (EPMCDME-13136) and the symptom was reported again (EPMCDME-13808). The reviewer's unconfirmed claim is that in LiteLLM 1.99.2 this error is raised only in `converse_transformation.py` `_transform_request_helper` when `litellm.modify_params` is false, so the failing request hit a LiteLLM process with the flag off (a deployed config or version issue, not Claude aliases or check order). Checked 2026-11-30 in a sibling `codemie` checkout: `litellm_config.yaml` sets `litellm_settings.modify_params: true` and `docker-compose.yml` pins `ghcr.io/berriai/litellm:1.99.4`; still to check are the live deployment's effective `modify_params` and image tag. Owner: `codemie` repo (deployment config). Remove this plugin and `claude-tools-guard.ts` once the live LiteLLM deployment is confirmed to run `modify_params` true. Details: the header of `tools-guard.plugin.ts`.
 
 ### 6.7 Request Sanitizer Plugin
 
@@ -635,7 +636,7 @@ In short: Codex = detect-in-stream, no retry, permanent latch for later requests
 On `/v1/metrics` the proxy does not inject `X-CodeMie-Client`, `X-CodeMie-Repository`, `X-CodeMie-Branch` or `X-CodeMie-Project`, because a metric can belong to another session or agent than the running launch: `MetricsApiClient` sets them, the client from its sender's client type, the other three from the metric's attributes (the end metric detects the branch only when the record has none), and a request without one stays without it. The entries below for these four headers describe every other path; the remaining entries also apply to `/v1/metrics`.
 
 - `X-CodeMie-Session-ID`: Session UUID for correlation, only `if (context.sessionId && context.sessionId !== 'unknown')`
-- `X-CodeMie-Client`: Agent identifier (e.g., `codemie-claude`, `codemie-gemini`, `codemie-code`), set when a client is known: in-process the launching agent's client type; in the daemon the client the request's gateway key names (the default client for the bare key)
+- `X-CodeMie-Client`: Agent identifier (e.g., `codemie-claude`, `codemie-agy`, `codemie-code`), set when a client is known: in-process the launching agent's client type; in the daemon the client the request's gateway key names (the default client for the bare key)
 - `X-CodeMie-Integration`: Integration ID (only when provider requires integration via `requiresIntegration` flag)
 - `X-CodeMie-CLI-Model`: Model name from config (if configured) — this fires for `vscode-byok` too whenever the active profile has a `model` set, since the daemon receives `--model` for every target (see §6.13)
 - `X-CodeMie-CLI-Timeout`: Timeout value from config (if configured)
@@ -1043,6 +1044,8 @@ src/providers/plugins/sso/proxy/
     ├── claude-request-normalizer.plugin.ts            # priority 14
     ├── kimi-request-normalizer.plugin.ts               # priority 14
     ├── codex-request-normalizer.plugin.ts              # priority 14
+    ├── tools-guard.plugin.ts                           # priority 14
+    ├── claude-tools-guard.ts                           # helper for tools-guard
     ├── request-sanitizer.plugin.ts                     # priority 15
     ├── codex-encrypted-content-sanitizer.plugin.ts      # priority 16
     ├── copilot-encrypted-content-sanitizer.plugin.ts    # priority 16
@@ -1181,7 +1184,9 @@ src/providers/plugins/sso/session/
    │   this daemon and finishes the ones it is collecting either way. A daemon started anew asks for the port the clients were connected
    │   with; the restart of a running daemon keeps the port that daemon holds. A
    │   daemon of an older CLI is replaced on its port by connect, start, restart
-   │   and a hook's cold start
+   │   and a hook's cold start. A daemon whose state lacks the consent protocol
+   │   marker (`consentProtocol`), or has a lower one, counts as older even at
+   │   the same version
    ├─ Start ProxyWatcher: deep-checks /health every 30s, restarts the proxy
    │   in-process on the SAME pinned port (up to 3 attempts) on failure,
    │   records health: 'unhealthy' in the state file if it gives up

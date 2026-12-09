@@ -6,10 +6,10 @@
       "provider": "ai-run-sso",
       "apiKey": "sso-provided",
       "baseUrl": "https://codemie.lab.epam.com/code-assistant-api",
-      "model": "claude-sonnet-5",
-      "haikuModel": "claude-haiku-4-5-20251001",
-      "sonnetModel": "claude-sonnet-5",
-      "opusModel": "claude-opus-5",
+      "model": "claude-sonnet-5-5",
+      "haikuModel": "claude-haiku-5-5",
+      "sonnetModel": "claude-sonnet-5-5",
+      "opusModel": "claude-opus-5-5",
       "name": "epm-cdme"
     }
   },
