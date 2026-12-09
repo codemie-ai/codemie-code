@@ -2,9 +2,10 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SSOAuth } from '../../../auth/index.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
+import { readRebind } from '@/agents/core/evidence/rebind-marker.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
-import { holdsCheckpoint, owedStop, tryStop } from './stop-intent.js';
+import { clearCheckpoint, holdsCheckpoint, owedStop, tryStop } from './stop-intent.js';
 import { advertisesContract } from './policy-cache.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus, writeStatus, type SessionStatus } from './session-status.js';
@@ -97,10 +98,10 @@ async function applySessionEvidenceLocked(
   const unproven = (found?.kind === 'existing' || found?.kind === 'created') && !hasScopeEvidence(found.record);
   if (key && unproven) await tryStop(key, 'scope_unproven', sessionId); // the marker carries the one-shot notice; unproven stays stopped if this fails
   // A stop whose marker is still unwritten (status.stopIntent) is retried here and keeps the session stopped meanwhile.
-  const owed = key ? owedStop(key, status) : undefined; // an intent, or a previous process's unresolved send checkpoint
+  const owed = key ? await owedStop(key, sessionId, status) : undefined; // an intent, or a previous process's answered but unprocessed send
   if (key && owed && (await tryStop(key, owed, sessionId))) {
     delete status.stopIntent;
-    if (!holdsCheckpoint(key)) delete status.sendCheckpoint; // a previous process's checkpoint is resolved by the marker
+    if (!holdsCheckpoint(key)) await clearCheckpoint(sessionId, status); // a previous process's checkpoint is resolved by the marker
   }
   let decision: TickEvidenceDecision = evaluateSessionEvidence({
     hasHooks: hooksGroupPresent(spool),
@@ -116,6 +117,15 @@ async function applySessionEvidenceLocked(
     now,
     retentionMs: heldRetentionMs(),
   });
+
+  // The bytes ahead may be a previous destination's, spooled before the stored destination moved: bound to another project
+  // than this login's record names, or (whatever the project names) this record's rebind is recorded and not yet applied.
+  // Held (never a project conflict, never sent here) until the hook's rebind moves them to that destination's hold, and
+  // lost at the retention bound if none arrives.
+  if (decision.action === 'send_evidence' && key &&
+    (boundElsewhere(status, decision.record.project) || (await rebindAwaited(key, status)))) {
+    decision = holdOrLose('stamp_invalid', heldSince, now, heldRetentionMs());
+  }
 
   let result: ClassResult | undefined;
   if (decision.action === 'send_evidence' && key) {
@@ -170,6 +180,18 @@ async function applySessionEvidenceLocked(
     await writeStatus(sessionId, status);
   }
   return { decision, result };
+}
+
+/** A bound, unconflicted session project that differs from the record's non-blank project (compared case-insensitively). */
+function boundElsewhere(status: SessionStatus, recordProject: string | undefined): boolean {
+  const project = recordProject?.trim();
+  return Boolean(project && status.project && !status.projectConflict && status.project.toLowerCase() !== project.toLowerCase());
+}
+
+/** The record's rebind marker exists and the session status was not rebound to its previous destination yet. */
+async function rebindAwaited(key: string, status: SessionStatus): Promise<boolean> {
+  const marker = await readRebind(key);
+  return marker !== undefined && status.rebound !== marker.from;
 }
 
 /**

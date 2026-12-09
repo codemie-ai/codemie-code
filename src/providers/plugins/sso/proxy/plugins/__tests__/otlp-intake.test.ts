@@ -53,6 +53,78 @@ describe('createOtlpIntake — hooks batch', () => {
   });
 });
 
+describe('createOtlpIntake — a hooks batch carrying a rebind (EPMCDME-18473)', () => {
+  const API = 'https://api.example.com';
+  const OLD_OWNER = 'a'.repeat(64);
+  const PREV = spoolSegment({ environmentUrl: API, owner: 'a@example.com' });
+  let home: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'otlp-intake-rebind-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await logger.close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const post = (intake: ReturnType<typeof createOtlpIntake>, body: Record<string, unknown>, headers: Record<string, string> = {}) => {
+    const res = fakeResponse();
+    return intake.handleHooks({
+      method: 'POST', url: '/v1/analytics/hooks', headers, requestBody: Buffer.from(JSON.stringify(body)), metadata: { gatewayKeyValidated: true },
+    } as unknown as ProxyContext, res).then(() => res);
+  };
+  const batch = (project: string, id: string, extra: Record<string, unknown> = {}) =>
+    ({ agentName: 'claude-code-otlp', evidence_v: 1, hookEvents: [{ session_id: SESSION, type: 'agent.tool.end', project, event_id: id }], ...extra });
+  const rebind = { from: PREV, fields: { api_identity: API, owner_hash: OLD_OWNER, project: 'forged' } };
+  async function previousRecord(): Promise<void> {
+    const rs = await import('@/agents/core/evidence/record-store.js');
+    await rs.createOrRead(rs.recordKey(API, OLD_OWNER, SESSION), {
+      session_id: SESSION, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', organization: 'Acme',
+      project: 'proj-a', project_source: 'profile', api_identity: API, owner_hash: OLD_OWNER, funding_route: 'subscription', collection_generation: 0,
+    } as never);
+  }
+  const projectNamesOf = (events: Record<string, unknown>[]) => events.map((e) => String(e['project']));
+
+  it("background: the earlier pending hooks move to the previous destination's hold and the session is rebound", async () => {
+    await previousRecord();
+    const intake = createOtlpIntake({ projectNamesOf, afterHooksWrite: vi.fn(), recordStampLoss: vi.fn(async () => undefined) });
+    expect((await post(intake, batch('proj-a', 'a-1'))).statusCode).toBe(202);
+
+    expect((await post(intake, batch('proj-c', 'c-1', { rebind }))).statusCode).toBe(202);
+
+    const op = await import('@/agents/core/evidence/owner-pending.js');
+    const held = await op.listPendingOwnerEntries();
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ fp: PREV, session_id: SESSION, agentName: 'claude-code-otlp' });
+    expect(held[0].events).toEqual([expect.objectContaining({ event_id: 'a-1' })]);
+    expect(held[0].fields).toMatchObject({ project: 'proj-a' }); // from the record store, not the body's 'forged'
+    const { readStatus } = await import('../otlp-spool/session-status.js');
+    const status = (await readStatus(SESSION))!;
+    expect(status.rebound).toBe(PREV);
+    expect(status.project).toBe('proj-c');
+  });
+
+  it('a session proxy ignores a rebind: its destination is its launch\'s own', async () => {
+    await previousRecord();
+    const KEY = 'test-analytics-key';
+    const intake = createOtlpIntake({
+      projectNamesOf, afterHooksWrite: vi.fn(), recordStampLoss: vi.fn(async () => undefined),
+      sessionAnalytics: { key: KEY, destination: { project: 'proj-c', environmentUrl: API, owner: 'b@example.com' } },
+    });
+    const auth = { authorization: `Bearer ${KEY}` };
+    expect((await post(intake, batch('proj-a', 'a-1'), auth)).statusCode).toBe(202);
+    expect((await post(intake, batch('proj-c', 'c-1', { rebind }), auth)).statusCode).toBe(202);
+
+    const op = await import('@/agents/core/evidence/owner-pending.js');
+    expect(await op.listPendingOwnerEntries()).toHaveLength(0);
+    const spooled = await readFile(join(home, 'proxy', 'otlp-spool', spoolSegment({ environmentUrl: API, owner: 'b@example.com' }), `${SESSION}.hooks.ndjson`), 'utf-8');
+    expect(spooled.trim().split('\n')).toHaveLength(2);
+  });
+});
+
 describe('createOtlpIntake — session proxy with a launch key', () => {
   const KEY = 'test-analytics-key';
   const CONFIG_DEST = { project: 'proj-config', environmentUrl: 'https://env-a.example.com/api', owner: 'a@example.com' };

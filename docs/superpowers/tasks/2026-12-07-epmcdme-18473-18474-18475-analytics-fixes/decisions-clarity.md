@@ -1,0 +1,10 @@
+# Clarity decisions (user, 2026-12-07)
+
+- **18473**: When the evidence key misses on a non-SessionStart hook, look the session up by session_id (`recordForSession`). If its record was made under a different destination (environment or login), admit the session: the rest of it binds to the new destination's project, which is a rebind and not a project conflict. The env-1 queued turn keeps today's behaviour: held as stamp_invalid and dropped after 24 h. No re-targeting and no per-destination spool. An account change under the same destination still stops (keep `transitions.test.ts:506`).
+- **18474**: Two-phase checkpoint. Write `sent` before the fetch and `answered` after any response. A leftover `sent` without `answered` means the process died before the answer: re-send exactly the recorded range (the backend dedupes by event_id) and the session continues. `answered` plus a storage failure still stops (keep `privacy-continuity.test.ts:293`). Status must not show "Rejected by backend" for an interrupted send.
+- **18475**: Skip on observe. On each producer run while disabled or the folder is excluded, move both the Cowork cursor and the orchestrator parse state to end of file. A session first seen while off starts at end of file. Exclude→include also skips. A daemon that is down across the switch is an accepted gap. Desktop chats keep their designed back-fill (out of scope).
+- Reproduce first: each fix begins with a failing test that reproduces the ticket (RED), as research already confirmed with scratch tests.
+
+## Follow-up from the planner (user, 2026-12-07)
+- **18473 queued env-1 bytes**: the hook flags the first admitted batch as a rebind, and intake records a rebind boundary and rebinds status.project. The env-1 bytes still pending before the boundary go to the existing held-batch queue, bound to env-1's spool segment (owner-pending replay, destination.ts:134-149). They are held for an env-1 proxy and dropped after 24 h. They are never sent to env-2.
+- **18475 corrupt prefs / OTLP_ALLOW_HOOKS_ONLY_FORWARD=false**: keep today's back-fill. Skip to end of file only while disabled or excluded.

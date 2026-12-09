@@ -117,6 +117,15 @@ export async function readPinnedProjectName(sessionId: string, binding?: string)
   return entry && !boundElsewhere(entry, binding) ? toPinned(entry) : undefined;
 }
 
+/**
+ * The destination the session's live pin was taken under (`dest`, as `spoolSegment` names it), whatever the stored
+ * destination is now; undefined for an unpinned session or a pin bound to none.
+ */
+export async function readPinBinding(sessionId: string): Promise<string | undefined> {
+  if (!sessionId) return undefined;
+  return (await readPin(sessionId))?.dest;
+}
+
 /** Replaces the pin (temp file, then rename), so a concurrent hook of the session never reads a truncated one. */
 async function replacePin(file: string, entry: PinEntry): Promise<void> {
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;

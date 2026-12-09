@@ -79,6 +79,11 @@ export interface SessionStatus {
   project?: string;
   /** Distinct project names seen once the session became ambiguous. Sticky: nothing is sent. */
   projectConflict?: string[];
+  /**
+   * The previous destination's spool segment this session was rebound from after its stored destination moved: the
+   * pending bytes from before were held for that destination once (destination-rebind.ts), so a retried rebind is a no-op.
+   */
+  rebound?: string;
   /** Only with `projectConflict` and a bound `project`: the hooks prefix that is still provably that project's. */
   projectSeal?: ProjectSeal;
   /** The on-disk hooks were scanned for a project (legacy recovery) or there was nothing to scan. */
@@ -128,8 +133,26 @@ export interface SessionStatus {
   stopIntent?: StopReason;
   /** Write-ahead checkpoint of a new-contract network attempt: set durably before the POST, cleared once its outcome is processed (see stop-intent.ts). */
   sendCheckpoint?: true;
+  /** The exact range of the checkpointed request: what is sent again when its process died before the answer (see stop-intent.ts). */
+  sendRange?: SendRange;
   /** Destination markers the forwarder owes but could not write yet: the status is not swept while set (see destination-intent.ts). */
   destinationIntent?: DestinationIntent;
+}
+
+/** One request's byte range of one stream: `[cursor, end)`. */
+export interface SendRange {
+  stream: SpoolStream;
+  cursor: number;
+  end: number;
+}
+
+function parseSendRange(raw: unknown): SendRange | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const { stream, cursor, end } = raw as Record<string, unknown>;
+  if (!(SPOOL_STREAMS as readonly unknown[]).includes(stream)) return undefined;
+  const from = toOffset(cursor);
+  const to = toOffset(end);
+  return to > from ? { stream: stream as SpoolStream, cursor: from, end: to } : undefined;
 }
 
 /** The record key (a hash, no identity text) and the destination markers still to write for it. */
@@ -378,6 +401,9 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (seal) {
     status.projectSeal = seal;
   }
+  if (typeof source['rebound'] === 'string' && /^dest-[0-9a-f]{32}$/.test(source['rebound'])) {
+    status.rebound = source['rebound'];
+  }
   if (source['projectScanned'] === true) {
     status.projectScanned = true;
   }
@@ -396,6 +422,8 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (source['sendMode'] === 'evidence' || source['sendMode'] === 'legacy') status.sendMode = source['sendMode'];
   if (source['evidenceMarked'] === true) status.evidenceMarked = true;
   if (source['sendCheckpoint'] === true) status.sendCheckpoint = true;
+  const sendRange = status.sendCheckpoint ? parseSendRange(source['sendRange']) : undefined;
+  if (sendRange) status.sendRange = sendRange;
   const intent = parseDestinationIntent(source['destinationIntent']);
   if (intent) status.destinationIntent = intent;
   const carried = parseCarriedAge(source['carriedAge']);

@@ -130,6 +130,12 @@ const ACCEPTED_RE = /^([0-9a-f]{64})\.[0-9a-f]{16}\.accepted\.json$/;
 /** Destination-ended sidecar: a discard that ended the session's publication; swept with the record, after the accepted one. */
 export const endedFileName = (key: string): string => `${key}.ended.json`;
 
+/**
+ * Rebind sidecar: the session's record under this key replaced one made under another destination (environment or
+ * login) the stored destination moved away from. Swept with the record (never matches RECORD_RE).
+ */
+export const rebindFileName = (key: string): string => `${key}.rebind.json`;
+
 /** Atomic replace: temp file in the same dir, then rename. */
 export async function atomicReplace(path: string, content: string): Promise<void> {
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
@@ -403,6 +409,7 @@ export async function sweepRecords(
       // Sticky verdict shares the record's key and retention (and its pending protection).
       await unlink(join(dir, verdictFileName(key))).catch(() => undefined);
       await unlink(join(dir, publicationModeFileName(key))).catch(() => undefined);
+      await unlink(join(dir, rebindFileName(key))).catch(() => undefined);
       // The ended marker goes only once every acceptance is gone: a lone acceptance would authorize a legacy send again
       let acceptedGone = true;
       for (const name of acceptedByKey.get(key) ?? []) {

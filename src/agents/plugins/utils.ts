@@ -50,6 +50,7 @@ export interface OwnerPendingHold {
  *   same 3s budget (no fallback)
  * - `opts.ownerPending` (a session-proxy batch only) asks that session proxy to hold the events for the destination's
  *   owner instead of spooling them: they were built without a stamped evidence record
+ * - `opts.rebind` tells the daemon that the session moved here from another destination (see `OtlpHookBatchRequest.rebind`)
  * - A `none` destination sends nothing
  * - Otherwise calls readState() to get the daemon URL and gateway key
  * - POSTs { agentName, hookEvents } to /v1/analytics/hooks
@@ -70,6 +71,7 @@ export async function forwardOtlpEventsToSpool(
     destination?: AnalyticsDestination | null;
     intake?: AnalyticsIntake | null;
     ownerPending?: OwnerPendingHold;
+    rebind?: { from: string; fields: Record<string, unknown> };
   }
 ): Promise<boolean> {
   if (events.length === 0 && !opts?.evidenceLoss) {
@@ -90,7 +92,7 @@ export async function forwardOtlpEventsToSpool(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FORWARD_TIMEOUT_MS);
 
-    const body: OtlpHookBatchRequest = { agentName, hookEvents: events, ...(opts?.evidenceV ? { evidence_v: 1 } : {}), ...(opts?.ownerPending ? { owner_pending: opts.ownerPending } : {}), ...(opts?.evidenceLoss ? { evidence_loss: { session_id: opts.evidenceLoss.sessionId, reason: opts.evidenceLoss.reason, events: opts.evidenceLoss.events } } : {}) };
+    const body: OtlpHookBatchRequest = { agentName, hookEvents: events, ...(opts?.evidenceV ? { evidence_v: 1 } : {}), ...(opts?.ownerPending ? { owner_pending: opts.ownerPending } : {}), ...(opts?.rebind ? { rebind: opts.rebind } : {}), ...(opts?.evidenceLoss ? { evidence_loss: { session_id: opts.evidenceLoss.sessionId, reason: opts.evidenceLoss.reason, events: opts.evidenceLoss.events } } : {}) };
 
     try {
       // No Origin header: the session proxy's intake refuses any request that carries one.

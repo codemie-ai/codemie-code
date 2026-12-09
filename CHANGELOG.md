@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- A Claude Code session that is open when `codemie proxy connect --profile` moves the background destination to another environment or login keeps reporting, to the new destination's project for the rest of the session, instead of stopping as "resumed or forked"; an account change with no saved destination still stops it. The turns still queued for the previous destination are held for that destination's proxy for 24 hours and are never sent to the new one
+- A hook batch whose send was cut off by a proxy daemon restart or kill is sent again by the next daemon (the backend drops the duplicate events) and the session goes on; the session was stopped as `response_unverified` and status showed "Rejected by backend". A send whose answer arrived but could not be stored still stops as before
+- Claude Desktop Cowork lines written while analytics are disabled, or while the session's folder is excluded, are never sent: after `enable` or `include` only what is written from then on is collected (a session first seen while off starts there). A corrupt preferences file and `OTLP_ALLOW_HOOKS_ONLY_FORWARD=false` keep holding the lines for later as before; Claude Desktop chats are unchanged
+
 ## [0.17.6] - 2026-12-07
 
 ### Added

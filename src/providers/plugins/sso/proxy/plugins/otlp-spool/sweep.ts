@@ -143,7 +143,7 @@ async function removeIdleSessions(): Promise<void> {
   for (const sessionId of await listSessionIds()) {
     try {
       const times = await Promise.all(
-        [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)].map((path) =>
+        [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId), `${statusFile(sessionId)}.answered`].map((path) =>
           stat(path).then((s) => s.mtimeMs, () => 0)
         )
       );
@@ -160,7 +160,7 @@ async function removeIdleSessions(): Promise<void> {
  * one that exists could not be removed.
  */
 export async function deleteSession(sessionId: string): Promise<boolean> {
-  const paths = [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)];
+  const paths = [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId), `${statusFile(sessionId)}.answered`];
   if (currentSpoolSegment()) paths.push(destinationRecordFile(sessionId));
   let gone = true;
   for (const path of paths) {

@@ -41,7 +41,7 @@ import { BOUND_PROJECT_HEADER, CONTRACT_HEADER, DESTINATION_HEADER, PUBLICATION_
 import { writeNotice, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { recordDestinationMarker } from './destination-intent.js';
 import { writeDestinationMarker } from '@/agents/core/evidence/accepted-marker.js';
-import { beginSend, endSend, stopOrRecordIntent, tryStop } from './stop-intent.js';
+import { beginSend, endSend, interruptedRange, markAnswered, stopOrRecordIntent, tryStop } from './stop-intent.js';
 import { projectTag, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 import { decodeResponse, readBoundedBody, type BodyRead, type SendOutcome } from './response.js';
 
@@ -205,8 +205,10 @@ async function send(req: SendRequest): Promise<SendOutcome> {
   const attempt = async (): Promise<WireResponse | null> => {
     const guard = req.evidence ?? req.guard;
     if (!(await isSendAllowed(sessionId, stream, req.project, req.range)) || (guard && !(await sendGuard(guard.key, guard.record)))) return null;
-    if (req.evidence?.newContract && !(await beginSend(req.evidence.key, sessionId))) return null;
-    return postToBackend(req.url, req.body, req.contentType, req.credentials, await requestHeaders(req));
+    if (req.evidence?.newContract && !(await beginSend(req.evidence.key, sessionId, { stream, cursor: req.range.cursor, end: req.range.end }))) return null;
+    const response = await postToBackend(req.url, req.body, req.contentType, req.credentials, await requestHeaders(req));
+    if (req.evidence?.newContract) await markAnswered(sessionId); // any answer: the request is no longer an interrupted one
+    return response;
   };
   const stopped = async (ctx: EvidenceContext, reason: Parameters<typeof writeStop>[1]): Promise<void> => {
     if ((await stopSession(ctx, reason)) === 'volatile') stopUnrecorded = true;
@@ -420,7 +422,9 @@ async function forwardHooks(
   recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   if ((await deliveryGate(sessionId, 'hooks', Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return 'idle';
-  const batch = await snapshotPendingHookRecords(sessionId);
+  // A previous process died before this session's request was answered: the same bytes are sent again, no more.
+  const interrupted = evidence?.newContract ? await interruptedRange(evidence.key, sessionId) : undefined;
+  const batch = await snapshotPendingHookRecords(sessionId, interrupted?.stream === 'hooks' ? interrupted : undefined);
   if (!batch) {
     return 'idle';
   }
@@ -494,7 +498,8 @@ async function forwardOtelStream(
   let last: SendOutcome | 'idle' = 'idle';
   if ((await deliveryGate(sessionId, stream, Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return last;
   for (let window = 0; window < (evidence ? MAX_OTEL_WINDOWS : 1); window++) {
-    const pending = await snapshotPendingBytes(sessionId, stream, evidence ? MAX_SNAPSHOT_BYTES : undefined);
+    const interrupted = evidence?.newContract ? await interruptedRange(evidence.key, sessionId) : undefined;
+    const pending = await snapshotPendingBytes(sessionId, stream, evidence ? MAX_SNAPSHOT_BYTES : undefined, interrupted?.stream === stream ? interrupted : undefined);
     if (!pending) return last;
 
     let bytes = pending.bytes;

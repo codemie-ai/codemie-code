@@ -13,6 +13,7 @@ import { maskOtlpJson } from './otlp-json-masking.js';
 import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
 import { claimSessionDestination } from './otlp-spool/session-destination.js';
 import { appendSpool } from './otlp-spool/spool-io.js';
+import { parseRebind } from './otlp-spool/destination-rebind.js';
 import type { OtlpHookBatchRequest, OtlpHookSpoolData } from './otlp.plugin.js';
 import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
 
@@ -347,8 +348,11 @@ class SpoolIntake implements OtlpIntake {
     let afterWriteError: unknown;
     try {
       await this.inSessionSegment(sessionId, async () => {
+        // A background session whose stored destination moved: a session proxy's destination is its launch's own.
+        const rebind = this.parts.sessionAnalytics ? undefined : parseRebind(batch.rebind, batch.agentName);
         await appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
           skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
+          ...(rebind ? { rebind } : {}),
         });
         try {
           await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
