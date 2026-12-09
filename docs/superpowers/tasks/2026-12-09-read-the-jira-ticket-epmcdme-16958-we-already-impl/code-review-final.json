@@ -1,0 +1,404 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fix-up 20a87fdd; advisory CR-005 to CR-018 deferred"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted recommended actions: fix blocking CR-001 to CR-004, defer advisory CR-005 to CR-018"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fix-up 20a87fdd; advisory CR-005 to CR-018 deferred"
+    }
+  ],
+  "reviewed_head": "20a87fdd903a00fbc6001071f8eb982060d9f096",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "No spec was supplied, so acceptance did not run and confidence is low. Four blocking findings: a syntax error in the diff's project-selection log string (critical), a headless deadline of 2 minutes on setup and re-auth against 5 minutes on profile login with AUTHENTICATION.md stating 2 minutes, a headless analytics branch with no test, and two functions over the 50-line standard. Fourteen advisory, none deferred, six dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/anthropic-subscription/anthropic-subscription.setup-steps.ts",
+      "line": 116,
+      "title": "Headless CodeMie analytics login has no test",
+      "problem": "The headless branch calling authenticateWithCodeMie(codeMieUrl, 120000, true) is never exercised. The anthropic headless test file answers enableCodeMieAnalytics false in every case, and no src test sets it true for this provider. A regression dropping the headless flag would pass the suite.",
+      "impact": "codemie setup --no-browser for anthropic-subscription with CodeMie analytics enabled could fall back to a browser login on a machine without one, with no failing test.",
+      "recommendation": "Add a test in anthropic-subscription.headless.test.ts that answers enableCodeMieAnalytics true and asserts authenticateWithCodeMie was called with (codeMieUrl, 120000, true).",
+      "status": "fixed",
+      "fix": {
+        "change": "Added headless and browser tests for the CodeMie analytics login branch, asserting the headless flag is passed",
+        "test": "src/providers/plugins/anthropic-subscription/__tests__/anthropic-subscription.headless.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "line": 168,
+      "title": "Headless deadline differs across entry points",
+      "problem": "authenticateHeadless uses config.timeout || 300000. Setup and the SSO re-auth paste pass 120000, which codemie-auth-helpers forwards, so those paths get 2 minutes. Profile login and refresh omit the timeout and get 5 minutes. AUTHENTICATION.md in this diff says the headless flow has one 2-minute deadline, and a test asserts a longer default.",
+      "impact": "The same --no-browser paste gets a different window depending on the command. A sign-in needing more than 2 minutes fails on setup but not on profile login. The change does not settle the intended value, so the fix direction is a judgment call; no spec was supplied.",
+      "recommendation": "Pick one deadline and make the code, callers and AUTHENTICATION.md agree. If 5 minutes is intended, stop passing 120000 on headless setup and re-auth paths and correct the doc; if 2 minutes, set the headless default to 120000 and update the default-timeout test. No spec was supplied, so the intended value is unconfirmed.",
+      "status": "fixed",
+      "fix": {
+        "change": "Headless sign-in deadline is 5 minutes everywhere via HEADLESS_LOGIN_TIMEOUT_MS (setup, re-auth, analytics login); AUTHENTICATION.md states 5-minute headless and 2-minute browser deadlines",
+        "test": "src/providers/plugins/sso/__tests__/sso.setup-steps.test.ts; src/providers/plugins/anthropic-subscription/__tests__/anthropic-subscription.headless.test.ts; src/providers/plugins/sso/__tests__/sso.auth.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/sso.paste-prompt.ts",
+      "line": 108,
+      "title": "Two functions exceed the 50-line limit",
+      "problem": "promptForPastedToken (sso.paste-prompt.ts:108) spans 53 lines. The headless branch of promptForReauth (sso.setup-steps.ts:305) spans 52 lines. code-quality.md makes the 50-line limit blocking, and this change introduces both functions over it.",
+      "impact": "A blocking standard violation: the code-quality gate for this change is not met.",
+      "recommendation": "Split promptForPastedToken so the readline and raw-mode handlers (finish, onData, timer setup) live in helpers, and extract the headless branch of promptForReauth into its own helper. Each function under 50 lines.",
+      "status": "fixed",
+      "fix": {
+        "change": "Split promptForPastedToken stdin listener attach/detach into helpers; extracted the re-auth login into runReauthLogin",
+        "test": "src/providers/plugins/sso/__tests__/sso.paste-prompt.test.ts; src/providers/plugins/sso/__tests__/sso.headless-e2e.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/sso.setup-steps.ts",
+      "title": "Project-selection log string is an unterminated literal",
+      "problem": "In the frozen diff, chooseProject calls console.log(chalk.cyan('📂 Fetching available projects...<raw newline>')). A single-quoted string broken by a raw line break before the closing quote is an unterminated string literal, not the intended \\n escape.",
+      "impact": "If committed as diffed, the module fails to parse at load time, so SSO setup, re-auth and the ai-run-sso provider break.",
+      "recommendation": "Restore the \\n escape inside the single-quoted string so the call reads console.log(chalk.cyan('📂 Fetching available projects...\\n')) on one line, then confirm the committed content parses.",
+      "status": "fixed",
+      "fix": {
+        "change": "Restored the \\n escape in chooseProject's log literal so the string terminates on one line and output matches main",
+        "test": "src/providers/plugins/sso/__tests__/sso.setup-steps.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": ".gitignore",
+      "title": "Unrelated .claude/worktrees ignore entry",
+      "problem": "The diff adds .claude/worktrees/ to .gitignore. The line is unrelated to the headless login change.",
+      "impact": "Harmless today; it widens the ignore list for a change that did not need it.",
+      "recommendation": "Drop the line from this change or move it to a separate commit.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/AgentCLI.ts",
+      "line": 440,
+      "title": "Analytics re-auth hint loop has no caller-path test",
+      "problem": "The printed re-auth hint in the analytics-auth-invalid launch branch is covered only through the exported helper's return value. The helper test would still pass if the loop were replaced by a single console.log.",
+      "impact": "Narrow: a regression could drop the headless re-login line for users whose analytics auth is invalid at launch, with no failing test.",
+      "recommendation": "Add a test that drives the analytics-auth-invalid launch branch and asserts the printed --no-browser line.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/setup.ts",
+      "title": "Headless provider filter hard-codes a provider name",
+      "problem": "runSetupWizard filters out 'moonshot-subscription' by literal string when headless. A rename silently re-offers the provider in headless mode.",
+      "impact": "Maintainability only; no current effect.",
+      "recommendation": "Derive the exclusion from provider metadata or a named constant shared with the provider.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/skills/lib/require-auth.ts",
+      "line": 17,
+      "title": "Not-authenticated message now spans two lines",
+      "problem": "NOT_AUTHENTICATED_MESSAGE becomes a two-line string. Consumers expecting a single line, such as parsers or hook output checks, are not visible in the diff.",
+      "impact": "Unknown; only a consumer matching the single-line text would break.",
+      "recommendation": "Confirm no consumer depends on the single-line form, or keep the message on one line.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/anthropic-subscription/anthropic-subscription.setup-steps.ts",
+      "title": "Claude CLI may try to open a browser",
+      "problem": "HEADLESS_INSTRUCTIONS says claude auth login prints a URL and takes a pasted code. Nothing in the change checks or prevents the Claude CLI from launching a local browser on a machine without one. Reachability depends on external CLI behaviour that this review cannot check.",
+      "impact": "If it does launch a browser, the headless route is unusable there. Reachability unconfirmed.",
+      "recommendation": "Verify claude auth login's no-browser behaviour and document or enforce it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/anthropic-subscription/anthropic-subscription.setup-steps.ts",
+      "title": "Garbled no-TTY setup message",
+      "problem": "NO_TTY_CLAUDE_MESSAGE reads 'Run setup from one to use claude auth login', so 'one' has no referent.",
+      "impact": "The user-facing wording is confusing at the point where the user needs direction.",
+      "recommendation": "Reword the message so it names the terminal, for example 'Run setup from a terminal to use claude auth login'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "line": 170,
+      "title": "Unverified callback-port assumption",
+      "problem": "The printed sign-in URL uses a random port in 49152 to 65535 with no listener. The comment says the backend only needs a plausible port. That is an unverified assumption about backend behaviour.",
+      "impact": "If the backend rejects the port, the user sees only a generic failure. Backend behaviour unconfirmed.",
+      "recommendation": "Confirm the backend accepts an arbitrary callback port, and record that in a test or the docs.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "line": 189,
+      "title": "Oversized paste ends the login instead of retrying",
+      "problem": "The retry loop wraps only parseSSOToken (lines 190 to 205). The PASTE_TOO_LONG error from promptForPastedToken at line 189 escapes the loop and ends the login on the first such paste, although AUTHENTICATION.md documents up to 3 attempts.",
+      "impact": "Narrow: needs a paste over 16 KB. The user loses the login instead of retrying.",
+      "recommendation": "Treat PASTE_TOO_LONG as a retryable attempt inside the loop; keep INPUT_CLOSED and abort terminal.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "line": 191,
+      "title": "Pasted token not bound to the typed URL",
+      "problem": "The headless path stores cookies or a JWT parsed from the pasted URL under this.codeMieUrl. requireLocalRedirect checks only that the pasted host is localhost, and withVerifiedOwner is best-effort. Nothing binds the stored session to the URL the user typed.",
+      "impact": "Pasting a crafted localhost URL could store another session under the typed URL. Needs the user to paste untrusted input; no concrete exploit was shown.",
+      "recommendation": "Verify the pasted session against the typed codeMieUrl, or make the owner check mandatory on this path.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.paste-prompt.ts",
+      "line": 42,
+      "title": "Stray Esc before O can drop token characters",
+      "problem": "ESCAPE_SEQUENCE matches ESC O followed by any character in the range @ to ~. A held-back Esc joined to a chunk starting with O consumes the O and the next character, so a valid token character can be silently removed.",
+      "impact": "Narrow: needs an Esc keypress directly before O and another character in the same input.",
+      "recommendation": "Restrict the SS3 branch to the real keys (O[A-DHFPQRS]) so ordinary letters are not swallowed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.paste-prompt.ts",
+      "title": "Raw mode survives a hard kill mid-prompt",
+      "problem": "The no-echo prompt sets raw mode and restores it only in finish(). No exit handler is registered, so a SIGKILL or hard crash while the prompt is active leaves the terminal in raw mode with echo off.",
+      "impact": "Narrow: needs a hard kill during the prompt. Ordinary Ctrl+C takes the abort path, which restores the terminal.",
+      "recommendation": "Register a process exit handler that restores the saved raw state while the prompt is active.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.setup-steps.ts",
+      "title": "Failure line gains a raw newline",
+      "problem": "The red failure line in chooseProject is a template literal with a raw line break before the closing backtick. That is valid JavaScript but adds an extra line to the printed output.",
+      "impact": "Cosmetic output change on the error path.",
+      "recommendation": "Use a \\n escape on one line so the output matches the original.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.setup-steps.ts",
+      "title": "Undefined re-auth choice falls through to browser",
+      "problem": "promptForReauth returns false only for choice 'no'. Any other value, including undefined, goes on to start a browser login. The old confirm check declined on a falsy answer.",
+      "impact": "A list prompt normally returns one of its values, so this is hardening only. Reachability unconfirmed.",
+      "recommendation": "Return false unless choice is 'browser' or 'paste'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/providers/plugins/sso/sso.token-parser.ts",
+      "title": "Non-string cookies now rejected on browser path",
+      "problem": "parseSSOToken now requires every cookie value to be a string. The parser is shared with the browser callback path, which previously accepted such values. The change is deliberate per its comment, but the browser-path effect is not called out.",
+      "impact": "Only non-string cookie payloads are affected; they previously produced a corrupt Cookie header.",
+      "recommendation": "Question: is rejecting non-string cookie values on the browser callback path intended? If so, note it in the change description.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 27 commit subjects in 37972aa7..HEAD use allowed commitlint types and scopes; subjects are lowercase imperative and under 100 chars."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Functions over the 50-line guide limit: promptForPastedToken (sso.paste-prompt.ts:108, 53 lines), promptForReauth (sso.setup-steps.ts:305, 52 lines). Other guide rules hold."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credential or token logging added; pasted values never logged; error text is fixed; redirect hosts limited to localhost; client identification headers unchanged from base."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "No spec was supplied, so acceptance did not run and confidence is low. Four blocking findings: a syntax error in the diff's project-selection log string (critical), a headless deadline of 2 minutes on setup and re-auth against 5 minutes on profile login with AUTHENTICATION.md stating 2 minutes, a headless analytics branch with no test, and two functions over the 50-line standard. Fourteen advisory, none deferred, six dismissed.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}
