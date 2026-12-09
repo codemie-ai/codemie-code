@@ -26,6 +26,8 @@ export interface ExecOptions {
    * Only applies together with `timeout`; a no-op without it.
    */
   killGraceMs?: number;
+  /** Also return the unmodified stdout bytes as `stdoutBytes` (for non-UTF-8 output such as UTF-16). */
+  rawStdout?: boolean;
 }
 
 /**
@@ -56,6 +58,8 @@ export interface ExecResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** Raw stdout bytes; only set when `rawStdout` was requested. */
+  stdoutBytes?: Buffer;
   signal?: NodeJS.Signals | null;
 }
 
@@ -121,6 +125,7 @@ export async function exec(
 
     let stdout = '';
     let stderr = '';
+    const stdoutChunks: Buffer[] = [];
     let timeoutId: NodeJS.Timeout | null = null;
     let graceId: NodeJS.Timeout | null = null;
     let settled = false;
@@ -142,6 +147,7 @@ export async function exec(
     if (!options.interactive) {
       child.stdout?.on('data', (data) => {
         stdout += data.toString();
+        if (options.rawStdout) stdoutChunks.push(Buffer.from(data));
       });
 
       child.stderr?.on('data', (data) => {
@@ -172,6 +178,7 @@ export async function exec(
         stdout: stdout.trim(),
         stderr: stderr.trim(),
         signal,
+        ...(options.rawStdout ? { stdoutBytes: Buffer.concat(stdoutChunks) } : {}),
       };
 
       // In interactive mode, reject on non-zero exit codes
