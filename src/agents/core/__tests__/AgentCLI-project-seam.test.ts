@@ -132,6 +132,70 @@ describe('AgentCLI.handleRun — project exported by a managed launch (no preset
       expect(offerGlobalProfileInsteadOfLocal).not.toHaveBeenCalled();
     });
 
+    describe('canPrompt handed to the offer', () => {
+      const ttyDescriptors = {
+        stdin: Object.getOwnPropertyDescriptor(process.stdin, 'isTTY'),
+        stdout: Object.getOwnPropertyDescriptor(process.stdout, 'isTTY'),
+      };
+
+      function setTty(value: boolean): void {
+        Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
+        Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true });
+      }
+
+      async function launchAndReadCanPrompt(options: Record<string, unknown>): Promise<boolean | undefined> {
+        // A complete local profile so the launch proceeds after the offer returns undefined.
+        await fs.writeFile(
+          path.join(tmp, 'folder', '.codemie', 'codemie-cli.config.json'),
+          JSON.stringify({
+            version: 2,
+            activeProfile: 'other',
+            profiles: { other: { name: 'other', provider: 'ai-run-sso', authMethod: 'sso', model: 'm', baseUrl: 'https://o.example.com/code-assistant-api' } },
+          })
+        );
+        await launch({ task: undefined, ...options });
+        return vi.mocked(offerGlobalProfileInsteadOfLocal).mock.calls[0]?.[0].canPrompt;
+      }
+
+      beforeEach(() => {
+        setTty(true);
+        vi.stubEnv('CODEMIE_NO_PROMPTS', '');
+        vi.stubEnv('CODEMIE_AGENT', '');
+        delete process.env.CODEMIE_NO_PROMPTS;
+        delete process.env.CODEMIE_AGENT;
+      });
+
+      afterEach(() => {
+        for (const [stream, descriptor] of [[process.stdin, ttyDescriptors.stdin], [process.stdout, ttyDescriptors.stdout]] as const) {
+          if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+          else delete (stream as { isTTY?: boolean }).isTTY;
+        }
+      });
+
+      it('is true for an interactive launch with no task and no launching agent', async () => {
+        expect(await launchAndReadCanPrompt({})).toBe(true);
+      });
+
+      it('is false when a task is given', async () => {
+        expect(await launchAndReadCanPrompt({ task: 'x' })).toBe(false);
+      });
+
+      it('is false when an agent launched the run (CODEMIE_AGENT)', async () => {
+        vi.stubEnv('CODEMIE_AGENT', 'claude');
+        expect(await launchAndReadCanPrompt({})).toBe(false);
+      });
+
+      it('is false when CODEMIE_NO_PROMPTS=1', async () => {
+        vi.stubEnv('CODEMIE_NO_PROMPTS', '1');
+        expect(await launchAndReadCanPrompt({})).toBe(false);
+      });
+
+      it('is false without a TTY', async () => {
+        setTty(false);
+        expect(await launchAndReadCanPrompt({})).toBe(false);
+      });
+    });
+
     it('loads without the option and exports an empty flag when the offer returns undefined', async () => {
       // A complete local profile, so the launch can proceed with it.
       await fs.writeFile(
