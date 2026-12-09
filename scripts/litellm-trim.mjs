@@ -30,7 +30,7 @@ function isValidRate(rate) {
   return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0;
 }
 
-function isPricedRow(row) {
+export function isPricedRow(row) {
   if (row === null || typeof row !== 'object' || Array.isArray(row)) return false;
   if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) return false;
   if (typeof row.input_cost_per_token !== 'number') return false;

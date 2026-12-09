@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- The CLI no longer downloads LiteLLM prices at run time, neither in the proxy daemon nor in `codemie analytics`: the prices bundled with the package are the only source, and a new price list arrives with a new release. The statusline prices every model, not only Claude, from the same bundled list
+
 ## [0.17.6] - 2026-12-07
 
 ### Added

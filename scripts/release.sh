@@ -122,6 +122,18 @@ elif command -v gh >/dev/null 2>&1; then
     echo "⏭️  GitHub Release needs to be created"
 fi
 
+# Bundled LiteLLM prices: the CLI downloads no prices at run time, so a release is the
+# moment they are refreshed. Skipped when the prices were already refreshed since the
+# last tag (a resumed release), so a rerun does not move them again.
+PRICES_FILES="src/utils/litellm/model_prices.json src/utils/litellm/model_prices.source.json"
+PRICES_UPDATED="false"
+if [[ -n "$LATEST_TAG" ]] && [[ -n "$(git log "$LATEST_TAG"..HEAD --oneline -- src/utils/litellm/model_prices.source.json)" ]]; then
+    PRICES_UPDATED="true"
+    echo "✅ Bundled LiteLLM prices already updated since $LATEST_TAG"
+else
+    echo "⏭️  Bundled LiteLLM prices need to be updated"
+fi
+
 # Check git status
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "⚠️  Working directory has uncommitted changes"
@@ -143,6 +155,10 @@ fi
 echo ""
 echo "📋 Actions that will be performed:"
 STEP=1
+if [[ "$PRICES_UPDATED" == "false" ]]; then
+    echo "$STEP. Update bundled LiteLLM prices (npm run prices:update) and commit them"
+    STEP=$((STEP + 1))
+fi
 if [[ "$VERSION_UPDATED" == "false" ]]; then
     echo "$STEP. Update package.json version to $VERSION"
     STEP=$((STEP + 1))
@@ -183,6 +199,22 @@ echo
 # Execute release
 echo ""
 echo "🚀 Executing release..."
+
+# Refresh the bundled LiteLLM prices (no network use at run time: prices ship with the release)
+if [[ "$PRICES_UPDATED" == "false" ]]; then
+    echo "💱 Updating bundled LiteLLM prices..."
+    npm run prices:update || {
+        printf "\033[31m❌ Price update failed — nothing was committed. Fix it and run the release again.\033[0m\n"
+        exit 1
+    }
+    npm run prices:check || exit 1
+    git add $PRICES_FILES
+    git commit -m "chore(analytics): update bundled LiteLLM prices
+
+🤖 Generated with release script" || {
+        echo "⚠️  Nothing to commit for prices (unchanged upstream?), continuing..."
+    }
+fi
 
 # Update version in package.json and package-lock.json
 echo "📝 Updating package versions..."
