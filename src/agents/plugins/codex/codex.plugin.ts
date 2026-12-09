@@ -73,7 +73,7 @@ import { mkdir } from 'fs/promises';
  *
  * **UPDATE THIS WHEN BUMPING CODEX VERSION**
  */
-const CODEX_SUPPORTED_VERSION = '0.154.0';
+const CODEX_SUPPORTED_VERSION = '0.175.0';
 
 /**
  * Minimum supported Codex CLI version — the only hard gate; below it the agent
@@ -84,7 +84,7 @@ const CODEX_SUPPORTED_VERSION = '0.154.0';
  *
  * **UPDATE THIS WHEN BUMPING CODEX VERSION**
  */
-const CODEX_MINIMUM_SUPPORTED_VERSION = '0.143.0';
+const CODEX_MINIMUM_SUPPORTED_VERSION = '0.154.0';
 
 /**
  * Build a hook config object from environment variables.
@@ -310,6 +310,9 @@ export const CodexPluginMetadata: AgentMetadata = {
           '--config', `model_providers.codemie.base_url="${config.baseUrl}"`,
           '--config', 'model_providers.codemie.env_key="CODEMIE_API_KEY"',
           '--config', 'model_providers.codemie.wire_api="responses"',
+          // Retry limits are per-provider fields in Codex; codex >= 0.175 rejects them at the top level.
+          '--config', 'model_providers.codemie.stream_max_retries=40',
+          '--config', 'model_providers.codemie.request_max_retries=40',
           ...(process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON
             ? ['--config', `model_catalog_json="${process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON}"`]
             : []),
@@ -318,12 +321,9 @@ export const CodexPluginMetadata: AgentMetadata = {
       }
 
       // 4. Inject session tuning flags (unconditional).
-      // --config uses TOML values: integers unquoted, strings double-quoted.
-      const maxOutputTokens = /gpt[-.]?6(?:[-.]|\b)|gpt[-.]?5[.-]6(?:[-.]|\b)/i.test(config?.model ?? '') ? 128000 : 16384;
+      // --config uses TOML values: strings double-quoted.
+      // Codex has no `max_output_tokens` setting, and codex >= 0.175 rejects unknown keys.
       enriched = [
-        '--config', 'stream_max_retries=40',
-        '--config', 'request_max_retries=40',
-        '--config', `max_output_tokens=${maxOutputTokens}`,
         '--config', 'model_verbosity="medium"',
         ...enriched,
       ];
