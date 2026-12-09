@@ -15,7 +15,6 @@ import { codeMieUrlFromApiBase, ensureApiBase, isCodeMiePlatformProvider } from 
 import { logger } from '@/utils/logger.js';
 import {
   PROJECT_BINDING_ENV,
-  isLocalConfigIgnored,
   sanitizeDisplayText,
   type ProjectBindingState,
 } from '@/utils/project-binding.js';
@@ -40,11 +39,6 @@ export interface LaunchIdentityOptions {
   surface: LaunchSurface;
   /** Bearer token for a JWT profile's project list (never stored or logged). */
   jwtToken?: string;
-  /**
-   * When true, the identity is resolved without reading the repository's `.codemie` config file.
-   * When omitted, it follows the `CODEMIE_IGNORE_LOCAL_CONFIG` environment flag.
-   */
-  ignoreLocalConfig?: boolean;
 }
 
 export interface LaunchIdentity {
@@ -86,11 +80,7 @@ export async function resolveLaunchIdentity(
   options: LaunchIdentityOptions,
   deps: LaunchIdentityDeps = {}
 ): Promise<LaunchIdentity> {
-  // The identity is resolved a second time here, so it must make the same decision about the local
-  // config file as the ConfigLoader.load() call that produced `config`. The launcher passes the option
-  // explicitly (it has not exported the environment flag yet); hook processes read the exported flag.
-  const ignoreLocalConfig = options.ignoreLocalConfig ?? isLocalConfigIgnored();
-  const resolution = await ConfigLoader.resolveProfileIdentity(options.workingDir, config.name, ignoreLocalConfig);
+  const resolution = await ConfigLoader.resolveProfileIdentity(options.workingDir, config.name);
   const base = {
     profileName: resolution.profileName,
     surface: options.surface,

@@ -14,7 +14,6 @@ import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
 import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
-import { IGNORE_LOCAL_CONFIG_ENV } from '../../utils/project-binding.js';
 import { BUILTIN_AGENT_NAME } from '../registry.js';
 import { resolveAgentReplacement } from '../../cli/commands/shared/agent-replacement.js';
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
@@ -272,26 +271,15 @@ export class AgentCLI {
       // exports is what its session records carry); `.env` and the agent itself stay in process.cwd().
       const { findNearestConfigDir } = await import('./event-fields/identity-fields.js');
       const configDir = await findNearestConfigDir(process.cwd());
-      const { canPromptForProject } = await import('../../utils/interactive.js');
-      // Without --profile, a launch silently uses the repository's local profile when one is in effect.
-      // The user may pick a global profile instead; that pick makes the load ignore the local config file.
-      const { offerGlobalProfileInsteadOfLocal } = await import('./global-profile-offer.js');
-      const pickedGlobalProfile = options.profile
-        ? undefined
-        : await offerGlobalProfileInsteadOfLocal({
-            configDir,
-            canPrompt: canPromptForProject({ task: options.task }) && !process.env.CODEMIE_AGENT,
-          });
-      const ignoreLocalConfig = pickedGlobalProfile !== undefined;
       const config = await ConfigLoader.load(configDir, {
-        name: (options.profile as string | undefined) ?? pickedGlobalProfile,  // Profile selection
+        name: options.profile as string | undefined,  // Profile selection
         provider: options.provider as string | undefined,
         model: options.model as string | undefined,
         apiKey: options.apiKey as string | undefined,
         baseUrl: options.baseUrl as string | undefined,
         timeout: options.timeout as number | undefined,
         reasoningEffort: options.reasoningEffort as import('./types.js').CanonicalReasoningEffort | undefined,
-      }, process.cwd(), ignoreLocalConfig ? { ignoreLocalConfig } : undefined);
+      }, process.cwd());
 
       // JWT token from CLI overrides everything
       if (options.jwtToken) {
@@ -374,6 +362,7 @@ export class AgentCLI {
 
       // Agents whose own settings can select a cloud provider (Claude: Bedrock) check them before auth, so a
       // cancel never starts a sign-in; the agreed switch is applied only once the launch is ready to run.
+      const { canPromptForProject } = await import('../../utils/interactive.js');
       settingsSwitch = await runProviderSettingsCheck(
         this.adapter,
         { flow: 'launch', canPrompt: canPromptForProject({ task: options.task }) && !options.silent, profile: config },
@@ -414,7 +403,6 @@ export class AgentCLI {
         canPrompt: canPromptForProject({ task: options.task }),
         surface: 'agent',
         jwtToken: (options.jwtToken as string | undefined) ?? resolveJwtToken(config),
-        ignoreLocalConfig,
       });
 
       // Analytics auth validation for providers where CodeMie auth is analytics-only
@@ -479,10 +467,6 @@ export class AgentCLI {
 
       // Pass config info for welcome message display
       providerEnv.CODEMIE_PROFILE_NAME = config.name || 'default';
-      // Hook processes reload config by profile name alone; this flag tells them to keep ignoring the
-      // repository's local config. It is always set (empty when not ignoring) so a launch started from
-      // inside another launch does not inherit the flag.
-      providerEnv[IGNORE_LOCAL_CONFIG_ENV] = ignoreLocalConfig ? '1' : '';
       // Binding state next to the profile name; clears inherited identity for own/none
       // and writes the one unowned warning (stderr) when no prompt was possible.
       finalizeLaunchIdentity(launchIdentity, providerEnv);

@@ -485,7 +485,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     it('stamps identity, project and version on every event, resolved for the hook cwd', async () => {
       await run({ payload: [{ a: 1 }, { a: 2 }] });
       expect(getActiveProfileNameMock).toHaveBeenCalledWith('/repo');
-      expect(configLoadMock).toHaveBeenCalledWith('/repo', { name: 'work' }, '/repo', undefined);
+      expect(configLoadMock).toHaveBeenCalledWith('/repo', { name: 'work' });
       expect(resolveIdentityMock).toHaveBeenCalledWith(expect.objectContaining({ apiUrl: 'https://api' }), '/repo');
       for (const record of forwarded()) {
         expect(record).toMatchObject({
@@ -515,7 +515,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     it('omits the profile selector when there is no active profile', async () => {
       getActiveProfileNameMock.mockResolvedValue(null);
       await run();
-      expect(configLoadMock).toHaveBeenCalledWith('/repo', undefined, '/repo', undefined);
+      expect(configLoadMock).toHaveBeenCalledWith('/repo', undefined);
     });
 
     it('prefers CODEMIE_PROJECT over the resolved config, without even loading it', async () => {
@@ -564,7 +564,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       hasLocalConfigMock.mockResolvedValue(true);
       await run({ cwd: '/workspace/project/src' });
       expect(getActiveProfileNameMock).toHaveBeenCalledWith('/workspace/project');
-      expect(configLoadMock).toHaveBeenCalledWith('/workspace/project', { name: 'work' }, '/workspace/project', undefined);
+      expect(configLoadMock).toHaveBeenCalledWith('/workspace/project', { name: 'work' });
     });
 
     it('walks up from CLAUDE_PROJECT_DIR to the nearest ancestor with a local .codemie config', async () => {

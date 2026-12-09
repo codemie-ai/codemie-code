@@ -64,27 +64,6 @@ project context, but it cannot replace the selected provider, model, or credenti
 
 `file:src/utils/config.ts` — `loadWithSources()` implements the merge.
 
-### Launch-time choice between a local and a global profile
-
-When an agent is launched without `--profile` and the profile that would be used is defined in the
-repository's `.codemie/codemie-cli.config.json` (`ConfigLoader.getLocalProfileInUse()` returns its name),
-the launcher (`offerGlobalProfileInsteadOfLocal()` in `src/agents/core/global-profile-offer.ts`) shows
-which profile that is, tagged `[Local]`.
-
-- **Interactive terminal with global profiles:** one list. The first entry keeps the local profile
-  (the default); the others are the global profiles, tagged `[Global]`.
-- **Interactive terminal without global profiles, or non-interactive launch:** a single warning on
-  stderr names the local profile and says `--profile <name>` selects a global one. The launch continues
-  with the local profile and never blocks.
-- **Keeping the local profile** changes nothing: the profile resolves exactly as described above.
-- **Picking a global profile** makes the whole launch ignore the repository's local config: no local
-  profile, no local `activeProfile`, no local `workspace` project, and no project `.env`. This is
-  `ConfigLoader.load(..., { ignoreLocalConfig: true })`. The launcher exports
-  `CODEMIE_IGNORE_LOCAL_CONFIG=1` (an empty value when not ignoring) so that hook processes, which
-  reload config by profile name, ignore the local config too (`isLocalConfigIgnored()` in
-  `src/utils/project-binding.ts` is the only reader). The variable is output-only: never set it by hand.
-- Nothing is saved; the choice applies to that launch only. Other commands do not offer it.
-
 ---
 
 ## ConfigLoader API

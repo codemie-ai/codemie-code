@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { lstat, readFile } from 'node:fs/promises';
-import { isLocalConfigIgnored, type ProjectBindingState } from '@/utils/project-binding.js';
+import type { ProjectBindingState } from '@/utils/project-binding.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { getCodemiePath } from '@/utils/paths.js';
@@ -308,14 +308,9 @@ export async function loadHookConfig(
     const launched = launchMode(process.env) === 'managed' ? process.env['CODEMIE_PROFILE_NAME']?.trim() : undefined;
     const profileName = opts.profile || launched || (await ConfigLoader.getActiveProfileName(configDir));
     const selection = profileName ? { name: profileName } : undefined;
-    // Hooks run in a separate process and reload config by profile name alone. When the user launched with a
-    // global profile instead of the repository's local one, the launcher exported CODEMIE_IGNORE_LOCAL_CONFIG=1;
-    // without honoring it here, every hook event would report the project of the local profile the user declined.
-    const ignoreLocalConfig = !opts.profile && Boolean(launched) && isLocalConfigIgnored();
-    const loadOptions = ignoreLocalConfig ? { ignoreLocalConfig } : undefined;
     const config = envDir === configDir
-      ? await ConfigLoader.load(configDir, selection, configDir, loadOptions)
-      : await ConfigLoader.load(configDir, selection, envDir, loadOptions);
+      ? await ConfigLoader.load(configDir, selection)
+      : await ConfigLoader.load(configDir, selection, envDir);
     return { config, configDir };
   } catch (error) {
     logger.debug(`[event-fields] hook config unavailable (${errorName(error)})`);

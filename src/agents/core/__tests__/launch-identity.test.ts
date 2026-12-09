@@ -82,46 +82,6 @@ describe('launch identity policy', () => {
   });
 
   describe('resolveLaunchIdentity', () => {
-    describe('ignoring the repository local config', () => {
-      const LOCAL = path.join(WORKING_DIR, '.codemie', 'codemie-cli.config.json');
-
-      async function writeSameNamedPair(): Promise<void> {
-        await writeGlobal('a', { a: sso({ codeMieProject: 'global-proj' }) });
-        await fs.mkdir(path.dirname(LOCAL), { recursive: true });
-        await fs.writeFile(LOCAL, JSON.stringify({
-          version: 2,
-          activeProfile: 'a',
-          profiles: { a: sso() },
-          workspace: { codeMieProject: 'local-proj' },
-        }));
-      }
-
-      const options = { workingDir: WORKING_DIR, canPrompt: false, surface: 'agent' as const };
-
-      it('uses the local profile identity when neither the option nor the env flag is set', async () => {
-        await writeSameNamedPair();
-        const config = await ConfigLoader.load(WORKING_DIR, { name: 'a' });
-        const launch = await resolveLaunchIdentity(config, options, {});
-        expect(launch.state).toBe('local');
-      });
-
-      it('uses the global profile identity when the option is set', async () => {
-        await writeSameNamedPair();
-        const config = await ConfigLoader.load(WORKING_DIR, { name: 'a' }, WORKING_DIR, { ignoreLocalConfig: true });
-        const launch = await resolveLaunchIdentity(config, { ...options, ignoreLocalConfig: true }, {});
-        expect(launch).toMatchObject({ state: 'own', profileName: 'a' });
-      });
-
-      it('uses the global profile identity when only CODEMIE_IGNORE_LOCAL_CONFIG=1 is set', async () => {
-        await writeSameNamedPair();
-        vi.stubEnv('CODEMIE_IGNORE_LOCAL_CONFIG', '1');
-        const config = await ConfigLoader.load(WORKING_DIR, { name: 'a' }, WORKING_DIR, { ignoreLocalConfig: true });
-        const launch = await resolveLaunchIdentity(config, options, {});
-        expect(launch).toMatchObject({ state: 'own', profileName: 'a' });
-        vi.unstubAllEnvs();
-      });
-    });
-
     it('an own profile is neither prompted nor warned', async () => {
       await writeGlobal('a', { a: sso({ codeMieProject: 'pa' }), b: sso() });
       const prompt = vi.fn();

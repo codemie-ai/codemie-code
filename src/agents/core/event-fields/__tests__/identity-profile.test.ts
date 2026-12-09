@@ -40,25 +40,3 @@ it('resolves the real cwd with the frozen native profile after a global switch, 
   expect(await resolveProjectAtCwd(moved, 'original')).toBe('proj-c');
   expect(await resolveProjectAtCwd(cwd, 'deleted-profile')).toBe('');
 });
-
-it('a managed launch with CODEMIE_IGNORE_LOCAL_CONFIG=1 reports the global profile project, not the local one of the same name', async () => {
-  const profile = { provider: 'ai-run-sso', baseUrl: 'https://api.example.com', model: 'model', codeMieUrl: 'https://api.example.com' };
-  await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({
-    version: 2, activeProfile: 'p', profiles: { p: { ...profile, codeMieProject: 'global-proj' } },
-  }));
-  const cwd = join(home, 'repo');
-  await mkdir(join(cwd, '.codemie'), { recursive: true });
-  await writeFile(join(cwd, '.codemie', 'codemie-cli.config.json'), JSON.stringify({
-    version: 2, activeProfile: 'p', profiles: { p: profile },
-    workspace: { codeMieUrl: 'https://api.example.com', codeMieProject: 'local-proj' },
-  }));
-  vi.stubEnv('CODEMIE_SESSION_ID', 'session-1');
-  vi.stubEnv('CODEMIE_PROFILE_NAME', 'p');
-  const { loadHookConfig } = await import('../identity-fields.js');
-
-  vi.stubEnv('CODEMIE_IGNORE_LOCAL_CONFIG', '');
-  expect((await loadHookConfig(cwd, { fromCwd: true }))?.config.codeMieProject).toBe('local-proj');
-
-  vi.stubEnv('CODEMIE_IGNORE_LOCAL_CONFIG', '1');
-  expect((await loadHookConfig(cwd, { fromCwd: true }))?.config.codeMieProject).toBe('global-proj');
-});
