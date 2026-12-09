@@ -211,6 +211,13 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent-analytics-live-mode
     const enabledModels = allModels
       .filter((m) => m.enabled && !isRouterModel(m) && !isImageOnlyModel(m))
       .filter((m) => modelFilter.length === 0 || modelFilter.includes(m.deployment_name));
+    // A typo in CI_LIVE_MODELS would otherwise run nothing and still pass.
+    const unknownFilterIds = modelFilter.filter((id) => !enabledModels.some((m) => m.deployment_name === id));
+    if (unknownFilterIds.length > 0) {
+      throw new Error(
+        `CI_LIVE_MODELS lists ids that are not enabled text models in the live catalog: ${unknownFilterIds.join(', ')}`,
+      );
+    }
 
     for (const model of enabledModels) {
       const binName = mapModelToBin(model.deployment_name);

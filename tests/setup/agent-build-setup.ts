@@ -161,9 +161,13 @@ export async function setup(): Promise<void> {
   // Runs in a child node process, not in-process: the installer bakes the running
   // entry (process.argv[1]) into ~/.codemie/claude-plugin/hooks/hooks.json, and inside
   // vitest that entry is node_modules/.bin/vitest, which broke every codemie-claude session.
+  // `node -e` leaves argv[1] unset, so point it at this checkout's CLI: when `codemie` is
+  // not on PATH the hooks then still run this build instead of a bare, unresolvable `codemie`.
   try {
     const installerUrl = pathToFileURL(resolve(root, 'dist/agents/plugins/claude/claude.plugin-installer.js')).href;
+    const cliEntry = resolve(root, 'bin/codemie.js');
     const script =
+      `process.argv[1] = ${JSON.stringify(cliEntry)};` +
       `const { ClaudePluginInstaller } = await import(${JSON.stringify(installerUrl)});` +
       `const r = await new ClaudePluginInstaller({ name: 'claude' }).install();` +
       `console.log(r.action + ' at ' + r.targetPath);`;

@@ -168,5 +168,14 @@ function readSharedCodemieProject(): string | undefined {
  * Undefined when nothing supplies one (the profile is then written without it).
  */
 export function getCodemieTestProject(): string | undefined {
-  return getTestEnvValue('CI_CODEMIE_PROJECT', '', ['CODEMIE_PROJECT']) || readSharedCodemieProject();
+  return getCodemieEnvTestProject() || readSharedCodemieProject();
+}
+
+/**
+ * CI_CODEMIE_PROJECT / CODEMIE_PROJECT only, without the shared-project fallback.
+ * JWT profiles use this: they sign in as the CI identity, which need not be a member
+ * of the project the developer's own SSO setup saved.
+ */
+export function getCodemieEnvTestProject(): string | undefined {
+  return getTestEnvValue('CI_CODEMIE_PROJECT', '', ['CODEMIE_PROJECT']) || undefined;
 }

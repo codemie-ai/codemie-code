@@ -14,7 +14,8 @@ function getCodemieConfigDir(): string {
  * `agent` project worker running setupSsoAutotestProfile()/teardownSsoAutotestProfile() in
  * parallel against the same ~/.codemie/codemie-cli.config.json — vitest's agent project
  * defaults to 2 workers) always sees either the complete old file or the complete new one,
- * never a truncated/partial write from writeFileSync's open-with-truncate step.
+ * never a truncated/partial write from writeFileSync's open-with-truncate step. It does not
+ * serialize read-modify-write cycles; teardownSsoAutotestProfile() guards the one that matters.
  */
 function writeConfigAtomic(configFilePath: string, config: unknown): void {
   const tmpPath = `${configFilePath}.${process.pid}.${Date.now()}.tmp`;
@@ -127,13 +128,16 @@ export function setupSsoAutotestProfile(): string | undefined {
 
 /**
  * Restore the ~/.codemie active profile to the value saved by
- * setupSsoAutotestProfile(). No-op if originalActiveProfile is undefined.
+ * setupSsoAutotestProfile(). No-op if originalActiveProfile is undefined or is the
+ * test profile itself (another parallel worker had already switched to it), and when
+ * the active profile is no longer the test profile (someone already restored it).
  */
 export function teardownSsoAutotestProfile(originalActiveProfile: string | undefined): void {
   const configFilePath = join(getCodemieConfigDir(), 'codemie-cli.config.json');
-  if (originalActiveProfile !== undefined && existsSync(configFilePath)) {
+  if (originalActiveProfile !== undefined && originalActiveProfile !== SSO_PROFILE_NAME && existsSync(configFilePath)) {
     try {
       const config = JSON.parse(readFileSync(configFilePath, 'utf-8')) as Record<string, unknown>;
+      if (config.activeProfile !== SSO_PROFILE_NAME) return;
       config.activeProfile = originalActiveProfile;
       writeConfigAtomic(configFilePath, config);
     } catch { /* ignore restore errors */ }

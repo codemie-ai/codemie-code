@@ -28,6 +28,7 @@ import {
   ssoCleanEnv,
   getLatestMetricsRecord,
   withTestProject,
+  withJwtTestProject,
   getTestEnvFlagOrDefault,
 } from '../helpers/index.js';
 
@@ -64,12 +65,13 @@ function writeProfileWithModel(codemieHome: string, profileName: string, model: 
         codeMieUrl: process.env.CI_CODEMIE_URL ?? '',
         baseUrl: `${ciCodemieUrl}/code-assistant-api`,
         model,
-        ...withTestProject(),
+        ...withJwtTestProject(),
       };
   mkdirSync(codemieHome, { recursive: true });
   writeFileSync(
     join(codemieHome, 'codemie-cli.config.json'),
-    JSON.stringify({ version: 2, activeProfile: profileName, profiles: { [profileName]: profile } }, null, 2),
+    // workspace: {} keeps migration 007 from moving the profile's project out (see writeSsoProfile).
+    JSON.stringify({ version: 2, activeProfile: profileName, profiles: { [profileName]: profile }, workspace: {} }, null, 2),
     'utf-8',
   );
 }

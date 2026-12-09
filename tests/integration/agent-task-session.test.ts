@@ -256,5 +256,17 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent task execution and 
     expect(userMsg.message, 'history[0].message must contain the test UUID').toContain(testUuid);
     expect(assistantMsg.message, 'history[1].message must not be empty').toBeTruthy();
 
+    // SSO-only: the sync processor marks a payload 'success' only after the backend accepted it,
+    // so this fails if conversation sync stops reaching the backend. The session file's
+    // backend counters are not checked: they can be absent on a completed session.
+    if (CI_IS_LOCAL_RUN) {
+      const convStatuses = convLines
+        .map(line => { try { return (JSON.parse(line) as { status?: unknown }).status; } catch { return undefined; } });
+      expect(
+        convStatuses,
+        `SSO sync must have sent at least one conversation payload to the backend (statuses: ${convStatuses.join(', ')})`,
+      ).toContain('success');
+    }
+
   }, CLI_TIMEOUT_MS + 60_000);
 });

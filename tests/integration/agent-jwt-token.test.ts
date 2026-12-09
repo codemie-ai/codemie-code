@@ -29,6 +29,7 @@ import {
   jwtCleanEnv,
   getTestEnvFlagOrDefault,
   withTestProject,
+  withJwtTestProject,
   getCodemieTestUrl,
 } from '../helpers/index.js';
 
@@ -73,9 +74,11 @@ function writeTwoProfileConfig(testHome: string): void {
         model: process.env.CI_CODEMIE_MODEL ?? 'claude-sonnet-4-6',
         authServerUrl: authBase,
         authRealm: 'codemie-prod',
-        ...withTestProject(),
+        ...withJwtTestProject(),
       },
     },
+    // Keeps migration 007 from moving the profiles' project out (see writeSsoProfile).
+    workspace: {},
   };
   mkdirSync(testHome, { recursive: true });
   writeFileSync(join(testHome, 'codemie-cli.config.json'), JSON.stringify(config, null, 2), 'utf-8');

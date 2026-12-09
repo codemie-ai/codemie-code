@@ -3,6 +3,9 @@
  * @group unit
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 describe('hook-command resolver', () => {
   beforeEach(() => {
@@ -156,15 +159,40 @@ describe('hook-command resolver', () => {
     spy.mockRestore();
   });
 
-  it.each([
-    ['a test runner', '/repo/node_modules/.bin/vitest'],
-    ['a sibling agent bin', '/repo/bin/codemie-claude.js'],
-  ])('resolveCodemieBinary ignores an argv[1] that is %s and falls back to bare codemie', async (_label, argv1) => {
-    vi.doMock('../processes.js', () => ({ getCommandPath: vi.fn().mockResolvedValue(null) }));
-    const spy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', argv1]);
-    const { resolveCodemieBinary } = await import('../hook-command.js');
-    expect(await resolveCodemieBinary()).toBe('codemie');
-    spy.mockRestore();
+  describe('resolveCodemieBinary with a non-CLI argv[1]', () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'hook-command-'));
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    const resolveWithArgv1 = async (argv1: string): Promise<string> => {
+      vi.doMock('../processes.js', () => ({ getCommandPath: vi.fn().mockResolvedValue(null) }));
+      const spy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', argv1]);
+      try {
+        const { resolveCodemieBinary } = await import('../hook-command.js');
+        return await resolveCodemieBinary();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it.each([
+      ['a test runner', 'vitest'],
+      ['an agent bin', 'codemie-claude.js'],
+    ])('falls back to bare codemie for %s with no CLI entry beside it', async (_label, name) => {
+      writeFileSync(join(dir, name), '');
+      expect(await resolveWithArgv1(join(dir, name))).toBe('codemie');
+    });
+
+    it('uses the codemie.js entry beside an agent bin instead of the agent bin itself', async () => {
+      const cliEntry = join(dir, 'codemie.js');
+      writeFileSync(join(dir, 'codemie-claude.js'), '');
+      writeFileSync(cliEntry, '');
+      const bin = await resolveWithArgv1(join(dir, 'codemie-claude.js'));
+      expect(bin).toContain(cliEntry.replace(/\\/g, '/'));
+      expect(bin).not.toContain('codemie-claude');
+    });
   });
 
   it('resolveCodemieBinary never throws — falls back when getCommandPath is unavailable/throws', async () => {
