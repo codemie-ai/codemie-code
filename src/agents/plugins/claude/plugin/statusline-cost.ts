@@ -42,20 +42,25 @@ const HOME = process.env.CODEMIE_HOME || path.join(os.homedir(), '.codemie');
 //
 // Prices come from the same LiteLLM price file the analytics report and `price_meta` use: the copy
 // bundled with the package, inlined into this bundle at build time by scripts/bundle-statusline.mjs
-// (its claude/anthropic rows only; CodeMie's own rows come from CODEMIE_PRICES). Nothing is
+// (every priced row, not only Claude's; CodeMie's own rows come from CODEMIE_PRICES). Nothing is
 // downloaded. Run unbundled (unit tests, ts sources) there is no inlined card and callers inject
 // `readPrices`.
 
 // Replaced by esbuild `define` with `{ sourceDate, rows }` (rows packed by packLiteLlmRows());
 // absent outside the bundle.
 declare const __CODEMIE_FALLBACK_PRICES__: string | undefined;
+// Replaced by esbuild `define` with the date of that file (a string); absent outside the bundle. It
+// lets the cost-cache key be built without parsing the card.
+declare const __CODEMIE_PRICE_DATE__: string | undefined;
 
 const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 // Bump when the cached shape or the cost formula changes, to discard pre-upgrade entries.
 // 3: the shared Formula (no 1.6x 1h fallback; missing cache rates charged at input).
-const COST_CACHE_SCHEMA = 3;
+// 4: the rate card holds every priced model, not only Claude's; a non-Claude turn cached as unpriced
+//    (an estimate) must be priced again.
+const COST_CACHE_SCHEMA = 4;
 
-/** The fallback inlined into the bundle: the bundled LiteLLM file's date and packed claude rows. */
+/** The card inlined into the bundle: the bundled LiteLLM file's date and its packed priced rows. */
 export interface FallbackPrices {
   sourceDate: string;
   rows: Record<string, PackedLiteLlmRow>;
@@ -67,8 +72,14 @@ export interface PriceSourceOptions {
   fallback?: FallbackPrices;
 }
 
+// The inlined card is parsed at most once per process: it is parsed only when the rate card is built
+// (a cost-cache miss), never to build the cache key.
+let embeddedMemo: FallbackPrices | undefined;
+
 function embeddedFallback(): FallbackPrices | undefined {
-  return typeof __CODEMIE_FALLBACK_PRICES__ === 'undefined' ? undefined : JSON.parse(__CODEMIE_FALLBACK_PRICES__);
+  if (typeof __CODEMIE_FALLBACK_PRICES__ === 'undefined') return undefined;
+  embeddedMemo ??= JSON.parse(__CODEMIE_FALLBACK_PRICES__) as FallbackPrices;
+  return embeddedMemo;
 }
 
 function priceSource(opts: PriceSourceOptions): FallbackPrices | undefined {
@@ -127,12 +138,12 @@ export function readStatuslinePrices(opts: PriceSourceOptions = {}): ReturnType<
 
 /**
  * Identity of the price card {@link readStatuslinePrices} builds, without parsing it: the date of the
- * file it was taken from. Part of the cost cache key, so a new release's prices re-price a cached
- * session.
+ * file it was taken from (a separate build-time constant in the bundle, so the card itself is not
+ * parsed). Part of the cost cache key, so a new release's prices re-price a cached session.
  */
 export function statuslinePriceSignature(opts: PriceSourceOptions = {}): string {
-  const fallback = priceSource(opts);
-  return fallback ? fallback.sourceDate : 'none';
+  if ('fallback' in opts) return opts.fallback ? opts.fallback.sourceDate : 'none';
+  return typeof __CODEMIE_PRICE_DATE__ === 'undefined' ? 'none' : __CODEMIE_PRICE_DATE__;
 }
 
 // Both sides of the lookup must be folded the same way: the id through canonicalizeModelId(), the

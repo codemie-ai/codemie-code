@@ -24,6 +24,22 @@ describe('readStatuslinePrices', () => {
     expect(lookupRate(readStatuslinePrices({ fallback: FALLBACK }), MODEL)?.input).toBeCloseTo(1, 10);
   });
 
+  it('prices a non-Claude model from the inlined card, by its id and by its bare name', () => {
+    const card: FallbackPrices = {
+      sourceDate: '2020-01-01',
+      rows: packLiteLlmRows({
+        [MODEL]: { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, mode: 'chat' },
+        'gpt-test-model': { input_cost_per_token: 2e-6, output_cost_per_token: 8e-6, mode: 'chat' },
+        'vendor/gemini-test-flash': { input_cost_per_token: 3e-7, output_cost_per_token: 2.5e-6, mode: 'chat' },
+      }),
+    };
+    const table = readStatuslinePrices({ fallback: card });
+
+    expect(lookupRate(table, 'gpt-test-model')?.output).toBeCloseTo(8, 10);
+    expect(lookupRate(table, 'vendor/gemini-test-flash')?.input).toBeCloseTo(0.3, 10);
+    expect(lookupRate(table, 'gemini-test-flash')?.output).toBeCloseTo(2.5, 10);
+  });
+
   it('throws when there is no inlined card (unbundled run), so the caller keeps the figure of Claude Code', () => {
     expect(() => readStatuslinePrices({ fallback: undefined })).toThrow();
   });
@@ -77,6 +93,15 @@ describe('computeSessionCost cost cache', () => {
     const cache: { body?: string } = {};
     expect(await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 1 } }, 'a', cache))).toEqual({ cost: 1, exact: true });
     expect(await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 2 } }, 'a', cache))).toEqual({ cost: 1, exact: true });
+  });
+
+  it('discards a cost cached under an older schema, even with the same signatures', async () => {
+    const cache: { body?: string } = {};
+    await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 1 } }, 'a', cache));
+    const written = JSON.parse(cache.body as string) as { schema: number };
+    cache.body = JSON.stringify({ ...written, schema: written.schema - 1, cost: 99 });
+
+    expect(await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 2 } }, 'a', cache))).toEqual({ cost: 2, exact: true });
   });
 
   it('recomputes when the price signature changed', async () => {

@@ -26,9 +26,11 @@ const rootDir = join(__dirname, '..');
 
 // Prices inlined into the bundle: the statusline prices with the LiteLLM file bundled with the
 // package (the same file loadLiteLlmPrices() reads, so it prices with the same file as price_meta);
-// nothing is downloaded at run time. It holds only the bundled LiteLLM file's rows whose key contains
-// `claude` or `anthropic`, packed to their price fields. CodeMie's own rows (CODEMIE_PRICES) are
-// compiled into the bundle from litellm-rows.ts.
+// nothing is downloaded at run time. It holds every priced row of that file, not only Claude's: a
+// session can run any model through the router, and the statusline must price it as the analytics
+// report does. Rows are packed to their price fields. CodeMie's own rows (CODEMIE_PRICES) are
+// compiled into the bundle from litellm-rows.ts. The file's date is also defined on its own
+// (__CODEMIE_PRICE_DATE__), so the cost-cache key is built without parsing the card.
 // The bundled file is read directly (never through loadLiteLlmPrices()). Runs after `tsc`, which is
 // where dist/utils/litellm-rows.js comes from (see the `build` script).
 const rowsModule = join(rootDir, 'dist/utils/litellm-rows.js');
@@ -46,13 +48,7 @@ const { source_date: sourceDate } = JSON.parse(readFileSync(join(litellmDir, 'mo
 if (typeof sourceDate !== 'string' || !isUsableLiteLlmFile(allRows)) {
   throw new Error(`Cannot embed the fallback prices: ${litellmDir} holds no usable LiteLLM price file`);
 }
-const anthropicRows = Object.fromEntries(
-  Object.entries(allRows).filter(([key]) => {
-    const lower = key.toLowerCase();
-    return lower.includes('claude') || lower.includes('anthropic');
-  }),
-);
-const fallbackPrices = { sourceDate, rows: packLiteLlmRows(anthropicRows) };
+const fallbackPrices = { sourceDate, rows: packLiteLlmRows(allRows) };
 
 await esbuild.build({
   entryPoints: [join(rootDir, 'src/agents/plugins/claude/plugin/statusline.ts')],
@@ -62,7 +58,10 @@ await esbuild.build({
   format: 'esm',
   target: 'node20',
   tsconfig: join(rootDir, 'tsconfig.json'),
-  define: { __CODEMIE_FALLBACK_PRICES__: JSON.stringify(JSON.stringify(fallbackPrices)) },
+  define: {
+    __CODEMIE_FALLBACK_PRICES__: JSON.stringify(JSON.stringify(fallbackPrices)),
+    __CODEMIE_PRICE_DATE__: JSON.stringify(sourceDate),
+  },
   logLevel: 'info',
 });
 
