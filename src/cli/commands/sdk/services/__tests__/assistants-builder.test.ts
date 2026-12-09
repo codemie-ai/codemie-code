@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { AssistantUpdateParamsSchema, type CodeMieClient } from "codemie-sdk";
+import { AssistantService, AssistantUpdateParamsSchema, type CodeMieClient } from "codemie-sdk";
 import {
   resolveCurrentVersion,
   updateAssistant,
@@ -134,6 +134,33 @@ describe("updateAssistant with no headroom_config", () => {
     await updateAssistant(client, "a1", { system_prompt: "new" });
 
     expect(update.mock.calls[0][1]).not.toHaveProperty("headroom_config");
+  });
+
+  // @case assistant-update-null-headroom-config_TC_001
+  it("updates through the SDK update schema when the stored headroom_config is null", async () => {
+    const stored = {
+      id: "a1", name: "Survey", description: "old", project: "p", system_prompt: "old",
+      context: [], toolkits: [], conversation_starters: [], assistant_ids: [], mcp_servers: [],
+      headroom_config: null,
+    };
+    const api = { get: vi.fn().mockResolvedValue(stored), put: vi.fn().mockResolvedValue({ message: "ok" }) };
+    const assistants = new AssistantService({ apiDomain: "http://sdk.invalid", token: "t", verifySSL: false });
+    (assistants as unknown as { api: typeof api }).api = api;
+    const client = {
+      assistants,
+      llms: { list: vi.fn().mockResolvedValue([{ base_name: "m", default: true }]) },
+    } as unknown as CodeMieClient;
+
+    expect((await assistants.get("a1")).headroom_config).toBeNull(); // repro:precondition
+
+    const update = updateAssistant(client, "a1", {
+      system_prompt: "new", description: "new", conversation_starters: ["hi"],
+    });
+
+    await expect(update).resolves.toEqual({ message: "ok" }); // repro:symptom
+    const body = api.put.mock.calls[0][1];
+    expect(body).toMatchObject({ system_prompt: "new", description: "new", conversation_starters: ["hi"] });
+    expect(body).not.toHaveProperty("headroom_config");
   });
 });
 
