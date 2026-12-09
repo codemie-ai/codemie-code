@@ -6,6 +6,7 @@
 
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
+import { logger } from '@/utils/logger.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { renderProfileSelectionUI } from '@/cli/commands/profile/index.js';
 import type { ProfileInfo } from '@/cli/commands/profile/display.js';
@@ -33,12 +34,20 @@ export async function chooseStartupProfile(
   opts: { canPrompt: boolean },
   deps: StartupProfileChoiceDeps = {}
 ): Promise<StartupProfileChoice> {
-  const localRows = (await ConfigLoader.listProfiles(configDir)).filter(row => row.source === 'local');
-  if (localRows.length === 0) return {};
-
-  const globalConfig = await ConfigLoader.loadMultiProviderConfig();
-  const globalName = globalConfig.activeProfile;
-  const globalProfile = globalName ? globalConfig.profiles[globalName] : undefined;
+  let localRows: ProfileInfo[];
+  let globalName: string | undefined;
+  let globalProfile: ProfileInfo['profile'] | undefined;
+  try {
+    localRows = (await ConfigLoader.listProfiles(configDir)).filter(row => row.source === 'local');
+    if (localRows.length === 0) return {};
+    const globalConfig = await ConfigLoader.loadMultiProviderConfig();
+    globalName = globalConfig.activeProfile;
+    globalProfile = globalName ? globalConfig.profiles[globalName] : undefined;
+  } catch (error) {
+    // The choice is advisory: the normal config load that follows reports any real config problem.
+    logger.debug('[startup-profile-choice] config read failed, skipping the choice', error);
+    return {};
+  }
   if (!globalName || !globalProfile) return {};
 
   const localNames = localRows.map(row => sanitizeDisplayText(row.name)).join(', ');

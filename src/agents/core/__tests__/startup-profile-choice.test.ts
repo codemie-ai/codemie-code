@@ -45,6 +45,16 @@ describe('chooseStartupProfile', () => {
     ]);
   });
 
+  it('skips the choice when a config read fails, leaving the normal load to report it', async () => {
+    vi.spyOn(ConfigLoader, 'listProfiles').mockRejectedValue(new Error('unreadable config'));
+    const writeStderr = vi.fn();
+    const prompt = vi.fn();
+
+    await expect(chooseStartupProfile('/d', { canPrompt: true }, { prompt, writeStderr })).resolves.toEqual({});
+    expect(writeStderr).not.toHaveBeenCalled();
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
   it('shows sanitized row names but returns the real name for a local pick', async () => {
     mockConfigs({ locals: ['L\u001b[31m'] });
     const prompt = vi.fn(async (_m: string, rows: ProfileInfo[]) => rows[1]);
