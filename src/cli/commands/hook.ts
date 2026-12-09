@@ -1751,32 +1751,33 @@ export function createHookCommand(): Command {
           return;
         }
 
+        // Initialize logger context using CODEMIE_SESSION_ID from environment
+        // This ensures consistent session ID across all hooks
+        const { sessionId, agentName } = initializeHookContext();
+
+        // Apply hook transformation if agent provides a transformer.
+        // Some agents do not send the internal event shape: Kimi emits no
+        // transcript_path, and Antigravity CLI sends camelCase fields
+        // (conversationId, hookEventName). The transformer maps them before
+        // the required fields are checked.
+        const transformedEvent = applyHookTransformation(event, agentName);
+
         // Validate required fields from hook input schema
-        if (!event.session_id) {
+        if (!transformedEvent.session_id) {
           logger.error('[hook] Missing required field: session_id');
           logger.debug(`[hook] Received event: ${JSON.stringify(event)}`);
           console.error('codemie hook: missing required field in hook input: session_id');
           process.exit(2); // Blocking error
         }
 
-        if (!event.hook_event_name) {
+        if (!transformedEvent.hook_event_name) {
           logger.error('[hook] Missing required field: hook_event_name');
           logger.debug(`[hook] Received event: ${JSON.stringify(event)}`);
           console.error('codemie hook: missing required field in hook input: hook_event_name');
           process.exit(2); // Blocking error
         }
 
-        // Initialize logger context using CODEMIE_SESSION_ID from environment
-        // This ensures consistent session ID across all hooks
-        const { sessionId, agentName } = initializeHookContext();
-
-        // Apply hook transformation if agent provides a transformer.
-        // Some agents (e.g. Kimi) do not emit a transcript_path in their raw
-        // hook payload; the transformer computes it from agent-specific session
-        // layout before we validate the internal event shape.
-        const transformedEvent = applyHookTransformation(event, agentName);
-
-        // Validate required fields after transformation so agent-specific
+        // Validate the remaining fields after transformation so agent-specific
         // transformers can populate fields such as transcript_path.
         validateHookEvent(transformedEvent);
         if (process.exitCode === 2) {
@@ -1792,7 +1793,7 @@ export function createHookCommand(): Command {
         // Log successful completion
         const totalDuration = Date.now() - hookStartTime;
         logger.info(
-          `[hook] Completed ${event.hook_event_name} event successfully (${totalDuration}ms)`
+          `[hook] Completed ${transformedEvent.hook_event_name} event successfully (${totalDuration}ms)`
         );
 
         // Flush logger before exit to ensure write completes

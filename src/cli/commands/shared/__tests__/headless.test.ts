@@ -79,6 +79,14 @@ describe('resolveHeadlessAgentTarget', () => {
     expect(resolveHeadlessAgentTarget('codex,gemini')).toEqual(['codex', 'gemini']);
   });
 
+  it('parses agy as an explicit --agent value', () => {
+    expect(resolveHeadlessAgentTarget('gemini,agy')).toEqual(['gemini', 'agy']);
+  });
+
+  it('falls back to agy as the host agent when --agent is absent', () => {
+    expect(resolveHeadlessAgentTarget(undefined, 'agy')).toEqual(['agy']);
+  });
+
   it('falls back to the host agent when --agent is absent', () => {
     expect(resolveHeadlessAgentTarget(undefined, 'claude')).toEqual(['claude']);
   });

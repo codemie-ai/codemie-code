@@ -156,17 +156,20 @@ async function removeIdleSessions(): Promise<void> {
 
 /**
  * Removes every stream file and the status of a session — and, for a session of a destination segment, the record of
- * its destination at the spool root. Called under the session lock.
+ * its destination at the spool root. Called under the session lock. Answers whether all of them are gone: false when
+ * one that exists could not be removed.
  */
-export async function deleteSession(sessionId: string): Promise<void> {
+export async function deleteSession(sessionId: string): Promise<boolean> {
   const paths = [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)];
   if (currentSpoolSegment()) paths.push(destinationRecordFile(sessionId));
+  let gone = true;
   for (const path of paths) {
     try {
       await unlink(path);
-    } catch {
-      // File may already be gone
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') gone = false; // a missing file is already gone
     }
   }
-  logger.debug('[otlp-sweep] swept session', ...sanitizeLogArgs({ sessionId }));
+  logger.debug('[otlp-sweep] swept session', ...sanitizeLogArgs({ sessionId, gone }));
+  return gone;
 }

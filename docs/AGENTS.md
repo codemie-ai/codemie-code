@@ -59,6 +59,28 @@ codemie-claude -p "message"      # Non-interactive/print mode
 codemie-claude health            # Health check
 ```
 
+### Remote Control and /mobile
+
+**Support:** Remote Control (`--remote-control`, `/remote-control`, `/rc`) is a Claude Code feature, so it is available only in `codemie-claude`. It works only with the native Anthropic Subscription provider (`anthropic-subscription`, which uses your claude.ai subscription login such as Pro/Max). It is not supported in any other case.
+
+**Why:** Remote Control requires a claude.ai login. Other profiles pass Claude Code a proxy token and a CodeMie proxy base URL instead, so Claude Code refuses with "You must be logged in to use Remote Control". The `anthropic-subscription` provider removes those variables, so the native login is used. See https://code.claude.com/docs/en/remote-control.
+
+**Usage:**
+```bash
+claude auth login                                             # Log in with your claude.ai account
+codemie setup                                                 # Choose Anthropic Subscription
+codemie-claude --profile <name> --remote-control "session-name"  # Start a Remote Control session
+```
+
+You can also run `/remote-control` (or `/rc`) inside a running session. Then open the Code section of the Claude mobile or web app, signed in to the same account. A session started without a name appears after the first message.
+
+**`/mobile`:** As observed in a single manual test (Claude Code 2.1.325, Android, Claude Pro), `/mobile` shows a QR code to install the app and a hint to run `/rc`. It does not pair a session by itself.
+
+**Notes:**
+- The UserPromptSubmit analytics hook still runs; its notices can also show on the phone.
+- The rejection with other profiles was shown at Claude Code CLI level with the same environment variables, not in a full manual SSO session.
+- If you need to pair a phone and your profile is not `anthropic-subscription`, use native `claude` outside CodeMie.
+
 ## Claude Code ACP
 
 Claude Code adapter for IDE integration via ACP (Agent Communication Protocol).
@@ -210,11 +232,119 @@ codemie-codex-acp --profile work
 
 **Note:** Like `codemie-claude-acp`, the ACP adapter is designed to be invoked by editors, not used interactively in a terminal.
 
+## Antigravity CLI
+
+Google's Antigravity CLI (`agy`), the successor of Gemini CLI.
+
+**Installation:** `codemie install agy`
+
+`agy` is a native binary, not an npm package. `codemie install agy` runs Google's installer — `curl -fsSL https://antigravity.google/cli/install.sh | bash` on Linux/macOS (installs `~/.local/bin/agy`), `install.ps1` on Windows (installs `%LOCALAPPDATA%\agy\bin\agy.exe`) — and always installs the latest version. agy updates itself (`agy update`), so `codemie update agy` names that command instead of updating it (as `~/.local/bin/agy update` when agy is not on PATH, which is also where `codemie-agy` then finds agy), and `codemie update` for all agents skips Gemini CLI. CodeMie accepts any agy 1.x from 1.5.24 on; an older agy does not start, and the message names `agy update`.
+
+**Requirements:**
+- Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth
+- No Google sign-in is needed for CodeMie runs
+
+**How CodeMie connects agy:**
+CodeMie starts agy in its enterprise model gateway mode with the OpenAI-compatible wire protocol and points it at the CodeMie proxy, so any model in the CodeMie catalog works (Gemini, Claude, GPT), not only Gemini. The profile model is the default; the other catalog models are listed in `/model`. agy changes thinking effort only between model variants, so CodeMie lists each Gemini 4 model three times (`gemini-4-carbon-low`, `-medium`, `-high`) and `/effort` works for them; agy sends the backend the catalog id with that effort. For other models `/effort` reports that effort isn't adjustable: set it at launch instead, with `--reasoning-effort` (CodeMie passes it to agy as `--effort`) or with agy's own `--effort`, which wins when both are given. An organisation's MDM-managed agy admin settings override these environment variables.
+
+**Session Analytics:**
+CodeMie installs a small agy plugin in `~/.gemini/config/plugins/codemie`. Its SessionStart and Stop hooks call `codemie hook`. CodeMie reads agy transcripts from `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` for session metrics, conversation sync and `codemie analytics` cost.
+
+**Customization locations:**
+- Skills: `.agents/skills/` (project), `~/.agents/skills/` (user) — `codemie setup skills --agent agy` and `codemie setup assistants --agent agy` write here
+- MCP config: `<workspace>/.agents/mcp_config.json` (project), `~/.gemini/config/mcp_config.json` (user), key `mcpServers`
+
+**Usage:**
+```bash
+codemie-agy                                      # Interactive mode
+codemie-agy --task "your prompt"                 # Non-interactive mode (maps to agy -p)
+codemie-agy -m gemini-3-pro                      # Specify model
+codemie-agy --model claude-sonnet-4-6 --task "analyze code"
+codemie-agy --output-format json --task "list the TODOs"   # agy's own flags pass through
+codemie-agy --profile work --mode plan --add-dir ../shared --dangerously-skip-permissions
+codemie-agy --reasoning-effort high --task "review the diff"  # becomes agy --effort high
+```
+
+CodeMie reads its own options (`--profile`, `--model`, `--task`, `--reasoning-effort`, `--resume`, …); every other flag and argument goes to agy unchanged and in the same order, wherever it is on the command line. `codemie-agy --help` lists the CodeMie options; `agy --help` lists agy's.
+
+`--resume <id>` continues a conversation. The id can be the agy conversation id or the CodeMie session id of an earlier launch. agy's own `--conversation <id>` / `-r <id>` also continue one, and go through the same ownership check, but they take only the agy conversation id: CodeMie rewrites the id of `--resume` alone. CodeMie asks before it resumes a conversation it did not start (and refuses without a terminal). CodeMie never uploads the turns of a resumed or continued (`--continue` / `-c`) conversation that are older than the current launch.
+
+## Antigravity CLI ACP
+
+Antigravity CLI adapter for IDE integration via ACP (Agent Communication Protocol).
+
+**Installation:** `codemie install agy-acp`
+
+**What is ACP?**
+Same stdio-based JSON-RPC protocol as Claude Code ACP above. agy has **native** ACP support in the same binary — the `agy acp` subcommand — so `agy-acp` reuses the `agy` install of the regular agent.
+
+**Requirements:**
+- Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth (same as `agy`)
+- IDE with ACP support (Zed, JetBrains, Emacs, etc.)
+
+**Features:**
+- Stdio-based JSON-RPC communication
+- Silent mode (no console output interfering with protocol)
+- Same gateway routing as the regular agent; the profile model is the default model of the ACP session (`agy acp` has no `--model` flag)
+
+**IDE Configuration:**
+
+After installation, configure your IDE to use `codemie-agy-acp`:
+
+**Zed** (`~/.config/zed/settings.json`):
+```json
+{
+  "agent_servers": {
+    "agy": {
+      "command": "codemie-agy-acp",
+      "args": ["--profile", "work"]
+    }
+  }
+}
+```
+
+**JetBrains** (`~/.jetbrains/acp.json`):
+```json
+{
+  "agent_servers": {
+    "Antigravity CLI via CodeMie": {
+      "command": "codemie-agy-acp",
+      "args": ["--profile", "work"]
+    }
+  }
+}
+```
+
+**JetBrains AIR** (`~/Library/Application Support/JetBrains/Air/acp.json` on macOS):
+```json
+{
+  "agent_servers": {
+    "Antigravity CLI via CodeMie": {
+      "command": "codemie-agy-acp"
+    }
+  }
+}
+```
+
+**Usage:**
+```bash
+# Install the ACP adapter (shares the agy install)
+codemie install agy-acp
+
+# The command is typically invoked by your IDE, not directly
+# But you can test it manually:
+codemie-agy-acp --profile work
+```
+
+**Note:** Like `codemie-claude-acp`, the ACP adapter is designed to be invoked by editors, not used interactively in a terminal.
+
 ## Gemini CLI
+
+> **Deprecated:** `codemie-gemini` now runs [Antigravity CLI](#antigravity-cli) (`codemie-agy`) in its place, with the same arguments, `codemie install gemini` installs Antigravity CLI, and `codemie update gemini` names `agy update`. Each prints a one-line notice on stderr. Gemini's `-s` (sandbox) reaches agy unchanged, and agy refuses it: use `--sandbox`. The launcher is removed on 2027-06-30. To run Gemini CLI itself, or to continue a conversation it started before (`gemini --resume <id>`), run `gemini`. `codemie uninstall gemini` still removes Gemini CLI, and notes that Antigravity CLI stays installed (`codemie uninstall agy` removes it). `codemie doctor` shows an installed Gemini CLI as retired and does not check its version. Skills and assistants set up for Gemini CLI are not carried over: set them up again with `--agent agy`. Google moved Gemini CLI individual and AI Pro users to Antigravity CLI (announced 2026-05-19); Gemini CLI remains for enterprise Code Assist.
 
 Google's Gemini AI coding assistant with advanced code understanding.
 
-**Installation:** `codemie install gemini`
+**Installation:** `codemie install gemini` now installs Antigravity CLI (see above)
 
 **Requirements:**
 - **Requires a valid Google Gemini API key** from https://aistudio.google.com/apikey
@@ -251,9 +381,11 @@ codemie-gemini --model gemini-2.5-flash "analyze code"  # With config override
 
 ## Gemini CLI ACP
 
+> **Deprecated:** `codemie-gemini-acp` now runs [Antigravity CLI ACP](#antigravity-cli-acp) (`codemie-agy-acp`) in its place, and `codemie install gemini-acp` installs Antigravity CLI ACP. Both print a one-line notice on stderr, so the ACP stream on stdout is unchanged. The launcher is removed on 2027-06-30.
+
 Gemini CLI adapter for IDE integration via ACP (Agent Communication Protocol).
 
-**Installation:** `codemie install gemini-acp`
+**Installation:** `codemie install gemini-acp` now installs Antigravity CLI ACP (see above)
 
 **What is ACP?**
 Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and Codex, Gemini CLI has **native** ACP support built into the same binary — `gemini --acp` — so no separate npm package is installed; `gemini-acp` reuses the exact `@google/gemini-cli` install as the regular `gemini` agent.
@@ -370,7 +502,7 @@ Open-source AI coding assistant with comprehensive session analytics.
 **Requirements:**
 - Node.js 20.0.0 or higher
 - Supported providers: LiteLLM, AI/Run SSO, or direct API access
-- OpenCode CLI installed globally (`opencode-ai` npm package)
+- OpenCode CLI installed globally (`@opencode/cli` npm package)
 
 **Features:**
 - Modern open-source AI assistant
@@ -436,7 +568,7 @@ OpenCode adapter for IDE integration via ACP (Agent Communication Protocol).
 **Installation:** `codemie install opencode-acp`
 
 **What is ACP?**
-Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and Codex, OpenCode has **native** ACP support built into the same binary — the `opencode acp` subcommand — so no separate npm package is installed; `opencode-acp` reuses the exact `opencode-ai` install as the regular `opencode` agent.
+Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and Codex, OpenCode has **native** ACP support built into the same binary — the `opencode acp` subcommand — so no separate npm package is installed; `opencode-acp` reuses the exact `@opencode/cli` install as the regular `opencode` agent.
 
 **Requirements:**
 - Node.js 20.0.0 or higher
