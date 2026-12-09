@@ -43,6 +43,7 @@ import {
   createScheduler,
   defaultSchedulerName,
   candidateNames,
+  manualRemoveCommand,
   resolveJobCommand,
   resolveSchedulerName,
   runsScheduledSync,
@@ -96,7 +97,7 @@ function printSummary(
   deps: InstallDeps,
   settings: SyncSettings,
   email: string,
-  collectorPresent: boolean,
+  collectorReplaced: boolean,
   registerResult: RegisterResult
 ): void {
   deps.print('Analytics sync installed.');
@@ -120,7 +121,7 @@ function printSummary(
   deps.print('Try it now:   codemie analytics sync run');
   deps.print('Check status: codemie analytics sync status');
 
-  if (collectorPresent) {
+  if (collectorReplaced) {
     deps.print('');
     deps.print(
       'The standalone collector\'s job was taken over by this install; its last-sent marker ' +
@@ -409,6 +410,15 @@ async function replaceJob(
     return null;
   }
 
+  for (const job of previous.kept) {
+    deps.print(
+      job.readable
+        ? `Kept existing task "${job.name}": it is not a CodeMie CLI job.`
+        : `Kept existing task "${job.name}": could not read what it runs. If it is CodeMie's, remove it by hand: ` +
+            manualRemoveCommand(job.name, process.platform)
+    );
+  }
+
   const newName = resolveSchedulerName(settings, process.platform);
   try {
     for (const name of previous.remove) {
@@ -464,54 +474,44 @@ async function resolveTaskName(opts: InstallOptions, settings: SyncSettings, dep
 }
 
 /**
- * Before anything is removed: when the chosen name is neither the previously saved name nor
- * the platform default, checks whether a scheduler task with that name already exists (enabled
- * or not). An existing foreign task, or one whose presence cannot be determined, is only
- * replaced on `--force` or after an interactive yes (name typed at the prompt). Returns
- * `true` to proceed; `false` (after printing why) leaves everything untouched.
+ * Before anything is removed: decides from what the chosen name's job runs. An absent or CLI
+ * job proceeds silently. A foreign job, or one whose content cannot be read, is only replaced
+ * on `--force` or after an interactive yes at a terminal (not for a `--task-name` flag).
+ * Returns `null` (after printing why) when install must stop with everything untouched, else
+ * whether a foreign chosen job was confirmed for overwrite.
  */
 async function confirmNameAvailable(
   opts: InstallOptions,
   resolved: ResolvedTaskName,
   previous: PreviousInstall,
   deps: InstallDeps
-): Promise<boolean> {
-  const name = resolved.settings.taskName;
-  if (name === undefined) {
-    return true;
+): Promise<{ foreignConfirmed: boolean } | null> {
+  if (previous.chosen === 'absent' || previous.chosen === 'cli') {
+    return { foreignConfirmed: false };
   }
 
-  const saved = previousTaskName(previous.settingsRaw);
-  if (saved !== undefined && sameSchedulerName(name, saved, process.platform)) {
-    return true;
-  }
-
-  const presence = await deps.schedulerFor(name).exists().catch(() => 'unknown' as const);
-  if (presence === 'absent') {
-    return true;
-  }
-
+  const name = resolveSchedulerName(resolved.settings, process.platform);
   const warning =
-    presence === 'present'
+    previous.chosen === 'foreign-readable'
       ? `The following task already exists and will be deleted and overwritten by this one: ${name}`
       : `Could not check whether a scheduler task named "${name}" already exists; if it does, it will be deleted and overwritten by this one.`;
   deps.print(warning);
 
   if (opts.force === true) {
-    return true;
+    return { foreignConfirmed: true };
   }
 
-  if (resolved.source === 'prompt' && deps.isTTY) {
+  if (resolved.source !== 'flag' && deps.isTTY) {
     if (await deps.confirmOverwrite(name)) {
-      return true;
+      return { foreignConfirmed: true };
     }
     deps.print(`Install cancelled. The task "${name}" was not changed. Nothing was changed.`);
-    return false;
+    return null;
   }
 
   deps.print('Re-run with --force to overwrite it.');
   deps.print('Nothing was changed.');
-  return false;
+  return null;
 }
 
 export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promise<number> {
@@ -522,12 +522,15 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
 
   let settings: SyncSettings;
   let previous: PreviousInstall;
+  let foreignConfirmed: boolean;
   try {
     const resolved = await resolveTaskName(opts, validated, deps);
     previous = await snapshotPreviousInstall(deps, resolveSchedulerName(resolved.settings, process.platform));
-    if (!(await confirmNameAvailable(opts, resolved, previous, deps))) {
+    const guard = await confirmNameAvailable(opts, resolved, previous, deps);
+    if (guard === null) {
       return 1;
     }
+    foreignConfirmed = guard.foreignConfirmed;
     settings = resolved.settings;
   } catch (err) {
     printFailure(deps, err);
@@ -539,7 +542,10 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const collectorPresent = deps.collectorDirExists();
+  const collectorReplaced =
+    deps.collectorDirExists() &&
+    foreignConfirmed &&
+    sameSchedulerName(resolveSchedulerName(settings, process.platform), defaultSchedulerName(process.platform), process.platform);
 
   if (!(await testGitTarget(deps, settings, email))) {
     return 1;
@@ -550,7 +556,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  printSummary(deps, settings, email, collectorPresent, registerResult);
+  printSummary(deps, settings, email, collectorReplaced, registerResult);
   return 0;
 }
 

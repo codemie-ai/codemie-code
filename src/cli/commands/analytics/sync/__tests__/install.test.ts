@@ -5,7 +5,7 @@ import { getCodemiePath } from '@/utils/paths.js';
 
 import { runInstall } from '../install.js';
 import type { InstallDeps } from '../install.js';
-import { defaultSchedulerName } from '../scheduler/index.js';
+import { defaultSchedulerName, manualRemoveCommand } from '../scheduler/index.js';
 import type { RegisterResult, Scheduler } from '../scheduler/index.js';
 import { gitHint } from '../targets/git-client.js';
 import type { InstallOptions } from '../types.js';
@@ -296,9 +296,10 @@ describe('runInstall', () => {
   });
 
   it('says the standalone collector job was taken over and its folder can be deleted, without touching the marker', async () => {
-    const { deps, printed } = makeDeps({ collectorDirExists: () => true });
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(COLLECTOR_ARGS) });
+    const { deps, printed } = makeDeps({ schedulerFor, collectorDirExists: () => true });
 
-    const code = await runInstall(VALID_OPTS, deps);
+    const code = await runInstall({ ...VALID_OPTS, force: true }, deps);
 
     expect(code).toBe(0);
     const output = printed.join('\n');
@@ -438,7 +439,7 @@ function expectNothingChanged(harness: Harness, byName: Map<string, Scheduler>):
 
 describe('runInstall — overwrite guard for --task-name', () => {
   it('refuses without --force, prints the warning and changes nothing when a foreign task exists', async () => {
-    const { schedulerFor, byName } = makeNamedSchedulers({ [CUSTOM_NAME]: { exists: vi.fn(async () => 'present' as const) } });
+    const { schedulerFor, byName } = makeNamedSchedulers({ [CUSTOM_NAME]: foreignJob() });
     const harness = makeDeps({ schedulerFor });
 
     const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
@@ -579,9 +580,8 @@ describe('runInstall — overwrite guard for --task-name', () => {
 });
 
 describe('runInstall — default name is not saved', () => {
-  it('does not store taskName or check presence when --task-name equals the platform default', async () => {
-    const exists = vi.fn(async () => 'present' as const);
-    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: { exists } });
+  it('does not store taskName when --task-name equals the platform default and it is a CLI job', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: { ...CLI_JOB } });
     const harness = makeDeps({ schedulerFor });
 
     const code = await runInstall({ ...VALID_OPTS, taskName: DEFAULT_NAME }, harness.deps);
@@ -824,5 +824,97 @@ describe('runInstall — classifying jobs by what they run', () => {
     expect(byName.get(DEFAULT_NAME)?.register).not.toHaveBeenCalled();
     expect(byName.get(DEFAULT_NAME)?.unregister).not.toHaveBeenCalled();
     expect(byName.get(OLD_CUSTOM_NAME)?.register).toHaveBeenCalledWith(expect.anything(), '05:30');
+  });
+});
+
+describe('runInstall — guarding a foreign default and noticing kept jobs', () => {
+  const foreignDefault = (): Record<string, Partial<Scheduler>> => ({ [DEFAULT_NAME]: foreignJob() });
+
+  it('refuses a plain non-TTY install over a foreign default and changes nothing', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers(foreignDefault());
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    const output = harness.printed.join('\n');
+    expect(output).toContain(`The following task already exists and will be deleted and overwritten by this one: ${DEFAULT_NAME}`);
+    expect(output).toContain('Re-run with --force');
+    expectNothingChanged(harness, byName);
+  });
+
+  it('registers the default over a foreign default with --force', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers(foreignDefault());
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks at a terminal over a foreign default, and false cancels', async () => {
+    const confirmOverwrite = vi.fn(async () => false);
+    const { schedulerFor, byName } = makeNamedSchedulers(foreignDefault());
+    const harness = makeDeps({ schedulerFor, isTTY: true, confirmOverwrite });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(confirmOverwrite).toHaveBeenCalledWith(DEFAULT_NAME);
+    expectNothingChanged(harness, byName);
+  });
+
+  it('prints the kept notice for a readable foreign default', async () => {
+    const { schedulerFor } = makeNamedSchedulers(foreignDefault());
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed).toContain(`Kept existing task "${DEFAULT_NAME}": it is not a CodeMie CLI job.`);
+  });
+
+  it('prints the could-not-read notice with the manual remove command for an unreadable foreign default', async () => {
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(null) });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed).toContain(
+      `Kept existing task "${DEFAULT_NAME}": could not read what it runs. If it is CodeMie's, remove it by hand: ` +
+        manualRemoveCommand(DEFAULT_NAME, process.platform)
+    );
+  });
+
+  it('prints the collector takeover only after a confirmed replace of a foreign default', async () => {
+    const { schedulerFor } = makeNamedSchedulers(foreignDefault());
+    const harness = makeDeps({ schedulerFor, collectorDirExists: () => true });
+
+    const code = await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed.join('\n')).toMatch(/taken over/i);
+  });
+
+  it('does not print the collector takeover when the foreign default was kept', async () => {
+    const { schedulerFor } = makeNamedSchedulers(foreignDefault());
+    const harness = makeDeps({ schedulerFor, collectorDirExists: () => true });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed.join('\n')).not.toMatch(/taken over/i);
+  });
+
+  it('does not print the collector takeover when the default was a CLI job', async () => {
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: { ...CLI_JOB } });
+    const harness = makeDeps({ schedulerFor, collectorDirExists: () => true });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed.join('\n')).not.toMatch(/taken over/i);
   });
 });
