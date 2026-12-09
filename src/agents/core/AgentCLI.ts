@@ -11,6 +11,7 @@ import { ensureApiBase, DEFAULT_CODEMIE_BASE_URL } from '../../providers/core/co
 import { AuthMethod, ProviderName } from '../../providers/core/types.js';
 import { JWTTemplate } from '../../providers/plugins/jwt/jwt.template.js';
 import { logger } from '../../utils/logger.js';
+import { chooseStartupProfile } from './startup-profile-choice.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
 import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
@@ -271,15 +272,23 @@ export class AgentCLI {
       // exports is what its session records carry); `.env` and the agent itself stay in process.cwd().
       const { findNearestConfigDir } = await import('./event-fields/identity-fields.js');
       const configDir = await findNearestConfigDir(process.cwd());
+      // With a global profile and local profiles in this project, warn and (where prompting is possible)
+      // let the user pick for this run; an explicit --profile is already a choice.
+      const { canPromptForProject: canPromptForStartupChoice } = await import('../../utils/interactive.js');
+      const startupChoice = options.profile
+        ? {}
+        : await chooseStartupProfile(configDir, {
+            canPrompt: canPromptForStartupChoice({ task: options.task }) && !process.env.CODEMIE_AGENT
+          });
       const config = await ConfigLoader.load(configDir, {
-        name: options.profile as string | undefined,  // Profile selection
+        name: (options.profile as string | undefined) ?? startupChoice.name,  // Profile selection
         provider: options.provider as string | undefined,
         model: options.model as string | undefined,
         apiKey: options.apiKey as string | undefined,
         baseUrl: options.baseUrl as string | undefined,
         timeout: options.timeout as number | undefined,
         reasoningEffort: options.reasoningEffort as import('./types.js').CanonicalReasoningEffort | undefined,
-      }, process.cwd());
+      }, process.cwd(), startupChoice.ignoreLocalProfile ? { ignoreLocalProfile: true } : undefined);
 
       // JWT token from CLI overrides everything
       if (options.jwtToken) {
