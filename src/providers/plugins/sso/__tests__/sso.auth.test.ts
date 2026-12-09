@@ -383,7 +383,25 @@ describe('CodeMieSSO browser callback', () => {
     sso.codeMieUrl = BASE;
     const noCookies = Buffer.from(JSON.stringify({ a: 1 })).toString('base64');
     const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(noCookies)}`));
-    expect(result).toEqual({ success: false, error: 'Token missing cookies field' });
+    expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
+  });
+
+  it('rejects a callback cookie whose value is not a string', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const nested = Buffer.from(JSON.stringify({ cookies: { a: { nested: 1 } } })).toString('base64');
+    const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(nested)}`));
+    expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
+  });
+
+  it('restores a + in a base64 callback token passed without encoding', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const plusCookies = { _oauth2_proxy: '~~~~' };
+    const plusToken = Buffer.from(JSON.stringify({ cookies: plusCookies })).toString('base64');
+    expect(plusToken).toContain('+');
+    const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${plusToken}`));
+    expect(result).toEqual({ success: true, apiUrl: `${BASE}/code-assistant-api`, cookies: plusCookies });
   });
 
   it('reports a callback without a token as a failure', async () => {
