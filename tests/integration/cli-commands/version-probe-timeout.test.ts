@@ -36,7 +36,7 @@ const ABSOLUTE_CEILING_MS = 25_000;
 const SPAWN_TIMEOUT_MS = 30_000;
 const TEST_TIMEOUT_MS = 60_000;
 
-const GEMINI_VERSION = '0.29.5';
+const CODEX_VERSION = '0.29.5';
 const FAKE_LATEST_VERSION = '99.0.0';
 
 let sandbox: string;
@@ -110,7 +110,7 @@ describe.skipIf(process.platform === 'win32')('Agent version probes are bounded 
       'echo probe >> "$FAKE_COPILOT_MARKER"\nif [ -n "$FAKE_COPILOT_FAST" ]; then echo 1.0.0; exit 0; fi\ntrap \'\' TERM\nwhile :; do sleep 1; done'
     );
     // A well-behaved agent next to the hung one: proves the other agents are still handled.
-    writeShim('gemini', `echo ${GEMINI_VERSION}`);
+    writeShim('codex', `echo ${CODEX_VERSION}`);
     // Keeps `update --check` off the network: every registry lookup answers at once.
     writeShim('npm', `echo ${FAKE_LATEST_VERSION}`);
 
@@ -150,7 +150,7 @@ describe.skipIf(process.platform === 'win32')('Agent version probes are bounded 
       expect(lines[copilotIndex + 1]).toContain('Command: copilot');
 
       // The agent whose probe answers is printed with its version.
-      expect(run.stdout).toContain(`Gemini CLI (${GEMINI_VERSION})`);
+      expect(run.stdout).toContain(`OpenAI Codex CLI (${CODEX_VERSION})`);
       // The loop ran to its end: the frameworks section after the agent list is printed.
       expect(run.stdout).toContain('Available Frameworks');
 
@@ -174,9 +174,9 @@ describe.skipIf(process.platform === 'win32')('Agent version probes are bounded 
 
       // No version, so no update candidate for Copilot.
       expect(run.stdout).not.toContain('GitHub Copilot CLI');
-      // Gemini was checked against the stubbed registry answer and reported as outdated.
-      expect(run.stdout).toContain('Gemini CLI');
-      expect(run.stdout).toContain(`Current: ${GEMINI_VERSION}`);
+      // Codex was checked against the stubbed registry answer and reported as outdated.
+      expect(run.stdout).toContain('OpenAI Codex CLI');
+      expect(run.stdout).toContain(`Current: ${CODEX_VERSION}`);
       expect(run.stdout).toContain(`Latest:  ${FAKE_LATEST_VERSION}`);
       expect(run.stdout).toContain('update available');
 
