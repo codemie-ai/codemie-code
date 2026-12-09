@@ -14,6 +14,9 @@ vi.mock('@/utils/security.js', () => ({
       retrieveSSOCredentials: vi.fn(),
       clearSSOCredentials: vi.fn(),
       storeSSOCredentials,
+      storeJWTCredentials: vi.fn(),
+      clearJWTCredentials: vi.fn(),
+      retrieveJWTCredentials: vi.fn(),
     }),
   },
 }));
