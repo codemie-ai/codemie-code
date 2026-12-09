@@ -1,0 +1,116 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Approved; 3 minor advisory findings accepted as fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Approved; 3 minor advisory findings accepted as fix-later"
+    }
+  ],
+  "reviewed_head": "dd85478a2aad3e008c0705d4a4a2a90810b1f509",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Derivation matches the task (limit*total/100, toFixed(2)); edge-case lens ran, acceptance skipped (no spec), compact profile omits blind/verification-gap, so confidence is low. 3 advisory findings (inside the findings total), 0 deferred, 0 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/statusline.ts",
+      "line": 139,
+      "title": "Strict is_shared_limit === true may skip derivation",
+      "problem": "If the backend sends is_shared_limit as the string 'true' or 1, sharedProjectSpend returns null and the member's own current_spending is shown against the shared pot.",
+      "impact": "Only triggers if the backend uses a non-boolean encoding; reachability unconfirmed and the API contract was not checked, so it does not block.",
+      "recommendation": "Confirm the backend type; if not strictly boolean, accept 'true' as well.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/statusline.ts",
+      "line": 142,
+      "title": "Shared row with bad total falls back to member spend",
+      "problem": "When a shared row has a null/unparseable total or a budget_limit of 0 or less, sharedProjectSpend returns null and formatBudgetSegment shows the member's current_spending as if it were project spend.",
+      "impact": "Narrow trigger: a malformed shared row. The pct also renders 0% in that case, so the segment is visibly odd. Reachability unconfirmed.",
+      "recommendation": "For shared rows with underivable spend, return no segment (or NaN) instead of falling back to the member's spend.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/statusline.ts",
+      "line": 143,
+      "title": "Negative total yields negative derived spend",
+      "problem": "The derivation has no lower bound, so a negative total (credit/refund) renders like -$1.20. Spend also inherits the rounding of the percent value.",
+      "impact": "Narrow trigger: negative percentages from the backend. Cosmetic; no workflow is affected.",
+      "recommendation": "Clamp or reject negative total in sharedProjectSpend.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Derivation matches the task (limit*total/100, toFixed(2)); edge-case lens ran, acceptance skipped (no spec), compact profile omits blind/verification-gap, so confidence is low. 3 advisory findings (inside the findings total), 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url';
 import {
   selectBudgetRow,
   formatBudgetSegment,
+  sharedProjectSpend,
   extractBasicInfo,
   formatDuration,
   buildStatusLine,
@@ -111,6 +112,63 @@ describe('formatBudgetSegment', () => {
 
   it('treats an unusable percentage as 0% while still showing the spend', () => {
     expect(formatBudgetSegment({ current_spending: 3, total: null, budget_reset_at: null }).text).toBe('$3.00 (0%) resets ?');
+  });
+});
+
+describe('formatBudgetSegment: shared pot vs member override', () => {
+  const reset = '2026-12-20T00:00:00Z';
+  const resetLabel = new Date(reset).toLocaleDateString();
+  const sharedPot = { project_name: 'qa-p2-pot (cli)', current_spending: 11.11, budget_limit: 500, total: 50,
+    budget_reset_at: reset, is_default: false, is_shared_limit: true };
+
+  it('shared pot: shows the whole-project spend derived from total and budget_limit, not the member own spend', () => {
+    const result = formatBudgetSegment(sharedPot);
+    expect(result.text).toBe(`$250.00 (50%) resets ${resetLabel}`);
+    expect(result.text).not.toContain('11.11');
+    expect(result.pct).toBe(50);
+  });
+
+  it('shared pot: derived spend stays consistent with the percentage for fractional totals', () => {
+    const result = formatBudgetSegment({ ...sharedPot, budget_limit: 200, total: 12.5 });
+    expect(result.text).toContain('$25.00');
+    expect(result.text).toContain('(13%)');
+  });
+
+  it('shared pot: accepts numeric strings for budget_limit and total', () => {
+    const result = formatBudgetSegment({ ...sharedPot, budget_limit: '500', total: '50' });
+    expect(result.text).toContain('$250.00');
+  });
+
+  it('shared pot: falls back to the row spend when the limit is unusable, never dividing by zero', () => {
+    for (const budget_limit of [0, -5, null, undefined, 'abc']) {
+      const result = formatBudgetSegment({ ...sharedPot, budget_limit });
+      expect(result.text).toContain('$11.11');
+    }
+  });
+
+  it('member override: shows the member own spend against the own limit, not a project figure', () => {
+    const override = { ...sharedPot, current_spending: 11.11, budget_limit: 40, total: 28, is_shared_limit: false };
+    const result = formatBudgetSegment(override);
+    expect(result.text).toBe(`$11.11 (28%) resets ${resetLabel}`);
+    expect(result.text).not.toContain('11.20'); // 40 * 28% would be the wrong, derived figure
+  });
+
+  it('non-shared row without is_shared_limit keeps its own spend', () => {
+    expect(formatBudgetSegment({ current_spending: 7, budget_limit: 100, total: 50, budget_reset_at: reset }).text).toContain('$7.00');
+  });
+
+  describe('sharedProjectSpend', () => {
+    it('returns limit * total / 100 only for shared rows', () => {
+      expect(sharedProjectSpend(sharedPot)).toBe(250);
+      expect(sharedProjectSpend({ ...sharedPot, is_shared_limit: false })).toBeNull();
+      expect(sharedProjectSpend({ ...sharedPot, is_shared_limit: undefined })).toBeNull();
+      expect(sharedProjectSpend(null)).toBeNull();
+    });
+
+    it('returns null when total is not a finite number', () => {
+      expect(sharedProjectSpend({ ...sharedPot, total: null })).toBeNull();
+      expect(sharedProjectSpend({ ...sharedPot, total: 'x' })).toBeNull();
+    });
   });
 });
 
@@ -499,7 +557,7 @@ describe('resolveBudget', () => {
   };
 
   it('returns the fresh cached value without touching the network when cache is fresh', async () => {
-    const readFile = readFileFor(CONFIG, { schema: 3, profile: 'default', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
+    const readFile = readFileFor(CONFIG, { schema: 4, profile: 'default', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
     const fetchImpl = vi.fn();
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl, getAuthHeadersImpl: vi.fn() });
     expect(result).toEqual({ budget: { text: 'cached', pct: 5 }, budgetError: null });
@@ -509,7 +567,7 @@ describe('resolveBudget', () => {
   it('ignores a cache entry written for a different profile', async () => {
     // Budgets are per-profile and every session shares one cache file, so an entry from another
     // profile must not be shown here — it would report someone else's budget for up to the TTL.
-    const readFile = readFileFor(CONFIG, { schema: 3, profile: 'other-profile', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
+    const readFile = readFileFor(CONFIG, { schema: 4, profile: 'other-profile', project: '', ts: Date.now(), value: { text: 'cached', pct: 5 } });
     const getAuthHeadersImpl = vi.fn().mockResolvedValue(null);
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl: vi.fn(), getAuthHeadersImpl });
     expect(result).toEqual({ budget: null, budgetError: 'reauthenticate' }); // fell through to a live lookup
@@ -522,6 +580,36 @@ describe('resolveBudget', () => {
     const fetchImpl = vi.fn();
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl, getAuthHeadersImpl });
     expect(result).toEqual({ budget: null, budgetError: 'reauthenticate' }); // cache rejected, live lookup attempted
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('cache migration: discards a schema-3 entry and replaces it with a schema-4 entry holding the project spend', async () => {
+    const staleSchema3 = { schema: 3, profile: 'default', project: 'qa-p2-pot', ts: Date.now(), value: { text: '$11.11 (50%) resets 12/20/2026', pct: 50 }, error: null };
+    const readFile = readFileFor({ ...CONFIG, profiles: { default: { baseUrl: 'https://x/api', codeMieProject: 'qa-p2-pot' } } }, staleSchema3);
+    const getAuthHeadersImpl = vi.fn().mockResolvedValue({ cookie: 'a=b' });
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ data: { rows: [{ project_name: 'qa-p2-pot (cli)', current_spending: 11.11, budget_limit: 500, total: 50,
+        budget_reset_at: '2026-12-20T00:00:00Z', is_default: false, is_shared_limit: true }] } }),
+    });
+    const writeFile = vi.fn().mockResolvedValue(undefined);
+    const result = await resolveBudget({ readFile, writeFile, fetchImpl, getAuthHeadersImpl });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1); // stale entry not served
+    expect(result.budget.text).toContain('$250.00');
+    expect(result.budget.text).not.toContain('11.11');
+    const written = JSON.parse(writeFile.mock.calls[0][1]);
+    expect(written.schema).toBe(4);
+    expect(written.project).toBe('qa-p2-pot');
+    expect(written.value.text).toContain('$250.00');
+  });
+
+  it('cache migration: a fresh schema-4 entry is still served without a lookup', async () => {
+    const readFile = readFileFor(CONFIG, { schema: 4, profile: 'default', project: '', ts: Date.now(), value: { text: '$250.00 (50%) resets 12/20/2026', pct: 50 }, error: null });
+    const fetchImpl = vi.fn();
+    const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl, getAuthHeadersImpl: vi.fn() });
+    expect(result.budget.text).toContain('$250.00');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -616,7 +704,7 @@ describe('resolveBudget', () => {
         profiles: { default: { baseUrl: 'https://x/api', codeMieProject: null } },
       },
       // Fresh cache with matching project:''; would hit if the guard didn't fire first.
-      { schema: 3, profile: 'default', project: '', ts: Date.now(), value: { text: 'stale budget', pct: 5 } }
+      { schema: 4, profile: 'default', project: '', ts: Date.now(), value: { text: 'stale budget', pct: 5 } }
     );
     const fetchImpl = vi.fn();
     const result = await resolveBudget({ readFile, writeFile: vi.fn(), fetchImpl, getAuthHeadersImpl: vi.fn() });
@@ -755,7 +843,7 @@ describe('resolveBudget', () => {
         profiles: { default: { baseUrl: 'https://x/api' } },
       },
       // Cache entry written for 'proj-a'
-      { schema: 3, profile: 'default', project: 'proj-a', ts: Date.now(), value: { text: 'stale', pct: 5 } }
+      { schema: 4, profile: 'default', project: 'proj-a', ts: Date.now(), value: { text: 'stale', pct: 5 } }
     );
     const getAuthHeadersImpl = vi.fn().mockResolvedValue(null); // force reauthenticate on cache miss
     const prevProject = process.env.CODEMIE_PROJECT;

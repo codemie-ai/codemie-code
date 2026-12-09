@@ -1,0 +1,2 @@
+{"ts":"2026-12-07T13:07:15Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"Approved; reminder to cap displayed dollars at 2 decimals (added to plan)","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-07T13:23:32Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"Approved; 3 minor advisory findings accepted as fix-later","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}

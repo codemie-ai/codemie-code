@@ -41,7 +41,7 @@ const CONFIG_FILE = path.join(HOME, 'codemie-cli.config.json');
 const CREDS_DIR = path.join(HOME, 'credentials');
 const CACHE_TTL_MS = 60_000;
 const BUDGET_FETCH_TIMEOUT_MS = 2_000; // an unreachable API must not stall every render
-const CACHE_SCHEMA = 3; // bump when the cache.value shape changes, to discard stale pre-upgrade entries
+const CACHE_SCHEMA = 4; // bump when the cache.value shape or rendered text meaning changes (shared rows now show project spend), to discard stale entries
 
 const ENCRYPTION_KEY = deriveMachineEncryptionKey();
 
@@ -135,11 +135,21 @@ export function selectBudgetRow(rows: BudgetRow[], project: string | null | unde
   return undefined;
 }
 
+export function sharedProjectSpend(row): number | null {
+  if (row?.is_shared_limit !== true) return null;
+  const limit = parseFloat(row.budget_limit);
+  const total = parseFloat(row.total);
+  if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(total)) return null;
+  return (limit * total) / 100;
+}
+
 export function formatBudgetSegment(row) {
   if (!row) return null;
   // parseFloat handles numbers and numeric strings; null/undefined/''/text give NaN. Spend the
-  // backend reports as unavailable must not be shown as $0.00, so no segment.
-  const spend = parseFloat(row.current_spending);
+  // backend reports as unavailable must not be shown as $0.00, so no segment. On shared rows
+  // current_spending is the member's own spend, so the project spend is derived from total and
+  // budget_limit instead.
+  const spend = sharedProjectSpend(row) ?? parseFloat(row.current_spending);
   if (Number.isNaN(spend)) return null;
   const pct = Math.round(parseFloat(row.total)) || 0;
   const reset = row.budget_reset_at ? new Date(row.budget_reset_at).toLocaleDateString() : '?';
