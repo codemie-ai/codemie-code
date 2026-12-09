@@ -59,6 +59,21 @@ function parseFormat(value: unknown): ReportFormat {
   );
 }
 
+/**
+ * `--json` and `--format json` both select JSON output on list and get.
+ * An invalid `--format` value is reported and exits.
+ */
+function wantsJsonOutput(
+  opts: { json?: boolean; format?: unknown },
+  operation: string,
+): boolean {
+  try {
+    return parseFormat(opts.format) === "json" || opts.json === true;
+  } catch (error) {
+    return handleSdkError(error, operation);
+  }
+}
+
 function reportFromResult(result: WorkflowSaveResult): WorkflowReport {
   return {
     errors: [],
@@ -153,7 +168,7 @@ async function runWorkflowCommand(
   try {
     // Acquire the client before the spinner: ora swallows keystrokes, and the
     // re-login prompt must be answerable. JSON mode must never prompt.
-    const client = await getSdkClient({ json: format === "json" });
+    const client = await getSdkClient({ nonInteractive: format === "json" });
     spinner = format === "json" ? undefined : ora(spinnerText).start();
     result = await execute(client);
     spinner?.stop();
@@ -191,14 +206,19 @@ export function createWorkflowsSubcommand(): Command {
         "Examples:\n" +
         "  $ codemie sdk workflows list\n" +
         "  $ codemie sdk workflows list --page 2 --per-page 25\n" +
-        "  $ codemie sdk workflows list --search 'My Workflow' --project MyProject --json",
+        "  $ codemie sdk workflows list --search 'My Workflow' --projects MyProject --format json",
     )
-    .option("--json", "Output in JSON format")
+    .option("--json", "Output as JSON instead of a formatted table")
+    .option(
+      "--format <format>",
+      "Output format: json is the same as --json",
+    )
     .option("--page <n>", "Page number (starts at 0)", "0")
     .option("--per-page <n>", "Results per page (1-100)", "10")
     .option("--search <value>", "Search by name or description")
     .option("--projects <name>", "Filter by project name (comma-separated)")
     .action(async (opts) => {
+      const asJson = wantsJsonOutput(opts, "list workflows");
       const client = await getSdkClient();
       const spinner = ora("Fetching workflows...").start();
 
@@ -219,7 +239,7 @@ export function createWorkflowsSubcommand(): Command {
 
         spinner.stop();
 
-        if (opts.json) {
+        if (asJson) {
           outputJson(items);
           return;
         }
@@ -252,8 +272,13 @@ export function createWorkflowsSubcommand(): Command {
   cmd
     .command("get <id>")
     .description("Get detailed information about a specific workflow")
-    .option("--json", "Output in JSON format")
+    .option("--json", "Output as JSON instead of a formatted table")
+    .option(
+      "--format <format>",
+      "Output format: json is the same as --json",
+    )
     .action(async (id: string, opts) => {
+      const asJson = wantsJsonOutput(opts, "get workflow");
       const client = await getSdkClient();
       const spinner = ora("Fetching workflow...").start();
 
@@ -261,7 +286,7 @@ export function createWorkflowsSubcommand(): Command {
         const item = await getWorkflow(client, id);
         spinner.stop();
 
-        if (opts.json) {
+        if (asJson) {
           outputJson(item);
           return;
         }
