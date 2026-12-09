@@ -5,8 +5,17 @@ import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/uti
 import type { ExecResult, exec as realExec } from '@/utils/exec.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import { createScheduler, type SchedulerDeps, type SchedulerFs } from '../index.js';
-import { LAUNCHD_LABEL, SYSTEMD_UNIT_NAME, WINDOWS_TASK_NAME, type JobCommand } from '../generators.js';
+import { createScheduler, manualRemoveCommand, type SchedulerDeps, type SchedulerFs } from '../index.js';
+import {
+  LAUNCHD_LABEL,
+  SCHEDULED_RUN_ARGS,
+  SYSTEMD_UNIT_NAME,
+  WINDOWS_TASK_NAME,
+  launchdPlist,
+  systemdUnits,
+  taskSchedulerXml,
+  type JobCommand
+} from '../generators.js';
 
 const CMD: JobCommand = {
   node: '/usr/local/bin/node',
@@ -40,7 +49,7 @@ type FakeFs = SchedulerFs & {
 
 /** `present` lists the files that exist: `rm` of anything else rejects with ENOENT, as the
  * real `fs.rm` does without `force`. */
-function fakeFs(present: string[] = []): FakeFs {
+function fakeFs(present: string[] = [], contents: Record<string, string> = {}): FakeFs {
   const writes: { path: string; data: string | Buffer }[] = [];
   const removed: string[] = [];
   const mkdirs: string[] = [];
@@ -59,6 +68,12 @@ function fakeFs(present: string[] = []): FakeFs {
     },
     async exists(path: string) {
       return existing.has(path);
+    },
+    async readFile(path: string) {
+      if (!(path in contents)) {
+        throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+      }
+      return contents[path];
     },
     async rm(path: string) {
       if (!existing.has(path)) {
@@ -580,5 +595,71 @@ describe('exists', () => {
   it('is unknown on an unsupported platform', async () => {
     const { exec } = fakeExec([]);
     await expect(createScheduler(baseDeps('freebsd' as NodeJS.Platform, exec, fakeFs()), NAME).exists()).resolves.toBe('unknown');
+  });
+});
+
+describe('readJobArgs', () => {
+  const EXPECTED = [CMD.node, CMD.entry, ...SCHEDULED_RUN_ARGS];
+
+  it('reads the plist on darwin', async () => {
+    const plist = launchdPlist(CMD, '09:00', '/tmp/log', LAUNCHD_LABEL);
+    const { exec } = fakeExec([]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: plist });
+    await expect(createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL).readJobArgs()).resolves.toEqual(EXPECTED);
+  });
+
+  it('reads the service file on linux', async () => {
+    const { service } = systemdUnits(CMD, '09:00');
+    const { exec } = fakeExec([]);
+    const fs = fakeFs([SERVICE_PATH], { [SERVICE_PATH]: service });
+    await expect(createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME).readJobArgs()).resolves.toEqual(EXPECTED);
+  });
+
+  it('queries the XML as raw UTF-16LE bytes on win32', async () => {
+    const xml = taskSchedulerXml(CMD, '09:00');
+    const stdoutBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
+    const seen: Array<{ command: string; args: string[]; options?: { rawStdout?: boolean } }> = [];
+    const exec = (async (command: string, args: string[] = [], options?: { rawStdout?: boolean }) => {
+      seen.push({ command, args, options });
+      return { code: 0, stdout: 'garbled', stderr: '', stdoutBytes };
+    }) as unknown as typeof realExec;
+    const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
+    await expect(scheduler.readJobArgs()).resolves.toEqual(EXPECTED);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].command).toBe('schtasks');
+    expect(seen[0].args).toEqual(['/Query', '/TN', WINDOWS_TASK_NAME, '/XML']);
+    expect(seen[0].options?.rawStdout).toBe(true);
+  });
+
+  it('returns null when the file read throws', async () => {
+    const { exec } = fakeExec([]);
+    await expect(createScheduler(baseDeps('darwin', exec, fakeFs()), LAUNCHD_LABEL).readJobArgs()).resolves.toBeNull();
+    await expect(createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME).readJobArgs()).resolves.toBeNull();
+  });
+
+  it('returns null when the content does not parse', async () => {
+    const { exec } = fakeExec([]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: 'not a plist' });
+    await expect(createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL).readJobArgs()).resolves.toBeNull();
+  });
+
+  it('returns null on win32 when schtasks exits non-zero, throws, or prints garbage', async () => {
+    const mk = (r: ExecResult | Error): Promise<string[] | null> =>
+      createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), WINDOWS_TASK_NAME).readJobArgs();
+    await expect(mk(FAIL)).resolves.toBeNull();
+    await expect(mk(new Error('spawn'))).resolves.toBeNull();
+    await expect(mk({ code: 0, stdout: '', stderr: '', stdoutBytes: Buffer.from('nope') })).resolves.toBeNull();
+  });
+});
+
+describe('manualRemoveCommand', () => {
+  it('names the per-platform removal', () => {
+    expect(manualRemoveCommand('My Task', 'win32')).toBe('schtasks /Delete /TN "My Task" /F');
+    expect(manualRemoveCommand('lbl', 'darwin')).toContain('launchctl bootout gui/$(id -u)/lbl');
+    expect(manualRemoveCommand('lbl', 'darwin')).toContain('lbl.plist');
+    const linux = manualRemoveCommand('unit', 'linux');
+    expect(linux).toContain('systemctl --user disable --now unit.timer');
+    expect(linux).toContain('unit.service');
+    expect(linux).toContain('unit.timer');
   });
 });

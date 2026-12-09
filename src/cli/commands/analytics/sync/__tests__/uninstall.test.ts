@@ -11,6 +11,7 @@ function schedulerReturning(present: boolean): Scheduler {
     unregister: async () => present,
     query: async () => 'disabled',
     exists: async () => 'absent',
+    readJobArgs: vi.fn(async () => null),
   };
 }
 

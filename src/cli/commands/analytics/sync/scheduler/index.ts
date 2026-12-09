@@ -11,7 +11,7 @@
 
 import { dirname, join } from 'path';
 import { homedir as osHomedir, tmpdir, userInfo } from 'os';
-import { access, mkdir, rm, writeFile } from 'fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'fs/promises';
 
 import { exec as realExec, type ExecResult } from '@/utils/exec.js';
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
@@ -21,7 +21,11 @@ import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
+  decodeSchedulerOutput,
   launchdPlist,
+  parsePlistProgramArguments,
+  parseSystemdExecStart,
+  parseTaskXmlArguments,
   systemdUnits,
   taskSchedulerXml,
   type JobCommand
@@ -76,6 +80,8 @@ export interface SchedulerFs {
   rm(path: string, options?: { force?: boolean }): Promise<void>;
   /** Whether `path` exists (any file type). */
   exists(path: string): Promise<boolean>;
+  /** Read `path` as UTF-8 text. */
+  readFile(path: string): Promise<string>;
 }
 
 export interface SchedulerDeps {
@@ -111,6 +117,9 @@ export interface Scheduler {
   query(): Promise<JobState>;
   /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. */
   exists(): Promise<TaskPresence>;
+  /** The argv (`[node, entry, ...args]`) the registered job runs, or `null` when it cannot be
+   * read or parsed. Never throws. */
+  readJobArgs(): Promise<string[] | null>;
 }
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -430,11 +439,49 @@ async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
   }
 }
 
+async function readJobArgs(deps: SchedulerDeps, name: string): Promise<string[] | null> {
+  try {
+    switch (deps.platform) {
+      case 'darwin':
+        return parsePlistProgramArguments(await deps.fs.readFile(darwinPlistPath(deps, name)));
+      case 'linux':
+        return parseSystemdExecStart(await deps.fs.readFile(linuxServicePath(deps, name)));
+      case 'win32': {
+        const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], { rawStdout: true });
+        if (result.code !== 0 || !result.stdoutBytes) {
+          return null;
+        }
+        return parseTaskXmlArguments(decodeSchedulerOutput(result.stdoutBytes));
+      }
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The command a person runs by hand to remove the task `name` on `platform`. */
+export function manualRemoveCommand(name: string, platform: NodeJS.Platform): string {
+  switch (platform) {
+    case 'win32':
+      return `schtasks /Delete /TN "${name}" /F`;
+    case 'darwin':
+      return `launchctl bootout gui/$(id -u)/${name} && rm ~/Library/LaunchAgents/${name}.plist`;
+    default:
+      return (
+        `systemctl --user disable --now ${name}.timer && ` +
+        `rm ~/.config/systemd/user/${name}.service ~/.config/systemd/user/${name}.timer`
+      );
+  }
+}
+
 export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
   return {
     preflight: () => preflight(deps),
     register: (cmd: JobCommand, at: string) => register(deps, name, cmd, at),
     unregister: () => unregister(deps, name),
+    readJobArgs: () => readJobArgs(deps, name),
     query: () => query(deps, name),
     exists: () => exists(deps, name)
   };
@@ -459,7 +506,8 @@ export function createRealSchedulerDeps(): SchedulerDeps {
       mkdir,
       writeFile,
       rm,
-      exists: (path: string) => access(path).then(() => true, () => false)
+      exists: (path: string) => access(path).then(() => true, () => false),
+      readFile: (path: string) => readFile(path, 'utf-8')
     }
   };
 }

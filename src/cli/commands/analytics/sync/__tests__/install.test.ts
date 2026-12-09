@@ -20,6 +20,7 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
     unregister: vi.fn(async () => false),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
+    readJobArgs: vi.fn(async () => null),
     ...overrides,
   };
 }
