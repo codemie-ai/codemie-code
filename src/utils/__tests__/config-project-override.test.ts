@@ -833,6 +833,29 @@ describe('ConfigLoader - workspace resolution and project-only composition', () 
         expect((await ConfigLoader.resolveProfileIdentity(workingDir, 'g')).projectOrigin).toBe('none');
       });
     });
+
+    describe('ignoreLocalProfile load option', () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+
+      it('returns the global profile even when a local profile has the same name and is active', async () => {
+        await writeGlobal('work', { work: { provider: 'ai-run-sso', model: 'global-model', name: 'work' } });
+        await writeLocal('work', { work: { provider: 'ai-run-sso', model: 'local-model', name: 'work' } });
+
+        expect((await ConfigLoader.load(workingDir, { name: 'work' }, workingDir)).model).toBe('local-model');
+        expect(
+          (await ConfigLoader.load(workingDir, { name: 'work' }, workingDir, { ignoreLocalProfile: true })).model
+        ).toBe('global-model');
+      });
+
+      it('ignores the local activeProfile overlay when a global profile is named', async () => {
+        await writeGlobal('work', { work: { provider: 'ai-run-sso', model: 'global-model', name: 'work' } });
+        await writeLocal('team', { team: { provider: 'ai-run-sso', model: 'team-model', name: 'team' } });
+
+        const config = await ConfigLoader.load(workingDir, { name: 'work' }, workingDir, { ignoreLocalProfile: true });
+        expect(config.model).toBe('global-model');
+        expect(config.name).toBe('work');
+      });
+    });
   });
 });
 
