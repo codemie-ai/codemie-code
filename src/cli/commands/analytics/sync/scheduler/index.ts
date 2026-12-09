@@ -66,9 +66,16 @@ export function sameSchedulerName(a: string, b: string, platform: NodeJS.Platfor
   return platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
 }
 
-/** Names this installation owns on the platform: the saved name plus the default, de-duplicated. */
-export function ownedNames(settings: SchedulerNameSettings, platform: NodeJS.Platform): string[] {
-  return [...new Set([resolveSchedulerName(settings, platform), defaultSchedulerName(platform)])];
+/** The job names install examines, de-duplicated by {@link sameSchedulerName}: the chosen
+ * name, the saved name (when there is one), then the platform default. */
+export function candidateNames(chosen: string, saved: string | undefined, platform: NodeJS.Platform): string[] {
+  const names: string[] = [];
+  for (const name of [chosen, saved, defaultSchedulerName(platform)]) {
+    if (name !== undefined && !names.some((known) => sameSchedulerName(known, name, platform))) {
+      names.push(name);
+    }
+  }
+  return names;
 }
 export type { JobCommand } from './generators.js';
 

@@ -42,9 +42,10 @@ import {
   createRealSchedulerDeps,
   createScheduler,
   defaultSchedulerName,
-  ownedNames,
+  candidateNames,
   resolveJobCommand,
   resolveSchedulerName,
+  runsScheduledSync,
   sameSchedulerName,
   assertNameSupportedOnPlatform,
   validateSchedulerName
@@ -219,22 +220,36 @@ async function testGitTarget(deps: InstallDeps, settings: SyncSettings, email: s
   }
 }
 
-/** An owned job that was enabled before install: its name and the run time it had. */
+/** A candidate job that was enabled before install: its name and the run time it had. */
 interface PreviousJob {
   name: string;
   at: string;
 }
 
-/** What `install` is about to replace: the settings file as stored and the owned jobs that ran. */
+/** What a candidate job is, decided from what it runs (never from its name alone). */
+type JobClass = 'absent' | 'cli' | 'foreign-readable' | 'foreign-unreadable';
+
+/** A foreign candidate install leaves alone, and whether what it runs could be read. */
+interface KeptJob {
+  name: string;
+  readable: boolean;
+}
+
+/** What `install` is about to replace: the settings file as stored and the candidate jobs found. */
 interface PreviousInstall {
   settingsRaw: string | null;
+  /** The classification of the chosen name. */
+  chosen: JobClass;
+  /** Every CLI candidate (the chosen name included) — the only names install may unregister. */
+  remove: string[];
+  /** The `remove` entries that were enabled — the only jobs a rollback registers again. */
   jobs: PreviousJob[];
-  /** Every owned name that was queried — the only names install may unregister. */
-  names: string[];
+  /** The non-chosen foreign candidates: kept untouched. */
+  kept: KeptJob[];
 }
 
 /** The saved name in the stored settings, or `undefined` when absent, invalid or unreadable
- * (then only the default name is owned, so no path is built from a bad value). */
+ * (then it is not a candidate, so no path is built from a bad value). */
 function previousTaskName(settingsRaw: string | null): string | undefined {
   try {
     const taskName = (JSON.parse(settingsRaw ?? '{}') as { taskName?: unknown }).taskName;
@@ -244,18 +259,67 @@ function previousTaskName(settingsRaw: string | null): string | undefined {
   }
 }
 
-async function snapshotPreviousInstall(deps: InstallDeps): Promise<PreviousInstall> {
+/** The name of the job the stored settings record says the CLI installed: the saved
+ * `taskName`, or the default name when the record has a delivery target and no `taskName`.
+ * `undefined` when there is no such record (or the saved name is invalid). */
+function recordedCliName(settingsRaw: string | null, platform: NodeJS.Platform): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(settingsRaw ?? '{}');
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return undefined;
+    }
+    const record = parsed as { taskName?: unknown; webhookUrl?: unknown; git?: { repoUrl?: unknown } | null };
+    if (typeof record.taskName === 'string') {
+      return validateSchedulerName(record.taskName);
+    }
+    const hasTarget = typeof record.webhookUrl === 'string' || typeof record.git?.repoUrl === 'string';
+    return hasTarget ? defaultSchedulerName(platform) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Classifies one job. A readable job that does not run the scheduled sync is never the CLI,
+ * whatever the settings record says; an unreadable one is the CLI only when the record names it. */
+function classifyJob(presence: 'present' | 'absent' | 'unknown', args: string[] | null, hasRecord: boolean): JobClass {
+  if (presence === 'absent') return 'absent';
+  if (args !== null) return runsScheduledSync(args) ? 'cli' : 'foreign-readable';
+  return hasRecord ? 'cli' : 'foreign-unreadable';
+}
+
+/** Classifies every candidate once and works out what install removes, what a rollback
+ * registers again and what is kept. Never throws: a failed probe counts as unknown/unreadable. */
+async function snapshotPreviousInstall(deps: InstallDeps, chosenName: string): Promise<PreviousInstall> {
+  const platform = process.platform;
   const settingsRaw = await deps.readSettingsRaw().catch(() => null);
   const at = previousRunTime(settingsRaw);
-  const names = ownedNames({ taskName: previousTaskName(settingsRaw) }, process.platform);
+  const recorded = recordedCliName(settingsRaw, platform);
+  const names = candidateNames(chosenName, previousTaskName(settingsRaw), platform);
+
+  let chosen: JobClass = 'absent';
+  const remove: string[] = [];
   const jobs: PreviousJob[] = [];
+  const kept: KeptJob[] = [];
   for (const name of names) {
-    const state = await deps.schedulerFor(name).query().catch(() => 'disabled');
-    if (state === 'enabled') {
-      jobs.push({ name, at });
+    const scheduler = deps.schedulerFor(name);
+    const presence = await scheduler.exists().catch(() => 'unknown' as const);
+    const args = presence === 'absent' ? null : await scheduler.readJobArgs().catch(() => null);
+    const hasRecord = recorded !== undefined && sameSchedulerName(recorded, name, platform);
+    const jobClass = classifyJob(presence, args, hasRecord);
+
+    if (sameSchedulerName(name, chosenName, platform)) {
+      chosen = jobClass;
+    }
+    if (jobClass === 'cli') {
+      remove.push(name);
+      if ((await scheduler.query().catch(() => 'disabled' as const)) === 'enabled') {
+        jobs.push({ name, at });
+      }
+    } else if (jobClass !== 'absent' && !sameSchedulerName(name, chosenName, platform)) {
+      kept.push({ name, readable: jobClass === 'foreign-readable' });
     }
   }
-  return { settingsRaw, jobs, names };
+  return { settingsRaw, chosen, remove, jobs, kept };
 }
 
 function previousRunTime(settingsRaw: string | null): string {
@@ -269,8 +333,9 @@ function previousRunTime(settingsRaw: string | null): string {
 
 /**
  * After a failed replace, unregisters the new name, puts back the settings file as stored,
- * and re-registers every job that was enabled before — each under its own name, with its own
- * schedule — then tells the developer which state the machine is in. The jobs are registered
+ * and re-registers every CLI job that was enabled before — each under its own name, with its own
+ * schedule — then tells the developer which state the machine is in. Foreign jobs that install
+ * kept are never in `previous.jobs`, so they are never registered. The jobs are registered
  * as the CLI's own, from the restored settings: a standalone collector's settings are
  * collector-compatible, so its daily delivery carries on.
  */
@@ -324,13 +389,17 @@ async function restorePreviousInstall(
 }
 
 /**
- * Replaces the OS job and settings with `settings`: unregisters every owned job found, writes
- * the settings, registers the resolved name. On any failure after an old job was removed,
+ * Replaces the OS job and settings with `settings`: unregisters every CLI job in `previous`,
+ * writes the settings, registers the resolved name. On any failure after an old job was removed,
  * restores the previous settings and jobs ({@link restorePreviousInstall}), so a failed
- * install never silently stops a delivery that used to work. Only names from `ownedNames` are
- * ever queried or touched.
+ * install never silently stops a delivery that used to work. Only `previous.remove` is ever
+ * unregistered.
  */
-async function replaceJob(deps: InstallDeps, settings: SyncSettings): Promise<RegisterResult | null> {
+async function replaceJob(
+  deps: InstallDeps,
+  settings: SyncSettings,
+  previous: PreviousInstall
+): Promise<RegisterResult | null> {
   let cmd: JobCommand;
   try {
     cmd = await deps.resolveJobCommand();
@@ -341,9 +410,8 @@ async function replaceJob(deps: InstallDeps, settings: SyncSettings): Promise<Re
   }
 
   const newName = resolveSchedulerName(settings, process.platform);
-  const previous = await snapshotPreviousInstall(deps);
   try {
-    for (const name of previous.names) {
+    for (const name of previous.remove) {
       await deps.schedulerFor(name).unregister();
     }
     await deps.writeSettings(settings);
@@ -405,6 +473,7 @@ async function resolveTaskName(opts: InstallOptions, settings: SyncSettings, dep
 async function confirmNameAvailable(
   opts: InstallOptions,
   resolved: ResolvedTaskName,
+  previous: PreviousInstall,
   deps: InstallDeps
 ): Promise<boolean> {
   const name = resolved.settings.taskName;
@@ -412,7 +481,7 @@ async function confirmNameAvailable(
     return true;
   }
 
-  const saved = previousTaskName(await deps.readSettingsRaw().catch(() => null));
+  const saved = previousTaskName(previous.settingsRaw);
   if (saved !== undefined && sameSchedulerName(name, saved, process.platform)) {
     return true;
   }
@@ -452,9 +521,11 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
   }
 
   let settings: SyncSettings;
+  let previous: PreviousInstall;
   try {
     const resolved = await resolveTaskName(opts, validated, deps);
-    if (!(await confirmNameAvailable(opts, resolved, deps))) {
+    previous = await snapshotPreviousInstall(deps, resolveSchedulerName(resolved.settings, process.platform));
+    if (!(await confirmNameAvailable(opts, resolved, previous, deps))) {
       return 1;
     }
     settings = resolved.settings;
@@ -474,7 +545,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const registerResult = await replaceJob(deps, settings);
+  const registerResult = await replaceJob(deps, settings, previous);
   if (registerResult === null) {
     return 1;
   }

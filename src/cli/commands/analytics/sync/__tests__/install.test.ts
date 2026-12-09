@@ -25,6 +25,22 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
   };
 }
 
+const CLI_ARGS = ['/usr/bin/node', '/home/dev/.codemie/bin/codemie.js', 'analytics', 'sync', 'run', '--scheduled'];
+const FOREIGN_ARGS = ['/usr/bin/node', 'other.exe'];
+const COLLECTOR_ARGS = ['/usr/bin/node', 'collect.js'];
+
+/** A scheduler job that exists, is enabled and runs the CLI's scheduled sync. */
+const CLI_JOB: Partial<Scheduler> = {
+  exists: vi.fn(async () => 'present' as const),
+  readJobArgs: vi.fn(async () => CLI_ARGS),
+  query: vi.fn(async () => 'enabled' as const),
+};
+
+/** A scheduler job that exists and runs something else. */
+function foreignJob(args: string[] | null = FOREIGN_ARGS, extra: Partial<Scheduler> = {}): Partial<Scheduler> {
+  return { exists: vi.fn(async () => 'present' as const), readJobArgs: vi.fn(async () => args), query: vi.fn(async () => 'enabled' as const), ...extra };
+}
+
 interface Harness {
   deps: InstallDeps;
   printed: string[];
@@ -164,7 +180,7 @@ describe('runInstall', () => {
       .fn<Scheduler['register']>()
       .mockRejectedValueOnce(new Error('schtasks /Create failed: access denied'))
       .mockResolvedValueOnce({});
-    const scheduler = makeScheduler({ register, query: vi.fn(async () => 'enabled' as const) });
+    const scheduler = makeScheduler({ register, ...CLI_JOB });
     const { deps, deleteSettings, restoreSettingsRaw, printed } = makeDeps({
       scheduler,
       readSettingsRaw: async () => previousRaw,
@@ -186,7 +202,7 @@ describe('runInstall', () => {
       register: vi.fn(async () => {
         throw new Error('systemctl --user enable --now failed: boom');
       }),
-      query: vi.fn(async () => 'enabled' as const),
+      ...CLI_JOB,
     });
     const { deps, restoreSettingsRaw, printed } = makeDeps({
       scheduler,
@@ -201,7 +217,7 @@ describe('runInstall', () => {
   });
 
   it('restores the previous settings and also the job when writing the new settings fails', async () => {
-    const scheduler = makeScheduler({ query: vi.fn(async () => 'enabled' as const) });
+    const scheduler = makeScheduler({ ...CLI_JOB });
     const previousRaw = JSON.stringify({ webhookUrl: 'https://old.example.invalid/x' });
     const { deps, restoreSettingsRaw } = makeDeps({
       scheduler,
@@ -223,6 +239,7 @@ describe('runInstall', () => {
       register: vi.fn(async () => {
         throw new Error('systemctl --user enable --now failed: boom');
       }),
+      ...CLI_JOB,
     });
     const { deps } = makeDeps({ scheduler });
 
@@ -269,6 +286,7 @@ describe('runInstall', () => {
       unregister: vi.fn(async () => {
         throw new Error('EACCES: LaunchAgents');
       }),
+      ...CLI_JOB,
     });
     const { deps, writeSettings, printed } = makeDeps({ scheduler });
 
@@ -333,7 +351,7 @@ describe('runInstall', () => {
 
 describe('runInstall — git target test push', () => {
   it('test-pushes the git target with the resolved email before touching the scheduler, then registers', async () => {
-    const { deps, scheduler, testGitPush, writeSettings } = makeDeps();
+    const { deps, scheduler, testGitPush, writeSettings } = makeDeps({ scheduler: makeScheduler({ ...CLI_JOB }) });
 
     const code = await runInstall(VALID_GIT_OPTS, deps);
 
@@ -520,8 +538,7 @@ describe('runInstall — overwrite guard for --task-name', () => {
   });
 
   it('skips the presence check when the name equals the saved name', async () => {
-    const exists = vi.fn(async () => 'present' as const);
-    const { schedulerFor, byName } = makeNamedSchedulers({ [CUSTOM_NAME]: { exists } });
+    const { schedulerFor, byName } = makeNamedSchedulers({ [CUSTOM_NAME]: { ...CLI_JOB } });
     const harness = makeDeps({
       schedulerFor,
       readSettingsRaw: async () => JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: CUSTOM_NAME })
@@ -530,7 +547,6 @@ describe('runInstall — overwrite guard for --task-name', () => {
     const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
 
     expect(code).toBe(0);
-    expect(exists).not.toHaveBeenCalled();
     expect(harness.printed.join('\n')).not.toContain('overwritten');
     expect(byName.get(CUSTOM_NAME)?.register).toHaveBeenCalledTimes(1);
   });
@@ -546,7 +562,7 @@ describe('runInstall — overwrite guard for --task-name', () => {
     const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
 
     expect(code).toBe(1);
-    expect(exists).toHaveBeenCalledTimes(1);
+    expect(exists).toHaveBeenCalled();
     expectNothingChanged(harness, byName);
   });
 
@@ -571,7 +587,7 @@ describe('runInstall — default name is not saved', () => {
     const code = await runInstall({ ...VALID_OPTS, taskName: DEFAULT_NAME }, harness.deps);
 
     expect(code).toBe(0);
-    expect(exists).not.toHaveBeenCalled();
+    expect(harness.printed.join('\n')).not.toContain('overwritten');
     const written = harness.writeSettings.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(written).not.toHaveProperty('taskName');
     expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
@@ -606,12 +622,12 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
     at: '05:30',
     taskName: OLD_CUSTOM_NAME
   });
-  const enabled = { query: vi.fn(async () => 'enabled' as const) };
+  const enabled = CLI_JOB;
 
   it('unregisters both owned names before registering the new name', async () => {
     const calls: string[] = [];
     const track = (name: string): Partial<Scheduler> => ({
-      query: vi.fn(async () => 'enabled' as const),
+      ...CLI_JOB,
       unregister: vi.fn(async () => {
         calls.push(`unregister:${name}`);
         return true;
@@ -624,7 +640,7 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
     const { schedulerFor } = makeNamedSchedulers({
       [OLD_CUSTOM_NAME]: track(OLD_CUSTOM_NAME),
       [DEFAULT_NAME]: track(DEFAULT_NAME),
-      [CUSTOM_NAME]: track(CUSTOM_NAME)
+      [CUSTOM_NAME]: { ...track(CUSTOM_NAME), exists: vi.fn(async () => 'absent' as const) }
     });
     const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => previousRaw });
 
@@ -676,8 +692,16 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
     expect(byName.get(DEFAULT_NAME)?.register).not.toHaveBeenCalled();
   });
 
-  it('ignores an invalid saved name: only the default name is owned and touched', async () => {
-    const { schedulerFor, byName } = makeNamedSchedulers();
+  it('ignores an invalid saved name: candidates are the chosen and default names, and a foreign default is kept', async () => {
+    const calls: string[] = [];
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, {
+        unregister: vi.fn(async () => {
+          calls.push(`unregister:${DEFAULT_NAME}`);
+          return true;
+        })
+      })
+    });
     const harness = makeDeps({
       schedulerFor,
       readSettingsRaw: async () => JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: '../../etc/evil' })
@@ -687,5 +711,118 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
 
     expect(code).toBe(0);
     expect([...byName.keys()].sort()).toEqual([CUSTOM_NAME, DEFAULT_NAME].sort());
+    expect(calls).toEqual([]);
+    expect(byName.get(DEFAULT_NAME)?.register).not.toHaveBeenCalled();
+  });
+});
+
+describe('runInstall — classifying jobs by what they run', () => {
+  const recordRaw = JSON.stringify({ webhookUrl: 'https://old.example.invalid/x' });
+
+  function trackUnregister(calls: string[], name: string, base: Partial<Scheduler>): Partial<Scheduler> {
+    return {
+      ...base,
+      unregister: vi.fn(async () => {
+        calls.push(`unregister:${name}`);
+        return true;
+      })
+    };
+  }
+
+  it('keeps a foreign default when a flag name is installed, and exits 0', async () => {
+    const calls: string[] = [];
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob()) });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).not.toContain(`unregister:${DEFAULT_NAME}`);
+    expect(byName.get(CUSTOM_NAME)?.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a foreign default when the name is typed at the prompt', async () => {
+    const calls: string[] = [];
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob()) });
+    const harness = makeDeps({ schedulerFor, isTTY: true, promptTaskName: async () => CUSTOM_NAME });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).not.toContain(`unregister:${DEFAULT_NAME}`);
+    expect(byName.get(CUSTOM_NAME)?.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a collector default (it runs collect.js, not the scheduled sync)', async () => {
+    const calls: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob(COLLECTOR_ARGS)) });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('unregisters an unreadable default when the settings record has no taskName', async () => {
+    const calls: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob(null)) });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => recordRaw });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).toEqual([`unregister:${DEFAULT_NAME}`]);
+  });
+
+  it('keeps an unreadable default when there is no settings record', async () => {
+    const calls: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob(null)) });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('does not classify a readable non-CLI job under the saved name as the CLI, whatever the record says', async () => {
+    const calls: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({
+      [OLD_CUSTOM_NAME]: trackUnregister(calls, OLD_CUSTOM_NAME, foreignJob())
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: OLD_CUSTOM_NAME })
+    });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('never registers a kept foreign default when the register fails and rolls back', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [DEFAULT_NAME]: foreignJob(),
+      [OLD_CUSTOM_NAME]: { ...CLI_JOB },
+      [CUSTOM_NAME]: {
+        register: vi.fn(async () => {
+          throw new Error('schtasks failed');
+        })
+      }
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () =>
+        JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', at: '05:30', taskName: OLD_CUSTOM_NAME })
+    });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME, force: true }, harness.deps);
+
+    expect(code).toBe(1);
+    expect(byName.get(DEFAULT_NAME)?.register).not.toHaveBeenCalled();
+    expect(byName.get(DEFAULT_NAME)?.unregister).not.toHaveBeenCalled();
+    expect(byName.get(OLD_CUSTOM_NAME)?.register).toHaveBeenCalledWith(expect.anything(), '05:30');
   });
 });
