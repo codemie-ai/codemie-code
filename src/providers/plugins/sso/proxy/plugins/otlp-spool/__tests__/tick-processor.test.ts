@@ -264,6 +264,29 @@ describe('processSessionTick (project gate)', () => {
     expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
   });
 
+  it('the final flush forwards an ended bound hooks-only session at once; an open one keeps waiting', async () => {
+    process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+    const { writeStatus, createStatus } = await import('../session-status.js');
+    const { forwardSession } = await import('../forwarder.js');
+    const { processSessionTick } = await import('../tick-processor.js');
+    const bound = { ...createStatus(), project: 'A', projectScanned: true };
+
+    await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A') });
+    await writeStatus(SESSION, bound);
+    await processSessionTick(SESSION, credentials, { final: true });
+    expect(forwardSession).not.toHaveBeenCalled();
+    expect((await readStatusRaw()).waitTicks).toBe(1);
+
+    const end = JSON.stringify({ agentName: 'x', hookEvent: JSON.stringify({ type: 'agent.session.end', session_id: SESSION, codemie_project_name: 'A' }) }) + '\n';
+    await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A') + end });
+    await writeStatus(SESSION, bound);
+    await processSessionTick(SESSION, credentials);
+    expect(forwardSession).not.toHaveBeenCalled();
+
+    await processSessionTick(SESSION, credentials, { final: true });
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+  });
+
   it('does not rewrite the status of an already discarded conflicted session', async () => {
     const hooks = hookLine('A') + hookLine('B');
     await tickWith({ [`${SESSION}.hooks.ndjson`]: hooks });

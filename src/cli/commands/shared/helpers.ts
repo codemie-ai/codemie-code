@@ -2,6 +2,8 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { logger } from '@/utils/logger.js';
 import { createErrorContext, formatErrorForUser, PartialRegistrationError } from '@/utils/errors.js';
+import type { AgentRegistration } from '@/utils/skill-registrations.js';
+import type { RegistrationList } from './registration-targets.js';
 
 export async function executeWithSpinner<T>(
   spinnerMessage: string,
@@ -103,22 +105,21 @@ export async function registerAllOrAbort<TItem, TResult>(
 }
 
 /**
- * Records the items a batch already wrote before it aborted, so the saved config
+ * Records what a batch already wrote or removed before it aborted, so the saved config
  * never claims less than what exists on disk (an artifact with no config entry can
  * neither be listed nor unregistered). A failure to save is logged and swallowed:
  * it must never mask the registration error the caller is about to rethrow.
  */
-export async function persistPartialWrites<T>(
-  written: T[],
-  untouched: T[],
+export async function persistPartialWrites<T extends AgentRegistration>(
+  list: RegistrationList<T>,
   save: (items: T[]) => Promise<void>
 ): Promise<void> {
-  if (written.length === 0) {
+  if (!list.hasChanges) {
     return;
   }
 
   try {
-    await save([...untouched, ...written]);
+    await save(list.items);
   } catch (error) {
     logger.error('Failed to record partially written registrations', { error });
   }

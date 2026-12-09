@@ -33,14 +33,14 @@ codemie analytics --open --include-external always
 
 > **If your question is "what did AI actually cost us?", you probably want `--include-external always`.**
 > By default the report counts only sessions CodeMie launched. Any time you ran `claude`,
-> `codex`, `gemini`, `pi`, `omp` (oh-my-pi), or `copilot` directly, that spend is discovered but withheld.
+> `codex`, `agy`, `gemini`, `pi`, `omp` (oh-my-pi), or `copilot` directly, that spend is discovered but withheld.
 > See [Session provenance](#session-provenance) for why, and for the trade-off.
 
 ---
 
 ## What the Report Covers
 
-The dashboard reads every AI session CodeMie has tracked — Claude Code, Codex, Gemini, OpenCode, Pi, GitHub Copilot CLI, and the built-in agent — plus native agent logs it discovers automatically on disk. It builds a single portable HTML file with **nine interactive views**, grouped in the sidebar as *Insights*, *Spend*, and *Raw*.
+The dashboard reads every AI session CodeMie has tracked — Claude Code, Codex, Antigravity CLI, Gemini, OpenCode, Pi, GitHub Copilot CLI, and the built-in agent — plus native agent logs it discovers automatically on disk. It builds a single portable HTML file with **nine interactive views**, grouped in the sidebar as *Insights*, *Spend*, and *Raw*.
 
 Discovered sessions that CodeMie did not launch are **excluded by default**; see [Session provenance](#session-provenance).
 
@@ -301,7 +301,7 @@ When an interactive agent session exits — `codemie-claude`, `codemie-codex`, `
 CodeMie merges two sources to give the most complete picture:
 
 1. **Tracked sessions** — metrics written by the CodeMie hooks during sessions CodeMie launched, including sessions still running and stranded / undelivered ones (see [Terms](#terms))
-2. **Native agent logs** — transcripts left on disk by `claude`, `codex`, `gemini`, `pi`, `omp` (oh-my-pi), and `copilot`, discovered automatically and deduped against tracked sessions
+2. **Native agent logs** — transcripts left on disk by `claude`, `codex`, `agy`, `gemini`, `pi`, `omp` (oh-my-pi), and `copilot`, discovered automatically and deduped against tracked sessions
 
 Native-log discovery always runs; which discovered sessions are counted is decided by their provenance (below).
 
@@ -318,7 +318,7 @@ Finding a native log is not the same as counting it. Every discovered session is
 | Provenance | Meaning | In the report by default? |
 |---|---|---|
 | `native` | CodeMie launched this session (`codemie-claude`, `codemie-codex`, …). Its ownership marker — a sidecar in `~/.codemie/sessions`, one per session and transcript — says so; transcripts written by earlier versions carry a `codemie_session_start` line instead. | ✅ Yes |
-| `native-external` | The same agent, run **directly** — `claude`, `codex`, `gemini`, `pi`, `omp`, `copilot` — with no CodeMie involvement, so no ownership marker. | ❌ **No** — opt in with `--include-external` |
+| `native-external` | The same agent, run **directly** — `claude`, `codex`, `agy`, `gemini`, `pi`, `omp`, `copilot` — with no CodeMie involvement, so no ownership marker. | ❌ **No** — opt in with `--include-external` |
 | `native-unmanaged` | Reserved for agents CodeMie can only ever read analytics for and never launches. No agent currently carries this tag. | ✅ Yes |
 
 The default exists so that a report titled "CodeMie usage" measures CodeMie usage: without the ownership gate, every unmanaged run of an agent CodeMie *can* manage would be silently folded into CodeMie's numbers.
@@ -370,7 +370,7 @@ Filter flags:
   --from <YYYY-MM-DD>       Start date (inclusive, UTC calendar day)
   --to   <YYYY-MM-DD>       End date (inclusive: the whole UTC day, through 23:59:59.999Z)
   --project <pattern>       Filter by project name (basename, partial, or full path)
-  --agent <name>            Filter by agent: claude, gemini, codex, etc.
+  --agent <name>            Filter by agent: claude, codex, agy, gemini, etc.
   --branch <name>           Filter by git branch
   --session <id>            Filter to a single session
 

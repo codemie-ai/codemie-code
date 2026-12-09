@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "branch": "feat/analytics-proxy-approach",
+  "head": "c85a71446e01a39e9054ee603598f36064c62860",
+  "runner": "npm",
+  "started_at": "2026-12-02T08:50:42Z",
+  "completed_at": "2026-12-02T09:10:06Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2760,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6829,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 20319,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 139321,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 248292,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "6 failed / 14435 passed / 13 skipped (5 files): program.test.ts, tips-coverage.test.ts, tips-validator.test.ts, connect-orchestrator.bedrock-gate.test.ts (2), analytics/view/view-command.test.ts. 5 of 6 are 'Test timed out in 30000ms'. Host load average was 42 at the start of the run and 241 at the end (macOS, 1-min); most failures are 30000ms test timeouts and the failing set differs between runs of the same command."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 142059,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "2 failed / 511 passed / 39 skipped (4 files skipped): tests/integration/hook-stdout.test.ts > what's-new notice (2 tests), 'codemie list did not exit within 20000ms'. Host load average was 42 at the start of the run and 241 at the end (macOS, 1-min); most failures are 30000ms test timeouts and the failing set differs between runs of the same command."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1656,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Exit 0 without scanning. Output: \"No staged changes to scan\". Skip-if condition (Docker daemon not running) was false, so the command ran, but it scans only the staged diff and nothing is staged; branch commits are not covered. Stage the changes or run gitleaks over the commit range to exercise it; CI runs its own secrets-detection job unconditionally."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 946,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Guide range is HEAD~1..HEAD only; the other commits over merge_base were not linted by this command. CI enforces the PR title instead (pr-title-lint.yml)."
+    },
+    {
+      "id": "pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 23091,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 564805,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "Stopped at the unit step with 21 failed / 14420 passed / 13 skipped (13 files), a different and larger set than the standalone unit gate. license-check, lint and build steps passed; the cli project step never ran in this gate. Host load average was 42 at the start of the run and 241 at the end (macOS, 1-min); most failures are 30000ms test timeouts and the failing set differs between runs of the same command."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1307,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Exit 0 without doing work. Output: \"lint-staged could not find any staged files.\" Runs eslint + `vitest related` on staged *.ts and license-check on package.json; stage the changed files to exercise it. Guide hook table matches .husky/pre-commit (lint-staged, typecheck, validate:secrets); the other two hook commands are covered by the typecheck and secrets gates."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx --no -- commitlint --edit \"$1\"",
+      "exit_code": null,
+      "notes": "Needs the commit message file git passes to the hook; no commit is being made here. The HEAD commit message is covered by the commitlint gate."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-secrets-detection.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable GitHub workflow (gitleaks over the PR); cannot run locally. The local secrets gate was SKIPPED, so this check is still owed and only CI can settle it."
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "exit_code": null,
+      "notes": "Needs a Windows runner."
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml@main",
+      "exit_code": null,
+      "notes": "Lints the PR title; no PR exists yet."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-codeql.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable CodeQL workflow; cannot run locally."
+    }
+  ],
+  "failures": {
+    "unit": "    204|\n    205|   it('warns only for Claude Code analytics alone: no prompt, no paths,…\n       |   ^\n    206|     await setupHappyMocks();\n    207|     const { detectAndAsk } = await import('@/agents/plugins/claude/clo…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/6]⎯\n\n FAIL  |unit| src/cli/commands/proxy/__tests__/connect-orchestrator.bedrock-gate.test.ts > connectTargets: Bedrock settings conflict gate > passes canPrompt false under --yes even when the terminal could prompt\nAssertionError: expected { flow: 'connect-otlp-only', …(3) } to match object { flow: 'connect-desktop', …(1) }\n(7 matching properties omitted from actual)\n\n- Expected\n+ Received\n\n  {\n    \"canPrompt\": false,\n-   \"flow\": \"connect-desktop\",\n+   \"flow\": \"connect-otlp-only\",\n  }\n\n ❯ src/cli/commands/proxy/__tests__/connect-orchestrator.bedrock-gate.test.ts:241:54\n    239|     await connectTargets({ targets: { claudeDesktop: true }, yes: true…\n    240|\n    241|     expect(vi.mocked(detectAndAsk).mock.calls[0][0]).toMatchObject({ f…\n       |                                                      ^\n    242|   });\n    243|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯\n\n FAIL  |unit| src/cli/commands/analytics/view/__tests__/view-command.test.ts > codemie analytics view > reads the options typed after `codemie analytics view`, also those `analytics` itself defines\nError: Test timed out in 30000ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".\n ❯ src/cli/commands/analytics/view/__tests__/view-command.test.ts:162:3\n    160|   });\n    161|\n    162|   it('reads the options typed after `codemie analytics view`, also tho…\n       |   ^\n    163|     // `analytics` defines --session, --from, --agent, --export, -o … …\n    164|     // (positional) command tree the ones typed after `view` must stil…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯\n\n\n Test Files  5 failed | 751 passed (756)\n      Tests  6 failed | 14435 passed | 13 skipped (14454)\n   Start at  10:53:46\n   Duration  245.27s (transform 344.92s, setup 11.01s, import 445.45s, tests 1530.99s, environment 126ms)\n",
+    "integration": "- Checking Python...\n- Checking uv...\n- Checking AWS CLI...\n- Checking Active Profile...\n- Checking Provider...\n- Checking JWT Authentication...\n- Checking CodeMie Code...\n- Checking Claude Code...\n- Checking Gemini CLI...\n- Checking Gemini CLI ACP...\n- Checking OpenCode CLI...\n- Checking OpenCode ACP...\n- Checking OpenAI Codex CLI...\n- Checking Pi...\n- Checking Kimi Code...\n- Checking Kimi Code ACP...\n- Checking OpenWiki...\n- Checking Repository & Workflows...\n- Checking SpecKit...\n- Checking BMAD Method...\n- Checking Codebase Memory MCP...\n- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\n ❯ |cli| tests/integration/hook-stdout.test.ts (21 tests | 2 failed) 140445ms\n       × in a terminal the notice shows the installed version's own entry and writes the marker 21614ms\n       × in a terminal, no entry for the installed version prints no notes and still writes the marker 26731ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal the notice shows the installed version's own entry and writes the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal, no entry for the installed version prints no notes and still writes the marker\nError: codemie list did not exit within 20000ms\nstderr: \n ❯ Timeout._onTimeout tests/integration/hook-stdout.test.ts:140:14\n    138|       const timer = setTimeout(() => {\n    139|         child.kill('SIGKILL');\n    140|         fail(new Error(`codemie ${args.join(' ')} did not exit within …\n       |              ^\n    141|       }, RUN_TIMEOUT_MS);\n    142|       child.on('error', fail);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n\n Test Files  1 failed | 60 passed | 4 skipped (65)\n      Tests  2 failed | 511 passed | 39 skipped (552)\n   Start at  10:57:53\n   Duration  140.72s (transform 23.12s, setup 1.36s, import 74.84s, tests 692.96s, environment 4ms)\n",
+    "ci": "       |                              ^\n    172|       const received = [Buffer.from(first.value ?? []).toString('utf-8…\n    173|       while (true) {\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[19/21]⎯\n\n FAIL  |unit| src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.credentials-refresh.test.ts > OtlpInterceptor — credential refresh > tick() retries stale credentials and forwards sessions with the refreshed ones\nAssertionError: expected \"vi.fn()\" to be called with arguments: [ 's1', …(2) ]\n\nNumber of calls: 0\n\n ❯ src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.credentials-refresh.test.ts:149:36\n    147|     expect(resolveFreshCredentialsMock).toHaveBeenCalledWith(config);\n    148|     expect(clearCredentialsStaleMock).toHaveBeenCalledTimes(1);\n    149|     expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCre…\n       |                                    ^\n    150|   });\n    151| });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[20/21]⎯\n\n FAIL  |unit| src/providers/plugins/sso/proxy/plugins/__tests__/sso.session-sync.plugin.test.ts > SSOSessionSyncPlugin > background timer lifecycle > a line the server refused for good during a timer run > stamps the drop on the live record without spending an attempt\nAssertionError: expected { sessionId: 'session-123', …(9) } to match object { …(3) }\n(12 matching properties omitted from actual)\n\n- Expected\n+ Received\n\n  {\n    \"deliveryRealAttempts\": 2,\n-   \"droppedAt\": Any<Number>,\n-   \"droppedReason\": \"rejected by the server\",\n  }\n\n ❯ src/providers/plugins/sso/proxy/plugins/__tests__/sso.session-sync.plugin.test.ts:508:23\n    506|\n    507|         const saved = JSON.parse(readFileSync(livePath(), 'utf-8')) as…\n    508|         expect(saved).toMatchObject({ droppedReason: 'rejected by the …\n       |                       ^\n    509|         expect(saved.deliveryFailingSince).toBeUndefined();\n    510|       });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[21/21]⎯\n\n\n Test Files  13 failed | 743 passed (756)\n      Tests  21 failed | 14420 passed | 13 skipped (14454)\n   Start at  11:01:37\n   Duration  507.84s (transform 530.50s, setup 57.96s, import 1581.58s, tests 4843.97s, environment 324ms)\n"
+  }
+}

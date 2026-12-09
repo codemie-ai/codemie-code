@@ -5,7 +5,6 @@
  *
  * Kept free of the connect machinery: ordinary hooks import it.
  */
-import { ConfigLoader } from '@/utils/config.js';
 import { isDaemonAlive, readConnectionRecord, readState, type DaemonState } from './daemon-manager.js';
 
 /** A daemon state a start can rebuild the daemon from: one that names its upstream. */
@@ -17,37 +16,36 @@ export function isRestartableState(state: DaemonState): state is RestartableStat
 
 export type ColdStartTarget =
   | { kind: 'state'; profile: string; state: RestartableState | DaemonState }
-  | { kind: 'record'; profile: string }
-  | { kind: 'cwd'; profile: string | undefined };
+  | { kind: 'record'; profile: string };
 
 /**
  * The target profile: a live daemon's state, else a dead daemon's state a start would relaunch from
- * (`isRestartableState`), else the connection record's profile, else the working directory's active profile.
+ * (`isRestartableState`), else the connection record's profile; `undefined` with neither a state that decides nor a
+ * connection record: the working directory's profile is never a fallback (`proxy connect` names one).
  */
-export async function coldStartTarget(cwd: string = process.cwd()): Promise<ColdStartTarget> {
+export async function coldStartTarget(): Promise<ColdStartTarget | undefined> {
   const state = await readState();
   const fromState = state ? await stateTarget(state) : 'none';
-  return fromState !== 'none' ? fromState : afterState(cwd);
+  return fromState !== 'none' ? fromState : afterState();
 }
 
 /**
  * The same order for the profile a start brings the daemon up on, on the state the hook cold start reads under the
  * daemon lock: only a state a start can relaunch from (`isRestartableState`) decides it, so a live state naming no
- * upstream falls to the record, then the cwd.
+ * upstream falls to the record; with no record there is no target and nothing starts.
  */
-export async function startTargetOf(state: DaemonState | null, cwd: string): Promise<ColdStartTarget> {
+export async function startTargetOf(state: DaemonState | null): Promise<ColdStartTarget | undefined> {
   if (state && isRestartableState(state)) return { kind: 'state', profile: state.profile, state };
-  return afterState(cwd);
+  return afterState();
 }
 
 /**
- * The steps after the state: the connection record's profile, else the working directory's active profile. Also the
- * whole order for a caller that has already read the state and found none.
+ * The step after the state: the connection record's profile, `undefined` with no record. Also the whole order for a
+ * caller that has already read the state and found none.
  */
-export async function afterState(cwd: string): Promise<Extract<ColdStartTarget, { kind: 'record' | 'cwd' }>> {
+export async function afterState(): Promise<Extract<ColdStartTarget, { kind: 'record' }> | undefined> {
   const record = await readConnectionRecord();
-  if (record) return { kind: 'record', profile: record.profile };
-  return { kind: 'cwd', profile: (await ConfigLoader.getActiveProfileName(cwd)) ?? undefined };
+  return record ? { kind: 'record', profile: record.profile } : undefined;
 }
 
 /**

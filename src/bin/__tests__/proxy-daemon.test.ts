@@ -100,7 +100,7 @@ vi.mock('../../cli/commands/proxy/watcher.js', () => ({
   },
 }));
 
-import { isDaemonAlive, type DaemonState } from '../../cli/commands/proxy/daemon-manager.js';
+import { DAEMON_CONSENT_PROTOCOL, isDaemonAlive, type DaemonState } from '../../cli/commands/proxy/daemon-manager.js';
 
 /** Waits (real time) until `condition` holds; fails the test after ~5 s. */
 async function waitFor(condition: () => boolean): Promise<void> {
@@ -170,7 +170,14 @@ describe('proxy-daemon entry point', () => {
 
     expect(existsSync(stateFile)).toBe(true);
     const state = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState;
-    expect(state).toMatchObject({ pid: process.pid, port: 47999, model: 'claude-sonnet-5', version: '1.2.3', clientType: 'codemie-daemon' });
+    expect(state).toMatchObject({
+      pid: process.pid,
+      port: 47999,
+      model: 'claude-sonnet-5',
+      version: '1.2.3',
+      consentProtocol: DAEMON_CONSENT_PROTOCOL,
+      clientType: 'codemie-daemon'
+    });
     expect(state).not.toHaveProperty('telemetryMode');
     expect(await isDaemonAlive(state)).toBe(true);
 

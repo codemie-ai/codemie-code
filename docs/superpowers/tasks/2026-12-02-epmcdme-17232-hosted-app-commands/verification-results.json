@@ -1,0 +1,219 @@
+{
+  "schema": 1,
+  "head": "81df6e28ffdb94934c53f12f13e1d436e2e6f647",
+  "app": null,
+  "services": [
+    {
+      "url": "http://localhost:8080",
+      "started_by_step": false
+    },
+    {
+      "url": "http://localhost:5173",
+      "started_by_step": false
+    }
+  ],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "Verification: open in UI, download from UI (UI half of the 17232 end-to-end check)",
+      "reason": "no browser account for the test user was provided, only the CLI session; the CLI half is covered by TC_002 and TC_003, and the printed link answers 200 on the UI origin"
+    },
+    {
+      "item": "A1: their tests and the skill examples still pass",
+      "reason": "unit-test criterion: covered by the unit gate"
+    },
+    {
+      "item": "A3",
+      "reason": "needs a signed-out CLI home; the e2e wrapper pins CODEMIE_HOME to the signed-in session"
+    },
+    {
+      "item": "B4 (feature off, external account, no access, not a manager, wait for a running check)",
+      "reason": "needs a second account, a stand with the feature off, or a busy validator"
+    },
+    {
+      "item": "C9 (network replay at start or complete, retry on wait-for-running-check)",
+      "reason": "no network fault or busy validator can be injected on the local stack; the signal between start and complete is covered by TC_011"
+    }
+  ],
+  "results": [
+    {
+      "id": "hosted-app-commands_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "list --scope mine --json and get --json exit 0 (rows with id, name, project, creator, active version id; etag, every version with validation and security state, link <ui>/apps/<id>/view); get --version shows the UNSUPPORTED_ARTIFACT rejection report; human get prints the full link untruncated",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_001/output.txt",
+        "evidence.local/hosted-app-commands_TC_001/get-human.stdout",
+        "evidence.local/hosted-app-commands_TC_001/get-version.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; app_id line before version_id line on stderr; final JSON accepted, activated true, both ids and the link; get shows the deployed version live and shared false; link answers 200 on the UI origin",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_002/output.txt",
+        "evidence.local/hosted-app-commands_TC_002/deploy-activate.stderr",
+        "evidence.local/hosted-app-commands_TC_002/deploy-activate.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "download into a directory saved site-v1.zip byte-identical to the upload; deploy --app without --activate accepted v2 while v1 stayed live and printed the activate command; activate made v2 live; second download holds the changed index.html",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_003/output.txt",
+        "evidence.local/hosted-app-commands_TC_003/deploy-v2.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "html, cdn and folder dry-runs exit 0; cdn.jsdelivr.net (1) warned in human output and carried in other_sites; site/dist packs 3 entries; app count unchanged (2 before and after)",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1 in human and JSON form; version 084a4e60 reported rejected with the UNSUPPORTED_ARTIFACT reason (JSON reasons), pointer to get --version; no activate hint; version count (18) and live version unchanged",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_005/output.txt",
+        "evidence.local/hosted-app-commands_TC_005/rejected-human.stderr",
+        "evidence.local/hosted-app-commands_TC_005/rejected-json.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "roots a, b listed with the --version --site-root --entry command (exit 1); --site-root a --entry index.html configured a/index.html and accepted; top-level folder listed roots '., dist'; --site-root . --entry home.html configured '. (top level)' and accepted; --site-root dist/ --entry page.html configured dist, dist/page.html and accepted; upload with --site-root b --entry index.html accepted without awaiting a choice; all 4 versions accepted",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_006/output.txt",
+        "evidence.local/hosted-app-commands_TC_006/s1-new-app-ab.stderr",
+        "evidence.local/hosted-app-commands_TC_006/s4-configure-dot.stderr",
+        "evidence.local/hosted-app-commands_TC_006/s6-configure-dist-slash.stderr",
+        "evidence.local/hosted-app-commands_TC_006/s7-upload-with-hints.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "missing --project and missing --description/--project refused with exit 1 before upload; link input refused 'Is a link'; ../ input refused 'Outside the working directory'; app count unchanged (2)",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "dry run of the folder with README.md says 'passed the local checks ... the platform checks the file types (browser build files only) after upload'; one missing flag reads 'A new app needs --project. Pass it'",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_008/output.txt",
+        "evidence.local/hosted-app-commands_TC_008/readme-dry-run.stdout",
+        "evidence.local/hosted-app-commands_TC_008/one-missing-flag.stderr"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "../ output refused, nothing written; existing file and existing link refused without --force, contents unchanged; --force replaced the file, and replaced the link itself without writing its outside target; output under a directory link leading outside refused, nothing written; app with no live version gives the no-live-version message",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_009/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1 naming .env, .git/ and assets/app.js.map (also in JSON refusals); inner symlink named 'Link not followed: other.html' and not packed",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_010/output.txt",
+        "evidence.local/hosted-app-commands_TC_010/bad-dry-json.stdout",
+        "evidence.local/hosted-app-commands_TC_010/linky-dry.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "--timeout 1 exit 1, JSON status timeout with both ids, get/activate commands printed; SIGINT during the wait exit 130, version kept and accepted; SIGINT at once after the version id exit 130, canceled:true, version canceled, no open upload. Frozen transfer (SIGSTOP, hold, SIGINT+SIGCONT) canceled the version in 5 of 5 runs: holds 1 s and 2 s exit 130 'Interrupted. Canceled'; holds 5, 10 and 30 s exit 1 after the server reset the frozen transfer (ECONNRESET), canceled:true; no 'Could not cancel', no open upload left",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_011/output.txt",
+        "evidence.local/hosted-app-commands_TC_011/frozen-h2.stderr",
+        "evidence.local/hosted-app-commands_TC_011/frozen-h10.stderr",
+        "evidence.local/hosted-app-commands_TC_011/frozen-h30.stderr",
+        "evidence.local/hosted-app-commands_TC_011/frozen-h1.stderr",
+        "evidence.local/hosted-app-commands_TC_011/frozen-h5.stderr",
+        "evidence.local/hosted-app-commands_TC_011/sigint-transfer.stderr",
+        "evidence.local/hosted-app-commands_TC_011/timeout1.stdout",
+        "evidence.local/hosted-app-commands_TC_011/sigint.stderr"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "uploads lists [] when nothing is open; a held upload is listed with its start time by uploads --app, and still by uploads (no --app) and uploads --app after a newer version of the same app was accepted; uploads --cancel <id> exit 0 and get shows it canceled; cancel of an accepted version exit 1 'This version cannot be canceled', no stack trace, stays accepted. Side note: the frozen CLI resumed after that external cancel prints 'may still be open' for an already canceled version",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_012/output.txt",
+        "evidence.local/hosted-app-commands_TC_012/held-uploads-mine.stdout",
+        "evidence.local/hosted-app-commands_TC_012/uploads-cancel.stdout",
+        "evidence.local/hosted-app-commands_TC_012/cancel-accepted.stderr",
+        "evidence.local/hosted-app-commands_TC_012/held-deploy.stderr"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "update --name exit 0; stale --etag exit 1 with the re-read hint and nothing changed; current --etag exit 0; delete exit 0; get after delete exit 1 Not found",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_013/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_014",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "--hosted self-contained exit 0; --hosted loading cdn.example.org exit 2 'Not ready for hosting'; --hosted --cdn exit 1 refused; plain build of the external page exit 0",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_014/output.txt",
+        "evidence.local/hosted-app-commands_TC_014/hosted-external.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "hosted-app-commands_TC_015",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "users me --json and assistants list --json exit 0 with valid JSON",
+      "evidence": [
+        "evidence.local/hosted-app-commands_TC_015/output.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}

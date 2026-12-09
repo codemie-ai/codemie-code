@@ -4,6 +4,7 @@ import type { AgentAdapter } from '../types.js';
 import { ConfigLoader } from '../../../utils/config.js';
 import { ProviderRegistry } from '../../../providers/core/registry.js';
 import { logger } from '../../../utils/logger.js';
+import { AgentRegistry } from '../../registry.js';
 
 // ---------------------------------------------------------------------------
 // `-s` ownership in AgentCLI.
@@ -143,6 +144,20 @@ describe('AgentCLI -s flag ownership', () => {
     const agentArgs = await runCli('gemini', ['-s', '-p', 'hello']);
 
     expect(agentArgs).toEqual(['-s', '-p', 'hello']);
+    expect(setSilentMode).not.toHaveBeenCalled();
+  });
+
+  it('the retired gemini launcher forwards -s to agy, which refuses it rather than run without a sandbox', async () => {
+    const agy = makeAdapter('agy', run, setSilentMode);
+    const gemini = makeAdapter('gemini', vi.fn(), vi.fn());
+    gemini.metadata.deprecation = { replacedBy: 'agy', removeOn: '2027-06-30' };
+    vi.spyOn(AgentRegistry, 'getAgent').mockImplementation((name) => (name === 'agy' ? agy : undefined));
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    await new AgentCLI(gemini).run(['node', 'codemie-gemini', '-s', '-p', 'hello']);
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0]).toEqual(['-s', '-p', 'hello']);
     expect(setSilentMode).not.toHaveBeenCalled();
   });
 

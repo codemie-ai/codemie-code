@@ -48,6 +48,13 @@ import {
 import { deliverySections } from './delivery-sections.js';
 import { PROXY_DOCTOR_GROUPS } from './groups.js';
 import { analyticsProjectSections } from '../analytics-project-report.js';
+import { projectSessionLines, renderSessionLines } from '../session-lines.js';
+
+/** Every session the queue still holds, one `sessions` line each, with the doctor-only details. Never rejects. */
+async function sessionSections(): Promise<Sections> {
+  const report = await projectSessionLines();
+  return renderSessionLines(report, { doctor: true }).map((message) => ({ id: 'sessions' as const, status: 'info' as const, message }));
+}
 import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from '../flag-list.js';
 
 /**
@@ -61,6 +68,7 @@ import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from '../flag-list.js';
  * - `claude-code-otlp`: Claude Code's native OTLP endpoint against the live daemon
  * - `connectors`: analytics connectors' scope and collection preferences
  * - `cli-path`: an older CodeMie CLI first on PATH
+ * - `sessions`: one line per session the queue still holds; a listing, not a verdict
  * - `verbose`: a failure while gathering the `--verbose` detail
  */
 export type ProxyDoctorSectionId =
@@ -74,6 +82,7 @@ export type ProxyDoctorSectionId =
   | 'connectors'
   | 'analytics-project'
   | 'cli-path'
+  | 'sessions'
   | 'verbose';
 
 export interface ProxyDoctorSection extends HealthCheckDetail {
@@ -387,13 +396,22 @@ function emptyGroupSection(id: ProxyDoctorSectionId, sections: Sections, ctx: Fi
   }
 }
 
-/** Adds one `ok`/`info` line to every display group no check reported on, so each group always renders. */
+/** Sections that list items rather than report on their group: they never stand for the group's own line. */
+const LISTING_IDS: readonly ProxyDoctorSectionId[] = ['sessions'];
+
+/**
+ * Adds one `ok`/`info` line to every display group no check reported on, so each group always renders; placed before
+ * the group's listing sections, if any.
+ */
 function fillEmptyGroups(sections: Sections, ctx: FillContext): Sections {
   const filled = [...sections];
   for (const group of PROXY_DOCTOR_GROUPS) {
-    if (filled.some((s) => group.ids.includes(s.id))) continue;
+    if (filled.some((s) => group.ids.includes(s.id) && !LISTING_IDS.includes(s.id))) continue;
     const line = emptyGroupSection(group.ids[0], filled, ctx);
-    if (line) filled.push(line);
+    if (!line) continue;
+    const listed = filled.findIndex((s) => group.ids.includes(s.id));
+    if (listed === -1) filled.push(line);
+    else filled.splice(listed, 0, line);
   }
   return filled;
 }
@@ -440,7 +458,7 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
     }
     sections.push(...connectorSections(connectors));
     sections.push(...(await guarded('cli-path', 'CLI path', cliPathSections)));
-    sections.push(...(await analyticsProjectSections()));
+    sections.push(...(await analyticsProjectSections()), ...(await sessionSections()));
   } else {
     const live = state;
     let verifiedReply: AnalyticsHealthReply | undefined;
@@ -453,14 +471,14 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
     sections.push(...contact);
     const rest = await Promise.all([
       guarded('clients', 'Clients', () => clientSections(live, targets, connectors, nothingConnected)),
-      analyticsActive ? guarded('delivery', 'Analytics delivery', () => deliverySections(live, verifiedReply)) : Promise.resolve([]),
+      analyticsActive ? guarded('delivery', 'Analytics delivery', () => deliverySections(live, verifiedReply, projectSessionLines)) : Promise.resolve([]),
       guarded('desktop', 'Claude Desktop', () => desktopSections(live)),
       guarded('claude-code-otlp', 'Claude Code OTLP endpoint', () => claudeOtlpSections(live, claudeScope)),
       Promise.resolve(connectorSections(connectors)),
       guarded('cli-path', 'CLI path', cliPathSections),
     ]);
     for (const group of rest) sections.push(...group);
-    sections.push(...(await analyticsProjectSections()));
+    sections.push(...(await analyticsProjectSections()), ...(await sessionSections()));
   }
 
   const report: ProxyDoctorReport = { sections: [], nothingConnected };
