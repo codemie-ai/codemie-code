@@ -918,3 +918,50 @@ describe('runInstall — guarding a foreign default and noticing kept jobs', () 
     expect(harness.printed.join('\n')).not.toMatch(/taken over/i);
   });
 });
+
+describe('runInstall — the classification is rechecked before replacing', () => {
+  /** A job that is absent on the first probe and a foreign task on every later one. */
+  function appearsLater(): Partial<Scheduler> {
+    let probes = 0;
+    return {
+      exists: vi.fn(async () => (probes++ === 0 ? ('absent' as const) : ('present' as const))),
+      readJobArgs: vi.fn(async () => FOREIGN_ARGS),
+      query: vi.fn(async () => 'enabled' as const),
+    };
+  }
+
+  it('stops without changing anything when a foreign task appeared after the first check', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: appearsLater() });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.printed.join('\n')).toMatch(/changed while installing.*re-run/i);
+    expectNothingChanged(harness, byName);
+  });
+
+  it('stops without changing anything when a CLI job disappeared after the first check', async () => {
+    let probes = 0;
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [DEFAULT_NAME]: {
+        ...CLI_JOB,
+        exists: vi.fn(async () => (probes++ === 0 ? ('present' as const) : ('absent' as const))),
+      },
+    });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.printed.join('\n')).toMatch(/changed while installing/i);
+    expectNothingChanged(harness, byName);
+  });
+
+  it('proceeds when nothing changed between the two checks', async () => {
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: { ...CLI_JOB } });
+    const harness = makeDeps({ schedulerFor });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(0);
+  });
+});

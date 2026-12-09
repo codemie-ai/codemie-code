@@ -291,6 +291,11 @@ async function snapshotPreviousInstall(deps: InstallDeps, chosenName: string): P
   return { settingsRaw, chosen, remove, jobs, kept };
 }
 
+/** Whether two snapshots agree on what install acts on: the chosen job's class and the jobs it removes. */
+function sameClassification(a: PreviousInstall, b: PreviousInstall): boolean {
+  return a.chosen === b.chosen && a.remove.join('\n') === b.remove.join('\n');
+}
+
 function previousRunTime(settingsRaw: string | null): string {
   try {
     const at = (JSON.parse(settingsRaw ?? '{}') as { at?: unknown }).at;
@@ -519,7 +524,14 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const registerResult = await replaceJob(deps, settings, previous);
+  // The first snapshot predates the prompt and the test push; act only on what is still true.
+  const current = await snapshotPreviousInstall(deps, resolveSchedulerName(settings, process.platform));
+  if (!sameClassification(previous, current)) {
+    deps.print('The scheduler task changed while installing. Nothing was changed. Re-run the install.');
+    return 1;
+  }
+
+  const registerResult = await replaceJob(deps, settings, current);
   if (registerResult === null) {
     return 1;
   }
