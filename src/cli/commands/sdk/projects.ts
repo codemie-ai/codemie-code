@@ -77,8 +77,9 @@ async function readProjectDetail(
     if (error instanceof ApiError) {
       const status =
         error.statusCode ?? (error as ApiError & { status?: number }).status;
-      // 404 (missing) and 403 (not visible) are both "not found or not accessible"
-      if (status === 404 || status === 403) {
+      // The backend answers 404 for both a missing and an invisible project;
+      // a 403 is a caller-scope failure and goes through handleSdkError.
+      if (status === 404) {
         spinner.stop();
         console.error(
           chalk.red(`Project '${name}' not found or not accessible`),
