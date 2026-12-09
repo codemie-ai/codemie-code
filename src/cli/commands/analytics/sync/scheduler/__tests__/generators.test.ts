@@ -221,15 +221,21 @@ describe('definition parsers', () => {
   const expected = [NASTY.node, NASTY.entry, ...SCHEDULED_RUN_ARGS];
 
   it('round-trips the launchd plist', () => {
-    expect(parsePlistProgramArguments(launchdPlist(NASTY, '07:05', '/tmp/l.log', 'x'))).toEqual(expected);
+    const parsed = parsePlistProgramArguments(launchdPlist(NASTY, '07:05', '/tmp/l.log', 'x'));
+    expect(parsed).toEqual(expected);
+    expect(runsScheduledSync(parsed ?? [])).toBe(true);
   });
 
   it('round-trips the systemd service', () => {
-    expect(parseSystemdExecStart(systemdUnits(NASTY, '07:05').service)).toEqual(expected);
+    const parsed = parseSystemdExecStart(systemdUnits(NASTY, '07:05').service);
+    expect(parsed).toEqual(expected);
+    expect(runsScheduledSync(parsed ?? [])).toBe(true);
   });
 
   it('round-trips the Task Scheduler XML', () => {
-    expect(parseTaskXmlArguments(taskSchedulerXml(NASTY, '07:05'))).toEqual(expected);
+    const parsed = parseTaskXmlArguments(taskSchedulerXml(NASTY, '07:05'));
+    expect(parsed).toEqual(expected);
+    expect(runsScheduledSync(parsed ?? [])).toBe(true);
   });
 
   it('round-trips an entry ending in a backslash', () => {

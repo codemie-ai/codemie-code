@@ -9,6 +9,7 @@ import { createScheduler, manualRemoveCommand, type SchedulerDeps, type Schedule
 import {
   LAUNCHD_LABEL,
   SCHEDULED_RUN_ARGS,
+  runsScheduledSync,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
   launchdPlist,
@@ -605,14 +606,18 @@ describe('readJobArgs', () => {
     const plist = launchdPlist(CMD, '09:00', '/tmp/log', LAUNCHD_LABEL);
     const { exec } = fakeExec([]);
     const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: plist });
-    await expect(createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL).readJobArgs()).resolves.toEqual(EXPECTED);
+    const args = await createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL).readJobArgs();
+    expect(args).toEqual(EXPECTED);
+    expect(runsScheduledSync(args ?? [])).toBe(true);
   });
 
   it('reads the service file on linux', async () => {
     const { service } = systemdUnits(CMD, '09:00');
     const { exec } = fakeExec([]);
     const fs = fakeFs([SERVICE_PATH], { [SERVICE_PATH]: service });
-    await expect(createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME).readJobArgs()).resolves.toEqual(EXPECTED);
+    const args = await createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME).readJobArgs();
+    expect(args).toEqual(EXPECTED);
+    expect(runsScheduledSync(args ?? [])).toBe(true);
   });
 
   it('queries the XML as raw UTF-16LE bytes on win32', async () => {
@@ -624,7 +629,9 @@ describe('readJobArgs', () => {
       return { code: 0, stdout: 'garbled', stderr: '', stdoutBytes };
     }) as unknown as typeof realExec;
     const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
-    await expect(scheduler.readJobArgs()).resolves.toEqual(EXPECTED);
+    const args = await scheduler.readJobArgs();
+    expect(args).toEqual(EXPECTED);
+    expect(runsScheduledSync(args ?? [])).toBe(true);
     expect(seen).toHaveLength(1);
     expect(seen[0].command).toBe('schtasks');
     expect(seen[0].args).toEqual(['/Query', '/TN', WINDOWS_TASK_NAME, '/XML']);
