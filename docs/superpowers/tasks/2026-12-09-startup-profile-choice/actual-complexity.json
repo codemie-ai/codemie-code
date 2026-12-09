@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 8,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New startup-profile-choice module (warning, selection rows, raw-mode keypress prompt) wired into AgentCLI, plus ConfigLoader (config.ts) and identity-fields so a global pick survives hook reload; touches a shared config utility and reuses the profile switch UI without modifying it." },
+    { "dimension": "requirements_clarity", "reason": "First iteration misread the ticket (offer global instead of local), so requirements were re-derived and the plan rewritten three times after feedback (switch-style UI, profile switch code untouched, unconditional warning); effort well above what the diff suggests." },
+    { "dimension": "technical_risk", "reason": "Interactive TTY prompt with raw-mode handling, config precedence between global and local profiles, display-name sanitization, and a review-found gap in hook reload of a global pick needing an env var; a pre-commit hook caught a regression from a call-shape refactor." },
+    { "dimension": "file_change_estimate", "reason": "8 files in the final diff (4 source, 3 test, 1 guide), but the work also reverted about 17 first-iteration files and deleted a superseded task directory, which adds real effort." }
+  ],
+  "red_flags_applied": [
+    "Requirements Clarity: first iteration implemented a different flow, forcing rework (misread ticket)",
+    "Technical Risk: affects profile precedence and hook reload of the chosen profile (config/identity behavior)"
+  ],
+  "split_recommendation": null
+}
