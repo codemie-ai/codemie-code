@@ -41,8 +41,10 @@
       "defects": {
         "filing": "allowed", "issue_type": "Bug", "required_fields": ["summary"],
         "fields": { "priority": "priority", "components": "components" },
-        "severity_map": { "critical": "Critical", "major": "Major", "minor": "Minor" }
-      }
+        "severity_map": { "critical": "Critical", "major": "Major", "minor": "Minor" },
+        "source_relation": { "mode": "subtask", "subtask_type": "Sub-bug" }
+      },
+      "tracking": { "enabled": true, "tested_label": "stlc-factory-tested", "created_label": "stlc-factory-created" }
     },
     "test_management": { "status": "not configured" },
     "vcs": { "name": "github", "status": "configured", "method": "cli:gh", "schema": {} },
