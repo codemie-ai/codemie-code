@@ -121,11 +121,11 @@ vi.mock('../analytics-clients.js', async (importOriginal) => ({
   collectAnalyticsClients: (...args: unknown[]) => collectAnalyticsClients(...args),
 }));
 const ANALYTICS_ROWS = [
-  { client: 'claude-code', label: 'Claude Code', found: true, connected: true, flag: '--claude-otlp', otherGateway: false },
-  { client: 'vscode-claude-code', label: 'VS Code Claude Code extension', found: true, connected: false, flag: '--claude-otlp', otherGateway: false },
-  { client: 'claude-desktop', label: 'Claude Desktop', found: true, connected: true, flag: '--claude-otlp', otherGateway: false },
-  { client: 'copilot-chat', label: 'Copilot Chat', found: true, connected: false, flag: '--copilot-otlp', otherGateway: false },
-  { client: 'copilot-cli', label: 'Copilot CLI', found: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
+  { client: 'claude-code', label: 'Claude Code', found: true, installed: true, connected: true, flag: '--claude-otlp', otherGateway: false },
+  { client: 'vscode-claude-code', label: 'VS Code Claude Code extension', found: true, installed: true, connected: false, flag: '--claude-otlp', otherGateway: false },
+  { client: 'claude-desktop', label: 'Claude Desktop', found: true, installed: true, connected: true, flag: '--claude-otlp', otherGateway: false },
+  { client: 'copilot-chat', label: 'Copilot Chat', found: true, installed: true, connected: false, flag: '--copilot-otlp', otherGateway: false },
+  { client: 'copilot-cli', label: 'Copilot CLI', found: false, installed: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
 ];
 
 const removers = vi.hoisted(() => ({
@@ -320,7 +320,16 @@ describe('client-target table', () => {
     const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
 
     expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint)
-      .toBe('analytics on (uses your Claude login; model routing unchanged)');
+      .toBe('configured (uses your Claude login; model routing unchanged)');
+  });
+
+  it('says an extension with analytics on and no VS Code installed is not configured', async () => {
+    collectAnalyticsClients.mockResolvedValue(ANALYTICS_ROWS.map((row) =>
+      row.client === 'vscode-claude-code' ? { ...row, installed: false, connected: true, routed: false } : row));
+
+    const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
+
+    expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint).toBe('analytics on (VS Code not installed yet)');
   });
 
   it('names the proxy route and the disconnect command for a routed extension', async () => {
