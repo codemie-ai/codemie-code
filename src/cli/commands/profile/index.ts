@@ -8,10 +8,9 @@ import { ProfileDisplay } from './display.js';
 import { ProviderRegistry } from '../../../providers/core/registry.js';
 import { handleAuthValidationFailure } from '../../../providers/core/auth-validation.js';
 import { createLoginCommand, createLogoutCommand, createRefreshCommand } from './auth.js';
-import { buildSingleChoiceRow, buildTopLine } from '../shared/selection/ui.js';
-import { ANSI, KEY } from '../shared/selection/constants.js';
-import { COLOR } from '../shared/constants.js';
-import type { ProfileInfo, ProfileIdentityDisplay } from './display.js';
+import { buildSingleChoiceRow } from '../shared/selection/ui.js';
+import { promptProfileSelectionCustom } from './selection.js';
+import type { ProfileIdentityDisplay } from './display.js';
 import { describeProjectBinding } from '../../../utils/project-binding.js';
 
 /** Resolved URL and project text of one profile, as the launcher would use it. */
@@ -49,11 +48,7 @@ export interface ProfileSelectionChoiceNameOptions {
   isActive: boolean;
 }
 
-export interface ProfileSelectionUIOptions {
-  message: string;
-  profiles: ProfileInfo[];
-  cursorIndex: number;
-}
+export { renderProfileSelectionUI, type ProfileSelectionUIOptions } from './selection.js';
 
 export function createProfileCommand(): Command {
   const command = new Command('profile');
@@ -225,115 +220,6 @@ export function buildProfileSelectionChoiceName({
     formatLabel: value => value,
     formatSelectedMarker: marker => chalk.green(marker),
     formatUnselectedMarker: marker => chalk.white(marker),
-  });
-}
-
-function buildProfileSelectionRow(
-  profileInfo: ProfileInfo,
-  currentActive: string | undefined,
-  isCursor: boolean
-): string {
-  const isActive = profileInfo.name === currentActive || profileInfo.active;
-  const providerInfo = chalk.dim(`(${profileInfo.profile.provider || 'N/A'})`);
-  const sourceIndicator = profileInfo.source === 'local'
-    ? chalk.yellow(' [Local]')
-    : chalk.cyan(' [Global]');
-  const displayName = isActive
-    ? chalk.green.bold(profileInfo.name)
-    : chalk.white(profileInfo.name);
-
-  return buildSingleChoiceRow({
-    label: `${displayName} ${providerInfo}${sourceIndicator}`,
-    isCursor,
-    isSelected: isActive,
-    formatLabel: value => value,
-    formatSelectedMarker: marker => chalk.green(marker),
-    formatUnselectedMarker: marker => chalk.white(marker),
-  });
-}
-
-export function renderProfileSelectionUI({
-  message,
-  profiles,
-  cursorIndex,
-}: ProfileSelectionUIOptions): string {
-  const activeProfile = profiles.find(profile => profile.active)?.name;
-  let output = ANSI.CURSOR_HOME_CLEAR;
-
-  output += buildTopLine();
-  output += chalk.rgb(COLOR.PURPLE.r, COLOR.PURPLE.g, COLOR.PURPLE.b).bold('Profiles') + '\n\n';
-  output += chalk.dim(message) + '\n\n';
-
-  profiles.forEach((profile, index) => {
-    output += buildProfileSelectionRow(profile, activeProfile, index === cursorIndex) + '\n';
-  });
-
-  output += '\n';
-  output += chalk.dim('↑↓ to Navigate • Enter to Confirm • Esc to Cancel\n');
-
-  return output;
-}
-
-async function promptProfileSelectionCustom(message: string, profiles: ProfileInfo[]): Promise<string> {
-  let cursorIndex = Math.max(0, profiles.findIndex(profile => profile.active));
-  if (cursorIndex < 0) {
-    cursorIndex = 0;
-  }
-
-  function render(): void {
-    process.stdout.write(renderProfileSelectionUI({ message, profiles, cursorIndex }));
-  }
-
-  return new Promise((resolve, reject) => {
-    let keepAliveTimer: NodeJS.Timeout | null = null;
-
-    function cleanup(): void {
-      if (keepAliveTimer) {
-        clearInterval(keepAliveTimer);
-        keepAliveTimer = null;
-      }
-
-      process.stdin.removeAllListeners('data');
-      if (process.stdin.isTTY) {
-        process.stdin.setRawMode(false);
-      }
-      process.stdin.pause();
-      process.stdout.write(ANSI.CURSOR_HOME_CLEAR);
-    }
-
-    process.stdin.resume();
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(true);
-    }
-    process.stdin.setEncoding('utf8');
-
-    process.stdin.on('data', (key: string) => {
-      switch (key) {
-        case KEY.ARROW_UP:
-          cursorIndex = Math.max(0, cursorIndex - 1);
-          render();
-          break;
-        case KEY.ARROW_DOWN:
-          cursorIndex = Math.min(profiles.length - 1, cursorIndex + 1);
-          render();
-          break;
-        case KEY.ENTER:
-        case KEY.NEWLINE:
-          cleanup();
-          resolve(profiles[cursorIndex].name);
-          break;
-        case KEY.ESC:
-        case KEY.CTRL_C:
-          cleanup();
-          reject(new Error('Profile selection cancelled.'));
-          break;
-        default:
-          break;
-      }
-    });
-
-    keepAliveTimer = setInterval(() => {}, 1000);
-    render();
   });
 }
 
