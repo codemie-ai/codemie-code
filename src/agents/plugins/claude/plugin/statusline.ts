@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // CodeMie statusline — shows model, project, branch, context, session cost/duration,
 // and (when a CodeMie profile is configured) the CLI budget for the authenticated user.
-// CI re-run trigger for the Windows test flake.
 // When the request was routed to a different backend model, the actual model is read from
 // the routing headers the proxy injects into the transcript and shown alongside the nominal
 // one — see resolveActualModel().
