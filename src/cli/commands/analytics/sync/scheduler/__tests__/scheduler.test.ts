@@ -659,6 +659,86 @@ describe('readJobArgs', () => {
   });
 });
 
+describe('saveDefinition and restoreDefinition', () => {
+  const PLIST = '<plist>foreign</plist>';
+
+  it('darwin: saves the plist with its enabled state and writes it back and bootstraps it', async () => {
+    const { exec, calls } = fakeExec([OK]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: PLIST });
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    const saved = await scheduler.saveDefinition();
+
+    expect(saved).toEqual({ files: [{ path: PLIST_PATH, content: PLIST }], enabled: true });
+
+    calls.length = 0;
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes).toEqual([{ path: PLIST_PATH, data: PLIST }]);
+    expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'bootstrap']);
+    expect(calls[1].args).toEqual(['bootstrap', 'gui/501', PLIST_PATH]);
+  });
+
+  it('darwin: a disabled job is written back without bootstrapping', async () => {
+    const { exec, calls } = fakeExec([FAIL]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: PLIST });
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    const saved = await scheduler.saveDefinition();
+    expect(saved?.enabled).toBe(false);
+
+    calls.length = 0;
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes).toHaveLength(1);
+    expect(calls.map((call) => call.args[0])).not.toContain('bootstrap');
+  });
+
+  it('linux: saves service and timer, writes both back, reloads and enables the timer', async () => {
+    const { exec, calls } = fakeExec([{ code: 0, stdout: 'enabled\n', stderr: '' }]);
+    const fs = fakeFs([SERVICE_PATH, TIMER_PATH], { [SERVICE_PATH]: 'svc', [TIMER_PATH]: 'tmr' });
+    const scheduler = createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME);
+
+    const saved = await scheduler.saveDefinition();
+
+    expect(saved).toEqual({
+      files: [
+        { path: SERVICE_PATH, content: 'svc' },
+        { path: TIMER_PATH, content: 'tmr' }
+      ],
+      enabled: true
+    });
+
+    calls.length = 0;
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes.map((write) => write.path)).toEqual([SERVICE_PATH, TIMER_PATH]);
+    expect(calls.map((call) => call.args.join(' '))).toEqual([
+      '--user daemon-reload',
+      `--user enable --now ${SYSTEMD_UNIT_NAME}.timer`
+    ]);
+  });
+
+  it('returns null when a definition file cannot be read', async () => {
+    const darwin = createScheduler(baseDeps('darwin', fakeExec([]).exec, fakeFs()), LAUNCHD_LABEL);
+    const linux = createScheduler(
+      baseDeps('linux', fakeExec([]).exec, fakeFs([SERVICE_PATH], { [SERVICE_PATH]: 'svc' })),
+      SYSTEMD_UNIT_NAME
+    );
+
+    expect(await darwin.saveDefinition()).toBeNull();
+    expect(await linux.saveDefinition()).toBeNull();
+  });
+
+  it('win32: never saves a definition', async () => {
+    const { exec, calls } = fakeExec([]);
+    const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
+
+    expect(await scheduler.saveDefinition()).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe('manualRemoveCommand', () => {
   it('names the per-platform removal', () => {
     expect(manualRemoveCommand('My Task', 'win32')).toBe('schtasks /Delete /TN "My Task" /F');

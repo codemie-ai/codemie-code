@@ -14,6 +14,8 @@ function schedulerReturning(present: boolean): Scheduler {
     query: async () => 'disabled',
     exists: async () => 'absent',
     readJobArgs: vi.fn(async () => null),
+    saveDefinition: async () => null,
+    restoreDefinition: async () => undefined,
   };
 }
 
@@ -39,6 +41,8 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       query: async () => 'disabled',
       exists: async () => 'absent',
       readJobArgs: async () => null,
+      saveDefinition: async () => null,
+      restoreDefinition: async () => undefined,
     })
   );
 
@@ -70,6 +74,8 @@ function jobRunning(args: string[] | null): { scheduler: Scheduler; unregister: 
     query: async () => 'enabled',
     exists: async () => 'present',
     readJobArgs: async () => args,
+    saveDefinition: async () => null,
+    restoreDefinition: async () => undefined,
   };
   return { scheduler, unregister };
 }

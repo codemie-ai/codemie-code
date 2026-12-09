@@ -6,7 +6,7 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { runInstall } from '../install.js';
 import type { InstallDeps } from '../install.js';
 import { defaultSchedulerName, manualRemoveCommand } from '../scheduler/index.js';
-import type { RegisterResult, Scheduler } from '../scheduler/index.js';
+import type { RegisterResult, SavedJobDefinition, Scheduler } from '../scheduler/index.js';
 import { gitHint } from '../targets/git-client.js';
 import type { InstallOptions } from '../types.js';
 
@@ -21,6 +21,8 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
     readJobArgs: vi.fn(async () => null),
+    saveDefinition: vi.fn(async () => null),
+    restoreDefinition: vi.fn(async () => {}),
     ...overrides,
   };
 }
@@ -963,5 +965,67 @@ describe('runInstall — the classification is rechecked before replacing', () =
     const harness = makeDeps({ schedulerFor });
 
     expect(await runInstall(VALID_OPTS, harness.deps)).toBe(0);
+  });
+});
+
+describe('runInstall — restoring an overwritten foreign task', () => {
+  const SAVED: SavedJobDefinition = { files: [{ path: '/home/dev/foreign.plist', content: '<plist/>' }], enabled: true };
+  const failingRegister = (): Partial<Scheduler> => ({
+    register: vi.fn(async (): Promise<RegisterResult> => {
+      throw new Error('register boom');
+    }),
+  });
+
+  it('puts the foreign task back when register fails after a confirmed overwrite and the definition was saved', async () => {
+    const extra = { ...failingRegister(), saveDefinition: vi.fn(async () => SAVED) };
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    expect(code).toBe(1);
+    const scheduler = byName.get(DEFAULT_NAME)!;
+    expect(scheduler.restoreDefinition).toHaveBeenCalledWith(SAVED);
+    expect(harness.printed.join('\n')).toMatch(new RegExp(`task "${DEFAULT_NAME}".*(was|were) restored`, 'i'));
+    expect(harness.printed.join('\n')).not.toMatch(/cannot be restored/i);
+  });
+
+  it('puts the foreign task back when writing the settings fails', async () => {
+    const extra = { saveDefinition: vi.fn(async () => SAVED) };
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({
+      schedulerFor,
+      writeSettings: vi.fn(async () => {
+        throw new Error('disk full');
+      }),
+    });
+
+    expect(await runInstall({ ...VALID_OPTS, force: true }, harness.deps)).toBe(1);
+    expect(byName.get(DEFAULT_NAME)!.restoreDefinition).toHaveBeenCalledWith(SAVED);
+  });
+
+  it('warns before overwriting and restores nothing when the definition could not be saved', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, failingRegister()) });
+    const harness = makeDeps({ schedulerFor });
+
+    const code = await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    expect(code).toBe(1);
+    const scheduler = byName.get(DEFAULT_NAME)!;
+    expect(scheduler.restoreDefinition).not.toHaveBeenCalled();
+    const output = harness.printed.join('\n');
+    expect(output).toMatch(new RegExp(`"${DEFAULT_NAME}" cannot be restored if the install fails`, 'i'));
+    expect(output.indexOf('cannot be restored')).toBeLessThan(output.indexOf('Install failed'));
+  });
+
+  it('does not save or restore anything for a CLI job or a successful overwrite', async () => {
+    const cli = makeNamedSchedulers({ [DEFAULT_NAME]: { ...CLI_JOB, ...failingRegister() } });
+    await runInstall(VALID_OPTS, makeDeps({ schedulerFor: cli.schedulerFor }).deps);
+    expect(cli.byName.get(DEFAULT_NAME)!.saveDefinition).not.toHaveBeenCalled();
+    expect(cli.byName.get(DEFAULT_NAME)!.restoreDefinition).not.toHaveBeenCalled();
+
+    const ok = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, { saveDefinition: vi.fn(async () => SAVED) }) });
+    expect(await runInstall({ ...VALID_OPTS, force: true }, makeDeps({ schedulerFor: ok.schedulerFor }).deps)).toBe(0);
+    expect(ok.byName.get(DEFAULT_NAME)!.restoreDefinition).not.toHaveBeenCalled();
   });
 });

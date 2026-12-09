@@ -50,7 +50,7 @@ import {
   assertNameSupportedOnPlatform,
   validateSchedulerName
 } from './scheduler/index.js';
-import type { JobCommand, RegisterResult, Scheduler } from './scheduler/index.js';
+import type { JobCommand, RegisterResult, SavedJobDefinition, Scheduler } from './scheduler/index.js';
 import { classifyScheduler, recordedCliName } from './scheduler/ownership.js';
 import type { JobClass } from './scheduler/ownership.js';
 import { createGitRunner, gitHint } from './targets/git-client.js';
@@ -317,9 +317,19 @@ async function restorePreviousInstall(
   deps: InstallDeps,
   previous: PreviousInstall,
   cmd: JobCommand,
-  newName: string
+  newName: string,
+  overwritten: SavedJobDefinition | null
 ): Promise<void> {
   await deps.schedulerFor(newName).unregister().catch(() => undefined);
+
+  if (overwritten !== null) {
+    try {
+      await deps.schedulerFor(newName).restoreDefinition(overwritten);
+      deps.print(`The task "${newName}" you chose to overwrite was restored.`);
+    } catch (err) {
+      deps.print(`The task "${newName}" you chose to overwrite could not be restored: ${errorMessage(err)}`);
+    }
+  }
 
   if (previous.settingsRaw === null) {
     await deps.deleteSettings().catch(() => undefined);
@@ -362,6 +372,17 @@ async function restorePreviousInstall(
   }
 }
 
+/** Keeps a copy of the foreign task the user confirmed overwriting, so a failed install can put
+ * it back. When no copy can be made (win32, or the definition cannot be read) says so before
+ * anything is overwritten and returns `null`. */
+async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<SavedJobDefinition | null> {
+  const saved = await deps.schedulerFor(name).saveDefinition().catch(() => null);
+  if (saved === null) {
+    deps.print(`The task "${name}" cannot be restored if the install fails.`);
+  }
+  return saved;
+}
+
 /**
  * Replaces the OS job and settings with `settings`: unregisters every CLI job in `previous`,
  * writes the settings, registers the resolved name. On any failure after an old job was removed,
@@ -372,7 +393,8 @@ async function restorePreviousInstall(
 async function replaceJob(
   deps: InstallDeps,
   settings: SyncSettings,
-  previous: PreviousInstall
+  previous: PreviousInstall,
+  foreignConfirmed: boolean
 ): Promise<RegisterResult | null> {
   let cmd: JobCommand;
   try {
@@ -393,6 +415,7 @@ async function replaceJob(
   }
 
   const newName = resolveSchedulerName(settings, process.platform);
+  const overwritten = foreignConfirmed ? await saveOverwrittenTask(deps, newName) : null;
   try {
     for (const name of previous.remove) {
       await deps.schedulerFor(name).unregister();
@@ -401,7 +424,7 @@ async function replaceJob(
     return await deps.schedulerFor(newName).register(cmd, settings.at);
   } catch (err) {
     printFailure(deps, err);
-    await restorePreviousInstall(deps, previous, cmd, newName);
+    await restorePreviousInstall(deps, previous, cmd, newName, overwritten);
     return null;
   }
 }
@@ -531,7 +554,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const registerResult = await replaceJob(deps, settings, current);
+  const registerResult = await replaceJob(deps, settings, current, foreignConfirmed);
   if (registerResult === null) {
     return 1;
   }

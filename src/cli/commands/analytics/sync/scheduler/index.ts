@@ -117,6 +117,13 @@ export type JobState = 'enabled' | 'disabled';
  * itself failed, so the task may or may not be there. */
 export type TaskPresence = 'present' | 'absent' | 'unknown';
 
+/** A job's definition files as found on disk, kept so a failed install can put the job back. */
+export interface SavedJobDefinition {
+  files: Array<{ path: string; content: string }>;
+  /** Whether the job was enabled when saved. */
+  enabled: boolean;
+}
+
 export interface Scheduler {
   preflight(): Promise<void>;
   register(cmd: JobCommand, at: string): Promise<RegisterResult>;
@@ -127,6 +134,11 @@ export interface Scheduler {
   /** The argv (`[node, entry, ...args]`) the registered job runs, or `null` when it cannot be
    * read or parsed. Never throws. */
   readJobArgs(): Promise<string[] | null>;
+  /** A copy of the job's definition files (darwin plist, linux service and timer), or `null`
+   * when they cannot be read or the platform keeps no such files (win32). Never throws. */
+  saveDefinition(): Promise<SavedJobDefinition | null>;
+  /** Writes a saved definition back and enables the job again when it was enabled. */
+  restoreDefinition(saved: SavedJobDefinition): Promise<void>;
 }
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -468,6 +480,61 @@ async function readJobArgs(deps: SchedulerDeps, name: string): Promise<string[] 
   }
 }
 
+async function saveDefinition(deps: SchedulerDeps, name: string): Promise<SavedJobDefinition | null> {
+  let paths: string[];
+  switch (deps.platform) {
+    case 'darwin':
+      paths = [darwinPlistPath(deps, name)];
+      break;
+    case 'linux':
+      paths = [linuxServicePath(deps, name), linuxTimerPath(deps, name)];
+      break;
+    default:
+      return null;
+  }
+  try {
+    const files: SavedJobDefinition['files'] = [];
+    for (const path of paths) {
+      files.push({ path, content: await deps.fs.readFile(path) });
+    }
+    return { files, enabled: (await query(deps, name)) === 'enabled' };
+  } catch {
+    return null;
+  }
+}
+
+async function restoreDefinition(deps: SchedulerDeps, name: string, saved: SavedJobDefinition): Promise<void> {
+  for (const file of saved.files) {
+    await deps.fs.mkdir(dirname(file.path), { recursive: true });
+    await deps.fs.writeFile(file.path, file.content, { encoding: 'utf-8' });
+  }
+
+  if (deps.platform === 'darwin') {
+    await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
+    if (saved.enabled) {
+      const bootstrap = await deps.exec('launchctl', ['bootstrap', `gui/${deps.uid()}`, saved.files[0].path]);
+      if (bootstrap.code !== 0) {
+        const output = commandOutput(bootstrap);
+        throw new SyncSchedulerRegisterError(`launchctl bootstrap failed: ${output}`, output);
+      }
+    }
+    return;
+  }
+
+  const daemonReload = await deps.exec('systemctl', ['--user', 'daemon-reload']);
+  if (daemonReload.code !== 0) {
+    const output = commandOutput(daemonReload);
+    throw new SyncSchedulerRegisterError(`systemctl --user daemon-reload failed: ${output}`, output);
+  }
+  if (saved.enabled) {
+    const enableNow = await deps.exec('systemctl', ['--user', 'enable', '--now', linuxTimerUnit(name)]);
+    if (enableNow.code !== 0) {
+      const output = commandOutput(enableNow);
+      throw new SyncSchedulerRegisterError(`systemctl --user enable --now failed: ${output}`, output);
+    }
+  }
+}
+
 /** The command a person runs by hand to remove the task `name` on `platform`. */
 export function manualRemoveCommand(name: string, platform: NodeJS.Platform): string {
   switch (platform) {
@@ -490,7 +557,9 @@ export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
     unregister: () => unregister(deps, name),
     readJobArgs: () => readJobArgs(deps, name),
     query: () => query(deps, name),
-    exists: () => exists(deps, name)
+    exists: () => exists(deps, name),
+    saveDefinition: () => saveDefinition(deps, name),
+    restoreDefinition: (saved: SavedJobDefinition) => restoreDefinition(deps, name, saved)
   };
 }
 
