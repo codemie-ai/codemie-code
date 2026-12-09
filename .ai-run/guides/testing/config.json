@@ -42,7 +42,7 @@
         "filing": "allowed", "issue_type": "Bug", "required_fields": ["summary"],
         "fields": { "priority": "priority", "components": "components" },
         "severity_map": { "critical": "Critical", "major": "Major", "minor": "Minor" },
-        "source_relation": { "mode": "subtask", "subtask_type": "Sub-bug" }
+        "source_relation": { "mode": "subtask", "subtask_type": "Sub-Bug" }
       },
       "tracking": { "enabled": true, "tested_label": "stlc-factory-tested", "created_label": "stlc-factory-created" }
     },
