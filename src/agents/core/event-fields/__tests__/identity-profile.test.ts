@@ -8,7 +8,7 @@ let home: string;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'profile-cwd-'));
   vi.stubEnv('CODEMIE_HOME', home);
-  for (const key of ['CODEMIE_PROJECT', 'CODEMIE_PROFILE_CONFIG', 'CODEMIE_PROFILE_NAME', 'CLAUDE_PROJECT_DIR', 'CODEMIE_LAUNCH_MODE']) vi.stubEnv(key, '');
+  for (const key of ['CODEMIE_PROJECT', 'CODEMIE_PROFILE_CONFIG', 'CODEMIE_PROFILE_NAME', 'CLAUDE_PROJECT_DIR', 'CODEMIE_LAUNCH_MODE', 'CODEMIE_SESSION_ID']) vi.stubEnv(key, '');
   vi.resetModules();
 });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); });
@@ -39,4 +39,37 @@ it('resolves the real cwd with the frozen native profile after a global switch, 
   }));
   expect(await resolveProjectAtCwd(moved, 'original')).toBe('proj-c');
   expect(await resolveProjectAtCwd(cwd, 'deleted-profile')).toBe('');
+});
+
+async function writeStartupChoiceConfigs(): Promise<string> {
+  const profile = (model: string) => ({ provider: 'ai-run-sso', baseUrl: 'https://api.example.com', model });
+  await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({
+    version: 2, activeProfile: 'G', profiles: { G: profile('global-model') },
+  }));
+  const cwd = join(home, 'repo');
+  await mkdir(join(cwd, '.codemie'), { recursive: true });
+  await writeFile(join(cwd, '.codemie', 'codemie-cli.config.json'), JSON.stringify({
+    version: 2, activeProfile: 'T', profiles: { T: profile('team-model'), L: profile('local-model') },
+  }));
+  return cwd;
+}
+
+it('a managed launch started with a local-only profile reloads that profile in hooks', async () => {
+  const cwd = await writeStartupChoiceConfigs();
+  vi.stubEnv('CODEMIE_SESSION_ID', 'sess-1');
+  vi.stubEnv('CODEMIE_PROFILE_NAME', 'L');
+  const { loadHookConfig } = await import('../identity-fields.js');
+  const loaded = await loadHookConfig(cwd);
+  expect(loaded?.config.name).toBe('L');
+  expect(loaded?.config.model).toBe('local-model');
+});
+
+it('a managed launch started with the global profile does not reload the local active profile in hooks', async () => {
+  const cwd = await writeStartupChoiceConfigs();
+  vi.stubEnv('CODEMIE_SESSION_ID', 'sess-1');
+  vi.stubEnv('CODEMIE_PROFILE_NAME', 'G');
+  const { loadHookConfig } = await import('../identity-fields.js');
+  const loaded = await loadHookConfig(cwd);
+  expect(loaded?.config.name).toBe('G');
+  expect(loaded?.config.model).toBe('global-model');
 });
