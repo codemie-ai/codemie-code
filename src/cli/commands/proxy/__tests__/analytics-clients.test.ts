@@ -186,6 +186,17 @@ describe('collectAnalyticsClients', () => {
     expect(pick(rows, 'copilot-chat')).toMatchObject({ found: false, flag: '--copilot-otlp' });
   });
 
+  it('reads the extension connected by the global hooks but not installed when VS Code is missing', async () => {
+    vi.mocked(hasClaudeCodeOtlpHooks).mockResolvedValue(true);
+
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+      .toMatchObject({ found: true, installed: false, connected: true });
+
+    await stableDir();
+    expect(pick(await collectAnalyticsClients(state), 'vscode-claude-code'))
+      .toMatchObject({ found: true, installed: true, connected: true });
+  });
+
   it('reads no gateway config and no Desktop connection with no daemon', async () => {
     await desktopApp();
     vi.mocked(readDesktopGatewayConfig).mockResolvedValue({ port: 4001, apiKey: 'codemie-proxy' });
@@ -467,7 +478,7 @@ describe('isMemberFound', () => {
 
 describe('analyticsClientHint', () => {
   const row = (client: string, label: string, found: boolean, connected: boolean, flag: string, otherGateway = false, routed = false) =>
-    ({ client, label, found, connected, flag, otherGateway, routed }) as Awaited<ReturnType<typeof collectAnalyticsClients>>[number];
+    ({ client, label, found, installed: found, connected, flag, otherGateway, routed }) as Awaited<ReturnType<typeof collectAnalyticsClients>>[number];
   const rows = [
     row('claude-code', 'Claude Code', true, true, '--claude-otlp'),
     row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp'),
@@ -479,7 +490,7 @@ describe('analyticsClientHint', () => {
   it('names the vendor flag for a found client and for one not found, nothing for a connected one but the extension', () => {
     expect(rows.map((r) => analyticsClientHint(r, true))).toEqual([
       undefined,
-      'analytics on (uses your Claude login; model routing unchanged)',
+      'configured (uses your Claude login; model routing unchanged)',
       'not connected — run: codemie proxy connect --claude-otlp',
       'not connected — run: codemie proxy connect --copilot-otlp',
       'not found — run: codemie proxy connect --copilot-otlp',
@@ -496,7 +507,12 @@ describe('analyticsClientHint', () => {
 
   it('says a connected extension that is not routed keeps the Claude login', () => {
     expect(analyticsClientHint(row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp'), true))
-      .toBe('analytics on (uses your Claude login; model routing unchanged)');
+      .toBe('configured (uses your Claude login; model routing unchanged)');
+  });
+
+  it('says a connected extension with no VS Code on the machine has analytics on, not that it is configured', () => {
+    expect(analyticsClientHint({ ...row('vscode-claude-code', 'VS Code Claude Code extension', true, true, '--claude-otlp'), installed: false }, true))
+      .toBe('analytics on (VS Code not installed yet)');
   });
 
   it('says a routed extension goes through the proxy, with the disconnect command', () => {
