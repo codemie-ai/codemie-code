@@ -141,6 +141,7 @@ describe("updateAssistant with no headroom_config", () => {
     const stored = {
       id: "a1", name: "Survey", description: "old", project: "p", system_prompt: "old",
       context: [], toolkits: [], conversation_starters: [], assistant_ids: [], mcp_servers: [],
+      llm_model_type: "stored-model", temperature: 0.2, top_p: 0.9,
       headroom_config: null,
     };
     const api = { get: vi.fn().mockResolvedValue(stored), put: vi.fn().mockResolvedValue({ message: "ok" }) };
@@ -160,6 +161,7 @@ describe("updateAssistant with no headroom_config", () => {
     await expect(update).resolves.toEqual({ message: "ok" }); // repro:symptom
     const body = api.put.mock.calls[0][1];
     expect(body).toMatchObject({ system_prompt: "new", description: "new", conversation_starters: ["hi"] });
+    expect(body).toMatchObject({ name: "Survey", project: "p", llm_model_type: "stored-model", temperature: 0.2, top_p: 0.9 });
     expect(body).not.toHaveProperty("headroom_config");
   });
 });

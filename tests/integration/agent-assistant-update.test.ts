@@ -65,6 +65,17 @@ const ASSISTANT_NAME = `autotest-assistant-update-${RUN_SUFFIX}`;
 const FLOW_TIMEOUT = 180_000;
 const COMMAND_TIMEOUT = 90_000;
 
+/**
+ * Settings the update file does not name: each must read back exactly as it was before the update.
+ * icon_url is left out for now: updateAssistant sends a stored null icon_url back as "" (legacy
+ * behaviour), so an unrelated update turns null into "". Add it back once that is fixed.
+ */
+const UNEDITED_SETTINGS = [
+  'name', 'slug', 'project', 'llm_model_type', 'temperature', 'top_p', 'toolkits', 'context',
+  'mcp_servers', 'assistant_ids', 'skill_ids', 'categories', 'prompt_variables', 'disabled_context_tools',
+  'shared', 'is_global', 'is_react', 'hide_tool_outputs',
+] as const;
+
 /** What the SDK's update validation reports for a null headroom_config. */
 const NULL_HEADROOM_ERROR = 'expected object, received null';
 
@@ -204,5 +215,8 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false' && CI_IS_LOCAL_RUN && DESTI
     expect(after.description).toBe(changes.description);
     expect(after.conversation_starters).toEqual(changes.conversation_starters);
     expect(after.headroom_config).toBeNull();
+    const pick = (doc: AssistantDoc): Record<string, unknown> =>
+      Object.fromEntries(UNEDITED_SETTINGS.map((key) => [key, (doc as unknown as Record<string, unknown>)[key]]));
+    expect(pick(after)).toEqual(pick(before));
   }, FLOW_TIMEOUT);
 });
