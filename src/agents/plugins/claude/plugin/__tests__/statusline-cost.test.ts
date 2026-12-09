@@ -1,13 +1,9 @@
 /**
- * The statusline's default price source (CR-003) and its cost-cache key (CR-012): the newest usable
- * downloaded LiteLLM file under the cache dir wins over the fallback inlined into the bundle, unless
- * the kill switch is set or the file predates the fallback; and a new price file invalidates a
- * cached session cost.
+ * The statusline's price source and its cost-cache key: the rate card comes only from the card
+ * inlined into the bundle (nothing is downloaded), and the price signature is that card's date, so a
+ * new release's prices invalidate a cached session cost.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { describe, it, expect } from 'vitest';
 import {
   computeSessionCost,
   lookupRate,
@@ -23,64 +19,28 @@ const FALLBACK: FallbackPrices = {
   rows: packLiteLlmRows({ [MODEL]: { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, mode: 'chat' } }),
 };
 
-/** A file the usable rule accepts (>= 500 entries, a priced claude-* key) with `inputCost` for MODEL. */
-function usableFile(inputCost: number): Record<string, unknown> {
-  const rows: Record<string, unknown> = {
-    [MODEL]: { input_cost_per_token: inputCost, output_cost_per_token: inputCost * 5, mode: 'chat' },
-  };
-  for (let i = 0; i < 600; i++) rows[`filler-${i}`] = { input_cost_per_token: 1e-6, mode: 'chat' };
-  return rows;
-}
-
 describe('readStatuslinePrices', () => {
-  let dir: string;
-
-  const writeCache = (date: string, inputCost: number): void => {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `model_prices.${date}.json`), JSON.stringify(usableFile(inputCost)));
-  };
-
-  beforeEach(() => {
-    dir = join(mkdtempSync(join(tmpdir(), 'statusline-prices-')), 'litellm-prices');
+  it('prices from the inlined card', () => {
+    expect(lookupRate(readStatuslinePrices({ fallback: FALLBACK }), MODEL)?.input).toBeCloseTo(1, 10);
   });
 
-  afterEach(() => {
-    delete process.env.CODEMIE_PRICES_REFRESH;
-    rmSync(join(dir, '..'), { recursive: true, force: true });
+  it('throws when there is no inlined card (unbundled run), so the caller keeps the figure of Claude Code', () => {
+    expect(() => readStatuslinePrices({ fallback: undefined })).toThrow();
+  });
+});
+
+describe('statuslinePriceSignature', () => {
+  it('is the date of the inlined card', () => {
+    expect(statuslinePriceSignature({ fallback: FALLBACK })).toBe('2020-01-01');
   });
 
-  it('prices from the newest usable downloaded file when one exists', () => {
-    writeCache('2021-01-01', 7e-6);
-    writeCache('2021-06-01', 9e-6);
-    expect(lookupRate(readStatuslinePrices({ dir, fallback: FALLBACK }), MODEL)?.input).toBeCloseTo(9, 10);
+  it('changes with the card date, so a new release re-prices a cached session', () => {
+    const newer: FallbackPrices = { ...FALLBACK, sourceDate: '2021-01-01' };
+    expect(statuslinePriceSignature({ fallback: newer })).not.toBe(statuslinePriceSignature({ fallback: FALLBACK }));
   });
 
-  it('uses the fallback when the cache dir is missing', () => {
-    expect(lookupRate(readStatuslinePrices({ dir, fallback: FALLBACK }), MODEL)?.input).toBeCloseTo(1, 10);
-  });
-
-  it('uses the fallback with CODEMIE_PRICES_REFRESH=off, even with a newer downloaded file', () => {
-    writeCache('2021-01-01', 7e-6);
-    process.env.CODEMIE_PRICES_REFRESH = 'off';
-    expect(lookupRate(readStatuslinePrices({ dir, fallback: FALLBACK }), MODEL)?.input).toBeCloseTo(1, 10);
-  });
-
-  it('uses the fallback when the only downloaded file is older than the fallback', () => {
-    writeCache('2019-06-01', 7e-6);
-    expect(lookupRate(readStatuslinePrices({ dir, fallback: FALLBACK }), MODEL)?.input).toBeCloseTo(1, 10);
-  });
-
-  it('throws when there is no fallback (unbundled run), so the caller keeps Claude Code\'s figure', () => {
-    expect(() => readStatuslinePrices({ dir, fallback: undefined })).toThrow();
-  });
-
-  it('changes its price signature when a new file lands or the kill switch flips', () => {
-    const before = statuslinePriceSignature({ dir, fallback: FALLBACK });
-    writeCache('2021-01-01', 7e-6);
-    const after = statuslinePriceSignature({ dir, fallback: FALLBACK });
-    expect(after).not.toBe(before);
-    process.env.CODEMIE_PRICES_REFRESH = 'off';
-    expect(statuslinePriceSignature({ dir, fallback: FALLBACK })).not.toBe(after);
+  it('is `none` without an inlined card', () => {
+    expect(statuslinePriceSignature({ fallback: undefined })).toBe('none');
   });
 });
 
@@ -119,7 +79,7 @@ describe('computeSessionCost cost cache', () => {
     expect(await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 2 } }, 'a', cache))).toEqual({ cost: 1, exact: true });
   });
 
-  it('recomputes when a new price file changed the signature', async () => {
+  it('recomputes when the price signature changed', async () => {
     const cache: { body?: string } = {};
     await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 1 } }, 'a', cache));
     expect(await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 2 } }, 'b', cache))).toEqual({ cost: 2, exact: true });

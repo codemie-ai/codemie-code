@@ -1,15 +1,13 @@
 /**
- * Pure LiteLLM price-row helpers: the usability rule, the cache-file selection rule, the
- * row-to-rate conversion and CodeMie's own rows.
+ * Pure LiteLLM price-row helpers: the usability rule, the row-to-rate conversion and CodeMie's own
+ * rows.
  *
  * Kept free of the logger, config and keychain modules on purpose: the standalone Claude statusline
  * (src/agents/plugins/claude/plugin/statusline.ts) is bundled by esbuild and runs as a detached
- * `node <path>` process, and it must select and convert the price file with exactly the rules the
- * analytics report uses (litellm-prices.ts, pricing.ts), so both price with the same file.
+ * `node <path>` process, and it must convert the price file with exactly the rules the analytics
+ * report uses (litellm-prices.ts, pricing.ts), so both price from the same file.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { priceTableKey } from './price-resolution.js';
 
 export interface LiteLlmRow {
@@ -43,35 +41,9 @@ export interface RawPrice extends PerTokenPrice {
   estimated?: boolean;
 }
 
-/** A price file picked from the cache dir. */
-export interface CachedLiteLlmFile {
-  /** `YYYY-MM-DD` taken from the cache file name. */
-  sourceDate: string;
-  rows: Record<string, LiteLlmRow>;
-}
-
 /** Fewer entries than this means a truncated or wrong download. */
 const MIN_ENTRIES = 500;
 const SAMPLE_SPEC_KEY = 'sample_spec';
-const CACHE_FILE_RE = /^model_prices\.(\d{4}-\d{2}-\d{2})\.json$/;
-
-/** Name of the cache file holding the price file taken on `date` (`YYYY-MM-DD`). */
-export function cachedLiteLlmFileName(date: string): string {
-  return `model_prices.${date}.json`;
-}
-
-/** The `YYYY-MM-DD` of a cache file name, or undefined for any other name. */
-export function cachedLiteLlmFileDate(name: string): string | undefined {
-  return CACHE_FILE_RE.exec(name)?.[1];
-}
-
-/**
- * The kill switch: `CODEMIE_PRICES_REFRESH=off` stops the daily download and makes every reader
- * (report, daemon, statusline) ignore cache files and use only the copy bundled with the package.
- */
-export function pricesRefreshDisabled(): boolean {
-  return process.env.CODEMIE_PRICES_REFRESH?.trim().toLowerCase() === 'off';
-}
 
 /** LiteLLM modes whose rows price chat-style token usage. A row without `mode` is kept too. */
 const PRICED_MODES = new Set(['chat', 'completion', 'responses']);
@@ -92,11 +64,6 @@ export const CODEMIE_PRICES: Readonly<Record<string, RawPrice>> = {
   },
 };
 
-/** `YYYY-MM-DD` of today in UTC. */
-export function todayUtc(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 /**
  * True only for an object with at least 500 entries in which at least one `claude-*` key has a
  * numeric `input_cost_per_token`.
@@ -116,44 +83,6 @@ export function isUsableLiteLlmFile(json: unknown): json is Record<string, LiteL
 export function withoutSampleSpec(rows: Record<string, LiteLlmRow>): Record<string, LiteLlmRow> {
   const { [SAMPLE_SPEC_KEY]: _sample, ...rest } = rows;
   return rest;
-}
-
-/**
- * Newest usable `model_prices.<date>.json` in `dir` dated within [`minDate`, `today`], or
- * undefined. Never throws: an unlistable dir or an unreadable/unusable file is reported through
- * `onSkip` and skipped.
- */
-export function readNewestCachedLiteLlmFile(
-  dir: string,
-  minDate: string,
-  today: string = todayUtc(),
-  onSkip: (message: string, error?: unknown) => void = () => undefined,
-): CachedLiteLlmFile | undefined {
-  let dates: string[];
-  try {
-    dates = readdirSync(dir)
-      .map(cachedLiteLlmFileDate)
-      .filter((date): date is string => date !== undefined)
-      .filter((date) => date >= minDate && date <= today)
-      .sort()
-      .reverse();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') onSkip('cannot list cache dir', error);
-    return undefined;
-  }
-
-  for (const date of dates) {
-    try {
-      const rows: unknown = JSON.parse(readFileSync(join(dir, cachedLiteLlmFileName(date)), 'utf-8'));
-      if (isUsableLiteLlmFile(rows)) {
-        return { sourceDate: date, rows: withoutSampleSpec(rows) };
-      }
-      onSkip(`ignoring unusable cache file for ${date}`);
-    } catch (error) {
-      onSkip(`ignoring unreadable cache file for ${date}`, error);
-    }
-  }
-  return undefined;
 }
 
 function rawPriceFromLiteLlm(row: LiteLlmRow): RawPrice {

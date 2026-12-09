@@ -1,9 +1,9 @@
 /**
  * Model pricing lookup.
  *
- * Data is the LiteLLM price file (`model_prices_and_context_window.json`) selected by
- * {@link loadLiteLlmPrices}: a newer valid cached download, else the dated copy bundled with the
- * package. Each row keeps LiteLLM's own values, USD per token, verbatim in {@link ModelPrice.perToken};
+ * Data is the LiteLLM price file (`model_prices_and_context_window.json`) loaded by
+ * {@link loadLiteLlmPrices}: the dated copy bundled with the package (never downloaded at run time).
+ * Each row keeps LiteLLM's own values, USD per token, verbatim in {@link ModelPrice.perToken};
  * the per-1,000,000-token fields (`input`, `output`, `cacheRead`, `cacheCreation`, `cacheWrite1h`)
  * are read-only views derived from it. A field the file lacks stays `undefined` in both views.
  */
