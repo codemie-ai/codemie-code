@@ -7,10 +7,12 @@
  * throwaway CODEMIE_HOME together with a copy of the stored SSO credentials (CI_IS_LOCAL_RUN=true,
  * the default). Skipped when SSO is unavailable.
  *
- * The test creates, updates and deletes a real assistant, so it runs only against a destination
- * someone chose for the test suite: the suite's default URL, or one set explicitly in
- * CI_CODEMIE_URL. A URL inherited only through CODEMIE_URL (a shell CodeMie launched for a team
- * instance) skips the suite instead of writing to that instance.
+ * The test creates, updates and deletes a real assistant, so it is opt-in per destination: it runs
+ * only when the resolved CodeMie URL is listed in CI_DESTRUCTIVE_TEST_URLS (comma-separated, e.g.
+ * in .env.test.local) — a backend approved for destructive testing. Nothing sets that variable for
+ * you: neither the suite default, nor CI_CODEMIE_URL, nor a CODEMIE_URL inherited from a shell
+ * (the agent global setup copies the resolved URL into CI_CODEMIE_URL) approves a destination, so
+ * any other destination skips the suite.
  *
  * No mocks, and fully CLI-driven: every call — the project lookup (`codemie sdk users me`), create,
  * get, update, the id fallback (`assistants list --search`) and the cleanup delete — is a shelled
@@ -42,7 +44,6 @@ import {
   getTestEnvFlagOrDefault,
   getTestEnvValue,
   getCodemieTestUrl,
-  DEFAULT_CODEMIE_TEST_URL,
 } from '../helpers/index.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -51,12 +52,13 @@ const CLI_BIN = process.env.CODEMIE_TEST_CLI_BIN || join(REPO_ROOT, 'bin', 'code
 const CI_IS_LOCAL_RUN = getTestEnvFlagOrDefault('CI_IS_LOCAL_RUN', true);
 
 /**
- * The destination is approved for destructive testing when it is the suite's default URL or was set
- * explicitly in CI_CODEMIE_URL — never when it only comes from the CODEMIE_URL fallback.
+ * Destructive testing is approved per destination: the resolved URL must be listed in
+ * CI_DESTRUCTIVE_TEST_URLS. No default, and no URL source the suite fills in on its own, approves one.
  */
-const TEST_URL = getCodemieTestUrl();
-const EXPLICIT_TEST_URL = getTestEnvValue('CI_CODEMIE_URL').replace(/\/$/, '');
-const DESTINATION_APPROVED = TEST_URL === DEFAULT_CODEMIE_TEST_URL || TEST_URL === EXPLICIT_TEST_URL;
+const normalizeUrl = (url: string): string => url.trim().replace(/\/+$/, '');
+const TEST_URL = normalizeUrl(getCodemieTestUrl());
+const APPROVED_URLS = getTestEnvValue('CI_DESTRUCTIVE_TEST_URLS').split(',').map(normalizeUrl).filter(Boolean);
+const DESTINATION_APPROVED = APPROVED_URLS.includes(TEST_URL);
 
 /** Unique per-run suffix so concurrent runs and other users' leftover assistants never collide. */
 const RUN_SUFFIX = randomBytes(3).toString('hex');
