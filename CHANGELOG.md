@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
+
+## [0.17.7] - 2026-12-09
+
+### Fixed
+
+- A request that carries tool history (Anthropic `tool_use`/`tool_result` blocks, OpenAI Chat tool messages or OpenAI Responses function calls) but no `tools` no longer fails on providers that reject it, such as Bedrock Converse: the proxy adds one inert placeholder tool and drops any `tool_choice` that would force a tool call. It applies to `codemie-code`, `codemie-claude`, `codemie-opencode`, `codemie-copilot`, Claude Desktop and the VS Code Claude Code extension; requests that already define `tools` are unchanged
+- `codemie assistants update` no longer sends a `null` `headroom_config` read back from an assistant that has none, which newer SDK releases reject
+- `codemie proxy analytics status` and `codemie proxy connect --claude-otlp` tell a VS Code Claude Code extension that is connected from one that is not installed yet, and `connect` leaves VS Code routing alone when VS Code is not installed
+
 ## [0.17.6] - 2026-12-07
 
 ### Added
