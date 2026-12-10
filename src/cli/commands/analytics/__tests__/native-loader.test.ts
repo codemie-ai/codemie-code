@@ -3,7 +3,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { synthesizeRawSession, loadNativeSessions, transcriptPathKey, type NativeLoaderDeps } from '../native-loader.js';
@@ -1068,5 +1069,104 @@ describe('loadNativeSessions — --from/--to ranges', () => {
     expect(kept.map((s) => s.sessionId)).toEqual(['inside']);
     expect(providers).toEqual(['native-external', 'native-external', 'native-external']);
     expect((await loadNativeSessions(undefined, deps)).map((s) => s.sessionId)).toEqual(['before', 'inside', 'after']);
+  });
+});
+
+describe('loadNativeSessions — project and branch from the session own git repo (EPMCDME-16985)', () => {
+  const made: string[] = [];
+  let parent = '';
+  let clone = '';
+
+  function runGit(cwd: string, ...args: string[]): void {
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
+    for (const key of Object.keys(env)) if (key.startsWith('GIT_') && key !== 'GIT_CONFIG_NOSYSTEM') delete env[key];
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
+      cwd,
+      env,
+      stdio: 'pipe',
+    });
+  }
+
+  beforeEach(() => {
+    parent = mkdtempSync(join(tmpdir(), 'codemie-native-loc-'));
+    made.push(parent);
+    clone = join(parent, 'clone');
+    mkdirSync(clone);
+    runGit(clone, 'init', '-q', '-b', 'feat/x');
+    runGit(clone, 'commit', '-q', '--allow-empty', '-m', 'init');
+  });
+
+  afterEach(() => {
+    for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  function depsFor(agentName: string, parsedSession: unknown, projectPath?: string): NativeLoaderDeps {
+    return {
+      trackedLogPaths: () => new Set(),
+      discover: async () => [
+        { agentName, descriptor: { sessionId: 's1', filePath: '/logs/s1.jsonl', createdAt: 1, agentName, projectPath } },
+      ],
+      parse: async () => parsedSession as never,
+      realPath: (p) => p,
+      hasOwnershipMarker: () => false,
+    };
+  }
+
+  it('claude: exports the inner clone and its branch when the first cwd is the non-git parent', async () => {
+    const p = {
+      sessionId: 's1',
+      agentName: 'claude',
+      metadata: {},
+      messages: [
+        { type: 'user', timestamp: '2026-06-08T10:00:00Z', cwd: parent, gitBranch: 'HEAD' },
+        { type: 'assistant', timestamp: '2026-06-08T10:01:00Z', cwd: clone, gitBranch: 'HEAD', message: { role: 'assistant', model: 'claude-sonnet-4-6' } },
+      ],
+      metrics: { tools: {} },
+    };
+    const [raw] = await loadNativeSessions(undefined, depsFor('claude', p));
+    expect(raw.startEvent!.data.workingDirectory).toBe(clone);
+    expect(raw.deltas[0].gitBranch).toBe('feat/x');
+  });
+
+  it('claude: exports the parent when every cwd is the non-git parent', async () => {
+    const p = {
+      sessionId: 's1',
+      agentName: 'claude',
+      metadata: {},
+      messages: [
+        { type: 'assistant', timestamp: '2026-06-08T10:01:00Z', cwd: parent, gitBranch: 'HEAD', message: { role: 'assistant', model: 'claude-sonnet-4-6' } },
+      ],
+      metrics: { tools: {} },
+    };
+    const [raw] = await loadNativeSessions(undefined, depsFor('claude', p));
+    expect(raw.startEvent!.data.workingDirectory).toBe(parent);
+    expect(raw.deltas[0].gitBranch).not.toBe('HEAD');
+  });
+
+  it('codex: resolves from meta.projectPath and never exports HEAD', async () => {
+    const p = {
+      sessionId: 's1',
+      agentName: 'codex',
+      metadata: { projectPath: clone, branch: 'HEAD' },
+      messages: [],
+      metrics: { tools: {} },
+    };
+    const [raw] = await loadNativeSessions(undefined, depsFor('codex', p));
+    expect(raw.startEvent!.data.workingDirectory).toBe(clone);
+    expect(raw.deltas[0].gitBranch).toBe('feat/x');
+  });
+
+  it('pi: resolves the branch from the header cwd', async () => {
+    const p = { sessionId: 's1', agentName: 'pi', metadata: { projectPath: clone }, messages: [], metrics: { tools: {} } };
+    const [raw] = await loadNativeSessions(undefined, depsFor('pi', p));
+    expect(raw.startEvent!.data.workingDirectory).toBe(clone);
+    expect(raw.deltas[0].gitBranch).toBe('feat/x');
+  });
+
+  it('agy: resolves the branch from the descriptor project path', async () => {
+    const p = { sessionId: 's1', agentName: 'agy', metadata: {}, messages: [], metrics: { tools: {} } };
+    const [raw] = await loadNativeSessions(undefined, depsFor('agy', p, clone));
+    expect(raw.startEvent!.data.workingDirectory).toBe(clone);
+    expect(raw.deltas[0].gitBranch).toBe('feat/x');
   });
 });

@@ -22,6 +22,8 @@ import type { SessionDescriptor } from '../../../agents/core/session/discovery-t
 import { AgentRegistry } from '../../../agents/registry.js';
 import { getCodemiePath } from '../../../utils/paths.js';
 import { logger } from '../../../utils/logger.js';
+import { createSessionLocationResolver, type ResolvedLocation } from '../../../utils/session-location.js';
+import { UNKNOWN_LABEL } from './aggregator.js';
 import { stripClear } from '../../../agents/plugins/claude/session/strip-clear.js';
 import { SESSION_ORIGIN } from '../../../agents/core/session/types.js';
 import { isCodexFamilyAgent } from './cost/codex-agent.js';
@@ -421,9 +423,13 @@ function buildNativeRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
   parsed: ParsedSession,
-  facts: NativeSessionFacts
+  facts: NativeSessionFacts,
+  location?: ResolvedLocation
 ): RawSessionData {
-  const { cwd, branch, startTime, endTime, turns, models, openingPrompt } = facts;
+  const { startTime, endTime, turns, models, openingPrompt } = facts;
+  // A resolved location (the session's own git repo) overrides what the transcript recorded.
+  const cwd = location?.cwd ?? facts.cwd;
+  const branch = location ? (location.branch === UNKNOWN_LABEL ? undefined : location.branch) : facts.branch;
 
   const metricsDelta: MetricDelta = {
     recordId: `${descriptor.sessionId}-native`,
@@ -490,7 +496,8 @@ function buildNativeRawSession(
 export function synthesizeCodexRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  location?: ResolvedLocation
 ): RawSessionData {
   const records = (parsed.messages ?? []) as CodexRolloutLine[];
   const timestamps = codexTimestamps(records);
@@ -504,7 +511,7 @@ export function synthesizeCodexRawSession(
     turns: countCodexTurns(records),
     models: meta?.model ? [meta.model] : [],
     openingPrompt: firstCodexUserText(records),
-  });
+  }, location);
 }
 
 /** A Pi v3 session-log line, narrowed to the fields native synthesis reads. */
@@ -608,7 +615,8 @@ function piFileOperations(entries: readonly unknown[], context: PiFileOperationC
 export function synthesizePiRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  location?: ResolvedLocation
 ): RawSessionData {
   const lines = piConversationEntries(parsed) as PiSessionLine[];
   const timestamps = lines.map(piEntryTimestamp).filter((n): n is number => n !== null);
@@ -654,7 +662,7 @@ export function synthesizePiRawSession(
     turns: countPiTurns(lines),
     models,
     openingPrompt: firstPiUserText(lines),
-  });
+  }, location);
 }
 
 /**
@@ -665,7 +673,8 @@ export function synthesizePiRawSession(
 export function synthesizeAgyRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  location?: ResolvedLocation
 ): RawSessionData {
   const steps = (parsed.messages ?? []) as AgyStep[];
   const times = steps.map(stepTime).filter((time): time is number => time !== undefined);
@@ -679,7 +688,7 @@ export function synthesizeAgyRawSession(
     turns: Math.max(prompts.length, 1),
     models: [...new Set(replyModels)],
     openingPrompt: prompts[0] ? (userPromptText(prompts[0]) ?? undefined) : undefined,
-  });
+  }, location);
 }
 
 /**
@@ -694,16 +703,17 @@ export function synthesizeAgyRawSession(
 export function synthesizeRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
-  parsed: ParsedSession
+  parsed: ParsedSession,
+  location?: ResolvedLocation
 ): RawSessionData {
   if (isCodexFamilyAgent(agentName)) {
-    return synthesizeCodexRawSession(agentName, descriptor, parsed);
+    return synthesizeCodexRawSession(agentName, descriptor, parsed, location);
   }
   if (isPiFamilyAgent(agentName)) {
-    return synthesizePiRawSession(agentName, descriptor, parsed);
+    return synthesizePiRawSession(agentName, descriptor, parsed, location);
   }
   if (isAgyFamilyAgent(agentName)) {
-    return synthesizeAgyRawSession(agentName, descriptor, parsed);
+    return synthesizeAgyRawSession(agentName, descriptor, parsed, location);
   }
   const messages = stripClear((parsed.messages ?? []) as RawMessage[]) as RawMessage[];
   const assistantMsgs = messages.filter(isAssistant);
@@ -717,7 +727,46 @@ export function synthesizeRawSession(
     turns: Math.max(assistantMsgs.length, 1),
     models: assistantMsgs.map((m) => m.message?.model).filter((m): m is string => !!m),
     openingPrompt: firstUserText(messages),
-  });
+  }, location);
+}
+
+/** The cwds (precedence order, de-duplicated) and recorded branches a transcript names. */
+export interface NativeLocationCandidates {
+  cwds: string[];
+  branches: string[];
+}
+
+/**
+ * Read every cwd and branch a native transcript records, for any agent family, so one resolver
+ * call can pick the session's own repo. Mirrors the per-family fallbacks of the synthesizers.
+ */
+export function nativeLocationCandidates(
+  agentName: string,
+  descriptor: SessionDescriptor,
+  parsed: ParsedSession
+): NativeLocationCandidates {
+  const unique = (values: Array<string | undefined>): string[] => [
+    ...new Set(values.filter((v): v is string => !!v)),
+  ];
+  if (isCodexFamilyAgent(agentName)) {
+    const meta = parsed.metadata as { projectPath?: string; branch?: string } | undefined;
+    return {
+      cwds: unique([meta?.projectPath, descriptor.projectPath]),
+      branches: unique([meta?.branch]),
+    };
+  }
+  if (isPiFamilyAgent(agentName)) {
+    const meta = parsed.metadata as { projectPath?: string } | undefined;
+    return { cwds: unique([meta?.projectPath, descriptor.projectPath]), branches: [] };
+  }
+  if (isAgyFamilyAgent(agentName)) {
+    return { cwds: unique([descriptor.projectPath]), branches: [] };
+  }
+  const messages = stripClear((parsed.messages ?? []) as RawMessage[]) as RawMessage[];
+  return {
+    cwds: unique([...messages.map((m) => m.cwd), descriptor.projectPath]),
+    branches: messages.map((m) => m.gitBranch).filter((b): b is string => !!b),
+  };
 }
 
 /**
@@ -896,6 +945,7 @@ export async function loadNativeSessions(
   const piByRealPath = new Map(piTranscripts.map((t) => [t.realPath, t]));
   const piForkedChildren = foldPiForkFamilies(piTranscripts);
 
+  const locationResolver = createSessionLocationResolver();
   const out: RawSessionData[] = [];
   for (const { agentName, descriptor } of scoped) {
     if (isCodexFamilyAgent(agentName) && codexChildThreads.has(descriptor.sessionId)) {
@@ -931,7 +981,9 @@ export async function loadNativeSessions(
     if (!parsed) {
       continue;
     }
-    const raw = synthesizeRawSession(agentName, descriptor, parsed);
+    const candidates = nativeLocationCandidates(agentName, descriptor, parsed);
+    const location = await locationResolver.resolve(candidates.cwds, candidates.branches);
+    const raw = synthesizeRawSession(agentName, descriptor, parsed, location);
     if (raw.startEvent && !deps.hasOwnershipMarker(descriptor.filePath)) {
       // Truly analytics-only agents can never carry an ownership marker, so tagging them
       // 'native-external' would drop 100% of their sessions from the default report. They
