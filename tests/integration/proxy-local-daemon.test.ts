@@ -5,7 +5,7 @@
  *
  * Requires dist/ built (`npm run build`); without it the suite skips.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -202,8 +202,13 @@ describe.skipIf(!existsSync(DAEMON_DIST))('a hook of the local folder after its 
     writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, port: await freeLoopbackPort(), updatedAt: '' }));
   });
 
-  afterAll(() => {
-    if (existsSync(join(home, 'proxy-daemon.json')) && alive(stateOf().pid)) process.kill(stateOf().pid, 'SIGKILL');
+  afterAll(async () => {
+    // The daemon holds its home until it has exited: on Windows a folder a live process holds cannot be removed.
+    const pid = existsSync(join(home, 'proxy-daemon.json')) ? stateOf().pid : undefined;
+    if (pid !== undefined && alive(pid)) {
+      process.kill(pid, 'SIGKILL');
+      await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000, interval: 50 });
+    }
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
