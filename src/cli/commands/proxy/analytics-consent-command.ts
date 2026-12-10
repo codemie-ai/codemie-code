@@ -25,6 +25,7 @@ import { CONSENT_GRANT_COMMAND, refuseConsent } from './connect-consent.js';
 import { DEPRECATION_REMOVE_ON, deprecatedCommand } from '../../deprecation.js';
 import {
   RESEND_COMMAND,
+  localFolderSentence,
   reportEffectiveState,
   resolveAnalyticsConnector,
   withConnectorOptions,
@@ -154,10 +155,12 @@ const sameProject = (a: string, b: string): boolean => a.trim().toLowerCase() ==
  */
 async function grantConsent(path: string | undefined, opts: GrantOptions): Promise<void> {
   await withErrorHandling(async () => {
+    const noProjectDestination = await localFolderSentence();
     assertClaudeOnly(opts);
     if (opts.all && (path !== undefined || opts.project !== undefined)) {
       throw new ConfigurationError('--all authorizes every repository: do not combine it with a path or --project.');
     }
+    if (noProjectDestination) throw new ConfigurationError(`${noProjectDestination} There is no project to answer for. Nothing was changed.`);
     const { key, project } = await consentTarget();
     if (opts.project !== undefined && !sameProject(opts.project, project)) {
       throw new ConfigurationError(
@@ -185,13 +188,19 @@ async function grantConsent(path: string | undefined, opts: GrantOptions): Promi
  * the command says so) and when the answer cannot be written. A path or `--all` prints the plain notice. The "no" is
  * applied before the command returns (`refuseConsent`); a held session that could not be stopped fails the command,
  * which then prints no closing line. A running daemon that cannot enforce the "no" is killed before it is stored and
- * started again from its state afterwards.
+ * started again from its state afterwards. With the local folder as the background destination it only says so: no
+ * login is read and nothing is removed or stored.
  */
 async function revokeConsent(path: string | undefined, opts: ConnectorOptions & { all?: boolean }): Promise<void> {
   await withErrorHandling(async () => {
+    const noProjectDestination = await localFolderSentence();
     assertClaudeOnly(opts);
     if (opts.all && path !== undefined) {
       throw new ConfigurationError('--all withdraws the all-repositories authorization: do not combine it with a path.');
+    }
+    if (noProjectDestination) {
+      console.log(chalk.yellow(`${noProjectDestination} No "no" was stored for a project. Nothing was changed.`));
+      return;
     }
     const canonical = opts.all ? undefined : await canonicalizePath(path ?? resolveProjectRoot());
     const destination = await backgroundDestination();
@@ -222,9 +231,15 @@ const formatSince = (at: number | undefined): string =>
 /**
  * `consent list`: the answers of the signed-in owner and environment, then the old `work-consent.json` entries. An old
  * all-folders entry is marked in effect only while the chosen project has no answer (the only time it is read for it).
+ * With the local folder as the background destination it only says so: no login is read.
  */
 async function listConsentAnswers(): Promise<void> {
   await withErrorHandling(async () => {
+    const noProjectDestination = await localFolderSentence();
+    if (noProjectDestination) {
+      console.log(chalk.yellow(`${noProjectDestination} There is no consent answer to list.`));
+      return;
+    }
     const destination = await backgroundDestination();
     const identity = await requireIdentity(destination);
     const [answers, listed] = await Promise.all([listAnswers(identity), listConsents(identity)]);

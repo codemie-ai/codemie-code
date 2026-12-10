@@ -42,8 +42,8 @@ export async function shouldWriteConnectionRecord(profileOption: string | undefi
 }
 
 /**
- * Spawn the daemon for a prepared config with the profile's model; `overrides` carries the port and what a restart
- * keeps, and an override's model wins when it is set.
+ * Spawn the daemon for a prepared config with the profile's model; `overrides` carries the port, what a restart
+ * keeps and the record's `profileDir` for the spawn's own record write, and an override's model wins when it is set.
  */
 export async function spawnForProfile(
   config: LaunchableConfig,

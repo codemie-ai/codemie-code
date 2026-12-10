@@ -14,6 +14,7 @@ export const PROXY_DOCTOR_GROUPS: readonly ProxyDoctorGroup[] = [
   { title: 'Authentication and upstream', ids: ['auth', 'upstream'] },
   { title: 'Clients', ids: ['clients'] },
   { title: 'Analytics connectors', ids: ['connectors', 'claude-code-otlp', 'analytics-project'] },
+  { title: 'Local analytics', ids: ['local'] },
   { title: 'Analytics delivery', ids: ['delivery', 'sessions'] },
   { title: 'Claude Desktop collection', ids: ['desktop'] },
   { title: 'Environment', ids: ['cli-path'] },

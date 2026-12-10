@@ -518,7 +518,7 @@ export class ConfigLoader {
    * applied to the profile's global record only. `own` gives its project, `unowned`
    * and `not-applicable` the shared (global workspace) project, `none` nothing.
    * A name missing from the global profiles gives nothing; the repo-local config is
-   * never read, so a repo-only profile never sets an analytics project.
+   * never read here.
    * Throws when the global config exists but cannot be read or parsed: an unreadable
    * config is not a profile without a project, and the caller must not freeze a fallback for it.
    */
@@ -1886,9 +1886,15 @@ import { randomUUID } from 'node:crypto';
 
 const INSTALLATION_ID_PATH = getCodemiePath('installation-id');
 
+/** The file the installation ID lives in, for messages that name it. */
+export function installationIdPath(): string {
+  return INSTALLATION_ID_PATH;
+}
+
 /**
  * Get or create installation ID
- * Returns a persistent UUID that uniquely identifies this CodeMie installation
+ * Returns a persistent UUID that uniquely identifies this CodeMie installation; a new one is made and written only
+ * when the file does not exist, any other read failure is thrown and nothing is written.
  */
 export async function getInstallationId(): Promise<string> {
   try {
@@ -1896,8 +1902,9 @@ export async function getInstallationId(): Promise<string> {
     const { readFile } = await import('node:fs/promises');
     const id = await readFile(INSTALLATION_ID_PATH, 'utf-8');
     return id.trim();
-  } catch {
-    // Generate new ID if file doesn't exist
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    // Generate new ID: the file does not exist
     const id = randomUUID();
 
     // Save for future use (directory already exists via getCodemiePath)

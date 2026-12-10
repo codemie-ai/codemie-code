@@ -254,6 +254,20 @@ describe('consent grant / revoke / list actions', () => {
       expect(await answers()).toEqual([]);
     });
 
+    it('with the local folder as the background destination and no login it refuses saying so, naming no proxy connect or sign-in', async () => {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      identityMock.mockResolvedValue(null);
+      await run(['consent', 'grant', '--yes']);
+      expect(process.exitCode).toBe(1);
+      expect(said(err)).toContain(
+        'The background destination is the local folder: the background proxy sends nothing to a CodeMie project. There is no project to answer for. Nothing was changed.'
+      );
+      const shown = said(err) + said(out) + notices();
+      for (const step of ['codemie proxy connect', 'codemie profile login', 'Sign in']) expect(shown).not.toContain(step);
+      expect(await answers()).toEqual([]);
+    });
+
   });
 
   describe('revoke', () => {
@@ -443,6 +457,22 @@ describe('consent grant / revoke / list actions', () => {
       expect(said(out)).toContain('codemie proxy connect');
     });
 
+    it('with the local folder as the background destination and no login it says no answer was stored and changes nothing, naming no proxy connect or sign-in', async () => {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      await seedFolder(work);
+      identityMock.mockResolvedValue(null);
+      await run(['consent', 'revoke']);
+      expect(process.exitCode).toBe(0);
+      expect((await store()).entries).toHaveLength(1);
+      expect(await answers()).toEqual([]);
+      expect(said(out)).toContain(
+        'The background destination is the local folder: the background proxy sends nothing to a CodeMie project. No "no" was stored for a project. Nothing was changed.'
+      );
+      const shown = said(out) + said(err) + notices();
+      for (const step of ['codemie proxy connect', 'codemie profile login', 'Sign in']) expect(shown).not.toContain(step);
+    });
+
     it('an answers record that cannot be written still removes the old agreement, and the failure is reported', async () => {
       const { projectConsentPath } = await import('@/agents/core/evidence/project-consent.js');
       await writeFile(projectConsentPath(), '{ broken');
@@ -561,6 +591,19 @@ describe('consent grant / revoke / list actions', () => {
       expect(said(err)).toBe('');
       expect(said(out)).toContain('project Proj-B');
       expect(said(out)).not.toContain('Proj-A');
+    });
+
+    it('with the local folder as the background destination and no login it says there is no answer to list, naming no proxy connect or sign-in', async () => {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      identityMock.mockResolvedValue(null);
+      await run(['consent', 'list']);
+      expect(process.exitCode).toBe(0);
+      expect(said(out)).toContain(
+        'The background destination is the local folder: the background proxy sends nothing to a CodeMie project. There is no consent answer to list.'
+      );
+      const shown = said(out) + said(err) + notices();
+      for (const step of ['codemie proxy connect', 'codemie profile login', 'Sign in']) expect(shown).not.toContain(step);
     });
 
     it('reports an unreadable store as an error, not as none', async () => {

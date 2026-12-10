@@ -1,7 +1,7 @@
 /**
  * Hook cold start of the proxy daemon: restores the profile `proxy connect` recorded in
- * proxy-connection.json instead of the working directory's active profile, and replaces a
- * daemon of an older CLI from that daemon's own state.
+ * proxy-connection.json instead of the working directory's active profile — or, when that profile is gone, the stored
+ * project record's environment and login — and replaces a daemon of an older CLI from that daemon's own state.
  */
 import { ConfigLoader } from '../../../utils/config.js';
 import { logger } from '../../../utils/logger.js';
@@ -28,9 +28,15 @@ import {
   type LoadedConfig,
 } from './connect-orchestrator.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
+import { profileConfigOfRecord } from './connect-destination.js';
+import { recordedProfileDir, type ProfileFoundIn } from './profile-scope.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '../../../agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { readStoredDestination, storedDestinationPath } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import {
+  readStoredDestination,
+  storedDestinationPath,
+  type StoredDestination,
+} from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 /**
  * Claude Code's hook events whose time belongs to other work (the sign-in wait, the transcript work): on them, in
@@ -94,28 +100,30 @@ async function ssoCredentialsProblem(config: LoadedConfig, name: string): Promis
     .then(() => undefined, (error: Error) => error.message);
 }
 
+const PROFILE_NOT_FOUND = 'profile not found';
+const NO_BASE_URL = 'no baseUrl configured';
+
 /**
- * Loads the recorded profile (a repo-local one wins over the global one) and checks it can
- * start a daemon. Returns the config, or the reason it cannot, with the scope that was found.
+ * Loads the recorded profile from the folder it resolves in (`recordedProfileDir`: the working folder, a repo-local
+ * profile winning over the global one, else the connection record's folder) and checks it can start a daemon. Returns
+ * the config, or the reason it cannot, with where it was found (`'local'`, `'global'` or `'record'`) and that folder.
  */
 export async function resolveColdStartProfile(
   name: string
-): Promise<{ scope?: 'local' | 'global'; config?: LoadedConfig; skipReason?: string }> {
-  const cwd = process.cwd();
-  let scope: 'local' | 'global';
-  // A legacy global config answers `default` for any name, hence the name checks.
-  if ((await ConfigLoader.loadLocalConfigProfile(cwd, name)).name === name) {
-    scope = 'local';
-  } else if ((await ConfigLoader.loadGlobalConfigProfile(name)).name === name) {
-    scope = 'global';
-  } else {
-    return { skipReason: 'profile not found' };
-  }
+): Promise<{ scope?: ProfileFoundIn; config?: LoadedConfig; skipReason?: string; profileDir?: string }> {
+  const found = await recordedProfileDir(name);
+  if (!found) return { skipReason: PROFILE_NOT_FOUND };
+  const { profileDir, foundIn: scope } = found;
 
-  const config = await ConfigLoader.load(cwd, { name });
-  if (config.name !== name) return { scope, skipReason: `profile resolved to '${config.name}'` };
-  if (!config.baseUrl?.trim()) return { scope, skipReason: 'no baseUrl configured' };
-  return { scope, config };
+  const config = await ConfigLoader.load(profileDir, { name });
+  if (config.name !== name) return { scope, profileDir, skipReason: `profile resolved to '${config.name}'` };
+  if (!config.baseUrl?.trim()) return { scope, profileDir, skipReason: NO_BASE_URL };
+  return { scope, config, profileDir };
+}
+
+/** Whether a daemon of a profile `resolveColdStartProfile` refused this way starts from the stored project record. */
+export function startsFromRecord(skipReason: string | undefined): skipReason is string {
+  return skipReason === PROFILE_NOT_FOUND || skipReason === NO_BASE_URL;
 }
 
 function warnStartingWithoutCredentials(name: string, problem: string, scope?: string): void {
@@ -126,11 +134,11 @@ function warnStartingWithoutCredentials(name: string, problem: string, scope?: s
 }
 
 /**
- * Adopts the state's daemon when it is alive and not of an older CLI (or `acceptOlder`): seeds the connection
- * record and re-points Claude Code's OTLP endpoint at it.
+ * Adopts the state's daemon when it is alive, a profile's (never the local folder's) and not of an older CLI (or
+ * `acceptOlder`): seeds the connection record and re-points Claude Code's OTLP endpoint at it.
  */
 async function adoptLiveDaemon(state: DaemonState | null, acceptOlder: boolean): Promise<boolean> {
-  if (!state || !(await isDaemonAlive(state))) return false;
+  if (!state || state.mode === 'local' || !(await isDaemonAlive(state))) return false;
   if (!acceptOlder && (await isOlderDaemon(state))) return false;
   await seedConnectionRecord(state);
   await refreshClaudeCodeOtlpEndpoint(state);
@@ -168,8 +176,9 @@ async function startDaemon(
  * is Claude Code's hook adapter and `event` is one of {@link ADOPT_OLDER_DAEMON_EVENTS}, a live older daemon
  * is adopted as it is; every other agent, and a call without an event (the Claude launcher), replaces it.
  *
- * Hooks run as a background side effect on every tracked project, so an unusable profile (not found,
- * no baseUrl) is warned and skipped rather than thrown, and nothing here writes to the console or
+ * A recorded profile that is not found or has no baseUrl starts the daemon from the stored project record when there
+ * is one (`startFromRecord`). Hooks run as a background side effect on every tracked project, so an unusable profile
+ * with no such record is warned and skipped rather than thrown, and nothing here writes to the console or
  * exits: a hook's stdout is the agent's protocol channel. Missing or expired SSO credentials do not
  * stop the start: the daemon holds its port and answers 401 until the user signs in, and then swaps
  * the real proxy in by itself. A lock still held after its budget throws to the caller, which goes
@@ -183,8 +192,11 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
   await withDaemonLock(DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
     const state = await readState();
     if (await adoptLiveDaemon(state, acceptOlder)) return;
+    // The machine moved to the local folder since this hook resolved its collection: its daemon is the local one's.
+    if (await localBackground()) return;
     // An unreadable stored destination gives no analytics values: nothing starts and the hook holds its batch.
-    if ((await readStoredDestination()).kind === 'unreadable') {
+    const stored = await readStoredDestination();
+    if (stored.kind === 'unreadable') {
       logger.warn(`[ensureOtlpProxy] proxy not started: the background destination record is unreadable (${storedDestinationPath()})`);
       return;
     }
@@ -202,17 +214,31 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
     }
     // Not adopted above, so a daemon still alive here is an older one this event does not accept.
     const stopOlder = state !== null && (await isDaemonAlive(state));
-    await coldStartOnRecord(target.profile, port, stopOlder);
+    await coldStartOnRecord(target.profile, port, stopOlder, stored.kind === 'stored' ? stored.value : null);
   });
+}
+
+/** Whether the machine's background collection is the local folder's, asked anew. */
+async function localBackground(): Promise<boolean> {
+  const [{ backgroundCollection }, { isLocalCollection }] = await Promise.all([
+    import('@/cli/commands/shared/analytics-collection/resolve.js'),
+    import('@/cli/commands/shared/analytics-collection/local.js'),
+  ]);
+  return isLocalCollection(await backgroundCollection());
 }
 
 /**
  * Cold start on the profile `proxy connect` recorded, on `port`; with `stopOlder` the live older daemon is
- * stopped right before the start.
+ * stopped right before the start. A recorded profile that is not found or has no baseUrl starts the daemon from
+ * `stored`, the stored project record, when there is one (`startFromRecord`); else nothing starts.
  */
-async function coldStartOnRecord(name: string, port: number, stopOlder: boolean): Promise<void> {
+async function coldStartOnRecord(name: string, port: number, stopOlder: boolean, stored: StoredDestination | null): Promise<void> {
   try {
-    const { scope, config, skipReason } = await resolveColdStartProfile(name);
+    const { scope, config, skipReason, profileDir } = await resolveColdStartProfile(name);
+    if (!config && stored && startsFromRecord(skipReason)) {
+      await startFromRecord(name, stored, port, stopOlder, skipReason);
+      return;
+    }
     if (!config) {
       logger.warn(
         `[ensureOtlpProxy] proxy not started (profile: ${name}${scope ? `, ${scope}` : ''}): ${skipReason}`
@@ -225,10 +251,24 @@ async function coldStartOnRecord(name: string, port: number, stopOlder: boolean)
 
     logger.info(`[ensureOtlpProxy] cold start (profile: ${name}, ${scope} scope)`);
     // An unowned profile is only logged here, never printed or prompted.
-    const projectBinding = await reportDaemonProfileIdentity(config, 'hook', process.cwd());
+    const projectBinding = await reportDaemonProfileIdentity(config, 'hook', profileDir);
     await startDaemon(name, config, projectBinding, port, stopOlder);
   } catch (error) {
     logger.warn(`[ensureOtlpProxy] cold start failed (profile: ${name})`, ...sanitizeLogArgs(error));
     throw error;
   }
+}
+
+/**
+ * Starts the daemon from the stored project record, for a recorded profile that is gone: target URL = the record's
+ * environment, provider `ai-run-sso`, the recorded name, no request project — the record's project is the analytics
+ * project, never a daemon's —, the analytics addresses as `daemonAnalyticsOf` gives them. Missing credentials do not
+ * stop the start: the daemon holds its port until the user signs in at the record's login address.
+ */
+async function startFromRecord(name: string, stored: StoredDestination, port: number, stopOlder: boolean, why: string): Promise<void> {
+  const config = profileConfigOfRecord(name, stored);
+  const credentialsProblem = await ssoCredentialsProblem(config, name);
+  if (credentialsProblem) warnStartingWithoutCredentials(name, credentialsProblem);
+  logger.info(`[ensureOtlpProxy] cold start from the background destination (profile: ${name}, ${why})`);
+  await startDaemon(name, config, undefined, port, stopOlder);
 }

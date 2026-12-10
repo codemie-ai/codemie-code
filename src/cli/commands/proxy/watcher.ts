@@ -35,6 +35,8 @@ export interface WatcherOptions {
   gatewayKey: string;
   intervalMs?: number;        // default 30000
   maxRestartAttempts?: number; // default 3
+  /** False: the check is liveness alone (`/health`), for a daemon with no upstream. Default true. */
+  deep?: boolean;
 }
 
 export class ProxyWatcher {
@@ -93,7 +95,7 @@ export class ProxyWatcher {
       const result = await checkProxyHealth({
         port: this.opts.port,
         gatewayKey: this.opts.gatewayKey,
-        deep: true,
+        deep: this.opts.deep ?? true,
       });
 
       if (result.healthy) {

@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
 import { ExportTooLargeError, SyncGitError, SyncIdentityMissingError } from '@/utils/errors.js';
 
 import { runSync } from '../run-sync.js';
 import type { SyncDeps, TargetId } from '../run-sync.js';
-import type { GitSettings, SyncReport, SyncSettings } from '../types.js';
+import type { GitSettings, SyncFiles, SyncReport, SyncSettings } from '../types.js';
 import type { AnalyticsSource } from '../../sources/types.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -50,7 +54,10 @@ function makeDeps(overrides: Partial<SyncDeps> = {}): Harness {
     now: () => NOW,
     loadSettings: async () => BASE_SETTINGS,
     resolveIdentity: async () => 'Jane.Doe@x.com',
+    installationId: async () => 'install-1',
+    sweepLocalSpool: async () => {},
     buildReport: async () => REPORT,
+    buildOtlpFiles: async () => null,
     deliver: async () => {},
     readMarker: async () => null,
     writeMarker: async () => {},
@@ -99,7 +106,7 @@ describe('runSync', () => {
 
     expect(code).toBe(0);
     expect(writeMarker).toHaveBeenCalledWith('webhook', NOW);
-    expect(deliver).toHaveBeenCalledWith('webhook', BASE_SETTINGS, 'Jane.Doe@x.com', REPORT);
+    expect(deliver).toHaveBeenCalledWith('webhook', BASE_SETTINGS, 'Jane.Doe@x.com', [REPORT]);
 
     const expected = `ok sent ${REPORT.fileName} ${REPORT.bytes.length}`;
     expect(printed.some((line) => line.includes(expected) && line.endsWith(' target=webhook'))).toBe(true);
@@ -141,23 +148,26 @@ describe('runSync', () => {
     expect(logged.some((line) => line.includes('abc'))).toBe(false);
   });
 
-  it('an ExportTooLargeError from deliver fails export and names the size', async () => {
+  it.each([
+    ['webhook', BASE_SETTINGS],
+    ['git', GIT_ONLY_SETTINGS],
+  ] as const)('an ExportTooLargeError from the %s deliver fails export, names the size and keeps the marker', async (target, settings) => {
     const writeMarker = vi.fn(async () => {});
     const deliver = vi.fn(async () => {
       throw new ExportTooLargeError(71_000_000, 70_000_000);
     });
 
-    const { deps, printed, logged } = makeDeps({ deliver, writeMarker });
+    const { deps, printed, logged } = makeDeps({ loadSettings: async () => settings, deliver, writeMarker });
 
     const code = await runSync(deps);
 
     expect(code).toBe(1);
     expect(writeMarker).not.toHaveBeenCalled();
     expect(
-      printed.some((line) => /fail export/.test(line) && line.includes('71000000') && line.endsWith(' target=webhook'))
+      printed.some((line) => /fail export/.test(line) && line.includes('71000000') && line.endsWith(` target=${target}`))
     ).toBe(true);
     expect(
-      logged.some((line) => /fail export/.test(line) && line.includes('71000000') && line.endsWith(' target=webhook'))
+      logged.some((line) => /fail export/.test(line) && line.includes('71000000') && line.endsWith(` target=${target}`))
     ).toBe(true);
   });
 
@@ -175,6 +185,169 @@ describe('runSync', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(printed.some((line) => /fail export/.test(line) && line.endsWith(' target=webhook'))).toBe(true);
     expect(logged.some((line) => /fail export/.test(line) && line.endsWith(' target=webhook'))).toBe(true);
+  });
+
+  it('the OTLP files not built → the JSON report alone is delivered, fail export naming what was sent, the marker kept, exit 1', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      deliver,
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver).toHaveBeenCalledWith('webhook', BASE_SETTINGS, 'Jane.Doe@x.com', expect.anything());
+    expect([...deliver.mock.calls[0][3]]).toEqual([REPORT]);
+    expect(printed[0]).toBe(
+      `${NOW.toISOString()} fail export OTLP files not built, the marker stays and the next run tries them again: folder unreadable (sent ${REPORT.fileName} ${REPORT.bytes.length}) target=webhook`
+    );
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  /** Two OTLP files of 1024 bytes each, as the folder's builder answers. */
+  const twoOtlpFiles = (extra: { warning?: string; leftOut?: string } = {}): SyncFiles =>
+    Object.assign(
+      [
+        { fileName: 'a.part-01-of-02.otlp.jsonl.gz', bytes: Buffer.alloc(1024), contentType: 'application/gzip' },
+        { fileName: 'a.part-02-of-02.otlp.jsonl.gz', bytes: Buffer.alloc(1024), contentType: 'application/gzip' },
+      ],
+      extra
+    );
+
+  it('the JSON report not built beside two OTLP files → the two delivered, fail export naming what was sent, exit 1', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      buildReport: async () => {
+        throw new Error('aggregate failed');
+      },
+      buildOtlpFiles: async () => twoOtlpFiles(),
+      deliver,
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver.mock.calls[0][3].map((file) => file.fileName)).toEqual(['a.part-01-of-02.otlp.jsonl.gz', 'a.part-02-of-02.otlp.jsonl.gz']);
+    expect(printed).toEqual([
+      `${NOW.toISOString()} fail export JSON report not built, the marker stays and the next run tries it again: aggregate failed (sent 2 files 2048) target=webhook`,
+    ]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('a session not read beside built files → ok sent with the warning, exit 0, the marker kept', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => twoOtlpFiles({ warning: 'W', leftOut: 'L' }),
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed).toEqual([`${NOW.toISOString()} ok sent 3 files 2055 (warning: W) (warning: L) target=webhook`]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('no file built and a session left out → skip with the warning, exit 0, the marker kept', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const { deps, printed } = makeDeps({
+      buildReport: async () => null,
+      buildOtlpFiles: async () => Object.assign([], { leftOut: 'L' }),
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed).toEqual([`${NOW.toISOString()} skip no sessions in window 2026-10-22-to-2026-10-29 (warning: L) target=webhook`]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('edge: both builders throw → nothing delivered, one fail export line naming both, exit 1', async () => {
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      buildReport: async () => {
+        throw new Error('aggregate failed');
+      },
+      deliver,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver).not.toHaveBeenCalled();
+    expect(printed).toEqual([
+      `${NOW.toISOString()} fail export OTLP files not built, the marker stays and the next run tries them again: folder unreadable; ` +
+        'JSON report not built, the marker stays and the next run tries it again: aggregate failed target=webhook',
+    ]);
+  });
+
+  it('edge: a part not built with two targets → both delivered, two fail export lines, no marker, exit 1', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => BOTH_SETTINGS,
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      deliver,
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver.mock.calls.map((call) => call[0])).toEqual(['webhook', 'git']);
+    const line = `${NOW.toISOString()} fail export OTLP files not built, the marker stays and the next run tries them again: folder unreadable (sent ${REPORT.fileName} ${REPORT.bytes.length})`;
+    expect(printed).toEqual([`${line} target=webhook`, `${line} target=git`]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('edge: a part not built and a delivery that throws → the fail send line alone, exit 1', async () => {
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      deliver: async () => {
+        throw new Error('connection refused');
+      },
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(printed).toEqual([`${NOW.toISOString()} fail send connection refused target=webhook`]);
+  });
+
+  it('edge: a part not built, a session not read and a session left out → fail export, the two warnings in that order', async () => {
+    const { deps, printed } = makeDeps({
+      buildReport: async () => {
+        throw new Error('aggregate failed');
+      },
+      buildOtlpFiles: async () => twoOtlpFiles({ warning: 'W-not-read', leftOut: 'L-left-out' }),
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(printed).toEqual([
+      `${NOW.toISOString()} fail export JSON report not built, the marker stays and the next run tries it again: aggregate failed (sent 2 files 2048) ` +
+        '(warning: W-not-read) (warning: L-left-out) target=webhook',
+    ]);
+  });
+
+  it('a move of the local spool that fails → the run goes on: ok sent, exit 0', async () => {
+    const { deps, printed } = makeDeps({
+      sweepLocalSpool: async () => {
+        throw new Error('spool unreadable');
+      },
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed[0]).toBe(`2026-10-29T00:00:00.000Z ok sent ${REPORT.fileName} ${REPORT.bytes.length} target=webhook`);
   });
 
   it('no resolvable identity fails setup without building a report, and carries no target', async () => {
@@ -308,7 +481,7 @@ describe('runSync', () => {
       const code = await runSync(deps);
 
       expect(code).toBe(0);
-      expect(deliver).toHaveBeenCalledWith('git', GIT_ONLY_SETTINGS, 'Jane.Doe@x.com', REPORT);
+      expect(deliver).toHaveBeenCalledWith('git', GIT_ONLY_SETTINGS, 'Jane.Doe@x.com', [REPORT]);
       expect(writeMarker).toHaveBeenCalledWith('git', NOW);
       expect(printed.some((line) => line.includes('ok sent') && line.endsWith(' target=git'))).toBe(true);
       expect(logged.some((line) => line.includes('ok sent') && line.endsWith(' target=git'))).toBe(true);
@@ -426,7 +599,7 @@ describe('runSync', () => {
 
       expect(code).toBe(1);
       expect(deliver).toHaveBeenCalledTimes(1);
-      expect(deliver).toHaveBeenCalledWith('git', BOTH_SETTINGS, 'Jane.Doe@x.com', REPORT);
+      expect(deliver).toHaveBeenCalledWith('git', BOTH_SETTINGS, 'Jane.Doe@x.com', [REPORT]);
       expect(writeMarker).toHaveBeenCalledWith('git', NOW);
       expect(logged).toHaveLength(2);
       expect(logged[0]).toMatch(/ fail setup .*EACCES.* target=webhook$/);
@@ -458,5 +631,302 @@ describe('runSync', () => {
       expect(webhookWindow.from).toEqual(new Date(NOW.getTime() - 7 * DAY_MS));
       expect(gitWindow.from).toEqual(new Date(gitMarker.getTime() - HOUR_MS));
     });
+  });
+});
+
+describe('runSync — the files of a run', () => {
+  const BASE = 'codemie-analytics-jane-doe-x-com-18de50db-2026-10-29';
+  let home: string;
+  /** The files each delivery got: target, then the file names. */
+  let delivered: Array<[TargetId, string[]]>;
+  /** The byte size of each file delivered, in delivery order. */
+  let deliveredSizes: number[];
+  let markers: TargetId[];
+
+  const folder = () => join(home, 'analytics', 'sessions');
+  /** A folder session written inside the run's window. */
+  function folderSession(id: string, lines: string[]): void {
+    mkdirSync(folder(), { recursive: true });
+    const path = join(folder(), `${id}.hooks.jsonl`);
+    writeFileSync(path, lines.map((line) => line + '\n').join(''));
+    const at = new Date(NOW.getTime() - HOUR_MS);
+    utimesSync(path, at, at);
+  }
+
+  async function harness(overrides: Partial<SyncDeps> = {}) {
+    const { buildOtlpFiles } = await import('../otlp-file-builder.js');
+    return makeDeps({
+      buildReport: async (opts) => ({ fileName: `${opts.baseName}.report.json`, bytes: Buffer.from('{}') }),
+      buildOtlpFiles: (input) => buildOtlpFiles(input),
+      deliver: async (target, _settings, _email, reports) => {
+        delivered.push([target, reports.map((report) => report.fileName)]);
+        deliveredSizes.push(...reports.map((report) => report.bytes.length));
+      },
+      writeMarker: async (target) => {
+        markers.push(target);
+      },
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'run-sync-files-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    delivered = [];
+    deliveredSizes = [];
+    markers = [];
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await (await import('@/utils/logger.js')).logger.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('no analytics folder → the JSON report alone, named for the email, the id and the date', async () => {
+    const { deps, printed } = await harness();
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(delivered).toEqual([['webhook', [`${BASE}.report.json`]]]);
+    expect(printed[0]).toBe(`2026-10-29T00:00:00.000Z ok sent ${BASE}.report.json 2 target=webhook`);
+  });
+
+  it('a folder session in the window → its OTLP file before the report, one line for both, the marker moved', async () => {
+    folderSession('s1', ['{"resourceLogs":[]}']);
+    const { deps, printed } = await harness();
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(delivered).toEqual([['webhook', [`${BASE}.otlp.jsonl.gz`, `${BASE}.report.json`]]]);
+    expect(printed[0]).toBe(`2026-10-29T00:00:00.000Z ok sent 2 files ${deliveredSizes[0] + deliveredSizes[1]} target=webhook`);
+    expect(markers).toEqual(['webhook']);
+  });
+
+  it('a folder with no session in the window → no OTLP file', async () => {
+    folderSession('old', ['{"resourceLogs":[]}']);
+    utimesSync(join(folder(), 'old.hooks.jsonl'), new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-01T00:00:00.000Z'));
+    const { deps } = await harness();
+
+    await runSync(deps);
+
+    expect(delivered).toEqual([['webhook', [`${BASE}.report.json`]]]);
+  });
+
+  it('nothing at all → skip, nothing sent, the marker kept', async () => {
+    const { deps, printed } = await harness({ buildReport: async () => null });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(delivered).toEqual([]);
+    expect(markers).toEqual([]);
+    expect(printed[0]).toMatch(/ skip no sessions in window .* target=webhook$/);
+  });
+
+  it('two runs over one window deliver the same line ids', async () => {
+    const line = (id: string) => JSON.stringify({ resourceLogs: [{ resource: { attributes: [{ key: 'codemie.line_id', value: { stringValue: id } }] } }] });
+    folderSession('s1', [line('s1.hooks.jsonl:aa'), line('s1.hooks.jsonl:bb')]);
+    const files: Buffer[] = [];
+    const { buildOtlpFiles } = await import('../otlp-file-builder.js');
+    const { deps } = await harness({
+      buildOtlpFiles: async (input) => {
+        const built = await buildOtlpFiles(input);
+        files.push(...(built ?? []).map((file) => file.bytes));
+        return built;
+      },
+    });
+
+    await runSync(deps);
+    await runSync(deps);
+
+    const ids = files.map((bytes) => gunzipSync(bytes).toString('utf-8').match(/s1\.hooks\.jsonl:[a-z]+/g));
+    expect(ids).toEqual([['s1.hooks.jsonl:aa', 's1.hooks.jsonl:bb'], ['s1.hooks.jsonl:aa', 's1.hooks.jsonl:bb']]);
+  });
+
+  /** A run with the real move of the local spool over one session past its grace there: what the run's files hold. */
+  async function runOverSpooledSession(): Promise<{ built: string; spooled: string[] }> {
+    const { withSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
+    const { appendSpool } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js');
+    const { realSyncDeps } = await import('../run-sync.js');
+    const spool = join(home, 'analytics', 'spool');
+    const event = { type: 'agent.prompt.submit', session_id: 'sp-1', event_id: 'e1' };
+    await withSpoolRoot(spool, () =>
+      appendSpool('sp-1', 'hooks', JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(event) }) + '\n')
+    );
+    const old = new Date(Date.now() - 2 * HOUR_MS);
+    for (const name of readdirSync(spool)) utimesSync(join(spool, name), old, old);
+    let built: string[] = [];
+    const { buildOtlpFiles } = await import('../otlp-file-builder.js');
+    const { deps } = await harness({
+      now: () => new Date(),
+      sweepLocalSpool: realSyncDeps().sweepLocalSpool,
+      buildOtlpFiles: async (input) => {
+        const files = await buildOtlpFiles(input);
+        built = (files ?? []).map((file) => gunzipSync(file.bytes).toString('utf-8'));
+        return files;
+      },
+    });
+
+    await runSync(deps);
+    return { built: built.join(''), spooled: readdirSync(spool).filter((name) => name.startsWith('sp-1')) };
+  }
+
+  it('a session past its grace still in the local spool, no daemon running → in this run\'s file', async () => {
+    // Imported anew, so the daemon state's path is read under this test's home, where no state file is.
+    vi.resetModules();
+    const { built, spooled } = await runOverSpooledSession();
+
+    expect(built).toContain('"stringValue":"e1"');
+    expect(spooled).toEqual([]);
+  });
+
+  it('a session past its grace still in the local spool, a live local daemon → left in the spool, not in this run\'s file', async () => {
+    // Imported anew, so the daemon state's path is read under this test's home.
+    vi.resetModules();
+    const { daemonStartedAt } = await import('@/cli/commands/proxy/daemon-manager.js');
+    writeFileSync(
+      join(home, 'proxy-daemon.json'),
+      JSON.stringify({ pid: process.pid, port: 4999, url: 'http://127.0.0.1:4999', profile: '', gatewayKey: 'k', mode: 'local', startedAt: daemonStartedAt() })
+    );
+
+    const { built, spooled } = await runOverSpooledSession();
+
+    expect(built).not.toContain('"stringValue":"e1"');
+    expect(spooled).toContain('sp-1.hooks.ndjson');
+  });
+
+  it('an id file that cannot be read → fail export naming it, the marker kept, the next target still run', async () => {
+    // Imported anew, so the id file's path is read under this test's home.
+    vi.resetModules();
+    const { exportInstallationId } = await import('../export-name.js');
+    const idFile = join(home, 'installation-id');
+    // A directory where the id file belongs: a read that fails on every platform, whoever runs it.
+    mkdirSync(idFile);
+    let reads = 0;
+    const { deps, printed } = await harness({
+      loadSettings: async () => BOTH_SETTINGS,
+      installationId: async () => {
+        reads += 1;
+        return reads === 1 ? exportInstallationId() : 'install-1';
+      },
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(printed[0].startsWith(`2026-10-29T00:00:00.000Z fail export The installation id in ${idFile} cannot be read (`)).toBe(true);
+    expect(printed[0].endsWith('). Remove the file and the next run makes a new id. target=webhook')).toBe(true);
+    expect(delivered).toEqual([['git', [`${BASE}.report.json`]]]);
+    expect(markers).toEqual(['git']);
+  });
+
+  it('a broken session record written in the window → named on the line by its path, the marker moved', async () => {
+    const { buildSyncReport } = await import('../report-builder.js');
+    const recent = join(home, 'recent.json');
+    const old = join(home, 'old.json');
+    writeFileSync(recent, '7');
+    writeFileSync(old, '7');
+    const at = new Date(NOW.getTime() - HOUR_MS);
+    utimesSync(recent, at, at);
+    utimesSync(old, new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-01T00:00:00.000Z'));
+    const source: AnalyticsSource = {
+      load: async () => ({
+        rawSessions: [],
+        leftOut: [
+          { path: recent, reason: 'unparsable', message: 'not a JSON object' },
+          { path: old, reason: 'unparsable', message: 'not a JSON object' },
+        ],
+      }),
+    };
+    folderSession('s1', ['{"resourceLogs":[]}']);
+    const { deps, printed } = await harness({ source, buildReport: buildSyncReport });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(delivered).toEqual([['webhook', [`${BASE}.otlp.jsonl.gz`]]]);
+    expect(printed[0]).toBe(
+      `2026-10-29T00:00:00.000Z ok sent ${BASE}.otlp.jsonl.gz ${deliveredSizes[0]} (warning: 1 session record left out, fix or remove it: ${recent} (not a JSON object)) target=webhook`
+    );
+    expect(markers).toEqual(['webhook']);
+  });
+
+  it('five broken session records written in the window → the five named on the line', async () => {
+    const { buildSyncReport } = await import('../report-builder.js');
+    const records = ['r1', 'r2', 'r3', 'r4', 'r5'].map((name) => join(home, `${name}.json`));
+    const at = new Date(NOW.getTime() - HOUR_MS);
+    for (const path of records) {
+      writeFileSync(path, '7');
+      utimesSync(path, at, at);
+    }
+    const source: AnalyticsSource = {
+      load: async () => ({
+        rawSessions: [],
+        leftOut: records.map((path) => ({ path, reason: 'unparsable' as const, message: 'not a JSON object' })),
+      }),
+    };
+    folderSession('s1', ['{"resourceLogs":[]}']);
+    const { deps, printed } = await harness({ source, buildReport: buildSyncReport });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed[0]).toBe(
+      `2026-10-29T00:00:00.000Z ok sent ${BASE}.otlp.jsonl.gz ${deliveredSizes[0]} (warning: 5 session records left out, fix or remove them: ` +
+        `${records[0]} (not a JSON object), ${records[1]} (not a JSON object), ${records[2]} (not a JSON object), ` +
+        `${records[3]} (not a JSON object), ${records[4]} (not a JSON object)) target=webhook`
+    );
+  });
+
+  it('the real loader and source: a broken record beside a good session → ok sent with the report, the record named by its path', async () => {
+    // Every home the native discovery reads is one of the test's own, holding none; set before the modules load, as
+    // some read theirs at load.
+    for (const name of ['HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {
+      vi.stubEnv(name, home);
+    }
+    vi.stubEnv('CODEX_HOME', join(home, '.codex'));
+    vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, '.claude'));
+    vi.stubEnv('GEMINI_HOME', join(home, '.gemini'));
+    vi.stubEnv('KIMI_CODE_HOME', join(home, '.kimi-code'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', join(home, '.pi', 'agent'));
+    vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', join(home, '.pi', 'agent', 'sessions'));
+    vi.resetModules();
+    const { buildSyncReport } = await import('../report-builder.js');
+    const { SessionsSource } = await import('../../sources/sessions-source.js');
+    const sessions = join(home, 'sessions');
+    mkdirSync(sessions, { recursive: true });
+    const id = 'aaaaaaaa-1111-4222-8333-444444444444';
+    const startTime = NOW.getTime() - HOUR_MS;
+    writeFileSync(
+      join(sessions, `${id}.json`),
+      JSON.stringify({ sessionId: id, startTime, status: 'active', agentName: 'claude', provider: 'ai-run-sso', workingDirectory: '/tmp/project' })
+    );
+    writeFileSync(
+      join(sessions, `${id}_metrics.jsonl`),
+      JSON.stringify({ recordId: 'd1', sessionId: id, agentSessionId: id, timestamp: startTime + 1000, gitBranch: 'main', tools: { Read: 1 }, syncStatus: 'pending', syncAttempts: 0 }) + '\n'
+    );
+    const broken = join(sessions, 'broken.json');
+    writeFileSync(broken, '7');
+    const at = new Date(NOW.getTime() - HOUR_MS);
+    utimesSync(broken, at, at);
+    const { deps, printed } = await harness({ source: new SessionsSource(), buildReport: buildSyncReport });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(delivered).toEqual([['webhook', [`${BASE}.report.json`]]]);
+    expect(printed[0]).toBe(
+      `2026-10-29T00:00:00.000Z ok sent ${BASE}.report.json ${deliveredSizes[0]} (warning: 1 session record left out, fix or remove it: ${broken} (not a JSON object)) target=webhook`
+    );
+  });
+
+  it('a session stream that is not a file → sent, the session named, the marker moved, exit 0', async () => {
+    folderSession('good', ['{"resourceLogs":[]}']);
+    mkdirSync(join(folder(), 'bad.hooks.jsonl'));
+    const at = new Date(NOW.getTime() - HOUR_MS);
+    utimesSync(join(folder(), 'bad.hooks.jsonl'), at, at);
+    const { deps, printed } = await harness();
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed[0]).toContain(` ok sent 2 files ${deliveredSizes[0] + deliveredSizes[1]} (warning: OTLP files built without 1 session, the marker is not kept for them: `);
+    expect(markers).toEqual(['webhook']);
   });
 });
