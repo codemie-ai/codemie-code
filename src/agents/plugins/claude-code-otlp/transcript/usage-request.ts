@@ -21,6 +21,7 @@
 import { type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
 import type { OpenUsageRequest } from './parse-state.js';
+import { sanitizeBranch } from '../../../../utils/session-git-resolver.js';
 
 /**
  * Loose shape of one transcript JSONL line, mirroring `usage-readers.ts`'s `ClaudeRawMessage`
@@ -143,7 +144,7 @@ export function parseUsageLine(
     // Sibling of usage on message, not nested inside it.
     stopReason: parsed.message?.stop_reason ?? '',
     isApiError: Boolean(parsed.isApiErrorMessage),
-    gitBranch: parsed.gitBranch ?? '',
+    gitBranch: sanitizeBranch(parsed.gitBranch) ?? '',
     requestedModel: typeof parsed.requestedModel === 'string' ? parsed.requestedModel : '',
     attributionSkill: typeof parsed.attributionSkill === 'string' ? parsed.attributionSkill : '',
   };

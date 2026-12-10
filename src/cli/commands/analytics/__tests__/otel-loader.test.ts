@@ -9,7 +9,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
+import { execSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -276,10 +277,12 @@ describe('lookupTranscriptCwd', () => {
   });
 });
 
+// Inject a no-op transcript lookup so the test exercises the plugin session.start
+// fallback deterministically (no dependency on the real ~/.claude/projects).
+const loadedFixture = await loadOtelSessions({ file: FIXTURE, cwdLookup: () => undefined });
+
 describe('loadOtelSessions (full session detail)', () => {
-  // Inject a no-op transcript lookup so the test exercises the plugin session.start
-  // fallback deterministically (no dependency on the real ~/.claude/projects).
-  const { rawSessions, costIndex } = loadOtelSessions({ file: FIXTURE, cwdLookup: () => undefined });
+  const { rawSessions, costIndex } = loadedFixture;
   const main = rawSessions.find((r) => r.sessionId === MAIN)!;
   const sub = rawSessions.find((r) => r.sessionId === SUB)!;
 
@@ -324,5 +327,72 @@ describe('loadOtelSessions (full session detail)', () => {
   it('attaches Timeline dispatches to the cost index', () => {
     expect(costIndex.get(MAIN)!.dispatches).toHaveLength(2);
     expect(costIndex.get(SUB)!.dispatches).toBeUndefined(); // SUB has no agent/skill events
+  });
+});
+
+describe('loadOtelSessions project/branch resolution (EPMCDME-16985)', () => {
+  const SID = '33333333-3333-3333-3333-333333333333';
+  function eventsFor(): string {
+    const ts = '2026-06-19T10:00:00.000Z';
+    return [
+      { _type: 'log', ts, name: 'api_request', attrs: { session_id: SID, model: 'm', input_tokens: 1, output_tokens: 1, cost_usd: 0.1 }, resource: { 'user.id': 'dev' } },
+      { _type: 'log', ts, name: 'user_prompt', attrs: { session_id: SID, prompt: 'hi' }, resource: {} },
+    ].map((e) => JSON.stringify(e)).join('\n');
+  }
+  function setup(): { root: string; repo: string; file: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'otel-git-')));
+    const repo = join(root, 'launch', 'repo');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    execSync('git init -q -b feature/real', { cwd: repo });
+    const file = join(root, 'events.jsonl');
+    writeFileSync(file, eventsFor());
+    return { root, repo, file };
+  }
+
+  it('resolves transcript cwd inside a repo to the repo root and real branch (AC1, AC3)', async () => {
+    const { root, repo, file } = setup();
+    try {
+      const res = await loadOtelSessions({
+        file,
+        cwdLookup: () => ({ cwd: join(repo, 'src'), branch: 'HEAD' }),
+      });
+      const s = res.rawSessions[0];
+      expect(s.startEvent!.data.workingDirectory).toBe(repo);
+      expect(s.deltas[0].gitBranch).toBe('feature/real');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps projectLabel for a missing transcript cwd and drops HEAD (AC6, AC3)', async () => {
+    const { root, file } = setup();
+    try {
+      const res = await loadOtelSessions({
+        file,
+        projectLabel: 'label',
+        cwdLookup: () => ({ cwd: join(root, 'gone'), branch: 'HEAD' }),
+      });
+      const s = res.rawSessions[0];
+      expect(s.startEvent!.data.workingDirectory).toBe(join(root, 'gone'));
+      expect(s.deltas[0].gitBranch).toBeUndefined();
+      const none = await loadOtelSessions({ file, projectLabel: 'label', cwdLookup: () => undefined });
+      expect(none.rawSessions[0].startEvent!.data.workingDirectory).toBe('label');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('matches project/branch filters on resolved values through OtelSource (AC7)', async () => {
+    const { root, repo, file } = setup();
+    try {
+      const { loadOtelSessions: load } = await import('../otel-loader.js');
+      const res = await load({ file, cwdLookup: () => ({ cwd: join(repo, 'src'), branch: 'HEAD' }) });
+      const { MetricsDataLoader } = await import('../data-loader.js');
+      const loader = new MetricsDataLoader();
+      expect(loader.sessionMatchesFilter(res.rawSessions[0], { projectPattern: 'repo', branch: 'feature/real' })).toBe(true);
+      expect(loader.sessionMatchesFilter(res.rawSessions[0], { branch: 'HEAD' })).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

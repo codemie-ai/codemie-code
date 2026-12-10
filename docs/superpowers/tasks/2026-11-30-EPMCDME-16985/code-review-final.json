@@ -1,0 +1,292 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001..CR-004 resolved; targeted-verifier ran; advisory CR-005..008 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "round 1: 8 findings, 4 blocking (AC4/AC8 partial, walk bound unwired, security sign-off missing)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001..CR-004 resolved; targeted-verifier ran; advisory CR-005..008 fix-later"
+    }
+  ],
+  "reviewed_head": "6e91e4a91293cbcbfc4e5a83d8c33ed9a1293abf",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All four fix-set findings verified against current source: CR-001 per-prompt branch in otel-loader (native sessions are single-dir), CR-002 native bound wired and outside-home walk bounded, CR-003 attribution reverted to original, CR-004 catch keeps found root. otel-loader still passes no recorded bound; the bounded default covers it. CR-003 closed by code revert rather than typed fix_evidence.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/native-loader.ts",
+      "line": 459,
+      "title": "Branch resolved per session, not per delta",
+      "problem": "The spec asks for branch per delta from that delta's own directory when known. native-loader.ts:459, otel-loader.ts:612 and sessions-source.ts:761 resolve once per session directory and apply it to every delta. Reachability of a mid-session directory change was not confirmed.",
+      "impact": "Sessions that move between directories or repos report one branch for all deltas. Reachability unconfirmed.",
+      "recommendation": "Resolve the branch from each delta's own directory when known; fall back to the session directory otherwise.",
+      "status": "resolved",
+      "check_notes": "otel-loader.ts branchFor resolves per prompt cwd; native is one dir per session.",
+      "fix": {
+        "change": "otel-loader resolves branch per prompt delta from the prompt's own cwd, falling back to the session dir (native sessions carry one dir per session)",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/otel-loader.ts",
+      "line": 624,
+      "title": "Recorded directory bound never applied to project walk",
+      "problem": "prepare() is called with only {dir}; the recorded workingDirectory bound is never passed (native-loader.ts:576 reported the same). In session-git-resolver.ts:88 a dir outside home uses the filesystem root as the bound, so the AC4 and spec rule 'never take .git above the bound' is unmet.",
+      "impact": "A stray .git above the intended bound (e.g. in /tmp or /srv) captures unrelated sessions as one project. Unmet required criterion AC4.",
+      "recommendation": "Pass the recorded workingDirectory as bound in prepare/get in both loaders, and use a bounded default outside home.",
+      "status": "resolved",
+      "check_notes": "native-loader passes descriptor.projectPath bound; session-git-resolver outsideHomeBound limits non-home walk.",
+      "fix": {
+        "change": "native-loader passes descriptor.projectPath as bound to resolver prepare/get; resolver outside home is bounded to two segments from root",
+        "test": "session-git-resolver.test.ts CR-002"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/session/processors/metrics/metrics-api-client.ts",
+      "line": 557,
+      "title": "Branch attribution change lacks security sign-off",
+      "problem": "security-practices.md rules 1-3 require security-review sign-off for changes to X-CodeMie-Branch/Project/Repository attribution or its derivation. Line 557 now drops a recorded HEAD and falls back to detectGitBranch, whose result is not sanitized; companion changes are in claude.metrics-processor.ts:353, run-prompts.ts:111 and the new .git walk. No sign-off is recorded.",
+      "impact": "Documented standard makes this blocking; merge without sign-off violates the workflow. The unsanitized fallback could still send HEAD.",
+      "recommendation": "Record the security-review sign-off in the PR description, or restrict the sanitization to local analytics paths so the metrics attribution derivation is unchanged.",
+      "status": "resolved",
+      "check_notes": "metrics-api-client.ts sendSessionEnd restored to session.gitBranch || detectGitBranch; import removed.",
+      "fix": {
+        "change": "Restored metrics-api-client.ts sendSessionEnd to session.gitBranch || detectGitBranch(workingDirectory) and dropped the unused import; metrics attribution derivation unchanged so no sign-off is needed. Any metrics-path HEAD handling is a follow-up for the PR description.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/session-git-resolver.ts",
+      "line": 97,
+      "title": "Resolver catch discards already-found repo root",
+      "problem": "resolve() wraps findRepoRoot and detectGitBranch in one try/catch; on a throw it returns {project: dir}, dropping the root already found and not using the recorded value. AC8 and the spec require falling back to recorded values.",
+      "impact": "A subfolder cwd is reported as the project when git throws, so grouping depends on git success. Whether detectGitBranch can throw was not confirmed.",
+      "recommendation": "Keep the found root when detectGitBranch throws, returning {project: root}; fall back to recorded values when no root was found.",
+      "status": "resolved",
+      "check_notes": "resolve() keeps root in catch; isUnder fixed.",
+      "fix": {
+        "change": "resolver catch keeps the already-found repo root; isUnder no longer misreads '..cache'",
+        "test": "session-git-resolver.test.ts CR-004"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/transcript/usage-request.ts",
+      "line": 147,
+      "title": "No regression tests for HEAD sanitization paths",
+      "problem": "No test feeds gitBranch 'HEAD' through parseUsageLine, the orchestrator lastGitBranch/rawGitBranch selection, metrics upload (metrics-api-client.ts:557), run-prompts.ts:111, or a loadNativeSessions run with a real cwd. Evidence from the verification-gap lens.",
+      "impact": "Reverting the sanitize calls would pass the existing tests. No behavior consequence today.",
+      "recommendation": "Add HEAD cases: parseUsageLine expects '', orchestrator [feature, HEAD] expects 'feature', upload expects detected branch, and a loadNativeSessions test with a repo cwd.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/native-loader.ts",
+      "line": 700,
+      "title": "Modal HEAD discards real recorded branches",
+      "problem": "Native Claude branch is modal over all messages and HEAD is replaced only when the modal value is HEAD. If most lines are HEAD but some carry a real branch, the real branch is ignored and replaced by the resolved current branch. Reachability unconfirmed.",
+      "impact": "Narrow trigger: a session mostly recorded as HEAD with a few real-branch lines. Reachability unconfirmed.",
+      "recommendation": "Take the modal over sanitized branches and use HEAD resolution only when none remain.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sources/sessions-source.ts",
+      "line": 37,
+      "title": "Unconfirmed side effects in tracked-session branch handling",
+      "problem": "The branch filter is dropped before loadSessions and re-applied afterwards. Tracked HEAD sessions resolve with bound = dir, so a repo subfolder cwd loses its branch. resolveHeadBranches mutates loader objects, and loadOtelSessions became async with unseen callers. None of this was opened.",
+      "impact": "Reachability unconfirmed; possible lost branch values or a Promise reaching a sync caller.",
+      "recommendation": "Verify loadSessions has no other branch-dependent logic, that all loadOtelSessions callers await it, and that resolveHeadBranches resolves the repo root.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/project-root.ts",
+      "line": 41,
+      "title": "Fragile containment and path comparison",
+      "problem": "isUnder (session-git-resolver.ts:36) and findRepoRoot use rel.startsWith('..'), which misreads a child dir named like '..cache'. Paths are compared as raw strings with no normalization, so trailing slashes or symlinked homes can defeat current === stopBound.",
+      "impact": "Narrow trigger: a directory named with a leading '..' or an unnormalized bound. Falls back to an unbounded walk or an unresolved project.",
+      "recommendation": "Use rel === '..' || rel.startsWith('..' + sep) and resolve/realpath both bounds before comparing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: valid transcript cwd inside repo R shows project = R's root",
+      "status": "pass",
+      "notes": "Covered by otel-loader and native-loader git tests."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: no agent-reported cwd keeps recorded parent path as project",
+      "status": "pass",
+      "notes": "Fallback unchanged."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: recorded HEAD exports as real branch of effective dir's repo, else empty",
+      "status": "pass",
+      "notes": "isHeadLiteral/sanitizeBranch applied across loaders."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: subfolder/worktree/submodule resolves to repo root; .git above the stop bound is ignored",
+      "status": "partial",
+      "notes": "Recorded bound never passed by otel/native loaders; non-home dirs walk to filesystem root."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: export does not modify stored session files or transcripts",
+      "status": "pass",
+      "notes": "Only in-memory data mutated."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: relative/missing/non-directory cwd skipped, nothing thrown",
+      "status": "pass",
+      "notes": "validDirectory guards."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: project and branch filters match resolved values",
+      "status": "pass",
+      "notes": "Filter applied after HEAD replacement."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: git failure/timeout falls back to recorded values, one lookup per directory",
+      "status": "partial",
+      "notes": "Catch returns {project: dir}, discarding found root and recorded values."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: newly stored Claude gitBranch is never HEAD",
+      "status": "pass",
+      "notes": "sanitizeBranch at all listed write points."
+    },
+    {
+      "kind": "spec",
+      "item": "Project walk bound: recorded dir else home; never take .git above bound",
+      "status": "partial",
+      "notes": "Recorded bound not wired in loaders; non-home unbounded."
+    },
+    {
+      "kind": "spec",
+      "item": "Granularity: branch per delta from that delta's directory when known",
+      "status": "partial",
+      "notes": "Branch resolved once per session directory."
+    },
+    {
+      "kind": "spec",
+      "item": "Git failure or timeout falls back to recorded value and never fails export",
+      "status": "partial",
+      "notes": "Never throws, but fallback is not the recorded value."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in range match <type>(<scope>): <subject>; types feat/fix and scope analytics are allowed, subjects under 100 chars, imperative"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "src/utils/session-git-resolver.ts and the changed hunks use .js import extensions or the @/ alias, explicit return types on exports, logger.debug rather than console, functions under 50 lines; no documented rule broken"
+    },
+    {
+      "kind": "security",
+      "status": "fail",
+      "notes": "security-practices.md treats any rewrite of X-CodeMie-Branch/Project/Repository attribution, or of its derivation source, as CRITICAL needing security-review sign-off; none recorded in commits."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance is partial on AC4 and AC8 and the spec's bound, fallback and per-delta granularity requirements, and standards security fails for missing sign-off on branch attribution changes. Reachability was confirmed only for the walk bound, the resolver catch and the metrics fallback, so the native-loader and sessions-source items were not opened (confidence low). 4 advisory findings are included in the total of 8, 0 deferred, 4 dismissed as below-floor.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change"
+    ]
+  }
+}
