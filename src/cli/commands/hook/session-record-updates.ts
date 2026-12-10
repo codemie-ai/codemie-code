@@ -58,15 +58,16 @@ function claudeTranscriptPresent(transcriptPath: string): boolean {
  * read it from the record. A record that already carries a path keeps it. Called by SessionEnd under the
  * record's reconcile lock (the handler holds it), so its save needs none of its own.
  */
-export async function recordLocatedTranscript(record: Session, transcriptPath: string | undefined): Promise<void> {
-  if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return;
+export async function recordLocatedTranscript(record: Session, transcriptPath: string | undefined): Promise<boolean> {
+  if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return false;
   // Claude's announced path may name a file it never wrote: match only a transcript that is on disk
   if (record.agentName === 'claude' && !claudeTranscriptPresent(transcriptPath)) {
     logger.warn('[hook:SessionEnd] Claude transcript is still absent; correlation stays pending and metrics may be missing');
-    return;
+    return false;
   }
   record.correlation = { ...record.correlation, status: 'matched', agentSessionFile: transcriptPath };
   await (await sessionStore()).saveSession(record);
+  return true;
 }
 
 /**
@@ -84,13 +85,9 @@ export async function recordPendingTranscript(
 ): Promise<void> {
   try {
     if (!transcriptPath || isSharedTranscriptStore(transcriptPath)) return;
-    let present = false;
-    try {
-      present = transcriptExists(transcriptPath);
-    } catch {
-      present = false;
-    }
-    if (!present) return;
+    // One presence rule with recordLocatedTranscript: only a confirmed-missing file keeps the record
+    // pending; an unreadable-but-existing one (EACCES/EIO) counts as present.
+    if (!claudeTranscriptPresent(transcriptPath)) return;
 
     let release: (() => Promise<void>) | undefined;
     if (!options.holdsReconcileLock) {
@@ -118,8 +115,11 @@ export async function recordPendingTranscript(
       ) {
         return;
       }
-      await recordLocatedTranscript(record, transcriptPath);
-      logger.debug(`[hook] Session ${sessionId} matched to its transcript`, ...sanitizeLogArgs({ transcriptPath }));
+      if (await recordLocatedTranscript(record, transcriptPath)) {
+        logger.debug(`[hook] Session ${sessionId} matched to its transcript`, ...sanitizeLogArgs({ transcriptPath }));
+      } else {
+        logger.debug(`[hook] Session ${sessionId} not matched: transcript not recorded`, ...sanitizeLogArgs({ transcriptPath }));
+      }
     } finally {
       await release?.().catch((error: unknown) => {
         logger.warn(`[hook] lock of ${sessionId} not released: ${error instanceof Error ? error.message : String(error)}`);

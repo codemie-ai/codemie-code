@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { Session } from '@/agents/core/session/types.js';
@@ -150,6 +150,18 @@ describe('recordPendingTranscript', () => {
     expect(acquirePidLock).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it('treats an unreadable transcript as present, like the SessionEnd path', async () => {
+    const { recordPendingTranscript } = await import('../session-record-updates.js');
+    const unreadable = join(dir, 'unreadable.jsonl');
+    writeFileSync(unreadable, '{}\n');
+    chmodSync(unreadable, 0o000);
+    loadSession.mockResolvedValue(record('claude'));
+    await recordPendingTranscript('rec-1', unreadable, options, 'native-1');
+    chmodSync(unreadable, 0o600);
+    expect(saveSession).toHaveBeenCalledTimes(1);
+    expect(saveSession.mock.calls[0][0].correlation).toMatchObject({ status: 'matched', agentSessionFile: unreadable });
   });
 
   it('ignores a non-claude record', async () => {
