@@ -51,7 +51,7 @@ const HOME = process.env.CODEMIE_HOME || path.join(os.homedir(), '.codemie');
 declare const __CODEMIE_FALLBACK_PRICES__: string | undefined;
 // Replaced by esbuild `define` with the date of that file (a string); absent outside the bundle. It
 // lets the cost-cache key be built without parsing the card.
-declare const __CODEMIE_PRICE_DATE__: string | undefined;
+declare const __CODEMIE_PRICE_SIGNATURE__: string | undefined;
 
 const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 // Bump when the cached shape or the cost formula changes, to discard pre-upgrade entries.
@@ -138,12 +138,13 @@ export function readStatuslinePrices(opts: PriceSourceOptions = {}): ReturnType<
 
 /**
  * Identity of the price card {@link readStatuslinePrices} builds, without parsing it: the date of the
- * file it was taken from (a separate build-time constant in the bundle, so the card itself is not
- * parsed). Part of the cost cache key, so a new release's prices re-price a cached session.
+ * file it was taken from plus a hash of its packed rows (a separate build-time constant in the
+ * bundle, so the card itself is not parsed). Part of the cost cache key, so any change of a price,
+ * a new release's included, re-prices a cached session.
  */
 export function statuslinePriceSignature(opts: PriceSourceOptions = {}): string {
   if ('fallback' in opts) return opts.fallback ? opts.fallback.sourceDate : 'none';
-  return typeof __CODEMIE_PRICE_DATE__ === 'undefined' ? 'none' : __CODEMIE_PRICE_DATE__;
+  return typeof __CODEMIE_PRICE_SIGNATURE__ === 'undefined' ? 'none' : __CODEMIE_PRICE_SIGNATURE__;
 }
 
 // Both sides of the lookup must be folded the same way: the id through canonicalizeModelId(), the

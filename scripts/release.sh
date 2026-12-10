@@ -123,13 +123,23 @@ elif command -v gh >/dev/null 2>&1; then
 fi
 
 # Bundled LiteLLM prices: the CLI downloads no prices at run time, so a release is the
-# moment they are refreshed. Skipped when the prices were already refreshed since the
-# last tag (a resumed release), so a rerun does not move them again.
+# moment they are refreshed. Skipped only when the bundled prices are at most
+# PRICES_REUSE_DAYS old (a resumed release), so a rerun does not move them again. This looks at
+# the source_date of the bundled file, not at git history: a price commit that landed after the
+# last tag (a merged PR) must not stand in for the release's own refresh.
+# PRICES_MAX_AGE_DAYS is the age npm publish refuses (prepublishOnly), checked before the tag.
 PRICES_FILES="src/utils/litellm/model_prices.json src/utils/litellm/model_prices.source.json"
+PRICES_REUSE_DAYS=1
+PRICES_MAX_AGE_DAYS=14
 PRICES_UPDATED="false"
-if [[ -n "$LATEST_TAG" ]] && [[ -n "$(git log "$LATEST_TAG"..HEAD --oneline -- src/utils/litellm/model_prices.source.json)" ]]; then
+if [[ "$VERSION_UPDATED" == "true" || "$VERSION_COMMITTED" == "true" || "$TAG_EXISTS" == "true" ]]; then
+    # A release already under way (resumed on a later day): a new prices commit would land after the
+    # version bump or the tag, so the tag would not carry it. The 14-day check below still applies.
     PRICES_UPDATED="true"
-    echo "✅ Bundled LiteLLM prices already updated since $LATEST_TAG"
+    echo "✅ Release $VERSION is already under way, bundled LiteLLM prices are left as they are"
+elif node scripts/check-litellm-prices.mjs --max-age-days "$PRICES_REUSE_DAYS" >/dev/null 2>&1; then
+    PRICES_UPDATED="true"
+    echo "✅ Bundled LiteLLM prices are fresh (at most $PRICES_REUSE_DAYS day old)"
 else
     echo "⏭️  Bundled LiteLLM prices need to be updated"
 fi
@@ -207,14 +217,20 @@ if [[ "$PRICES_UPDATED" == "false" ]]; then
         printf "\033[31m❌ Price update failed — nothing was committed. Fix it and run the release again.\033[0m\n"
         exit 1
     }
-    npm run prices:check || exit 1
     git add $PRICES_FILES
-    git commit -m "chore(analytics): update bundled LiteLLM prices
+    # --only: whatever else is staged stays out of the prices commit
+    git commit --only -m "chore(analytics): update bundled LiteLLM prices
 
-🤖 Generated with release script" || {
+🤖 Generated with release script" -- $PRICES_FILES || {
         echo "⚠️  Nothing to commit for prices (unchanged upstream?), continuing..."
     }
 fi
+
+# Same rule as npm publish (prepublishOnly): fail now, before the tag, not after it
+node scripts/check-litellm-prices.mjs --max-age-days "$PRICES_MAX_AGE_DAYS" || {
+    printf "\033[31m❌ Bundled prices are not fit to publish — run npm run prices:update.\033[0m\n"
+    exit 1
+}
 
 # Update version in package.json and package-lock.json
 echo "📝 Updating package versions..."

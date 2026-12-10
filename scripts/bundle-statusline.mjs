@@ -20,6 +20,7 @@ import * as esbuild from 'esbuild';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
+import { createHash } from 'crypto';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
@@ -29,8 +30,9 @@ const rootDir = join(__dirname, '..');
 // nothing is downloaded at run time. It holds every priced row of that file, not only Claude's: a
 // session can run any model through the router, and the statusline must price it as the analytics
 // report does. Rows are packed to their price fields. CodeMie's own rows (CODEMIE_PRICES) are
-// compiled into the bundle from litellm-rows.ts. The file's date is also defined on its own
-// (__CODEMIE_PRICE_DATE__), so the cost-cache key is built without parsing the card.
+// compiled into the bundle from litellm-rows.ts. The card's signature (its date plus a hash of the
+// packed rows) is also defined on its own (__CODEMIE_PRICE_SIGNATURE__), so the cost-cache key is
+// built without parsing the card and changes whenever any price in it does.
 // The bundled file is read directly (never through loadLiteLlmPrices()). Runs after `tsc`, which is
 // where dist/utils/litellm-rows.js comes from (see the `build` script).
 const rowsModule = join(rootDir, 'dist/utils/litellm-rows.js');
@@ -48,7 +50,9 @@ const { source_date: sourceDate } = JSON.parse(readFileSync(join(litellmDir, 'mo
 if (typeof sourceDate !== 'string' || !isUsableLiteLlmFile(allRows)) {
   throw new Error(`Cannot embed the fallback prices: ${litellmDir} holds no usable LiteLLM price file`);
 }
-const fallbackPrices = { sourceDate, rows: packLiteLlmRows(allRows) };
+const packedRows = packLiteLlmRows(allRows);
+const fallbackPrices = { sourceDate, rows: packedRows };
+const priceSignature = `${sourceDate}+${createHash('sha256').update(JSON.stringify(packedRows)).digest('hex').slice(0, 12)}`;
 
 await esbuild.build({
   entryPoints: [join(rootDir, 'src/agents/plugins/claude/plugin/statusline.ts')],
@@ -60,7 +64,7 @@ await esbuild.build({
   tsconfig: join(rootDir, 'tsconfig.json'),
   define: {
     __CODEMIE_FALLBACK_PRICES__: JSON.stringify(JSON.stringify(fallbackPrices)),
-    __CODEMIE_PRICE_DATE__: JSON.stringify(sourceDate),
+    __CODEMIE_PRICE_SIGNATURE__: JSON.stringify(priceSignature),
   },
   logLevel: 'info',
 });
