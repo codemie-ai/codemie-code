@@ -285,9 +285,15 @@ interface ReplaceState {
 }
 
 /** Undoes a `register` that was reached: removes what it left under the new name and puts back
- * the foreign task it replaced, when there is a copy. */
+ * the foreign task it replaced, when there is a copy. `register` can fail before it removes the
+ * old job (writing the task XML or making directories), so a confirmed foreign task that still
+ * reads as foreign was never replaced and is left as it is. */
 async function undoRegister(deps: InstallDeps, state: ReplaceState): Promise<void> {
   const { newName, overwritten } = state;
+  if (state.foreignConfirmed && (await classifyScheduler(deps.schedulerFor(newName), false)) === 'foreign-readable') {
+    deps.print(`The task "${newName}" was not changed.`);
+    return;
+  }
   await deps.schedulerFor(newName).unregister().catch(() => undefined);
 
   if (overwritten !== null) {
