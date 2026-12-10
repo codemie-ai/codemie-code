@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 1, "label": "XS" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 7,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "Three documentation files (README.md, docs/AGENTS.md, docs/AUTHENTICATION.md) modified, 33 insertions, no deletions, no new files." },
+    { "dimension": "component_scope", "reason": "Docs-only change; no code components or layer boundaries touched." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
