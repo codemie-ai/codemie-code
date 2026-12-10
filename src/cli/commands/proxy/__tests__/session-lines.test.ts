@@ -223,7 +223,7 @@ describe('projectSessionLines', () => {
     m.stops.set(recordKey('api', 'owner', 'rejected'), 'consent_invalid');
     const lines = byId(await projectSessionLines());
     expect(lines.rejected).toMatchObject({ state: 'rejected', reason: 'consent_invalid' });
-    expect(lines.unreadable).toMatchObject({ state: 'not_sent', reason: 'publication_stopped' });
+    expect(lines.unreadable).toMatchObject({ state: 'stopped', reason: 'publication_stopped' });
   });
 
   it('lists a session the spool still holds with nothing unsent: no state, with its last delivery', async () => {
@@ -319,5 +319,14 @@ describe('renderSessionLines', () => {
     const [unknown] = renderSessionLines({ lines: [line('s2')], olderDaemon: false }, { doctor: false });
     expect(unknown).toContain('unknown');
     expect(unknown).toContain('Not sent yet');
+  });
+
+  // EPMCDME-18825: a final local stop never reads as data on its way, in status as in doctor.
+  it.each([false, true])('prints a stopped session with its stop code (doctor: %s)', async (doctor) => {
+    const { renderSessionLines } = await import('../session-lines.js');
+    const [text] = renderSessionLines({ lines: [line('s1', { state: 'stopped', reason: 'response_unverified' })], olderDaemon: false }, { doctor });
+    expect(text).toContain('Stopped (response_unverified)');
+    expect(text).not.toContain('Not sent yet');
+    expect(text).not.toContain('Rejected by backend');
   });
 });

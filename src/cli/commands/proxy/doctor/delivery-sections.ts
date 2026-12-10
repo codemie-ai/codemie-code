@@ -62,6 +62,9 @@ const sessionCount = (entry: HoldReasonEntry, counts: StateCounts): string => {
   return count > 0 ? ` (${count} session(s))` : '';
 };
 
+/** The hold of a session whose publication stopped for good: reported as its own warning, not as an `On hold` row. */
+const STOPPED_HOLD = 'publication_stopped';
+
 /** The indent of a hint under its line in `HealthCheckFormatter.printDetail`; the hint mechanism carries one line only. */
 const HOLD_LINE_INDENT = '      ';
 
@@ -84,7 +87,7 @@ function unsentDataMessage(
     .filter(([reason]) => heldReasons.some(([held]) => held === reason))
     .flatMap(([, entry]) => [`${HOLD_LINE_INDENT}On hold: ${entry.text}${sessionCount(entry, counts)}`, `${HOLD_LINE_INDENT}Fix: ${entry.fix}`]);
   const unexplained = heldReasons
-    .filter(([reason]) => !(reason in HOLD_REASONS))
+    .filter(([reason]) => !(reason in HOLD_REASONS) && reason !== STOPPED_HOLD)
     .map(([reason, bytes]) => `${HOLD_LINE_INDENT}On hold: ${reason.replace(/_/g, ' ')} (${formatBytes(bytes)})`);
   const blocks = [...remedied, ...unexplained];
   return [`Unsent data: ${formatBytes(pendingBytes)} (all sessions on this machine)${held}`, ...blocks].join('\n');
@@ -116,12 +119,34 @@ function dropSection(drop: LatestDrop): Sections[number] {
   };
 }
 
-/** The facts under the verdict: unsent data, the next retry and its error, the newest drop. */
+/**
+ * Data held in sessions whose publication stopped for good (a backend refusal, an answer the proxy could not verify, a
+ * changed scope): it is never sent and is deleted at the retention bound. Named on a line of its own, so it no longer
+ * hides in the `On hold` total under a healthy verdict. `info`, not `warn`: nothing the user runs clears it, and a warning
+ * would keep `proxy status` printing "Issues found" until retention deletes the data.
+ */
+function stoppedSection(health: DeliveryHealth): Sections[number] | undefined {
+  const bytes = health.incomplete ? 0 : (health.heldByReason?.[STOPPED_HOLD] ?? 0);
+  if (bytes <= 0) return undefined;
+  return {
+    id: 'delivery',
+    status: 'info',
+    message: `Stopped sessions: ${formatBytes(bytes)} will not be sent`,
+    hint: renderHint({
+      reason: 'publication of these sessions stopped for good and their data is deleted at the retention limit; new sessions are sent normally',
+      action: 'the session lines of this report show the stop reason of each',
+    }),
+  };
+}
+
+/** The facts under the verdict: unsent data, stopped sessions, the next retry and its error, the newest drop. */
 function deliveryDetails(health: DeliveryHealth, counts: StateCounts): Sections {
   const details: Sections = [];
   if (!health.incomplete) {
     details.push({ id: 'delivery', status: 'info', message: unsentDataMessage(health.pendingBytes, health.heldBytes, health.heldByReason, counts) });
   }
+  const stopped = stoppedSection(health);
+  if (stopped) details.push(stopped);
   if (health.sendFailure) {
     // The daemon retries on its next tick, so a time that has come reads as due, never as a past date.
     const { nextAt, detail } = health.sendFailure;
