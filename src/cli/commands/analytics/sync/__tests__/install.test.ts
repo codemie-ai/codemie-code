@@ -990,6 +990,34 @@ describe('runInstall — restoring an overwritten foreign task', () => {
     expect(harness.printed.join('\n')).not.toMatch(/cannot be restored/i);
   });
 
+  it('win32-shaped save: restores the task from its saved XML and says it was restored', async () => {
+    const savedXml: SavedJobDefinition = { files: [], enabled: true, windowsTaskXml: Buffer.from([0xff, 0xfe, 0x3c, 0x00]) };
+    const extra = { ...failingRegister(), saveDefinition: vi.fn(async () => savedXml) };
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({ schedulerFor });
+
+    expect(await runInstall({ ...VALID_OPTS, force: true }, harness.deps)).toBe(1);
+
+    expect(byName.get(DEFAULT_NAME)!.restoreDefinition).toHaveBeenCalledWith(savedXml);
+    expect(harness.printed.join('\n')).toMatch(new RegExp(`task "${DEFAULT_NAME}".*was restored`, 'i'));
+  });
+
+  it('prints why the task could not be restored when the restore throws', async () => {
+    const extra = {
+      ...failingRegister(),
+      saveDefinition: vi.fn(async () => SAVED),
+      restoreDefinition: vi.fn(async () => {
+        throw new Error('schtasks /Create failed: needs a password');
+      }),
+    };
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({ schedulerFor });
+
+    expect(await runInstall({ ...VALID_OPTS, force: true }, harness.deps)).toBe(1);
+
+    expect(harness.printed.join('\n')).toMatch(/could not be restored: schtasks \/Create failed: needs a password/);
+  });
+
   it('puts the foreign task back when writing the settings fails', async () => {
     const extra = { saveDefinition: vi.fn(async () => SAVED) };
     const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });

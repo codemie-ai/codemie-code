@@ -1,3 +1,4 @@
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -730,12 +731,71 @@ describe('saveDefinition and restoreDefinition', () => {
     expect(await linux.saveDefinition()).toBeNull();
   });
 
-  it('win32: never saves a definition', async () => {
-    const { exec, calls } = fakeExec([]);
-    const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
+  describe('win32', () => {
+    // UTF-16 LE with a BOM, plus a byte that would not survive a decode and re-encode.
+    const XML_BYTES = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<Task>caf\u00e9</Task>', 'utf16le'), Buffer.from([0x00, 0xd8])]);
+    const queried = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, stdout: 'ignored', stderr: '', stdoutBytes: XML_BYTES, ...over });
 
-    expect(await scheduler.saveDefinition()).toBeNull();
-    expect(calls).toHaveLength(0);
+    it('saves the exact bytes of the task XML', async () => {
+      const calls: Array<{ command: string; args: string[]; options?: { rawStdout?: boolean } }> = [];
+      const exec = (async (command: string, args: string[] = [], options?: { rawStdout?: boolean }) => {
+        calls.push({ command, args, options });
+        return queried();
+      }) as unknown as typeof realExec;
+      const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task');
+
+      const saved = await scheduler.saveDefinition();
+
+      expect(saved?.windowsTaskXml?.equals(XML_BYTES)).toBe(true);
+      expect(calls).toEqual([{ command: 'schtasks', args: ['/Query', '/TN', 'My Task', '/XML'], options: { rawStdout: true } }]);
+    });
+
+    it('returns null when the query fails, exits non-zero or returns no bytes', async () => {
+      const save = (r: ExecResult | Error) =>
+        createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), WINDOWS_TASK_NAME).saveDefinition();
+      await expect(save(new Error('spawn'))).resolves.toBeNull();
+      await expect(save(queried({ code: 1 }))).resolves.toBeNull();
+      await expect(save(queried({ stdoutBytes: undefined }))).resolves.toBeNull();
+      await expect(save(queried({ stdoutBytes: Buffer.alloc(0) }))).resolves.toBeNull();
+    });
+
+    it('restores by writing the identical bytes to its own temp file and importing them', async () => {
+      const { exec, calls } = fakeExec([OK]);
+      const fs = fakeFs();
+      const scheduler = createScheduler(baseDeps('win32', exec, fs), 'My Task');
+
+      await scheduler.restoreDefinition({ files: [], enabled: true, windowsTaskXml: XML_BYTES });
+
+      expect(fs.writes).toHaveLength(1);
+      const { path, data } = fs.writes[0];
+      expect(Buffer.isBuffer(data) && data.equals(XML_BYTES)).toBe(true);
+      expect(path).not.toBe(join(tmpdir(), 'codemie-analytics-sync-task.xml'));
+      expect(calls).toEqual([{ command: 'schtasks', args: ['/Create', '/XML', path, '/TN', 'My Task', '/F'] }]);
+      expect(fs.removed).toEqual([path]);
+    });
+
+    it('throws with the schtasks output when the import fails, and still cleans up', async () => {
+      const fs = fakeFs();
+      const scheduler = createScheduler(
+        baseDeps('win32', fakeExec([{ code: 1, stdout: '', stderr: 'ERROR: account needs a password' }]).exec, fs),
+        'My Task'
+      );
+
+      await expect(scheduler.restoreDefinition({ files: [], enabled: true, windowsTaskXml: XML_BYTES })).rejects.toThrow(
+        /account needs a password/
+      );
+      expect(fs.removed).toHaveLength(1);
+    });
+
+    it('tolerates a failed cleanup of the temp file', async () => {
+      const fs = fakeFs();
+      fs.rm = async () => {
+        throw new Error('EBUSY');
+      };
+      const scheduler = createScheduler(baseDeps('win32', fakeExec([OK]).exec, fs), 'My Task');
+
+      await expect(scheduler.restoreDefinition({ files: [], enabled: true, windowsTaskXml: XML_BYTES })).resolves.toBeUndefined();
+    });
   });
 });
 

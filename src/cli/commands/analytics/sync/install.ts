@@ -373,7 +373,7 @@ async function restorePreviousInstall(
 }
 
 /** Keeps a copy of the foreign task the user confirmed overwriting, so a failed install can put
- * it back. When no copy can be made (win32, or the definition cannot be read) says so before
+ * it back. When no copy can be made (the definition cannot be read) says so before
  * anything is overwritten and returns `null`. */
 async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<SavedJobDefinition | null> {
   const saved = await deps.schedulerFor(name).saveDefinition().catch(() => null);

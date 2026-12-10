@@ -119,9 +119,13 @@ export type TaskPresence = 'present' | 'absent' | 'unknown';
 
 /** A job's definition files as found on disk, kept so a failed install can put the job back. */
 export interface SavedJobDefinition {
+  /** darwin plist, or linux service and timer; empty on win32. */
   files: Array<{ path: string; content: string }>;
-  /** Whether the job was enabled when saved. */
+  /** Whether the job was enabled when saved. On win32 the task XML carries its own state. */
   enabled: boolean;
+  /** win32 only: the task XML exactly as `schtasks /Query /XML` returned it (UTF-16 LE with a
+   * BOM), kept as raw bytes so importing it back is lossless. */
+  windowsTaskXml?: Buffer;
 }
 
 export interface Scheduler {
@@ -134,10 +138,11 @@ export interface Scheduler {
   /** The argv (`[node, entry, ...args]`) the registered job runs, or `null` when it cannot be
    * read or parsed. Never throws. */
   readJobArgs(): Promise<string[] | null>;
-  /** A copy of the job's definition files (darwin plist, linux service and timer), or `null`
-   * when they cannot be read or the platform keeps no such files (win32). Never throws. */
+  /** A copy of the job's definition (darwin plist, linux service and timer, win32 task XML), or
+   * `null` when it cannot be read. Never throws. */
   saveDefinition(): Promise<SavedJobDefinition | null>;
-  /** Writes a saved definition back and enables the job again when it was enabled. */
+  /** Writes a saved definition back and enables the job again when it was enabled (win32:
+   * imports the saved task XML). Throws when the platform rejects it. */
   restoreDefinition(saved: SavedJobDefinition): Promise<void>;
 }
 
@@ -171,6 +176,12 @@ function linuxTimerPath(deps: SchedulerDeps, name: string): string {
  * a single `register()` call and the real OS tmpdir is always writable. */
 function windowsTaskXmlPath(): string {
   return join(tmpdir(), 'codemie-analytics-sync-task.xml');
+}
+
+/** Temp file a win32 restore imports the saved task XML from. Not the file `register` uses, so
+ * a registration and a restore never share one. */
+function windowsRestoreXmlPath(): string {
+  return join(tmpdir(), 'codemie-analytics-sync-task-restore.xml');
 }
 
 function errorDetail(err: unknown): string {
@@ -480,6 +491,33 @@ async function readJobArgs(deps: SchedulerDeps, name: string): Promise<string[] 
   }
 }
 
+/** The task's XML as raw bytes, or `null` when the query fails or returns nothing. */
+async function saveWindowsDefinition(deps: SchedulerDeps, name: string): Promise<SavedJobDefinition | null> {
+  try {
+    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], { rawStdout: true });
+    if (result.code !== 0 || !result.stdoutBytes || result.stdoutBytes.length === 0) {
+      return null;
+    }
+    return { files: [], enabled: true, windowsTaskXml: result.stdoutBytes };
+  } catch {
+    return null;
+  }
+}
+
+async function restoreWindowsDefinition(deps: SchedulerDeps, name: string, xml: Buffer): Promise<void> {
+  const xmlPath = windowsRestoreXmlPath();
+  await deps.fs.writeFile(xmlPath, xml);
+  try {
+    const create = await deps.exec('schtasks', ['/Create', '/XML', xmlPath, '/TN', name, '/F']);
+    if (create.code !== 0) {
+      const output = commandOutput(create);
+      throw new SyncSchedulerRegisterError(`schtasks /Create failed: ${output}`, output);
+    }
+  } finally {
+    await deps.fs.rm(xmlPath, { force: true }).catch(() => undefined);
+  }
+}
+
 async function saveDefinition(deps: SchedulerDeps, name: string): Promise<SavedJobDefinition | null> {
   let paths: string[];
   switch (deps.platform) {
@@ -489,6 +527,8 @@ async function saveDefinition(deps: SchedulerDeps, name: string): Promise<SavedJ
     case 'linux':
       paths = [linuxServicePath(deps, name), linuxTimerPath(deps, name)];
       break;
+    case 'win32':
+      return saveWindowsDefinition(deps, name);
     default:
       return null;
   }
@@ -504,6 +544,13 @@ async function saveDefinition(deps: SchedulerDeps, name: string): Promise<SavedJ
 }
 
 async function restoreDefinition(deps: SchedulerDeps, name: string, saved: SavedJobDefinition): Promise<void> {
+  if (deps.platform === 'win32') {
+    if (!saved.windowsTaskXml) {
+      throw new SyncSchedulerRegisterError('no saved task XML to import', '');
+    }
+    return restoreWindowsDefinition(deps, name, saved.windowsTaskXml);
+  }
+
   for (const file of saved.files) {
     await deps.fs.mkdir(dirname(file.path), { recursive: true });
     await deps.fs.writeFile(file.path, file.content, { encoding: 'utf-8' });
