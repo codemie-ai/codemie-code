@@ -88,6 +88,28 @@ export const LOCAL_FALLBACK_PRICES: Readonly<Record<string, RawPrice>> = {
   },
   // Gemini 3 Flash: LiteLLM has only Kyma and Replicate rows, which disagree with each other.
   'gemini-3-flash': { input: 5e-7, output: 3e-6, cache_read: 5e-8, origin: 'local', estimated: true },
+  // Kimi K3 as Kimi Code logs it (the bare id `k3`); LiteLLM has no row under that name.
+  k3: { input: 3e-6, output: 1.5e-5, cache_read: 3e-7, cache_write: 3e-6, cache_write_1h: 6e-6, origin: 'local', estimated: true },
+  // Anthropic's `-0` aliases and the family-first Sonnet 3.7 id: LiteLLM keys them only as dated or
+  // version-first ids, which the lookup does not derive from these spellings.
+  'claude-sonnet-4-0': {
+    input: 3e-6, output: 1.5e-5, cache_read: 3e-7, cache_write: 3.75e-6, cache_write_1h: 6e-6, origin: 'local', estimated: true,
+  },
+  'claude-opus-4-0': {
+    input: 1.5e-5, output: 7.5e-5, cache_read: 1.5e-6, cache_write: 1.875e-5, cache_write_1h: 3e-5, origin: 'local', estimated: true,
+  },
+  'claude-sonnet-3-7': {
+    input: 3e-6, output: 1.5e-5, cache_read: 3e-7, cache_write: 3.75e-6, cache_write_1h: 6e-6, origin: 'local', estimated: true,
+  },
+  // xAI's bare fast ids: LiteLLM keys only their `-reasoning` / `-non-reasoning` variants.
+  'grok-4-fast': { input: 2e-7, output: 5e-7, cache_read: 5e-8, cache_write: 2e-7, origin: 'local', estimated: true },
+  'grok-4-1-fast': { input: 2e-7, output: 5e-7, cache_read: 5e-8, cache_write: 2e-7, origin: 'local', estimated: true },
+  // Qwen3 Coder as served through CodeMie and Bedrock; no cache pricing is published for them.
+  'qwen3-coder-480b': { input: 4.5e-7, output: 1.5e-6, origin: 'local', estimated: true },
+  'qwen3-coder-480b-a35b-v1': { input: 4.5e-7, output: 1.8e-6, origin: 'local', estimated: true },
+  'qwen3-coder-30b-a3b-v1': { input: 1.5e-7, output: 6e-7, origin: 'local', estimated: true },
+  // GPT-5.3 Codex Spark: LiteLLM has no row; OpenAI bills no separate cache write.
+  'gpt-5-3-codex-spark': { input: 1.75e-6, output: 1.4e-5, cache_read: 1.75e-7, cache_write: 0, origin: 'local', estimated: true },
 };
 
 /**
