@@ -180,8 +180,9 @@ export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmR
  * Converts LiteLLM rows to raw rows: keeps the rows {@link isPricedRow} accepts, each under its
  * own key; adds {@link LOCAL_FALLBACK_PRICES} for the keys no row has; then adds an alias under the
  * part after the last `/` (in table-key form) when no row already has that key. When the provider rows
- * of that bare name disagree on the price, the row {@link consensusKey} picks is used but flagged
- * `estimated`: a bare model name does not say which provider served it, so the figure must not read as an exact match
+ * of that bare name include the model vendor's own row ({@link vendorRowKey}), that row is used as an
+ * exact price. Otherwise, when they disagree on the price, the row {@link consensusKey} picks is used
+ * but flagged `estimated`: a bare model name does not say which provider served it, so the figure must not read as an exact match
  * (leaving the name unpriced would drop most models LiteLLM lists only under a provider).
  */
 export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<string, RawPrice> {
@@ -209,11 +210,53 @@ export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<s
     }
   }
   for (const [alias, keys] of byAlias) {
+    const vendorKey = vendorRowKey(alias, keys);
+    if (vendorKey) {
+      // The model vendor's own row is its list price: exact, not an estimate.
+      out[alias] = out[vendorKey];
+      continue;
+    }
     const first = out[keys[0]];
     const agree = keys.every((key) => rawPricesEqual(out[key], first));
     out[alias] = agree ? first : { ...out[consensusKey(keys, out)], estimated: true };
   }
   return out;
+}
+
+/**
+ * LiteLLM provider prefixes of the vendor that makes a model family, in preference order. A bare
+ * name of the family is priced from the vendor's own row (`moonshot/kimi-k2.6` for `kimi-k2-6`)
+ * when the file has one, rather than from a reseller. Anthropic and OpenAI rows are keyed without a
+ * prefix in LiteLLM, so they never reach this fallback.
+ */
+const VENDOR_PROVIDERS: ReadonlyArray<{ family: RegExp; providers: readonly string[] }> = [
+  { family: /^gemini-/, providers: ['gemini', 'vertex_ai'] },
+  { family: /^grok-/, providers: ['xai'] },
+  { family: /^kimi-/, providers: ['moonshot'] },
+  { family: /^glm-/, providers: ['zai'] },
+  { family: /^minimax-/, providers: ['minimax'] },
+  { family: /^deepseek-/, providers: ['deepseek'] },
+  { family: /^(?:mistral|codestral|devstral|magistral|ministral)-/, providers: ['mistral'] },
+  { family: /^qwen/, providers: ['dashscope'] },
+];
+
+/**
+ * The vendor's own row among a bare name's provider rows: a `<vendor>/<model>` key (one segment
+ * after the prefix, so a reseller path such as `vertex_ai/xai/…` is not the vendor's), the first
+ * vendor prefix in preference order winning. Undefined when the family has no known vendor or the
+ * file carries no row from it.
+ */
+function vendorRowKey(alias: string, sortedKeys: readonly string[]): string | undefined {
+  const vendor = VENDOR_PROVIDERS.find(({ family }) => family.test(alias));
+  if (!vendor) return undefined;
+  for (const provider of vendor.providers) {
+    const key = sortedKeys.find((candidate) => {
+      const parts = candidate.split('/');
+      return parts.length === 2 && parts[0].toLowerCase() === provider;
+    });
+    if (key) return key;
+  }
+  return undefined;
 }
 
 /** How many of the five rates a raw row carries with a non-zero value (a 0 prices nothing). */

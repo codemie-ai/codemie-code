@@ -63,7 +63,8 @@ const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 //    estimate, and such an alias takes the provider row with the most rates.
 // 7: such an alias takes the price most provider rows share, then the most non-zero rates, with
 //    rows grouped by table key (litellm-rows.ts consensusKey()).
-const COST_CACHE_SCHEMA = 7;
+// 8: a bare name takes the model vendor's own row first (litellm-rows.ts vendorRowKey()), exact.
+const COST_CACHE_SCHEMA = 8;
 
 /** The card inlined into the bundle: the bundled LiteLLM file's date and its packed priced rows. */
 export interface FallbackPrices {
