@@ -18,11 +18,25 @@ import type { OpenUsageRequest, TranscriptParseState } from './parse-state.js';
 const USAGE_REQUEST = 'agent.usage.request';
 const SESSION_SUMMARY = 'agent.session.summary';
 
+/** Every non-API-error model the session's requests used, as kept in the parse state. */
+function sessionModels(state: TranscriptParseState): string[] {
+  const models = new Set<string>();
+  for (const request of Object.values<OpenUsageRequest>(state.openRequests)) {
+    if (!request.isApiError && typeof request.model === 'string' && request.model.trim() !== '') {
+      models.add(request.model);
+    }
+  }
+  return [...models];
+}
+
 /**
  * Mutates: puts `price_meta` on the first `agent.usage.request` in `events` when the pass
- * introduces a model not in `state.priceMetaModels`; the meta covers the union of
- * `state.priceMetaModels` and the pass's models. Updates `state.priceMetaModels`, but not when the
- * meta cannot be built: nothing was sent, so the next pass tries again.
+ * introduces a model not in `state.priceMetaModels`. The meta covers every model the session has
+ * used so far — `state.priceMetaModels`, the pass's models and the non-API-error models of
+ * `state.openRequests` — so a parse state saved before `priceMetaModels` existed (a session resumed
+ * after the upgrade) cannot replace the session's meta with one that lacks its older models.
+ * Updates `state.priceMetaModels`, but not when the meta cannot be built: nothing was sent, so the
+ * next pass tries again.
  */
 export function attachPriceMetaToUsage(events: Record<string, unknown>[], state: TranscriptParseState): void {
   const usage = events.filter((event) => event['type'] === USAGE_REQUEST);
@@ -34,15 +48,22 @@ export function attachPriceMetaToUsage(events: Record<string, unknown>[], state:
     .filter((model): model is string => typeof model === 'string')
     .map((model): [string, string | undefined] => [model, undefined]);
   let next: ReturnType<typeof nextPriceMeta>;
+  let meta: PriceMeta | null = null;
   try {
+    // The new-model check runs on the saved coverage only; the payload lists the whole session.
     next = nextPriceMeta(state.priceMetaModels, passEntries);
+    if (next.meta) {
+      const all = new Set([...next.covered, ...sessionModels(state)]);
+      meta = buildPriceMeta([...all].sort().map((model): [string, string | undefined] => [model, undefined]));
+      next = { meta, covered: [...all].sort() };
+    }
   } catch (err) {
     logger.debug('[claude-code-otlp] price_meta skipped: price file unavailable', err);
     return;
   }
   state.priceMetaModels = next.covered;
-  if (next.meta) {
-    usage[0]['price_meta'] = next.meta;
+  if (meta) {
+    usage[0]['price_meta'] = meta;
   }
 }
 
@@ -51,12 +72,7 @@ export function attachPriceMetaToUsage(events: Record<string, unknown>[], state:
  * when none is priceable or the price file cannot be used.
  */
 export function summaryPriceMeta(state: TranscriptParseState): PriceMeta | null {
-  const models = new Set<string>(state.priceMetaModels ?? []);
-  for (const request of Object.values<OpenUsageRequest>(state.openRequests)) {
-    if (!request.isApiError) {
-      models.add(request.model);
-    }
-  }
+  const models = new Set<string>([...(state.priceMetaModels ?? []), ...sessionModels(state)]);
   try {
     return buildPriceMeta([...models].map((model): [string, string | undefined] => [model, undefined]));
   } catch (err) {
