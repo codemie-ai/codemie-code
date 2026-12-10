@@ -607,13 +607,27 @@ describe('exists', () => {
     });
 
     it('is absent when only other tasks are listed, including a longer name with the same prefix', async () => {
-      const { exec } = fakeExec([listing('My Custom Task 2', 'Other')]);
+      const { exec } = fakeExec([listing('My Custom Task 2', 'Other'), FAIL]);
       await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Custom Task').exists()).resolves.toBe('absent');
     });
 
     it('is absent for an empty listing', async () => {
-      const { exec } = fakeExec([{ code: 0, stdout: '', stderr: '' }]);
+      const { exec } = fakeExec([{ code: 0, stdout: '', stderr: '' }, FAIL]);
       await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Custom Task').exists()).resolves.toBe('absent');
+    });
+
+    it('asks by name for a task the code page listing cannot show, and finds it', async () => {
+      // Code page 437 has no U+2019: schtasks lists "Sviat’s sync" as "Sviat?s sync".
+      const name = 'Sviat\u2019s sync';
+      const { exec, calls } = fakeExec([listing('Sviat?s sync'), OK]);
+
+      await expect(createScheduler(baseDeps('win32', exec, fakeFs()), name).exists()).resolves.toBe('present');
+      expect(calls[1]).toEqual({ command: 'schtasks', args: ['/Query', '/TN', name] });
+    });
+
+    it('is unknown when the query by name throws', async () => {
+      const { exec } = fakeExec([listing('Other'), new Error('spawn schtasks ENOENT')]);
+      await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Custom Task').exists()).resolves.toBe('unknown');
     });
 
     it('is unknown when schtasks exits non-zero', async () => {
