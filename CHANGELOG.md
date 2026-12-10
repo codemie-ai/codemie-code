@@ -4,9 +4,14 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- `codemie install codex` installs Codex CLI 0.175.0, and `codemie-codex` requires at least 0.154.0
+
 ### Fixed
 
 - `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
+- `codemie-codex` and `codemie-codex-acp` start on Codex CLI 0.175 instead of exiting with ``unknown configuration field `stream_max_retries` ``: the retry limits are set on the CodeMie model provider, where Codex reads them, and the `max_output_tokens` setting, which Codex does not have, is no longer passed
 
 ## [0.17.7] - 2026-12-09
 
