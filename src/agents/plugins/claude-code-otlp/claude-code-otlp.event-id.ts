@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { canonicalJson } from '@/utils/canonical-json.js';
+import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
 
 /**
  * Deterministic `event_id` templates for the Claude Code adapter.
@@ -25,24 +27,17 @@ function keyed(prefix: string, ...parts: string[]): string | null {
   return parts.every((part) => part.length > 0) ? [prefix, ...parts].join(':') : null;
 }
 
-/** Stable JSON with object keys sorted at every level, so equal content serialises equally. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    const record = value as EventRecord;
-    const entries = Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`);
-    return `{${entries.join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
-}
-
 /** SHA-256 (hex) of {@link canonicalJson} — the content-addressed discriminator. */
 function contentKey(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
+}
+
+/** The summary id's meta part: `[]` without a `price_meta` object, else its discriminator. */
+function priceMetaPart(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || !('models' in value)) {
+    return [];
+  }
+  return [priceMetaDiscriminator(value as PriceMeta)];
 }
 
 const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
@@ -51,11 +46,14 @@ const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
   // must store the newer row (it groups by request id / takes the latest subagent row).
   'agent.usage.request': (payload) => contentKey(payload),
   'agent.subagent.usage': (payload) => contentKey(payload),
+  // A summary re-sent with a changed `price_meta` must be stored again, so its meta key joins the
+  // natural key; without a meta the id is unchanged.
   'agent.session.summary': (payload) =>
     keyed(
       'summary',
       payload['is_final'] === true ? 'final' : 'incremental',
-      str(payload['timestamp']) || str(payload['started_at'])
+      str(payload['timestamp']) || str(payload['started_at']),
+      ...priceMetaPart(payload['price_meta'])
     ),
   'agent.session.compact.done': (payload) => keyed('compact-done', str(payload['timestamp'])),
 };

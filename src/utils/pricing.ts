@@ -1,146 +1,152 @@
 /**
  * Model pricing lookup.
  *
- * Data is the vendored `pricing.json` (sourced from agentlytics). To refresh,
- * re-copy that file. Prices are USD per 1,000,000 tokens. The source uses
- * `cacheWrite`; we expose it as `cacheCreation` to match Claude's terminology.
+ * Data is the LiteLLM price file (`model_prices_and_context_window.json`) loaded by
+ * {@link loadLiteLlmPrices}: the dated copy bundled with the package (never downloaded at run time).
+ * Each row keeps LiteLLM's own values, USD per token, verbatim in {@link ModelPrice.perToken};
+ * the per-1,000,000-token fields (`input`, `output`, `cacheRead`, `cacheCreation`, `cacheWrite1h`)
+ * are read-only views derived from it. A field the file lacks stays `undefined` in both views.
  */
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { getDirname } from './paths.js';
 import { applyBedrockRegionalPremium } from './bedrock-pricing.mjs';
 import { ConfigurationError } from './errors.js';
-import { priceTableKey, resolvePriceKey, type PriceMatch } from './price-resolution.js';
+import { loadLiteLlmPrices, type LiteLlmPriceFile } from './litellm-prices.js';
+import {
+  CODEMIE_PRICES,
+  foldPriceKeys,
+  rawPricesFromLiteLlm,
+  type PerTokenPrice,
+  type PriceOrigin,
+  type RawPrice,
+} from './litellm-rows.js';
+import { logger } from './logger.js';
+import { resolvePriceKey, type PriceMatch } from './price-resolution.js';
 
 export { canonicalizeModelId } from './price-resolution.js';
-
-/** USD per 1,000,000 tokens. */
-export interface ModelPrice {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheCreation: number;
-  cacheWrite1h?: number;
-  /**
-   * Amazon Bedrock's premium for a regional/multi-region endpoint over this model's global one
-   * — present only on rows where Anthropic documents the two-endpoint-type Bedrock pricing
-   * structure (Sonnet 4.5+, Haiku 4.5+, Opus 4.5+ and their dated snapshots). Absent (no premium)
-   * on every older row, since Anthropic does not document this structure applying there. See
-   * isBedrockRegionalPremium()'s own doc comment (bedrock-pricing.mjs) for the source.
-   */
-  bedrockRegionalMultiplier?: number;
-  /**
-   * True when this row is not a directly published rate but an estimate (e.g. a tier-price
-   * carried forward for a model generation with no confirmed pricing yet). Every row's
-   * provenance should be cited in `pricing.json`'s `_meta.sources`/`note`; this flag is what
-   * callers use to surface "estimated" alongside the resolved price rather than presenting it
-   * as authoritative.
-   */
-  estimated?: boolean;
-}
-
-export interface RawPrice {
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  cacheWrite1h?: number;
-  bedrockRegionalMultiplier?: number;
-  estimated?: boolean;
-}
+export type { PerTokenPrice, PriceOrigin, RawPrice } from './litellm-rows.js';
 
 /**
- * CodeMie-specific ids the vendored table will never carry. Merged over the vendored rows
- * in {@link table}, so re-copying `pricing.json` from agentlytics does not silently drop them.
- *
- * `claude-smart-router` is a Switchyard routing alias, not a generation model. The alias bills
- * only the Haiku classifier hop that picks a target; the generation itself is billed against the
- * model the router dispatched to, which arrives in the response body's own `model` field and is
- * priced from its own row. Haiku rates therefore price what this id actually costs — without a
- * row at all, `lookupPrice` returns null and the turn drops out of every cost total.
+ * One model's rates. {@link perToken} is the single source; the per-1,000,000-token fields are
+ * getters derived from it (`perToken × 1e6`), `undefined` when the source field is absent.
  */
-const CODEMIE_PRICES: Record<string, RawPrice> = {
-  'claude-smart-router': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25, cacheWrite1h: 2 },
-};
+export interface ModelPrice {
+  readonly perToken: PerTokenPrice;
+  readonly origin: PriceOrigin;
+  /** USD per 1,000,000 input tokens. */
+  readonly input?: number;
+  /** USD per 1,000,000 output tokens. */
+  readonly output?: number;
+  /** USD per 1,000,000 cache-read tokens. */
+  readonly cacheRead?: number;
+  /** USD per 1,000,000 cache-write (5m TTL) tokens. */
+  readonly cacheCreation?: number;
+  /** USD per 1,000,000 cache-write (1h TTL) tokens. */
+  readonly cacheWrite1h?: number;
+  /**
+   * True when this row is an estimate rather than a published rate. LiteLLM rows never are; kept so
+   * callers can still surface "estimated" for an injected row that sets it.
+   */
+  readonly estimated?: boolean;
+}
 
-const HERE = getDirname(import.meta.url);
+export interface BuildPriceTableOptions {
+  /**
+   * What to do when two raw keys normalize to the same table key with different prices.
+   * `throw` (default) rejects the table; `keep-canonical` keeps the raw key already in normalized
+   * form, else the lexicographically first one.
+   */
+  onConflict: 'throw' | 'keep-canonical';
+}
+
+const PER_TOKEN_FIELDS = ['input', 'output', 'cache_read', 'cache_write', 'cache_write_1h'] as const;
 
 let TABLE: Record<string, ModelPrice> | null = null;
+let TABLE_SOURCE: LiteLlmPriceFile | null = null;
 
-function toModelPrice(p: RawPrice): ModelPrice {
+function perMillion(value: number | undefined): number | undefined {
+  return value === undefined ? undefined : value * 1_000_000;
+}
+
+function toModelPrice(raw: RawPrice): ModelPrice {
+  const perToken: PerTokenPrice = {};
+  for (const field of PER_TOKEN_FIELDS) {
+    if (raw[field] !== undefined) {
+      perToken[field] = raw[field];
+    }
+  }
+  const origin: PriceOrigin = raw.origin ?? 'litellm';
+  const estimated = raw.estimated;
+  // Getters on the literal are own enumerable properties, so JSON.stringify and object spread
+  // still see the per-1M values.
   return {
-    input: p.input ?? 0,
-    output: p.output ?? 0,
-    cacheRead: p.cacheRead ?? 0,
-    cacheCreation: p.cacheWrite ?? 0,
-    cacheWrite1h: p.cacheWrite1h,
-    bedrockRegionalMultiplier: p.bedrockRegionalMultiplier,
-    estimated: p.estimated,
+    perToken,
+    origin,
+    estimated,
+    get input() { return perMillion(perToken.input); },
+    get output() { return perMillion(perToken.output); },
+    get cacheRead() { return perMillion(perToken.cache_read); },
+    get cacheCreation() { return perMillion(perToken.cache_write); },
+    get cacheWrite1h() { return perMillion(perToken.cache_write_1h); },
   };
 }
 
-function pricesEqual(a: ModelPrice, b: ModelPrice): boolean {
-  return (
-    a.input === b.input
-    && a.output === b.output
-    && a.cacheRead === b.cacheRead
-    && a.cacheCreation === b.cacheCreation
-    && a.cacheWrite1h === b.cacheWrite1h
-    && a.bedrockRegionalMultiplier === b.bedrockRegionalMultiplier
-    && a.estimated === b.estimated
-  );
-}
-
 /**
- * Builds the rate card from a bag of raw rows (a parsed `pricing.json`, an injected fixture for
+ * Builds the rate card from a bag of raw rows (the converted LiteLLM file, an injected fixture for
  * tests, or any merge of the two): every key is lowercased and dots are turned to dashes, so
- * `GLM-4.7` and `glm-4-7` land on the same table entry. When two distinct raw keys normalize to
- * the same table key, they must carry identical prices — that is the only way the pricing data
- * itself can declare two spellings of the same model (e.g. `gemini-3.7-flash` / `gemini-3-7-flash`)
- * — otherwise the table is ambiguous and this throws rather than silently picking one.
+ * `GLM-4.7` and `glm-4-7` land on the same table entry. Two distinct raw keys that normalize to the
+ * same table key with identical prices are fine. With different prices the default (`throw`)
+ * rejects the table; `keep-canonical` keeps the raw key that already equals its normalized form,
+ * else the lexicographically first one, and logs both keys at debug level.
  */
-export function buildPriceTable(rows: Record<string, RawPrice>): Record<string, ModelPrice> {
-  const built: Record<string, ModelPrice> = {};
-  for (const [rawKey, raw] of Object.entries(rows)) {
-    if (rawKey.startsWith('_')) {
-      continue; // skip _meta and similar
-    }
-    const key = priceTableKey(rawKey);
-    const price = toModelPrice(raw);
-    const existing = built[key];
-    if (existing && !pricesEqual(existing, price)) {
+export function buildPriceTable(
+  rows: Record<string, RawPrice>,
+  opts: BuildPriceTableOptions = { onConflict: 'throw' },
+): Record<string, ModelPrice> {
+  const folded = foldPriceKeys(rows, ({ rawKey, holder, key, kept }) => {
+    if (opts.onConflict === 'throw') {
       throw new ConfigurationError(
         `[pricing] "${rawKey}" normalizes to key "${key}", which already holds a different price`,
       );
     }
-    built[key] = price;
+    logger.debug(`[pricing] "${rawKey}" and "${holder}" both normalize to "${key}" with different prices; keeping "${kept}"`);
+  });
+  const built: Record<string, ModelPrice> = {};
+  for (const [key, raw] of Object.entries(folded)) {
+    built[key] = toModelPrice(raw);
   }
   return built;
 }
 
 function table(): Record<string, ModelPrice> {
-  if (TABLE) {
+  const file = loadLiteLlmPrices();
+  if (TABLE && TABLE_SOURCE === file) {
     return TABLE;
   }
-  const raw = JSON.parse(readFileSync(join(HERE, 'pricing.json'), 'utf-8')) as Record<string, RawPrice>;
-  TABLE = buildPriceTable({ ...raw, ...CODEMIE_PRICES });
+  TABLE = buildPriceTable({ ...rawPricesFromLiteLlm(file.rows), ...CODEMIE_PRICES }, { onConflict: 'keep-canonical' });
+  TABLE_SOURCE = file;
   return TABLE;
 }
 
 /**
- * The fully built rate card: the vendored table with {@link CODEMIE_PRICES} merged over it and every
- * key lowercased. Exported so consumers that cannot import this module — the standalone Claude
- * statusline, which runs as a detached `node <path>` process — can be handed the same rates rather
- * than a copy of the raw `pricing.json`, which carries none of the CodeMie-only rows.
+ * The fully built rate card: the LiteLLM rows with {@link CODEMIE_PRICES} merged over them and every
+ * key lowercased. The standalone Claude statusline cannot import this module (it pulls the logger);
+ * it builds the same card from the same file through litellm-rows.ts.
  */
 export function priceTable(): Record<string, ModelPrice> {
   return table();
 }
 
+/** `YYYY-MM-DD` of the LiteLLM price file the rate card was built from. */
+export function priceSourceDate(): string {
+  return loadLiteLlmPrices().sourceDate;
+}
+
 /** How {@link resolvePrice} matched an observed model id to a table row. */
 export interface PriceResolution {
   price: ModelPrice;
+  /** The matched row's per-token rates (same object as `price.perToken`). */
+  perToken: PerTokenPrice;
+  origin: PriceOrigin;
   key: string;
   match: PriceMatch;
   estimated: boolean;
@@ -149,14 +155,13 @@ export interface PriceResolution {
 /**
  * Resolves pricing for a model, reporting how it was matched. Returns null when no entry
  * matches (the caller marks the model `unpriced` — never a silent $0, and never a guessed
- * family/tier price). The lookup order (exact, then one snapshot suffix stripped, then a
- * version-first Claude id reordered to family-first) lives in {@link resolvePriceKey}, shared
- * with the Claude statusline so the two can never price the same id differently.
+ * family/tier price). The lookup order (the raw id as-is, then its canonical form exact, then one
+ * snapshot suffix stripped, then a version-first Claude id reordered to family-first) lives in
+ * {@link resolvePriceKey}, shared with the Claude statusline so the two can never price the same
+ * id differently.
  *
- * `model` is also checked, in its original unnormalized form, for a Bedrock region qualifier
- * (see {@link applyBedrockRegionalPremium}) — pass the raw backend id straight through rather
- * than pre-normalizing it, or the premium this exists to detect is invisible by the time it gets
- * here.
+ * Pass the raw backend id straight through rather than pre-normalizing it: a Bedrock/Vertex id
+ * such as `us.anthropic.…` resolves to its own regional LiteLLM row only in its raw form.
  */
 export function resolvePrice(model: string): PriceResolution | null {
   const prices = table();
@@ -164,8 +169,13 @@ export function resolvePrice(model: string): PriceResolution | null {
   if (!hit) {
     return null;
   }
+  // LiteLLM rows carry no bedrockRegionalMultiplier (regional rates come from their own exact
+  // keys, e.g. `us.anthropic.…`), so this is a no-op for them; kept wired for any row that sets one.
+  const price = applyBedrockRegionalPremium(hit.value, model);
   return {
-    price: applyBedrockRegionalPremium(hit.value, model),
+    price,
+    perToken: price.perToken,
+    origin: price.origin,
     key: hit.key,
     match: hit.match,
     estimated: hit.value.estimated ?? false,

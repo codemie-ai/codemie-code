@@ -17,6 +17,8 @@ import http from 'http';
 import https from 'https';
 import { createConnection } from 'node:net';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { isIP } from 'node:net';
@@ -524,7 +526,10 @@ async function getPacResolver(pacUrl: string): Promise<PacFindProxy | undefined>
       // PAC scripts are fetched over plain HTTP from whatever AutoConfigURL
       // points at, so they run inside the QuickJS WASM sandbox rather than
       // Node's `vm` — a hostile PAC cannot reach the host process.
-      const qjs = await QuickJS.create();
+      // quickjs-wasi >= 3 no longer loads its WASM binary itself; the caller
+      // passes the bytes shipped at the `quickjs-wasi/quickjs.wasm` subpath.
+      const wasm = await readFile(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm'));
+      const qjs = await QuickJS.create({ wasm });
       logger.debug('[system-proxy] PAC script loaded', {
         pacOrigin: sanitizedPacForLog(pacUrl),
         bytes: Buffer.byteLength(source),
