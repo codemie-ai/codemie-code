@@ -330,9 +330,12 @@ function priceUsage(
     const computed = resolution ? costBreakdown(usage, resolution.price) : null;
     const breakdown = computed && computed.status !== 'unpriced' ? computed : null;
     const costUSD = breakdown ? breakdown.total : 0;
+    // A fallback rate that priced tokens actually present (partial) is an estimate too: the report
+    // adds that charge to its total, so the banner and the single-session view must say so.
+    const isEstimate = Boolean(breakdown && (resolution?.estimated || breakdown.status === 'partial'));
     if (!breakdown) {
       unpriced.push(model);
-    } else if (resolution?.estimated) {
+    } else if (isEstimate) {
       estimated.push(model);
     }
     perModel.push({
@@ -340,7 +343,7 @@ function priceUsage(
       tokens: usage,
       costUSD,
       unpriced: !breakdown,
-      ...(breakdown && resolution?.estimated && { estimated: true }),
+      ...(isEstimate && { estimated: true }),
       ...(breakdown?.status === 'partial' && { partial: true }),
     });
     sessionTokens = addUsage(sessionTokens, usage);

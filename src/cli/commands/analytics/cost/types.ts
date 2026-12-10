@@ -16,7 +16,10 @@ export interface ModelCost {
   tokens: TokenUsage;
   costUSD: number; // 0 when unpriced
   unpriced: boolean; // true when no pricing entry matched
-  /** True when the matched pricing row is flagged as an estimate, not a confirmed published price. */
+  /**
+   * True when the cost is an estimate: the matched pricing row is flagged as one (not a confirmed
+   * published price), or a fallback rate priced tokens that are present (see `partial`).
+   */
   estimated?: boolean;
   /** True when the model runs locally (e.g. a non-cloud Ollama model) — priced at $0, not unpriced. */
   local?: boolean;
@@ -220,6 +223,6 @@ export interface CostSummary {
   pricedSessions: number;
   totalSessions: number;
   unpricedModels: string[]; // distinct models seen without a pricing entry
-  estimatedModels: string[]; // distinct models priced from a tier-estimate row (ModelPrice.estimated)
+  estimatedModels: string[]; // distinct models priced from a tier-estimate row (ModelPrice.estimated) or with a fallback rate (partial)
   localModels: string[]; // distinct locally-served models (e.g. non-cloud Ollama) priced at $0
 }
