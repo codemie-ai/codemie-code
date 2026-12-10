@@ -230,12 +230,18 @@ if [[ "$PRICES_UPDATED" == "false" ]]; then
         exit 1
     }
     git add $PRICES_FILES
-    # --only: whatever else is staged stays out of the prices commit
-    git commit --only -m "chore(analytics): update bundled LiteLLM prices
+    if git diff --cached --quiet -- $PRICES_FILES; then
+        echo "ℹ️  Bundled prices unchanged upstream, nothing to commit."
+    else
+        # --only: whatever else is staged stays out of the prices commit. A failure here (a hook,
+        # a signing error) must stop the release: the check below reads the checkout, not the commit.
+        git commit --only -m "chore(analytics): update bundled LiteLLM prices
 
 🤖 Generated with release script" -- $PRICES_FILES || {
-        echo "⚠️  Nothing to commit for prices (unchanged upstream?), continuing..."
-    }
+            printf "\033[31m❌ Committing the updated prices failed — nothing was released. Fix it and run the release again.\033[0m\n"
+            exit 1
+        }
+    fi
 fi
 
 # Same rule as npm publish (prepublishOnly): fail now, before the tag, not after it. An existing tag
