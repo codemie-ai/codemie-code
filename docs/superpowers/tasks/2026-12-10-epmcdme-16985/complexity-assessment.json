@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Fix analytics session project/branch resolution to use the session's actual git repo (nearest .git) instead of launch cwd, and handle a literal \"HEAD\" branch (EPMCDME-16985).",
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches BaseAgentAdapter launch-time env capture, ensure-session, the analytics native/otel loaders, and possibly shared utils (processes.ts, project-root.ts); several components across agent core, utils and analytics CLI." },
+    { "dimension": "requirements_clarity", "reason": "Ticket was Closed (Cannot Reproduce); PR #933 unverifiable; the source of the literal \"HEAD\" is unconfirmed (detectGitBranch cannot return it); open design choice between fixing at write time (launch/env) or at read time (loaders)." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the per-session-cwd detection in hook/Cowork/Desktop, which does not cover the env-captured launch path. ensure-session records a deliberate decision: env CODEMIE_REPOSITORY wins to keep CLI_SESSION_TOTAL and CLI_LLM_USAGE_TOTAL in the same ES bucket, so changing it risks bucket mismatch. Also two competing notions of project root (resolveProjectRoot unused here). No tests cover nested clones or literal HEAD." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

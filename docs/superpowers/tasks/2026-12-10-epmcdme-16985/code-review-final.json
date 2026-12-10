@@ -1,0 +1,248 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001..003 resolved, confidence high; CR-004 disposed wont-fix by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "CR-001..003 patch, CR-004 decision_needed (security flag, confidence low); 2 advisory"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001..003 resolved, confidence high; CR-004 disposed wont-fix by user"
+    }
+  ],
+  "reviewed_head": "91c062a5e3123aafdbd492aad11daccc7dcf12ca",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-001, CR-002 and CR-003 are resolved at HEAD: exec() from utils/exec.ts replaces child_process, UNKNOWN_LABEL lives in utils/unknown-label.ts, and the limiter hands slots over directly. CR-004 (decision_needed) is outside fix_set_ids and was waived; no new findings were discovered.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/session-location.ts",
+      "line": 6,
+      "title": "Direct child_process exec in utils module",
+      "problem": "session-location.ts promisifies node:child_process exec for `git rev-parse --is-inside-work-tree`. AGENTS.md Common Pitfalls and the code-quality guide require exec() from src/utils/exec.ts.",
+      "impact": "Documented project pitfall broken in a shared utils module; bypasses the shared cross-platform exec handling. Confirmed by reading the file.",
+      "recommendation": "Use exec('git', ['rev-parse', '--is-inside-work-tree'], { cwd, timeout }) from src/utils/exec.ts and drop the promisify import.",
+      "status": "resolved",
+      "check_notes": "session-location.ts:7,60 now uses exec() from ./exec.js with args array; child_process and promisify removed.",
+      "fix": {
+        "change": "isInsideWorkTree uses exec('git',[...]) from utils/exec.ts",
+        "test": "session-location.test.ts (real git)"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/session-location.ts",
+      "line": 8,
+      "title": "Utils imports from CLI analytics aggregator",
+      "problem": "src/utils/session-location.ts imports UNKNOWN_LABEL from @/cli/commands/analytics/aggregator.js, inverting the documented CLI -> Utils dependency direction.",
+      "impact": "Architecture boundary break; couples a shared utility to the CLI layer and risks an import cycle as the aggregator grows.",
+      "recommendation": "Move UNKNOWN_LABEL to a utils-level or shared constants module imported by both aggregator.ts and session-location.ts.",
+      "status": "resolved",
+      "check_notes": "session-location.ts:6 imports UNKNOWN_LABEL from ./unknown-label.js; the aggregator re-exports from the same module.",
+      "fix": {
+        "change": "UNKNOWN_LABEL moved to src/utils/unknown-label.ts; aggregator re-exports it",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/utils/session-location.ts",
+      "line": 26,
+      "title": "Probe concurrency cap can be exceeded",
+      "problem": "createLimiter decrements active and wakes a waiter, but the waiter increments active only when it resumes. A new limit() call in that window passes the active >= limit check, so the cap is exceeded by one. AC7 requires concurrent probes never exceed the cap.",
+      "impact": "Required criterion AC7 is only partially met. Confirmed by reading lines 26-41; the effect is one extra concurrent git probe.",
+      "recommendation": "Re-check after wake: while (active >= limit) await new Promise<void>((r) => waiters.push(r)); or hand the slot directly to the waiter without decrementing.",
+      "status": "resolved",
+      "check_notes": "session-location.ts:23-41 hands the slot directly to the waiter and decrements only when none waits, so active never exceeds limit.",
+      "fix": {
+        "change": "limiter hands slot directly to woken waiter so active never dips below cap",
+        "test": "session-location.test.ts concurrency cap"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/utils/session-location.ts",
+      "line": 58,
+      "title": "Attribution source lacks security-review sign-off",
+      "problem": "The change derives project and branch attribution from git probes in session-recorded cwds, a new derivation source. security-practices.md rule 2 requires recorded security review for such sources, and none is shown.",
+      "impact": "The guide treats this as able to cross-attribute analytics between repositories and branches; blocks the workflow until a human decides.",
+      "recommendation": "Record the security-review sign-off in the PR, or confirm the exported analytics fields are outside the attribution surface the guide lists.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "User decided: proceed; human security sign-off for the new attribution source is to be recorded in the PR description.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/native-loader.ts",
+      "line": 432,
+      "title": "Unknown resolver result discards transcript branch",
+      "problem": "When a location is passed and its branch is Unknown, the branch becomes undefined and facts.branch is never consulted.",
+      "impact": "Reachability unconfirmed: nativeLocationCandidates already feeds the transcript branches into the resolver, so it only matters if the synthesizer reads a branch the candidates miss.",
+      "recommendation": "Fall back to facts.branch when location.branch is Unknown, or confirm candidates cover every synthesizer branch source.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/native-loader.ts",
+      "line": 743,
+      "title": "Duplicated cwd and branch fallback logic",
+      "problem": "nativeLocationCandidates mirrors per-family cwd and branch fallbacks of the synthesizers, and branch selection differs (modal vs mostFrequent).",
+      "impact": "No behavior consequence today; the two copies can drift between families.",
+      "recommendation": "Share one branch and cwd selection helper between the synthesizers and nativeLocationCandidates.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: inner git repo under non-git parent exports project = inner repo and its branch",
+      "status": "pass",
+      "notes": "Resolver picks in-work-tree cwd; claude and OTEL plugin-clone tests assert it."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: recorded HEAD/empty branch never exported; detected from session cwd else Unknown",
+      "status": "pass",
+      "notes": "HEAD filtered, falls back to detectGitBranch then Unknown; detached, non-repo, missing path tested."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: real recorded branch exported unchanged with no git probe",
+      "status": "pass",
+      "notes": "HEAD dropped before mostFrequent; test asserts detectGitBranch not called."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: same behaviour in native-loader (codex, pi, agy) and both OTEL branch sources",
+      "status": "pass",
+      "notes": "Location passed through builders per family; OTEL merges transcript and plugin cwds."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: git errors or non-existent cwd do not fail export; branch Unknown",
+      "status": "pass",
+      "notes": "Errors caught in isInsideWorkTree and branchOf; nonexistent path test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: first cwd non-git parent, later cwd inner repo -> inner repo",
+      "status": "pass",
+      "notes": "Latest in-work-tree cwd chosen; claude parent-then-clone test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: each cwd probed at most once; concurrent probes never exceed the cap",
+      "status": "partial",
+      "notes": "Memoisation in place, but createLimiter can exceed the cap by one (CR-003)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: managed-session export behaviour unchanged",
+      "status": "pass",
+      "notes": "data-loader.ts unmodified; managed-unchanged test added."
+    },
+    {
+      "kind": "spec",
+      "item": "Approach: one async resolution step per session; builders sync",
+      "status": "pass",
+      "notes": "Loaders await resolver; builders gain optional location param only."
+    },
+    {
+      "kind": "spec",
+      "item": "Approach: helper in src/utils; UNKNOWN literal exported and reused",
+      "status": "pass",
+      "notes": "Helper in src/utils/session-location.ts; layering concern raised as CR-002."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no change to detectGitBranch, hook.ts, adapters, OTLP paths",
+      "status": "pass",
+      "notes": "None of those files are in the diff."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects match <type>(<scope>): <subject>; allowed types and scope; under 100 chars."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "child_process exec used directly (AGENTS.md pitfall); utils imports UNKNOWN_LABEL from CLI aggregator, inverting CLI -> Utils direction."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "No credential or injection issue. New attribution derivation source lacks recorded security-review sign-off (security-practices.md rule 2)."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Blocking: probe limiter can exceed its cap (AC7 partial), two documented standards breaks in session-location.ts, and a decision on missing security-review sign-off for the new attribution source. 2 advisory findings, 0 deferred, 2 dismissed (intended per AC2/AC3/AC4). Confidence low because a decision_needed item remains.",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}
