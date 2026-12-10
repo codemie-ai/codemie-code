@@ -6,6 +6,7 @@
  */
 import { isAbsolute, join } from 'node:path';
 import { codemieHomeEnv } from '@/cli/commands/shared/analytics-collection/codemie-home-env.js';
+import { ConfigurationError } from '@/utils/errors.js';
 import { getDirname } from '@/utils/paths.js';
 import { getCommandPath } from '@/utils/processes.js';
 
@@ -32,4 +33,19 @@ async function recordedNode(): Promise<string> {
 export async function localHookRuntime(): Promise<HookRuntime> {
   const env = codemieHomeEnv();
   return { node: await recordedNode(), env };
+}
+
+/**
+ * The variables `runtime` sets, to write into Claude Code's settings `env`; throws when the settings already set one
+ * of them to another value.
+ */
+export function runtimeEnvFor(existingEnv: Record<string, string>, runtime: HookRuntime | undefined): Record<string, string> {
+  const runtimeEnv = runtime?.env ?? {};
+  const runtimeConflicts = Object.keys(runtimeEnv).filter(
+    (key) => existingEnv[key] !== undefined && existingEnv[key] !== runtimeEnv[key]
+  );
+  if (runtimeConflicts.length > 0) {
+    throw new ConfigurationError(`Claude Code settings already set ${runtimeConflicts.join(', ')} to another value`);
+  }
+  return runtimeEnv;
 }

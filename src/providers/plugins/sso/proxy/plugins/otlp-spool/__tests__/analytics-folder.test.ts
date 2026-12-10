@@ -781,6 +781,25 @@ describe('sweepToFolder', () => {
     expect(eventIds('big.hooks.jsonl')).toHaveLength(2600);
   });
 
+  it('moves a line longer than one read whole between two short lines, with the id of the whole line', async () => {
+    const long = '0123456789abcdef'.repeat(163_840);
+    const longLine = JSON.stringify({ resourceLogs: [{ resource: { attributes: [{ key: 'big', value: { stringValue: long } }] }, scopeLogs: [] }] });
+    const m = await modules();
+    await m.appendSpool('s1', 'logsJson', `${LOGS}\n${longLine}\n${LOGS_2}\n`);
+    await writeSession('s1', { hooks: EVENTS('s1') });
+    past();
+
+    await m.sweepToFolder();
+
+    const lines = linesWithIds('s1.otel_logs.jsonl') as Array<{ resourceLogs: Array<{ resource: { attributes: Array<{ key: string; value: { stringValue: string } }> } }> }>;
+    expect(lines).toHaveLength(3);
+    const attributes = lines[1].resourceLogs[0].resource.attributes;
+    expect(attributes[0].value.stringValue).toHaveLength(2_621_440);
+    expect(attributes[0].value.stringValue === long).toBe(true);
+    const { lineIdOf } = await import('../hook-record-format.js');
+    expect(lineIds('s1.otel_logs.jsonl')[1]).toBe(lineIdOf('s1.otel_logs.jsonl', longLine));
+  });
+
   describe('edge', () => {
     it('keeps: a hooks stream ending with no newline after two whole lines → three records in the folder', async () => {
       const third = { type: 'agent.session.end', session_id: 's1', event_id: 'e3' };

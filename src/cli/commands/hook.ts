@@ -5,6 +5,7 @@ import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSI
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
 import { resolveCollection } from './shared/analytics-collection/resolve.js';
 import { destinationFromEnv, intakeFromEnv } from './shared/analytics-collection/destination.js';
+import { localSender } from './shared/analytics-collection/local-sender.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -1739,14 +1740,7 @@ export function createHookCommand(): Command {
             forwardOtlpEventsToSpool: intake
               ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
               : localIntake
-                // The daemon state's mode decides, not whether that daemon is alive: with no state in the local mode the
-                // batch is neither posted nor committed, and the next hook derives it again; with one, the sender posts
-                // to the daemon its state names, and a daemon that does not answer leaves the batch uncommitted as well.
-                ? async (events, agentName, forwardOpts) => {
-                  if (await localIntake()) return forwardOtlpEventsToSpool(events, agentName, forwardOpts);
-                  logger.debug('[hook] no daemon state in the local mode: the batch is not posted');
-                  return false;
-                }
+                ? localSender(localIntake)
                 : forwardOtlpEventsToSpool,
           });
           await logger.close();

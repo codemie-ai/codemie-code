@@ -18,10 +18,9 @@ import { CodeMieError, ConfigurationError, getErrorMessage } from '@/utils/error
 import { writePrivateText } from '../../analytics/sync/private-file.js';
 import { isMemberFound, type AnalyticsMember } from '../../proxy/analytics-clients.js';
 import { requestedDaemonPort } from '../../proxy/connect-orchestrator.js';
+import { claudeCodeHome, readClaudeCodeSignalEndpoints } from '../../proxy/connectors/claude-code-settings-reads.js';
 import {
-  claudeCodeHome,
   hasClaudeCodeOtlpHooks,
-  readClaudeCodeSignalEndpoints,
   readSettingsFile,
   removeClaudeCodeOtlpConfig,
   SETTINGS_BACKUP_SUFFIX,

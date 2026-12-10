@@ -6,7 +6,7 @@
 import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
 import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
 import type { AnalyticsCollection } from '@/cli/commands/shared/analytics-collection/types.js';
-import { analyticsProjectSections } from '../analytics-project-report.js';
+import { analyticsProjectSections, printAnalyticsProjectSections } from '../analytics-project-report.js';
 import { projectSessionLines, renderSessionLines } from '../session-lines.js';
 import { errorText, guarded, type Sections } from './sections.js';
 
@@ -56,4 +56,22 @@ export async function destinationFindings(local: LocalDoctor | null): Promise<Se
 /** The hints of a local-folder machine: every `proxy connect` step names the lead's install line instead. */
 export function withLocalHints(sections: Sections): Sections {
   return sections.map((section) => (section.hint === undefined ? section : { ...section, hint: localHint(section.hint) }));
+}
+
+/** Prints the local doctor's `local` sections; `false`, nothing printed, on a machine with no local doctor. */
+export async function printLocalFindings(indent: string): Promise<boolean> {
+  const local = await localDoctorOf();
+  if (!local) return false;
+  printAnalyticsProjectSections(await localFindings(local), indent, 'local');
+  return true;
+}
+
+/**
+ * Prints the `local` sections of a composition already run, on a machine whose collection has its own doctor rows;
+ * `false`, nothing printed, on any other.
+ */
+export async function printLocalSections(sections: Sections, indent: string): Promise<boolean> {
+  if (!(await backgroundCollection()).doctorSections) return false;
+  printAnalyticsProjectSections(sections, indent, 'local');
+  return true;
 }

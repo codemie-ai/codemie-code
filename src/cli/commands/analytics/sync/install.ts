@@ -37,9 +37,8 @@ import {
   validateInstallOptions,
   writeSyncSettings
 } from './config-store.js';
-import { lookbackText, webhookHost } from './format.js';
 import { EMAIL_REGEX, realIdentityDeps, resolveSyncIdentity } from './identity.js';
-import { errorMessage, redactSecrets } from './redact.js';
+import { errorMessage } from './redact.js';
 import {
   createRealSchedulerDeps,
   createScheduler,
@@ -52,13 +51,14 @@ import {
   validateSchedulerName
 } from './scheduler/index.js';
 import type { JobCommand, RegisterResult, Scheduler } from './scheduler/index.js';
-import { codemieHomeEnv } from '../../shared/analytics-collection/codemie-home-env.js';
 import {
   installLocalFolder,
   realLocalFolderDeps,
   type LocalFolderOutcome
 } from '../../shared/analytics-collection/local-install.js';
 import { createGitRunner, gitHint } from './targets/git-client.js';
+import { jobCommandAndLocalFolder } from './install-job-command.js';
+import { printSummary } from './install-summary.js';
 import { GitTarget, gitWorkingCopyPath } from './targets/git-target.js';
 import type { GitSettings, InstallOptions, SyncSettings } from './types.js';
 
@@ -99,57 +99,6 @@ export interface InstallDeps {
   print(line: string): void;
   /** The local folder of this install: its plan run, or the lines of a JSON-report install. */
   localFolder(): Promise<LocalFolderOutcome>;
-}
-
-function printSummary(
-  deps: InstallDeps,
-  settings: SyncSettings,
-  email: string,
-  collectorPresent: boolean,
-  registerResult: RegisterResult,
-  localSummary: string[]
-): void {
-  deps.print('Analytics sync installed.');
-  deps.print(`  Run time:         ${settings.at} local`);
-  deps.print(`  Lookback window:  ${lookbackText(settings)}`);
-  deps.print(`  Include external: ${settings.includeExternal}`);
-  if (settings.webhookUrl !== undefined) {
-    deps.print(`  Webhook:          ${webhookHost(settings.webhookUrl)}`);
-  }
-  if (settings.git !== undefined) {
-    deps.print(`  Repository:       ${redactSecrets(settings.git.repoUrl)}`);
-    if (settings.git.branch !== undefined) {
-      deps.print(`  Branch:           ${settings.git.branch}`);
-    }
-    if (settings.git.path !== undefined) {
-      deps.print(`  Path:             ${settings.git.path}`);
-    }
-  }
-  deps.print(`  Email:            ${email}`);
-  for (const line of localSummary) {
-    deps.print(line);
-  }
-  deps.print('');
-  deps.print('Try it now:   codemie analytics sync run');
-  deps.print('Check status: codemie analytics sync status');
-
-  if (collectorPresent) {
-    deps.print('');
-    deps.print(
-      'The standalone collector\'s job was taken over by this install; its last-sent marker ' +
-        'was kept. Its folder can be deleted:'
-    );
-    deps.print(`  ${getCodemiePath('codemie-onboarding')}`);
-  }
-
-  if (registerResult.lingerWarning) {
-    deps.print('');
-    deps.print(`Warning: ${redactSecrets(registerResult.lingerWarning)}`);
-  }
-  if (registerResult.envWarning) {
-    deps.print('');
-    deps.print(`Warning: ${redactSecrets(registerResult.envWarning)}`);
-  }
 }
 
 /**
@@ -454,36 +403,6 @@ async function confirmNameAvailable(
   return false;
 }
 
-/**
- * The job command (with `CODEMIE_HOME` when set), then the local folder's outcome; `null` after printing why the
- * install stops: a command that cannot be resolved, a local folder that failed or rejected.
- */
-async function jobCommandAndLocalFolder(
-  deps: InstallDeps
-): Promise<{ cmd: JobCommand; local: Exclude<LocalFolderOutcome, { kind: 'failed' }> } | null> {
-  let cmd: JobCommand;
-  try {
-    cmd = { ...(await deps.resolveJobCommand()), env: codemieHomeEnv() };
-  } catch (err) {
-    printFailure(deps, err);
-    deps.print('Nothing was changed.');
-    return null;
-  }
-  let local: LocalFolderOutcome;
-  try {
-    local = await deps.localFolder();
-  } catch (err) {
-    printFailure(deps, err);
-    deps.print('Nothing was changed.');
-    return null;
-  }
-  if (local.kind === 'failed') {
-    for (const line of local.lines) deps.print(line);
-    return null;
-  }
-  return { cmd, local };
-}
-
 export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promise<number> {
   const validated = await prepareSettings(opts, deps);
   if (validated === null) {
@@ -513,7 +432,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const prepared = await jobCommandAndLocalFolder(deps);
+  const prepared = await jobCommandAndLocalFolder(deps, printFailure);
   if (prepared === null) {
     return 1;
   }

@@ -245,14 +245,8 @@ function createSyncRunCommand(): Command {
     .addOption(new Option('--scheduled').hideHelp())
     .action(async (opts: { scheduled?: boolean }) => {
       if (opts.scheduled) {
-        // Once per scheduled run, before the run resolves its collection: the switches of the local folder. Whatever
-        // the switch did, the run goes on.
-        const { failedSwitch, switchToLocalFolder } = await import('../shared/analytics-collection/local-switch.js');
-        const switched = await switchToLocalFolder().catch(failedSwitch);
-        if (switched) {
-          const { appendSyncLog } = await import('./sync/run-sync.js');
-          await appendSyncLog(`${new Date().toISOString()} ${switched.outcome} ${switched.text}`).catch(() => undefined);
-        }
+        const { switchBeforeScheduledRun } = await import('./sync/scheduled-switch.js');
+        await switchBeforeScheduledRun();
       }
       const { runSync, realSyncDeps } = await import('./sync/run-sync.js');
       process.exitCode = await runSync(realSyncDeps());

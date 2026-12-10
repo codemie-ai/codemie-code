@@ -18,7 +18,7 @@ import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
-import { localDoctorOf, localFindings } from './doctor/destination-sections.js';
+import { printLocalFindings, printLocalSections } from './doctor/destination-sections.js';
 import { analyticsProjectSections, printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
 import {
@@ -303,10 +303,7 @@ export function createProxyCommand(): Command {
           console.log(JSON.stringify({ status: 'stopped' }, null, 2));
         } else {
           console.log('Status: stopped');
-          const local = await localDoctorOf();
-          if (local) {
-            printAnalyticsProjectSections(await localFindings(local), '  ', 'local');
-          } else {
+          if (!(await printLocalFindings('  '))) {
             printAnalyticsProjectSections(await analyticsProjectSections(), '  ');
           }
         }
@@ -349,9 +346,7 @@ export function createProxyCommand(): Command {
       console.log(`  Client keys: ${key}.<client> — written by codemie proxy connect`);
       // The composition above already ran the findings: printed, not computed again. On a machine of the local folder
       // its rows stand in place of the profile and project, which a local daemon has none of.
-      if ((await backgroundCollection()).doctorSections) {
-        printAnalyticsProjectSections(report.sections, '  ', 'local');
-      } else {
+      if (!(await printLocalSections(report.sections, '  '))) {
         console.log(`  Profile: ${state.profile}`);
         if (state.project) {
           console.log(`  Project: ${state.project}`);
