@@ -176,7 +176,9 @@ describe.skipIf(!existsSync(DAEMON_DIST))('a hook of the local folder after its 
     Object.assign(env, { HOME: home, USERPROFILE: home, CODEMIE_HOME: home, DO_NOT_TRACK: '1' });
     const input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: sessionId, transcript_path: join(home, 'transcript.jsonl'), cwd: home });
     return new Promise((done, fail) => {
-      const child = spawn(process.execPath, [BIN, 'hook', '--agent', 'claude-code-otlp'], { cwd: home, env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      // Not `home` as the working folder: the daemon the hook starts inherits it, and on Windows a folder a process
+      // works in cannot be removed, also for a moment after that process was killed.
+      const child = spawn(process.execPath, [BIN, 'hook', '--agent', 'claude-code-otlp'], { cwd: tmpdir(), env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
         fail(new Error(`codemie hook did not exit within ${HOOK_TIMEOUT_MS}ms`));
