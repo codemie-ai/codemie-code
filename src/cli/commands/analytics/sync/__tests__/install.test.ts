@@ -801,6 +801,34 @@ describe('runInstall — classifying jobs by what they run', () => {
     expect(calls).toEqual([`unregister:${DEFAULT_NAME}`]);
   });
 
+  it('unregisters an unreadable job under the saved custom taskName and does not report it kept', async () => {
+    const calls: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({
+      [OLD_CUSTOM_NAME]: trackUnregister(calls, OLD_CUSTOM_NAME, foreignJob(null)),
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: OLD_CUSTOM_NAME }),
+    });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).toEqual([`unregister:${OLD_CUSTOM_NAME}`]);
+    expect(harness.printed.join('\n')).not.toContain(`Kept existing task "${OLD_CUSTOM_NAME}"`);
+  });
+
+  it('unregisters an unreadable default when the settings record has only a git target', async () => {
+    const calls: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob(null)) });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => JSON.stringify({ git: { repoUrl: FAKE_GIT_REPO } }) });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(calls).toEqual([`unregister:${DEFAULT_NAME}`]);
+  });
+
   it('keeps an unreadable default when there is no settings record', async () => {
     const calls: string[] = [];
     const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: trackUnregister(calls, DEFAULT_NAME, foreignJob(null)) });
