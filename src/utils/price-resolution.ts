@@ -38,6 +38,16 @@ const BEDROCK_REVISION_SUFFIX_PATTERN = /-v\d+(?::\d+)?$/;
 const ANTHROPIC_BEDROCK_KEY_PATTERN = /(?:^|[-/])anthropic-/;
 
 /**
+ * A literal AWS region directly before an Anthropic Bedrock model in a folded id, with any provider
+ * path before it: `us-east-1-anthropic-…` (from `bedrock/us-east-1.anthropic.…`) or
+ * `us-east-1/anthropic-…` (LiteLLM's route form `bedrock/us-east-1/anthropic.…`). LiteLLM prices
+ * Bedrock's regional rate under geography keys (`us.anthropic.…`, `eu.…`, `jp.…`) and keys only a few
+ * literal regions, so such an id would otherwise fall to the global row and lose the regional rate.
+ * Groups: area (`us-gov` tried before `us`), zone, number, and the model from `anthropic-` on.
+ */
+const BEDROCK_AWS_REGION_KEY_PATTERN = /^(?:.*\/)?(us-gov|us|eu|ap)-([a-z]+)-(\d+)[-/](anthropic-.+)$/;
+
+/**
  * Matches a Claude id given in version-first order — `claude-<ver>-<family>[<rest>]`, where `ver`
  * is one or more dash-separated numeric segments and `family` is `opus`/`sonnet`/`haiku` — so it
  * can be reordered to the family-first form (`claude-<family>-<ver>[<rest>]`) the pricing table
@@ -118,6 +128,37 @@ function withoutBedrockVersion(key: string): string[] {
 }
 
 /**
+ * The LiteLLM geography prefixes of an AWS region's Bedrock rows, most specific first: Tokyo and
+ * Osaka are `jp`, Sydney and Melbourne `au`, the India regions `in`, and every Asia Pacific region
+ * falls back to `apac`. A US, US GovCloud or EU region maps to its own area.
+ */
+function bedrockGeographies(area: string, zone: string, number: string): string[] {
+  if (area !== 'ap') return [area];
+  const n = Number(number);
+  if (zone === 'northeast' && (n === 1 || n === 3)) return ['jp', 'apac'];
+  if (zone === 'southeast' && (n === 2 || n === 4)) return ['au', 'apac'];
+  if (zone === 'south') return ['in', 'apac'];
+  return ['apac'];
+}
+
+/**
+ * For a folded id whose Anthropic Bedrock model follows a literal AWS region
+ * ({@link BEDROCK_AWS_REGION_KEY_PATTERN}), the geography keys LiteLLM prices that region under,
+ * each followed by its suffix-less forms ({@link withoutBedrockVersion}). Empty for any other id.
+ */
+function regionalGeographyKeys(key: string): string[] {
+  const match = BEDROCK_AWS_REGION_KEY_PATTERN.exec(key);
+  if (!match) return [];
+  const [, area, zone, number, model] = match;
+  const keys: string[] = [];
+  for (const geography of bedrockGeographies(area, zone, number)) {
+    const geographyKey = `${geography}-${model}`;
+    keys.push(geographyKey, ...withoutBedrockVersion(geographyKey));
+  }
+  return keys;
+}
+
+/**
  * The ordered table keys tried for an observed id:
  *   0. The raw id itself, only folded to table-key form ({@link priceTableKey}: lowercase, dots to
  *      dashes) with no prefix stripping — so a Bedrock/Vertex id such as `us.anthropic.…` or
@@ -128,6 +169,11 @@ function withoutBedrockVersion(key: string): string[] {
  *      Bedrock id, the whole revision (`-v1:0`) removed, so `us.anthropic.claude-opus-4-7-v1:0` (the
  *      form the Bedrock provider emits) hits the regional row `us.anthropic.claude-opus-4-7`. Tried
  *      after the raw id, so a row that really carries the suffix still wins.
+ *   0r. For an Anthropic Bedrock id behind a literal AWS region (`bedrock/us-east-1.anthropic.…`,
+ *      `bedrock/eu-west-1/anthropic.…`), the geography row of that region ({@link regionalGeographyKeys}:
+ *      `us.anthropic.…`, `eu.…`, `jp.…`), so it keeps the regional rate. Tried after the raw id, so
+ *      a row LiteLLM keys under the literal region (`bedrock/us-gov-west-1/anthropic.…`) still wins,
+ *      and before 0b, whose unprefixed `anthropic.…` would hit the global row.
  *   0b. The raw id after its last `/`, folded the same way — so a provider-prefixed regional id
  *      such as `bedrock/converse/eu.anthropic.…` hits LiteLLM's unprefixed geo row
  *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row. Its
@@ -149,6 +195,9 @@ function priceKeyCandidates(model: string): Array<{ key: string; match: PriceMat
   const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: raw, match: 'exact' }];
   const rawWithoutVersion = withoutBedrockVersion(raw);
   for (const key of rawWithoutVersion) {
+    candidates.push({ key, match: 'exact' });
+  }
+  for (const key of regionalGeographyKeys(raw)) {
     candidates.push({ key, match: 'exact' });
   }
   const unprefixed = raw.slice(raw.lastIndexOf('/') + 1);
