@@ -6,7 +6,8 @@
  * wider-mode file before the `chmod` lands.
  */
 
-import { chmod, mkdir, writeFile } from 'fs/promises';
+import { randomBytes } from 'crypto';
+import { chmod, mkdir, rename, unlink, writeFile } from 'fs/promises';
 import { dirname } from 'path';
 
 /** Secret-bearing files written by this module are always exactly this mode. */
@@ -22,9 +23,19 @@ export async function writePrivateJson(path: string, data: unknown): Promise<voi
   await writePrivateText(path, JSON.stringify(data, null, 2));
 }
 
-/** Write `text` to `path` as-is, with the same mode guarantees as {@link writePrivateJson}. */
+/**
+ * Write `text` to `path` as-is, with the same mode guarantees as {@link writePrivateJson}: through a temp file renamed
+ * over `path`, so a reader at any moment sees the old file or the new one, never half of it.
+ */
 export async function writePrivateText(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, text, { mode: PRIVATE_FILE_MODE });
-  await chmod(path, PRIVATE_FILE_MODE);
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, text, { mode: PRIVATE_FILE_MODE });
+    await chmod(tmp, PRIVATE_FILE_MODE);
+    await rename(tmp, path);
+  } catch (err) {
+    await unlink(tmp).catch(() => undefined);
+    throw err;
+  }
 }

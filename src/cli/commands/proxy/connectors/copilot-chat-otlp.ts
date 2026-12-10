@@ -24,7 +24,7 @@ import {
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { getCodemiePath, getDirname } from '@/utils/paths.js';
+import { getCodemiePath } from '@/utils/paths.js';
 import { parseHookCommandHead } from '@/utils/hook-command.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import {
@@ -38,6 +38,7 @@ import { addProjectPath, removeProjectPath } from '@/agents/core/project-allowli
 import { CHAT_HOOK_EVENT_NAMES } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.types.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
 import { getVsCodeProductDir, removeFileThroughLink, writeAtomically } from './vscode.js';
+import { cliEntryScript, type HookRuntime } from './hook-runtime.js';
 
 const HOOK_FILE_LOCATIONS_KEY = 'chat.hookFilesLocations';
 const USE_HOOKS_KEY = 'chat.useHooks';
@@ -47,6 +48,8 @@ export interface WriteCopilotChatOtlpOptions {
   scope?: 'user' | 'project';
   /** With no `scope`: an enabled project-scope record is written back as it is, anything else is scope `user`. */
   keepProjectList?: boolean;
+  /** The Node each command runs and the variables each entry sets; without it, this process's Node and none. */
+  runtime?: HookRuntime;
 }
 
 export interface WriteCopilotChatOtlpResult {
@@ -175,12 +178,50 @@ function removeHookFileLocations(existing: unknown, entries: string[]): Record<s
   return current;
 }
 
-function buildHookFileContent(hookCommand: string): Record<string, unknown> {
+/** The hook file: one entry per event, with `env` only when it sets a variable. */
+function buildHookFileContent(hookCommand: string, env: Record<string, string> = {}): Record<string, unknown> {
   const hooks: Record<string, unknown> = {};
   for (const eventName of CHAT_HOOK_EVENT_NAMES) {
-    hooks[eventName] = [{ type: 'command', command: hookCommand, timeout: CHAT_HOOK_TIMEOUT_SECONDS }];
+    hooks[eventName] = [{
+      type: 'command',
+      command: hookCommand,
+      timeout: CHAT_HOOK_TIMEOUT_SECONDS,
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+    }];
   }
   return { hooks };
+}
+
+/**
+ * The Node and the `bin/codemie.js` of the first `"<node>" "<script>" hook …` command of the hook file, unquoted the
+ * way the writer quoted them, or null. Never throws, writes nothing.
+ */
+export async function readCopilotChatHookCommand(): Promise<{ node: string; script: string } | null> {
+  try {
+    const parsed = JSON.parse(await readFile(getCopilotChatHookFilePath(), 'utf-8')) as { hooks?: unknown };
+    for (const entries of Object.values((parsed.hooks ?? {}) as Record<string, unknown>)) {
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        const command: unknown = (entry as { command?: unknown } | null)?.command;
+        const head = typeof command === 'string' ? parseHookCommandHead(command) : null;
+        if (head && head.paths.length === 2 && /^\s+hook\b/.test(head.rest)) {
+          return { node: unescapeHookPath(head.paths[0]), script: unescapeHookPath(head.paths[1]) };
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether CodeMie's entries of Copilot Chat are in place: its hook file exists, or its scope record is enabled. VS
+ * Code's own settings are not read.
+ */
+export async function hasCopilotChatOtlpHooks(): Promise<boolean> {
+  if (existsSync(getCopilotChatHookFilePath())) return true;
+  const scope = await readCopilotConnectorScope(COPILOT_CHAT_OTLP_AGENT_NAME);
+  return scope.kind === 'ok' && scope.value.enabled;
 }
 
 /**
@@ -223,10 +264,9 @@ function unescapeHookPath(path: string): string {
 
 /** `codemie hook --agent copilot-chat-otlp`, as an absolute command — VS Code's hook
  * execution environment may not inherit the shell PATH. */
-function resolveAbsoluteHookCommand(): string {
-  // dist/cli/commands/proxy/connectors/copilot-chat-otlp.js -> ../../../../../bin/codemie.js (repo root's bin/)
-  const cliEntry = join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
-  return `${JSON.stringify(process.execPath)} ${JSON.stringify(cliEntry)} hook --agent ${COPILOT_CHAT_OTLP_AGENT_NAME}`;
+function resolveAbsoluteHookCommand(node: string = process.execPath): string {
+  const cliEntry = cliEntryScript();
+  return `${JSON.stringify(node)} ${JSON.stringify(cliEntry)} hook --agent ${COPILOT_CHAT_OTLP_AGENT_NAME}`;
 }
 
 async function resolveScope(opts: WriteCopilotChatOtlpOptions): Promise<CopilotConnectorScope> {
@@ -270,7 +310,8 @@ export async function writeCopilotChatOtlpConfig(
     );
   }
 
-  await writeAtomically(hookFilePath, `${JSON.stringify(buildHookFileContent(resolveAbsoluteHookCommand()), null, 2)}\n`);
+  const hookFile = buildHookFileContent(resolveAbsoluteHookCommand(opts.runtime?.node), opts.runtime?.env);
+  await writeAtomically(hookFilePath, `${JSON.stringify(hookFile, null, 2)}\n`);
 
   let nextText: string;
   if (raw.trim().length === 0) {

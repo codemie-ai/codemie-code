@@ -5,7 +5,16 @@
 export interface SyncReport {
   fileName: string;
   bytes: Buffer;
+  /** Media type of `bytes`, as a target labels the delivered file; absent: `application/json`. */
+  contentType?: string;
 }
+
+/**
+ * The files of one run for one target, in delivery order. `warning` names a part of the run not built for a reason that
+ * may pass (the marker stays); `leftOut` names what no run can build (named on the run's line; the marker moves with
+ * the run's delivery).
+ */
+export type SyncFiles = SyncReport[] & { warning?: string; leftOut?: string };
 
 export type IncludeExternalPolicy = 'windows' | 'always' | 'never';
 

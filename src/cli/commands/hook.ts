@@ -1731,13 +1731,23 @@ export function createHookCommand(): Command {
           // The session proxy's intake (address and per-launch key) is a credential: bound into the sender here, never
           // part of the destination and never handed to the adapter.
           const intake = launch?.source === 'session-proxy' ? intakeFromEnv(process.env) : null;
+          const localIntake = collection.intake;
           await analyticsAgent.processOtlpEvent(otlpInput, {
             ensureOtlpProxy: collection.launcher,
             policy: collection.hookPolicy(),
             ...(launch ? { destination: launch } : { resolveDestination: () => collection.destination() }),
             forwardOtlpEventsToSpool: intake
               ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
-              : forwardOtlpEventsToSpool,
+              : localIntake
+                // The daemon state's mode decides, not whether that daemon is alive: with no state in the local mode the
+                // batch is neither posted nor committed, and the next hook derives it again; with one, the sender posts
+                // to the daemon its state names, and a daemon that does not answer leaves the batch uncommitted as well.
+                ? async (events, agentName, forwardOpts) => {
+                  if (await localIntake()) return forwardOtlpEventsToSpool(events, agentName, forwardOpts);
+                  logger.debug('[hook] no daemon state in the local mode: the batch is not posted');
+                  return false;
+                }
+                : forwardOtlpEventsToSpool,
           });
           await logger.close();
           process.exitCode = 0;

@@ -6,6 +6,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import type { HookEvent } from '@anthropic-ai/claude-agent-sdk';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { writeFileAtomic } from '@/utils/atomic-write.js';
@@ -21,6 +22,7 @@ import {
 } from '@/utils/hook-command.js';
 import { readState } from '../daemon-manager.js';
 import { isSymbolicLink, removeFileThroughLink, writeAtomically } from './vscode.js';
+import type { HookRuntime } from './hook-runtime.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import {
   type AllowlistScope,
@@ -39,6 +41,15 @@ interface WriteClaudeCodeOtlpOptions {
   scope?: AllowlistScope;
   /** With no `scope`: a stored list of named projects is written back as it is, anything else is all projects. */
   keepProjectList?: boolean;
+  /**
+   * The variables the runtime sets are written into the settings' `env` beside the telemetry keys; one that already
+   * holds another value refuses the write. The hook command is the same with or without a runtime.
+   */
+  runtime?: HookRuntime;
+  /** The spinner text of the `UserPromptSubmit` hook; `null` writes none. Absent: the sign-in notice. */
+  promptStatus?: string | null;
+  /** The daemon the telemetry settings point at; the live daemon's state when absent. */
+  daemon?: { url: string; gatewayKey: string };
 }
 
 interface WriteClaudeCodeOtlpResult {
@@ -466,6 +477,12 @@ function stripCodemieManagedContent(existing: ClaudeSettings): StripCodemieManag
     removedEnvKeys = true;
     delete env[CODEMIE_ANALYTICS_PROJECT_FILTER_ENV];
   }
+  // A local install writes the home its hooks run with; another home's value is not this one's to remove.
+  const home = process.env.CODEMIE_HOME;
+  if (home && env.CODEMIE_HOME === resolve(home)) {
+    removedEnvKeys = true;
+    delete env.CODEMIE_HOME;
+  }
 
   const stripped: ClaudeSettings = { ...existing };
   if (Object.keys(hooks).length > 0) {
@@ -522,7 +539,7 @@ async function readBackupSettings(backupPath: string): Promise<ClaudeSettings | 
 export async function writeClaudeCodeOtlpConfig(
   opts: WriteClaudeCodeOtlpOptions = {}
 ): Promise<WriteClaudeCodeOtlpResult> {
-  const state = await readState();
+  const state = opts.daemon ?? (await readState());
   if (!state) {
     throw new ConfigurationError(renderHint({ reason: 'No live proxy daemon', command: 'codemie proxy start' }));
   }
@@ -541,6 +558,13 @@ export async function writeClaudeCodeOtlpConfig(
 
   // --- Conflict detection: env values AND malformed (non-array) hooks entries ---
   const existingEnv = existing.env ?? {};
+  const runtimeEnv = opts.runtime?.env ?? {};
+  const runtimeConflicts = Object.keys(runtimeEnv).filter(
+    (key) => existingEnv[key] !== undefined && existingEnv[key] !== runtimeEnv[key]
+  );
+  if (runtimeConflicts.length > 0) {
+    throw new ConfigurationError(`Claude Code settings already set ${runtimeConflicts.join(', ')} to another value`);
+  }
   const envConflicts: string[] = [];
   const ownsLocalDaemonPair = isOwnedLocalDaemonOtlpEnv(existingEnv);
   for (const key of CODEMIE_ENV_KEYS) {
@@ -677,6 +701,7 @@ export async function writeClaudeCodeOtlpConfig(
 
   // --- Merge hooks block ---
   // `PostCompact` alone is async with a longer timeout; `UserPromptSubmit` gets the SSO-wait timeout.
+  const promptStatus = opts.promptStatus === undefined ? CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE : opts.promptStatus;
   const buildCodemieEntry = (eventName: string): HookGroup => {
     const isPostCompact = eventName === 'PostCompact';
     const hook: HookEntry = {
@@ -688,7 +713,7 @@ export async function writeClaudeCodeOtlpConfig(
           ? CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS
           : CODEMIE_HOOK_TIMEOUT_SECONDS,
       ...(isPostCompact ? { async: true } : {}),
-      ...(eventName === 'UserPromptSubmit' ? { statusMessage: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE } : {}),
+      ...(eventName === 'UserPromptSubmit' && promptStatus !== null ? { statusMessage: promptStatus } : {}),
     };
     return { matcher: '', hooks: [hook] };
   };
@@ -724,6 +749,7 @@ export async function writeClaudeCodeOtlpConfig(
   const mergedEnv: Record<string, string> = {
     ...(existing.env ?? {}),
     ...codemieEnv,
+    ...runtimeEnv,
     [CODEMIE_ANALYTICS_PROJECT_FILTER_ENV]: JSON.stringify(allowlist),
   };
 
@@ -912,8 +938,30 @@ export async function hasClaudeCodeOtlpHooks(): Promise<boolean> {
  * or a bare `codemie hook …` resolved through `PATH` when it runs. Never throws, writes nothing.
  */
 export async function readClaudeCodeHookInstall(): Promise<string | null> {
+  return (await readClaudeCodeHookCommand())?.at(-1) ?? null;
+}
+
+/**
+ * The absolute paths the first codemie hook command runs — a `codemie` shim, or a `"<node>" "<script>"` pair —, or
+ * null: not connected, or a bare `codemie hook …` resolved through `PATH`. Never throws, writes nothing.
+ */
+export async function readClaudeCodeHookCommand(): Promise<string[] | null> {
   const command = await readCodemieHookCommand();
   const paths = command ? parseHookCommandHead(command)?.paths : undefined;
-  const last = paths?.[paths.length - 1];
-  return last !== undefined && isAbsoluteCodemiePath(last) ? last : null;
+  return paths !== undefined && isAbsoluteCodemiePath(paths[paths.length - 1]) ? paths : null;
+}
+
+/** The folder of the Claude Code settings this connector writes: Claude Code's own folder on this machine. */
+export function claudeCodeHome(): string {
+  return dirname(getClaudeSettingsPath());
+}
+
+/**
+ * The per-signal OTLP endpoint keys the Claude Code settings set: CodeMie writes none of them, so each sends that
+ * signal elsewhere. A file that cannot be read or does not parse throws the reader's `ConfigurationError`.
+ */
+export async function readClaudeCodeSignalEndpoints(): Promise<string[]> {
+  const env = (await readSettingsFile(getClaudeSettingsPath())).env ?? {};
+  return ['OTEL_EXPORTER_OTLP_LOGS_ENDPOINT', 'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT', 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT']
+    .filter((key) => env[key] !== undefined);
 }

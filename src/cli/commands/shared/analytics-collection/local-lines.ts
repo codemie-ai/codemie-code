@@ -1,0 +1,244 @@
+/**
+ * What the commands print for a machine whose background destination is the local folder: the `sync status` lines,
+ * the doctor rows and the per-session lines. No sign-in, upstream or delivery-to-backend row: there is no backend.
+ * Every row of a problem names its fix; the fix of the install is the line the team lead shared, never the bare
+ * command, which refuses without a target.
+ */
+import { existsSync } from 'node:fs';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import {
+  analyticsFolderRoot,
+  folderSessionIdOf,
+  localSpoolRoot,
+  MOVING_SUFFIX,
+} from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
+import { listSessionIdsIn } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
+import { getErrorMessage } from '@/utils/errors.js';
+import { parseHookCommandHead, resolveCodemieBinary } from '@/utils/hook-command.js';
+import { isSamePath } from '@/utils/paths.js';
+import type { TargetId } from '../../analytics/sync/run-sync.js';
+import { resolveJobCommand, resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
+import { lastRunText, parseLastRun, type StatusDeps } from '../../analytics/sync/status.js';
+import type { SyncSettings } from '../../analytics/sync/types.js';
+import { readClaudeCodeHookCommand } from '../../proxy/connectors/claude-code-otlp.js';
+import { readCopilotChatHookCommand } from '../../proxy/connectors/copilot-chat-otlp.js';
+import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-otlp.js';
+import { cliEntryScript } from '../../proxy/connectors/hook-runtime.js';
+import { clientsNotSetUp, localModeText } from './local-plan.js';
+import { LEAD_INSTALL_LINE } from './local-hint.js';
+import type { CollectionDoctorRow, CollectionDoctorSection, CollectionStatusContext } from './types.js';
+
+const INSTALL_HINT = `Run ${LEAD_INSTALL_LINE}.`;
+const STATUS_HINT = 'Run `codemie analytics sync status`.';
+/** At most this many session lines, as the project's per-session lines print. */
+const SESSION_LINE_LIMIT = 50;
+
+async function samePathResolved(a: string, b: string): Promise<boolean> {
+  const real = async (path: string): Promise<string> => realpath(path).catch(() => path);
+  return isSamePath(await real(a), await real(b));
+}
+
+/** One row per path of `paths` that is gone. */
+function goneRows(what: string, paths: readonly string[]): CollectionDoctorRow[] {
+  return paths.filter((path) => !existsSync(path))
+    .map((path) => ({ status: 'error', message: `${what} points at a missing Node or script (${path})`, hint: INSTALL_HINT }));
+}
+
+/**
+ * The rows of a recorded Node and script: one per path that is gone, else one when the script is not `own`; with no
+ * `own` (`null`), the gone rows alone.
+ */
+async function pathRows(what: string, paths: { node: string | null; script: string }, own: string | null): Promise<CollectionDoctorRow[]> {
+  const gone = goneRows(what, [paths.node, paths.script].filter((path): path is string => path !== null));
+  if (gone.length > 0) return gone;
+  if (own === null || (await samePathResolved(paths.script, own))) return [];
+  return [{ status: 'warn', message: `${what} runs another CodeMie CLI (${paths.script})`, hint: INSTALL_HINT }];
+}
+
+/** The status lines: the mode, the sync email, a line per missing Node or script of the job. */
+export async function localStatusLines({ resolveIdentity, job }: CollectionStatusContext): Promise<string[]> {
+  const lines = [`Mode: ${localModeText()}`];
+  const email = await resolveIdentity().catch(() => null);
+  if (email !== null) lines.push(`  Sync email:            ${email}`);
+  const cmd = await job.command();
+  if (cmd !== null) {
+    for (const path of [cmd.node, cmd.entry].filter((p) => !existsSync(p))) {
+      lines.push(`  The scheduled job points at a missing Node or script (${path}) — ${INSTALL_HINT}`);
+    }
+  }
+  return lines;
+}
+
+/** A file's write time; `undefined` when it is gone since the listing. */
+async function mtimeOf(path: string): Promise<number | undefined> {
+  try {
+    return (await stat(path)).mtimeMs;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/** The newest write of each session of the analytics folder; `null` when the folder is missing. */
+export async function folderSessions(): Promise<Map<string, number> | null> {
+  let names: string[];
+  try {
+    names = await readdir(analyticsFolderRoot());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  const newest = new Map<string, number>();
+  for (const name of names) {
+    const id = name.endsWith(MOVING_SUFFIX) ? undefined : folderSessionIdOf(name);
+    const time = id === undefined ? undefined : await mtimeOf(join(analyticsFolderRoot(), name));
+    if (id !== undefined && time !== undefined) newest.set(id, Math.max(newest.get(id) ?? 0, time));
+  }
+  return newest;
+}
+
+function targetsOf(settings: SyncSettings | null): TargetId[] {
+  if (settings === null) return [];
+  return [...(settings.webhookUrl !== undefined ? ['webhook' as const] : []), ...(settings.git !== undefined ? ['git' as const] : [])];
+}
+
+async function folderRows(sessions: Map<string, number> | null): Promise<CollectionDoctorRow[]> {
+  if (sessions === null) {
+    return [{ status: 'warn', message: `Local analytics folder is missing (${analyticsFolderRoot()})`, hint: INSTALL_HINT }];
+  }
+  if (sessions.size === 0) return [{ status: 'ok', message: 'Local analytics folder: 0 sessions' }];
+  const newest = new Date(Math.max(...sessions.values())).toISOString();
+  return [{ status: 'ok', message: `Local analytics folder: ${sessions.size} session${sessions.size === 1 ? '' : 's'}, newest ${newest}` }];
+}
+
+async function jobRows(settings: SyncSettings | null, status: StatusDeps): Promise<CollectionDoctorRow[]> {
+  const name = resolveSchedulerName(settings ?? {}, process.platform);
+  const job: Scheduler = status.schedulerFor(name);
+  if (settings === null || (await job.query()) !== 'enabled') {
+    return [{ status: 'error', message: `Scheduled job ${name}: not registered or disabled`, hint: INSTALL_HINT }];
+  }
+  const rows: CollectionDoctorRow[] = [{ status: 'ok', message: `Scheduled job ${name}: enabled` }];
+  const cmd = await job.command();
+  if (cmd !== null) rows.push(...(await pathRows('The scheduled job', { node: cmd.node, script: cmd.entry }, (await resolveJobCommand()).entry)));
+  return rows;
+}
+
+/**
+ * The Claude Code hook's rows: none for a bare `codemie hook …`, else as a recorded Node and script against the
+ * `codemie` this CLI resolves now; the gone rows alone when this CLI resolves no absolute path for itself.
+ */
+async function claudeCodeHookRows(): Promise<CollectionDoctorRow[]> {
+  const paths = await readClaudeCodeHookCommand();
+  if (paths === null) return [];
+  const resolved = parseHookCommandHead(await resolveCodemieBinary())?.paths.at(-1);
+  const own = resolved !== undefined && isAbsolute(resolved) ? resolved : null;
+  return pathRows('The Claude Code hook', { node: paths.length > 1 ? paths[0] : null, script: paths[paths.length - 1] }, own);
+}
+
+async function hookRows(): Promise<CollectionDoctorRow[]> {
+  const own = cliEntryScript();
+  const hooks = [
+    { what: 'The Copilot CLI hook', paths: await readCopilotCliHookCommand() },
+    { what: 'The Copilot Chat hook', paths: await readCopilotChatHookCommand() },
+  ];
+  const rows = await claudeCodeHookRows();
+  for (const { what, paths } of hooks) if (paths !== null) rows.push(...(await pathRows(what, paths, own)));
+  return rows;
+}
+
+async function clientRows(): Promise<CollectionDoctorRow[]> {
+  return (await clientsNotSetUp()).map(({ label, reason }) => ({
+    status: 'warn',
+    message: `${label} is on this machine and is not set up for the local folder${reason !== undefined ? `: ${reason}` : ''}`,
+    hint: INSTALL_HINT,
+  }));
+}
+
+async function deliveryRows(settings: SyncSettings | null, status: StatusDeps): Promise<CollectionDoctorRow[]> {
+  const log = await status.readLog();
+  const rows: CollectionDoctorRow[] = [];
+  for (const target of targetsOf(settings)) {
+    const lastRun = log === null ? null : parseLastRun(log, target);
+    const failed = lastRun !== null && lastRun.outcome.startsWith('fail');
+    rows.push({
+      status: failed ? 'warn' : 'info',
+      message: `Last run (${target}): ${lastRunText(lastRun)}`,
+      ...(failed ? { hint: STATUS_HINT } : {}),
+    });
+    const marker = await status.readMarker(target, status.now()).catch(() => undefined);
+    rows.push(
+      marker === undefined
+        ? { status: 'warn', message: `Last delivery to ${target}: unknown`, hint: STATUS_HINT }
+        : { status: marker === null ? 'info' : 'ok', message: `Last delivery to ${target}: ${marker === null ? 'not delivered yet' : marker.toISOString()}` }
+    );
+  }
+  return rows;
+}
+
+/**
+ * The doctor section of the local folder: the folder, the job, the hooks, the clients not set up, the deliveries.
+ * `folder` is the listing of the analytics folder, shared with `localSessionLines` in one composition; settings that
+ * cannot be loaded give the one error row and leave the listing unread.
+ */
+export async function localDoctorSections(
+  status: StatusDeps,
+  folder: Promise<Map<string, number> | null> = folderSessions()
+): Promise<CollectionDoctorSection[]> {
+  // The listing runs already: handled before the first await, so a rejection meanwhile is never unhandled; the
+  // `await folder` below still rejects with it.
+  folder.catch(() => undefined);
+  let settings: SyncSettings | null;
+  try {
+    settings = await status.loadSettings();
+  } catch (error) {
+    return [{
+      title: 'Local analytics',
+      rows: [{ status: 'error', message: getErrorMessage(error), hint: INSTALL_HINT }],
+    }];
+  }
+  return [{
+    title: 'Local analytics',
+    rows: [
+      ...(await folderRows(await folder)),
+      ...(await jobRows(settings, status)),
+      ...(await hookRows()),
+      ...(await clientRows()),
+      ...(await deliveryRows(settings, status)),
+    ],
+  }];
+}
+
+/**
+ * One line per session of the local spool and of the folder inside the lookback, newest first, at most 50 and then
+ * `… and N more`: `<id> · local folder · moved <ISO> | not moved yet · last delivery <target>: <ISO> | not delivered yet`;
+ * a session is delivered to a target when its newest folder file is not newer than that target's marker. `folder` is
+ * the listing of the analytics folder, shared with `localDoctorSections` in one composition.
+ */
+export async function localSessionLines(
+  status: StatusDeps,
+  folder: Promise<Map<string, number> | null> = folderSessions()
+): Promise<string[]> {
+  // As in `localDoctorSections`: the running listing is handled before the first await.
+  folder.catch(() => undefined);
+  const settings = await status.loadSettings().catch(() => null);
+  const now = status.now();
+  const since = now.getTime() - (settings?.lookbackDays ?? 7) * 24 * 60 * 60 * 1000;
+  const moved = (await folder) ?? new Map<string, number>();
+  const sessions = new Map<string, number | undefined>();
+  for (const [id, time] of moved) if (time >= since) sessions.set(id, time);
+  for (const id of await listSessionIdsIn(localSpoolRoot())) if (!sessions.has(id)) sessions.set(id, undefined);
+  const markers = await Promise.all(
+    targetsOf(settings).map(async (target) => ({ target, at: await status.readMarker(target, now).catch(() => null) }))
+  );
+  const ordered = [...sessions].sort(([a, ta], [b, tb]) => (tb ?? Infinity) - (ta ?? Infinity) || (a < b ? -1 : 1));
+  const lines = ordered.slice(0, SESSION_LINE_LIMIT).map(([id, time]) => {
+    const delivery = markers.length === 0
+      ? ['not delivered yet']
+      : markers.map(({ target, at }) =>
+        `last delivery ${target}: ${time !== undefined && at !== null && time <= at.getTime() ? at.toISOString() : 'not delivered yet'}`);
+    return [id, 'local folder', time !== undefined ? `moved ${new Date(time).toISOString()}` : 'not moved yet', ...delivery].join(' · ');
+  });
+  if (ordered.length > SESSION_LINE_LIMIT) lines.push(`… and ${ordered.length - SESSION_LINE_LIMIT} more`);
+  return lines;
+}

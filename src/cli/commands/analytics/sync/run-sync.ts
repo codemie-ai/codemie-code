@@ -6,18 +6,22 @@
  * identity, marker, fs, delivery, output) is injected via {@link SyncDeps} so tests run
  * without network or real files.
  *
- * `runSync` resolves identity once, then loops over the targets configured in `settings`
- * (webhook, then git, in that order — whichever of `webhookUrl`/`git` is present). Each
- * target gets its own marker-derived window, its own `buildReport` call, its own delivery
- * attempt and its own marker move, so one target's failure never blocks or rolls back
- * another's delivery (AC7/AC8).
+ * `runSync` first moves what the local spool holds past its grace into the analytics folder, once, before it takes
+ * the run's time — beside a live local daemon it moves nothing, that daemon's own sweep does — then resolves identity once and loops over the targets configured in `settings` (webhook, then git, in that order — whichever of
+ * `webhookUrl`/`git` is present). Each target gets its own marker-derived window, its own file names
+ * (`exportBaseName`), its own files — the OTLP files of the analytics folder, then the JSON report — its own delivery
+ * of them and its own marker move, so one target's failure never blocks or rolls back another's delivery (AC7/AC8).
  *
  * `runSync` never throws and never calls `process.exit`. Every outcome for a target —
  * success, a skipped empty window, or a failure — prints and appends exactly one line via
  * {@link formatLogLine}:
- *   `<ISO> ok sent <name> <bytes> target=<id>`
+ *   `<ISO> ok sent <name> <bytes> target=<id>` (one file), `<ISO> ok sent <n> files <total bytes> target=<id>`
  *   `<ISO> skip <reason> target=<id>`
  *   `<ISO> fail <setup|export|send> <redacted detail> target=<id>`
+ * An `ok sent` line carries ` (warning: <what>)` for a part of the run not built (a folder or a session file that could
+ * not be read, a report that could not be built) and for what no run can build (left out and named), before the
+ * marker's own warning; a `skip` line carries the second alone; a run with no file and such a part not built is
+ * `fail export`.
  * A setup failure resolved before any target is chosen (no settings file, no configured
  * target, no resolvable identity) carries no ` target=<id>` suffix and counts for every
  * target in `status`; a target whose own marker cannot be read fails `setup` with its
@@ -25,9 +29,10 @@
  * target failed (or the run failed in setup), 0 otherwise. Category mapping per target:
  * a report-build failure -> `export`; a webhook delivery failure -> `export` when it is an
  * `ExportTooLargeError` (its message carries the byte count), else `send`; a git delivery
- * failure is always `send`, with its detail carrying {@link gitHint}. The marker for a
- * target only moves (to the run's `now()`) after that target's delivery resolves — never on
- * `skip` or `fail`. A marker write that fails after delivery keeps the `ok sent` outcome
+ * failure is `send`, with its detail carrying {@link gitHint}, but for a file too large, `export` as for the webhook.
+ * A name that cannot be built (the installation id empty or unreadable) fails that target's files `export`. The
+ * marker for a target only moves (to the run's `now()`) after that target's delivery resolves and no part of the run
+ * was left unbuilt — never on `skip` or `fail`. A marker write that fails after delivery keeps the `ok sent` outcome
  * (exit 0 for that target) with a warning suffix; a run-log append that fails is ignored.
  */
 import { appendFile, chmod, mkdir } from 'fs/promises';
@@ -35,18 +40,24 @@ import { dirname } from 'path';
 
 import { getCodemiePath } from '@/utils/paths.js';
 import { ExportTooLargeError, SyncGitError, SyncTargetMissingError } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { moveLocalSpool } from '@/cli/commands/shared/analytics-collection/local-spool.js';
 
 import { DEFAULT_LOOKBACK_DAYS, loadSyncSettings } from './config-store.js';
 import { realIdentityDeps, resolveSyncIdentity } from './identity.js';
 import { readMarker, writeMarker } from './marker.js';
 import { includeExternalFor } from './policy.js';
 import { errorMessage, redactSecrets } from './redact.js';
-import { buildSyncReport } from './report-builder.js';
+import { buildSyncReport, type SyncReportBuild } from './report-builder.js';
+import { exportBaseName, exportInstallationId } from './export-name.js';
+import { buildOtlpFiles } from './otlp-file-builder.js';
 import { createGitRunner, gitHint } from './targets/git-client.js';
 import { GitTarget, gitMarkerPath } from './targets/git-target.js';
-import { sendWebhook } from './targets/webhook-target.js';
-import type { SyncReport, SyncSettings } from './types.js';
-import { dailyWindow } from './window.js';
+import { sendWebhookFiles } from './targets/webhook-target.js';
+import type { SyncFiles, SyncReport, SyncSettings } from './types.js';
+import { dailyWindow, type SyncWindow } from './window.js';
+import type { LeftOutRecord } from '../data-loader.js';
 import { SessionsSource } from '../sources/sessions-source.js';
 import type { AnalyticsSource } from '../sources/types.js';
 
@@ -58,8 +69,17 @@ export interface SyncDeps {
   now(): Date;
   loadSettings(): Promise<SyncSettings | null>;
   resolveIdentity(): Promise<string>;
+  /** The machine's installation id, part of the run's file names. */
+  installationId(): Promise<string>;
+  /**
+   * Moves what the local spool holds past its grace into the analytics folder, before any file is built; a live local
+   * daemon moves it itself.
+   */
+  sweepLocalSpool(): Promise<void>;
   buildReport: typeof buildSyncReport;
-  deliver(target: TargetId, settings: SyncSettings, email: string, report: SyncReport): Promise<void>;
+  /** The OTLP files of the analytics folder for a window; `null` with no folder or nothing in it. */
+  buildOtlpFiles(input: { window: SyncWindow; email: string; baseName: string }): Promise<SyncFiles | null>;
+  deliver(target: TargetId, settings: SyncSettings, email: string, reports: SyncReport[]): Promise<void>;
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
   writeMarker(target: TargetId, at: Date): Promise<void>;
   appendLog(line: string): Promise<void>;
@@ -142,36 +162,97 @@ async function runTarget(
     return true;
   }
 
-  let report: SyncReport | null;
+  let baseName: string;
   try {
-    report = await deps.buildReport({ source: deps.source, window, email, includeExternal, now });
+    baseName = exportBaseName(email, now, await deps.installationId());
   } catch (err) {
     await emit(deps, now, 'fail', `export ${errorMessage(err)}`, target);
     return true;
   }
 
-  if (report === null) {
-    await emit(deps, now, 'skip', `no sessions in window ${window.label}`, target);
-    return false;
+  const files = await buildFiles(deps, { window, email, includeExternal, now, baseName });
+  if (files.length === 0) {
+    const [outcome, rest] = filesLine(files, window.label);
+    await emit(deps, now, outcome, rest, target);
+    return outcome === 'fail';
   }
 
   try {
-    await deps.deliver(target, settings, email, report);
+    await deps.deliver(target, settings, email, files);
   } catch (err) {
     await emit(deps, now, 'fail', deliveryFailureDetail(target, err), target);
     return true;
   }
 
-  const markerWarning = await moveMarker(deps, target, now);
-  await emit(deps, now, 'ok', `sent ${report.fileName} ${report.bytes.length}${markerWarning}`, target);
+  // A part of the run not built keeps the marker, so the next run covers this window again.
+  const markerWarning = files.warning === undefined ? await moveMarker(deps, target, now) : '';
+  await emit(deps, now, ...filesLine(files, window.label, markerWarning), target);
   return false;
+}
+
+/**
+ * The outcome and text of a target's line for its built files: with none, `fail export` when a part was not built,
+ * else `skip`; with some, `ok sent`, `markerWarning` last. A part not built and what was left out are named as warnings.
+ */
+function filesLine(files: SyncFiles, windowLabel: string, markerWarning = ''): [Outcome, string] {
+  const notBuilt = files.warning === undefined ? '' : ` (warning: ${files.warning})`;
+  const leftOut = files.leftOut === undefined ? '' : ` (warning: ${files.leftOut})`;
+  if (files.length === 0) {
+    return files.warning === undefined
+      ? ['skip', `no sessions in window ${windowLabel}${leftOut}`]
+      : ['fail', `export ${files.warning}${leftOut}`];
+  }
+  const total = files.reduce((sum, file) => sum + file.bytes.length, 0);
+  const sent = files.length === 1 ? `${files[0].fileName} ${total}` : `${files.length} files ${total}`;
+  return ['ok', `sent ${sent}${notBuilt}${leftOut}${markerWarning}`];
+}
+
+/**
+ * `<n> session record(s) left out, fix or remove them: <path> (<why>), …` — every record named. A run that delivers and
+ * moves the marker moves it past them, so no later run names them; a run that keeps the marker (a `skip`, or a part not
+ * built) leaves them in the window, and the next run names them again.
+ */
+function leftOutRecordsText(records: LeftOutRecord[]): string {
+  const named = records.map((record) => `${record.path} (${record.message})`).join(', ');
+  return `${records.length} session record${records.length === 1 ? '' : 's'} left out, fix or remove ${records.length === 1 ? 'it' : 'them'}: ${named}`;
+}
+
+/**
+ * One target's files: the OTLP files of the analytics folder, then the JSON report. A part that throws is not built
+ * and is named in the answer's `warning`; the folder's own `warning` and `leftOut` are carried, and the session
+ * records the report left out are added to `leftOut`.
+ */
+async function buildFiles(
+  deps: SyncDeps,
+  input: { window: SyncWindow; email: string; includeExternal: boolean; now: Date; baseName: string }
+): Promise<SyncFiles> {
+  const warnings: string[] = [];
+  let otlp: SyncFiles = [];
+  try {
+    otlp = (await deps.buildOtlpFiles(input)) ?? [];
+  } catch (err) {
+    warnings.push(`OTLP files not built, the marker stays and the next run tries them again: ${errorMessage(err)}`);
+  }
+  if (otlp.warning !== undefined) warnings.push(otlp.warning);
+  let built: SyncReportBuild | null = null;
+  try {
+    built = await deps.buildReport({ source: deps.source, ...input });
+  } catch (err) {
+    warnings.push(`JSON report not built, the marker stays and the next run tries it again: ${errorMessage(err)}`);
+  }
+  const { leftOut: records = [], ...report } = built ?? { leftOut: [] };
+  const files: SyncFiles = [...otlp, ...('fileName' in report ? [report] : [])];
+  if (warnings.length > 0) files.warning = warnings.join('; ');
+  const leftOut = [...(otlp.leftOut === undefined ? [] : [otlp.leftOut]), ...(records.length === 0 ? [] : [leftOutRecordsText(records)])];
+  if (leftOut.length > 0) files.leftOut = leftOut.join('; ');
+  return files;
 }
 
 /** `<category> <redacted detail>` for a failed delivery. Webhook keeps its existing
  * `export`/`send` split (an `ExportTooLargeError` means the report itself was too large);
  * a git failure is always `send`, with the likely cause's hint appended. */
 function deliveryFailureDetail(target: TargetId, err: unknown): string {
-  if (target === 'git') {
+  if (target === 'git' && !(err instanceof ExportTooLargeError)) {
     const cause = err instanceof SyncGitError ? err.gitCause : 'other';
     return `send ${errorMessage(err)} — ${gitHint(cause)}`;
   }
@@ -211,7 +292,21 @@ async function run(deps: SyncDeps, now: Date): Promise<number> {
   return anyFailed ? 1 : 0;
 }
 
+/**
+ * The run's one move of the local spool into the analytics folder: a failure is logged and the run goes on with what
+ * the folder holds — the move runs again at the next run and in the local daemon.
+ */
+async function sweepLocalSpool(deps: SyncDeps): Promise<void> {
+  try {
+    await deps.sweepLocalSpool();
+  } catch (err) {
+    logger.warn('[analytics-sync] the local spool was not moved into the analytics folder', ...sanitizeLogArgs({ err: errorMessage(err) }));
+  }
+}
+
 export async function runSync(deps: SyncDeps): Promise<number> {
+  // Before the run's time is taken: a session moved now is inside this run's window.
+  await sweepLocalSpool(deps);
   const now = deps.now();
 
   try {
@@ -226,7 +321,7 @@ const LOG_DIR_MODE = 0o700;
 const LOG_FILE_MODE = 0o600;
 
 /** Append `line` to `~/.codemie/logs/analytics-sync.log` (dir 0700, file 0600). */
-async function appendSyncLog(line: string): Promise<void> {
+export async function appendSyncLog(line: string): Promise<void> {
   const logPath = getCodemiePath('logs', 'analytics-sync.log');
   const logDir = dirname(logPath);
   await mkdir(logDir, { recursive: true, mode: LOG_DIR_MODE });
@@ -235,27 +330,27 @@ async function appendSyncLog(line: string): Promise<void> {
   await chmod(logPath, LOG_FILE_MODE);
 }
 
-/** Deliver `report` to `target`. Only called for a target `configuredTargets` already found
+/** Deliver `reports` to `target`. Only called for a target `configuredTargets` already found
  * present on `settings`, so the "missing settings" branches below are defensive, not a
  * normal path. */
 async function deliverToTarget(
   target: TargetId,
   settings: SyncSettings,
   email: string,
-  report: SyncReport
+  reports: SyncReport[]
 ): Promise<void> {
   if (target === 'webhook') {
     if (settings.webhookUrl === undefined) {
       throw new SyncTargetMissingError();
     }
-    await sendWebhook(settings.webhookUrl, report);
+    await sendWebhookFiles(settings.webhookUrl, reports);
     return;
   }
 
   if (settings.git === undefined) {
     throw new SyncTargetMissingError();
   }
-  await new GitTarget(settings.git, email, createGitRunner()).deliver(report);
+  await new GitTarget(settings.git, email, createGitRunner()).deliver(reports);
 }
 
 /** Real dependencies for `runSync`: real clock, settings, identity, markers, fs and network. */
@@ -264,7 +359,10 @@ export function realSyncDeps(): SyncDeps {
     now: () => new Date(),
     loadSettings: () => loadSyncSettings(),
     resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
+    installationId: () => exportInstallationId(),
+    sweepLocalSpool: moveLocalSpool,
     buildReport: buildSyncReport,
+    buildOtlpFiles: (input) => buildOtlpFiles(input),
     deliver: deliverToTarget,
     readMarker: (target: TargetId, now: Date) =>
       target === 'git' ? readMarker(now, gitMarkerPath()) : readMarker(now),

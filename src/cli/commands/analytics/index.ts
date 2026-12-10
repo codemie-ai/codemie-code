@@ -143,7 +143,7 @@ export function createAnalyticsCommand(): Command {
 function createSyncCommand(): Command {
   const sync = new Command('sync')
     .description(
-      "Send this machine's analytics reports one way to the team's webhook and/or a team git repository on a daily schedule"
+      "Send this machine's analytics one way to the team's webhook and/or a team git repository on a daily schedule: the JSON report, and beside it the OTLP files of the local folder"
     )
     .enablePositionalOptions();
 
@@ -194,7 +194,9 @@ function createSyncBootstrapCommand(): Command {
 function createSyncInstallCommand(): Command {
   return new Command('install')
     .allowExcessArguments(false)
-    .description('Developer: register the daily delivery job on this machine')
+    .description(
+      'Developer: register the daily delivery job on this machine and make the local folder its analytics destination (Claude Code, Copilot CLI and Copilot Chat set up to send there)'
+    )
     .option(
       '--webhook <url>',
       "The team's https webhook URL that receives the daily report (one of two possible delivery targets, alongside --git-repo; at least one is required)"
@@ -203,7 +205,7 @@ function createSyncInstallCommand(): Command {
     .option('--git-repo <url>', 'URL of a team git repository to push the daily report into (the other possible delivery target)')
     .option('--git-branch <name>', 'Branch to push to (default: the repository\'s default branch)')
     .option('--git-path <dir>', 'Repo-relative directory the report is pushed under (default: the repository root)')
-    .option('--format <json>', "Report export format for every configured delivery target (default and only accepted value: json)")
+    .option('--format <json>', "Report export format for every configured delivery target (default and only accepted value: json); the OTLP files of the local folder are delivered beside it")
     .option('--at <HH:MM>', 'Daily run time, 24-hour local time (default: 03:00)')
     .option('--lookback-days <n>', 'Session window looked back on each run, 1-30 (default: 7)')
     .option('--include-external <policy>', 'Native agent sessions CodeMie did not launch: windows, always, or never (default: never)')
@@ -238,10 +240,20 @@ function createSyncRunCommand(): Command {
   return new Command('run')
     .allowExcessArguments(false)
     .description(
-      'Developer or the daily scheduled job: send the pending analytics report to the configured webhook and/or team git repository now'
+      'Developer or the daily scheduled job: send the pending analytics report and the OTLP files of the local folder to the configured webhook and/or team git repository now'
     )
     .addOption(new Option('--scheduled').hideHelp())
-    .action(async () => {
+    .action(async (opts: { scheduled?: boolean }) => {
+      if (opts.scheduled) {
+        // Once per scheduled run, before the run resolves its collection: the switches of the local folder. Whatever
+        // the switch did, the run goes on.
+        const { failedSwitch, switchToLocalFolder } = await import('../shared/analytics-collection/local-switch.js');
+        const switched = await switchToLocalFolder().catch(failedSwitch);
+        if (switched) {
+          const { appendSyncLog } = await import('./sync/run-sync.js');
+          await appendSyncLog(`${new Date().toISOString()} ${switched.outcome} ${switched.text}`).catch(() => undefined);
+        }
+      }
       const { runSync, realSyncDeps } = await import('./sync/run-sync.js');
       process.exitCode = await runSync(realSyncDeps());
     });
@@ -253,7 +265,9 @@ function createSyncRunCommand(): Command {
 function createSyncUninstallCommand(): Command {
   return new Command('uninstall')
     .allowExcessArguments(false)
-    .description('Developer: remove the delivery job and its settings from this machine')
+    .description(
+      'Developer: remove the delivery job and its settings from this machine, and the local folder as its destination (the folder itself stays)'
+    )
     .action(async () => {
       const { runUninstall, createRealUninstallDeps } = await import('./sync/uninstall.js');
       process.exitCode = await runUninstall(createRealUninstallDeps());

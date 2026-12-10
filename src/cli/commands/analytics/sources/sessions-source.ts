@@ -27,6 +27,6 @@ export class SessionsSource implements AnalyticsSource {
     } catch (error) {
       logger.debug('Native session discovery failed (continuing with tracked sessions):', error);
     }
-    return { rawSessions };
+    return rawSessions.leftOut === undefined ? { rawSessions } : { rawSessions, leftOut: rawSessions.leftOut };
   }
 }

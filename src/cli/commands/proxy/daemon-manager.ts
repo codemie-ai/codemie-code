@@ -1,17 +1,14 @@
 import { writeFile, readFile, unlink, rename } from 'node:fs/promises';
 import type { ProjectBindingState } from '../../../utils/project-binding.js';
 import { join } from 'node:path';
-import { getCodemieHome, getDirname } from '../../../utils/paths.js';
+import { getCodemieHome } from '../../../utils/paths.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
-import { ToolExecutionError } from '../../../utils/errors.js';
-import { isOwnerAlive, processStartedAt, spawnDetached } from '../../../utils/processes.js';
+import { isOwnerAlive, processStartedAt } from '../../../utils/processes.js';
 import { fetchProxyHealth } from './health-check.js';
+import { daemonEntry, launchDaemonProcess } from './daemon-process.js';
 
 export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon, isOlderVersionDaemon, lacksConsentProtocol } from './daemon-compat.js';
-
-/** Poll interval `spawnDaemon` uses while waiting for the daemon to become ready. */
-const DAEMON_READY_POLL_INTERVAL_MS = 100;
 
 /**
  * Upper bound on how long `spawnDaemon` waits for the daemon to become ready. Exported so
@@ -44,6 +41,8 @@ export interface DaemonState {
   consentProtocol?: number;
   /** When the daemon noticed Claude Desktop connected to it; absent while it is not. Written by the daemon alone. */
   desktopConnectedSince?: string;
+  /** `'local'` for the daemon of the local folder (no upstream, no profile); absent for a daemon of a profile. */
+  mode?: 'local';
   startedAt: string;
   // Health tracking (written by the daemon's watcher; all optional and
   // backward-compatible — absent means "unknown / assume ok").
@@ -68,8 +67,8 @@ export interface ProxyConnectionRecord {
   telemetryMode?: 'none' | 'claude-desktop';
 }
 
-const DEFAULT_STATE_FILE = join(getCodemieHome(), 'proxy-daemon.json');
-const CONNECTION_FILE = join(getCodemieHome(), 'proxy-connection.json');
+export const DEFAULT_STATE_FILE = join(getCodemieHome(), 'proxy-daemon.json');
+export const CONNECTION_FILE = join(getCodemieHome(), 'proxy-connection.json');
 
 /** The `startedAt` a daemon writes into its state: the start of its own process. */
 export function daemonStartedAt(): string {
@@ -372,13 +371,9 @@ export interface SpawnOptions {
 export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
   const stateFile = DEFAULT_STATE_FILE;
   const gatewayKey = opts.gatewayKey ?? DEFAULT_GATEWAY_KEY;
-
-  // Locate the daemon binary relative to this compiled file:
-  // dist/cli/commands/proxy/daemon-manager.js → ../../../../bin/proxy-daemon.js
-  const daemonBin = join(getDirname(import.meta.url), '../../../../bin/proxy-daemon.js');
+  const daemonBin = daemonEntry();
 
   const args = [
-    daemonBin,
     '--target-url', opts.targetUrl,
     '--provider', opts.provider,
     '--profile', opts.profile,
@@ -408,31 +403,14 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
     })
   );
 
-  // The child's pid is the one its daemon writes into the state: a state naming another pid is another daemon.
-  // A failed spawn returns -1, which no state names, so it ends in the timeout below.
-  const pid = spawnDetached(process.execPath, args);
-
-  // Poll for daemon readiness, up to DAEMON_READY_TIMEOUT_MS. A child slower than that is left running: it
-  // comes up and the next start adopts it.
-  const attempts = DAEMON_READY_TIMEOUT_MS / DAEMON_READY_POLL_INTERVAL_MS;
-  for (let i = 0; i < attempts; i++) {
-    await new Promise<void>(r => setTimeout(r, DAEMON_READY_POLL_INTERVAL_MS));
-    const state = await readState(stateFile);
-    if (state && state.pid === pid && (await isDaemonAlive(state))) {
-      const port = await startPortToRecord(opts.port, state);
-      if (opts.writeRecord !== false) {
-        await writeConnectionRecord(state, opts.profile, { port });
-      } else if (opts.recordPort !== false && port !== undefined) {
-        await writeConnectionPort(port);
-      }
-      return state;
-    }
+  const state = await launchDaemonProcess(args);
+  const port = await startPortToRecord(opts.port, state);
+  if (opts.writeRecord !== false) {
+    await writeConnectionRecord(state, opts.profile, { port });
+  } else if (opts.recordPort !== false && port !== undefined) {
+    await writeConnectionPort(port);
   }
-
-  throw new ToolExecutionError(
-    'proxy-daemon',
-    `Daemon failed to start within ${DAEMON_READY_TIMEOUT_MS / 1000} seconds. Check logs: ~/.codemie/logs/`
-  );
+  return state;
 }
 
 /**
