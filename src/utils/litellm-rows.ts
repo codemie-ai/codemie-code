@@ -50,6 +50,13 @@ const SAMPLE_SPEC_KEY = 'sample_spec';
 const PRICED_MODES = new Set(['chat', 'completion', 'responses']);
 
 /**
+ * Image models that also bill prompt and output per token (Gemini's `-image` models, GPT Image
+ * 1.5). Such a row prices token usage only when it carries both token rates: one with an input rate
+ * alone bills its output per image, which a token count cannot price.
+ */
+const TOKEN_PRICED_IMAGE_MODE = 'image_generation';
+
+/**
  * CodeMie-specific ids the LiteLLM file will never carry, USD per token. Merged over the LiteLLM
  * rows by every rate card (the report's and the statusline's).
  *
@@ -113,6 +120,13 @@ export const LOCAL_FALLBACK_PRICES: Readonly<Record<string, RawPrice>> = {
 };
 
 /**
+ * An Anthropic Bedrock geography row (`apac.anthropic.claude-haiku-4-5-20251001-v1:0`): geography and
+ * the model after `anthropic.`.
+ */
+const BEDROCK_GEOGRAPHY_ROW_PATTERN = /^(us-gov|us|eu|apac|jp|au|in|ca)\.anthropic\.(.+)$/;
+const BEDROCK_GEOGRAPHIES = ['us', 'eu', 'jp', 'au', 'apac', 'in', 'ca', 'us-gov'] as const;
+
+/**
  * True only for an object with at least 500 entries in which at least one `claude-*` key has a
  * numeric `input_cost_per_token`.
  */
@@ -151,7 +165,8 @@ function isValidRate(rate: unknown): rate is number {
 }
 
 /**
- * A row prices chat-style usage when its mode is absent or one of {@link PRICED_MODES}, its
+ * A row prices chat-style usage when its mode is absent or one of {@link PRICED_MODES} (or
+ * {@link TOKEN_PRICED_IMAGE_MODE} with a numeric `output_cost_per_token`), its
  * `input_cost_per_token` is a number, every rate the row carries (input, output, cache read, cache
  * write, 1 h cache write) is a finite, non-negative number, and at least one rate is non-zero. A row
  * with any malformed rate (negative, non-numeric, null, NaN, Infinity) is rejected whole: a single
@@ -163,7 +178,9 @@ function isValidRate(rate: unknown): rate is number {
  */
 export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmRow {
   if (row === null || typeof row !== 'object') return false;
-  if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) return false;
+  if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) {
+    if (row.mode !== TOKEN_PRICED_IMAGE_MODE || typeof row.output_cost_per_token !== 'number') return false;
+  }
   if (typeof row.input_cost_per_token !== 'number') return false;
   const rates: unknown[] = [
     row.input_cost_per_token,
@@ -192,6 +209,7 @@ export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<s
       out[key] = rawPriceFromLiteLlm(row);
     }
   }
+  fillMissingGeographyCacheWrite1h(out);
   for (const [key, price] of Object.entries(LOCAL_FALLBACK_PRICES)) {
     if (!Object.hasOwn(out, key)) {
       out[key] = price;
@@ -221,6 +239,36 @@ export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<s
     out[alias] = agree ? first : { ...out[consensusKey(keys, out)], estimated: true };
   }
   return out;
+}
+
+/**
+ * Gives an Anthropic Bedrock geography row that lists a 5-minute cache-write rate but no 1-hour one
+ * the 1-hour rate of a sibling geography row of the same model, in place. Only a sibling whose
+ * input, output, cache-read and cache-write rates all equal the row's is used, so the copied rate is
+ * the one that row's own tier carries; no rate the row lists is replaced. LiteLLM omits the field
+ * on some rows (`apac.anthropic.claude-haiku-4-5-20251001-v1:0`), and without it a 1-hour write
+ * would be priced at the 5-minute rate.
+ */
+function fillMissingGeographyCacheWrite1h(prices: Record<string, RawPrice>): void {
+  for (const [key, price] of Object.entries(prices)) {
+    if (price.cache_write === undefined || price.cache_write_1h !== undefined) continue;
+    const match = BEDROCK_GEOGRAPHY_ROW_PATTERN.exec(key);
+    if (!match) continue;
+    const [, own, model] = match;
+    for (const geography of BEDROCK_GEOGRAPHIES) {
+      if (geography === own) continue;
+      const sibling = prices[`${geography}.anthropic.${model}`];
+      if (sibling?.cache_write_1h !== undefined && sameTierRates(price, sibling)) {
+        price.cache_write_1h = sibling.cache_write_1h;
+        break;
+      }
+    }
+  }
+}
+
+/** True when both rows list the same input, output, cache-read and cache-write rates. */
+function sameTierRates(a: PerTokenPrice, b: PerTokenPrice): boolean {
+  return a.input === b.input && a.output === b.output && a.cache_read === b.cache_read && a.cache_write === b.cache_write;
 }
 
 /**
