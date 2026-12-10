@@ -130,3 +130,24 @@ export function checkBundledPrices({ rows, sourceDate, today, maxAgeDays }) {
 
   return problems;
 }
+
+const BUNDLED_DIR = 'src/utils/litellm';
+
+/**
+ * The bundled price file and its sidecar as they are in git revision `ref` (a tag, a commit), not in
+ * the checkout: a release workflow publishes what its tag holds, whatever main has moved on to.
+ * `run(args)` returns the stdout of `git <args>`; it throws when the revision or a file is missing.
+ *
+ * @param {string} ref
+ * @param {(args: string[]) => string} run
+ * @returns {{ rows: unknown, sourceDate: unknown }}
+ */
+export function readBundledAtRef(ref, run) {
+  try {
+    const rows = JSON.parse(run(['show', `${ref}:${BUNDLED_DIR}/model_prices.json`]));
+    const sidecar = JSON.parse(run(['show', `${ref}:${BUNDLED_DIR}/model_prices.source.json`]));
+    return { rows, sourceDate: sidecar?.source_date };
+  } catch (error) {
+    throw new Error(`git cannot show the price files: ${error.message.split('\n')[0]}`);
+  }
+}
