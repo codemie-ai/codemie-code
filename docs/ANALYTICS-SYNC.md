@@ -224,14 +224,17 @@ itself fails for the chosen name, install says it could not tell whether the tas
 treats it as a foreign job. The checks run before any existing job is removed, so a refusal
 leaves everything as it was.
 
-If the install fails after you confirmed overwriting a foreign task, install first tries to
-save that task and puts it back on failure, then says so. On macOS and Linux it keeps a copy of
-the task's definition (the plist, or the systemd service and timer); on Windows it keeps the
-task's XML (`schtasks /Query /XML`) and imports it again. When the task cannot be read, install
-prints `The task "<name>" cannot be restored if the install fails.` before overwriting it. A task
-that cannot be saved, or that Windows will not import again (for example one tied to a stored
-account or password), is lost on failure, and install prints that it was removed and could not
-be restored. A refusal changes nothing.
+Before it asks, install tries to save the foreign task, so that it can put the task back if the
+install fails after you confirmed overwriting it. On macOS and Linux it keeps a byte-for-byte
+copy of the task's definition (the plist, or the systemd service and timer); on Windows it keeps
+the task's XML (`schtasks /Query /XML`) and imports it again. When the task cannot be saved,
+install prints `The task "<name>" cannot be restored if the install fails.` together with the
+overwrite warning, before the `y/N` question or the `--force` overwrite. If the install fails
+before it starts replacing the task, the task is left as it was and install prints
+`The task "<name>" was not changed.` If it fails later, a saved task is put back and install
+says so. A task that could not be saved, or that Windows will not import again (for example one
+tied to a stored account or password), is lost then, and install prints that it was removed
+and could not be restored. A refusal changes nothing.
 
 Reinstalling under a new name replaces the CLI's old job (and its default-name job), so one CLI
 job remains; a kept foreign job stays where it is. `sync uninstall` removes the job under the saved

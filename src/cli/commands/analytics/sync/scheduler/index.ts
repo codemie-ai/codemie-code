@@ -89,6 +89,8 @@ export interface SchedulerFs {
   exists(path: string): Promise<boolean>;
   /** Read `path` as UTF-8 text. */
   readFile(path: string): Promise<string>;
+  /** Read `path` as raw bytes, for a copy that must be written back unchanged. */
+  readFileBytes(path: string): Promise<Buffer>;
 }
 
 export interface SchedulerDeps {
@@ -119,8 +121,9 @@ export type TaskPresence = 'present' | 'absent' | 'unknown';
 
 /** A job's definition files as found on disk, kept so a failed install can put the job back. */
 export interface SavedJobDefinition {
-  /** darwin plist, or linux service and timer; empty on win32. */
-  files: Array<{ path: string; content: string }>;
+  /** darwin plist, or linux service and timer; empty on win32. Raw bytes, so a file that is not
+   * UTF-8 text (a binary plist) is written back unchanged. */
+  files: Array<{ path: string; content: Buffer }>;
   /** Whether the job was enabled when saved. On win32 the task XML carries its own state. */
   enabled: boolean;
   /** win32 only: the task XML exactly as `schtasks /Query /XML` returned it (UTF-16 LE with a
@@ -242,17 +245,9 @@ async function preflight(deps: SchedulerDeps): Promise<void> {
  * immediate bootstrap of the same label can fail with "5: Input/output error". */
 const BOOTSTRAP_RETRY_DELAY_MS = 1000;
 
-async function registerDarwin(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
-  const plistPath = darwinPlistPath(deps, name);
-  // launchd opens StandardOutPath itself and fails silently when its directory is missing.
-  const launchdLogPath = getCodemiePath('logs', 'analytics-sync.launchd.log');
-  await deps.fs.mkdir(dirname(launchdLogPath), { recursive: true });
-  await deps.fs.mkdir(dirname(plistPath), { recursive: true });
-  await deps.fs.writeFile(plistPath, launchdPlist(cmd, at, launchdLogPath, name), { encoding: 'utf-8' });
-
-  // Tolerates "not loaded" (and any other failure) — a prior job may not exist.
-  await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
-
+/** `launchctl bootstrap` of `plistPath`, retried once after {@link BOOTSTRAP_RETRY_DELAY_MS}.
+ * Throws `SyncSchedulerRegisterError` when both attempts fail. */
+async function bootstrapDarwin(deps: SchedulerDeps, plistPath: string): Promise<void> {
   const bootstrapArgs = ['bootstrap', `gui/${deps.uid()}`, plistPath];
   let bootstrap = await deps.exec('launchctl', bootstrapArgs);
   if (bootstrap.code !== 0) {
@@ -263,6 +258,19 @@ async function registerDarwin(deps: SchedulerDeps, name: string, cmd: JobCommand
     const output = commandOutput(bootstrap);
     throw new SyncSchedulerRegisterError(`launchctl bootstrap failed: ${output}`, output);
   }
+}
+
+async function registerDarwin(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
+  const plistPath = darwinPlistPath(deps, name);
+  // launchd opens StandardOutPath itself and fails silently when its directory is missing.
+  const launchdLogPath = getCodemiePath('logs', 'analytics-sync.launchd.log');
+  await deps.fs.mkdir(dirname(launchdLogPath), { recursive: true });
+  await deps.fs.mkdir(dirname(plistPath), { recursive: true });
+  await deps.fs.writeFile(plistPath, launchdPlist(cmd, at, launchdLogPath, name), { encoding: 'utf-8' });
+
+  // Tolerates "not loaded" (and any other failure) — a prior job may not exist.
+  await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
+  await bootstrapDarwin(deps, plistPath);
 
   return {};
 }
@@ -535,7 +543,7 @@ async function saveDefinition(deps: SchedulerDeps, name: string): Promise<SavedJ
   try {
     const files: SavedJobDefinition['files'] = [];
     for (const path of paths) {
-      files.push({ path, content: await deps.fs.readFile(path) });
+      files.push({ path, content: await deps.fs.readFileBytes(path) });
     }
     return { files, enabled: (await query(deps, name)) === 'enabled' };
   } catch {
@@ -553,17 +561,14 @@ async function restoreDefinition(deps: SchedulerDeps, name: string, saved: Saved
 
   for (const file of saved.files) {
     await deps.fs.mkdir(dirname(file.path), { recursive: true });
-    await deps.fs.writeFile(file.path, file.content, { encoding: 'utf-8' });
+    await deps.fs.writeFile(file.path, file.content);
   }
 
   if (deps.platform === 'darwin') {
     await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
     if (saved.enabled) {
-      const bootstrap = await deps.exec('launchctl', ['bootstrap', `gui/${deps.uid()}`, saved.files[0].path]);
-      if (bootstrap.code !== 0) {
-        const output = commandOutput(bootstrap);
-        throw new SyncSchedulerRegisterError(`launchctl bootstrap failed: ${output}`, output);
-      }
+      // A rollback has just booted this label out, so the retry matters here as in `register`.
+      await bootstrapDarwin(deps, saved.files[0].path);
     }
     return;
   }
@@ -630,7 +635,8 @@ export function createRealSchedulerDeps(): SchedulerDeps {
       writeFile,
       rm,
       exists: (path: string) => access(path).then(() => true, () => false),
-      readFile: (path: string) => readFile(path, 'utf-8')
+      readFile: (path: string) => readFile(path, 'utf-8'),
+      readFileBytes: (path: string) => readFile(path)
     }
   };
 }

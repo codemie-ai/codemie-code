@@ -51,7 +51,7 @@ type FakeFs = SchedulerFs & {
 
 /** `present` lists the files that exist: `rm` of anything else rejects with ENOENT, as the
  * real `fs.rm` does without `force`. */
-function fakeFs(present: string[] = [], contents: Record<string, string> = {}): FakeFs {
+function fakeFs(present: string[] = [], contents: Record<string, string | Buffer> = {}): FakeFs {
   const writes: { path: string; data: string | Buffer }[] = [];
   const removed: string[] = [];
   const mkdirs: string[] = [];
@@ -75,7 +75,13 @@ function fakeFs(present: string[] = [], contents: Record<string, string> = {}): 
       if (!(path in contents)) {
         throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
       }
-      return contents[path];
+      return contents[path].toString('utf-8');
+    },
+    async readFileBytes(path: string) {
+      if (!(path in contents)) {
+        throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+      }
+      return Buffer.from(contents[path]);
     },
     async rm(path: string) {
       if (!existing.has(path)) {
@@ -670,14 +676,46 @@ describe('saveDefinition and restoreDefinition', () => {
 
     const saved = await scheduler.saveDefinition();
 
-    expect(saved).toEqual({ files: [{ path: PLIST_PATH, content: PLIST }], enabled: true });
+    expect(saved).toEqual({ files: [{ path: PLIST_PATH, content: Buffer.from(PLIST) }], enabled: true });
 
     calls.length = 0;
     await scheduler.restoreDefinition(saved!);
 
-    expect(fs.writes).toEqual([{ path: PLIST_PATH, data: PLIST }]);
+    expect(fs.writes).toEqual([{ path: PLIST_PATH, data: Buffer.from(PLIST) }]);
     expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'bootstrap']);
     expect(calls[1].args).toEqual(['bootstrap', 'gui/501', PLIST_PATH]);
+  });
+
+  it('darwin: a binary plist is saved and written back byte for byte', async () => {
+    // Not valid UTF-8: a text round trip would replace 0xff, 0xfe and 0xd8.
+    const binary = Buffer.concat([Buffer.from('bplist00'), Buffer.from([0xff, 0xfe, 0x00, 0xd8, 0x80])]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: binary });
+    const scheduler = createScheduler(baseDeps('darwin', fakeExec([OK]).exec, fs), LAUNCHD_LABEL);
+
+    const saved = await scheduler.saveDefinition();
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes).toHaveLength(1);
+    expect(Buffer.compare(fs.writes[0].data as Buffer, binary)).toBe(0);
+  });
+
+  it('darwin: retries the bootstrap once after the asynchronous bootout and succeeds', async () => {
+    const saved = { files: [{ path: PLIST_PATH, content: Buffer.from(PLIST) }], enabled: true };
+    const { exec, calls } = fakeExec([OK, { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }, OK]);
+    const sleeps: number[] = [];
+    const deps = { ...baseDeps('darwin', exec, fakeFs()), sleep: async (ms: number) => void sleeps.push(ms) };
+
+    await expect(createScheduler(deps, LAUNCHD_LABEL).restoreDefinition(saved)).resolves.toBeUndefined();
+
+    expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'bootstrap', 'bootstrap']);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it('darwin: throws SyncSchedulerRegisterError when the bootstrap fails twice', async () => {
+    const saved = { files: [{ path: PLIST_PATH, content: Buffer.from(PLIST) }], enabled: true };
+    const scheduler = createScheduler(baseDeps('darwin', fakeExec([OK, FAIL, FAIL]).exec, fakeFs()), LAUNCHD_LABEL);
+
+    await expect(scheduler.restoreDefinition(saved)).rejects.toBeInstanceOf(SyncSchedulerRegisterError);
   });
 
   it('darwin: a disabled job is written back without bootstrapping', async () => {
@@ -704,8 +742,8 @@ describe('saveDefinition and restoreDefinition', () => {
 
     expect(saved).toEqual({
       files: [
-        { path: SERVICE_PATH, content: 'svc' },
-        { path: TIMER_PATH, content: 'tmr' }
+        { path: SERVICE_PATH, content: Buffer.from('svc') },
+        { path: TIMER_PATH, content: Buffer.from('tmr') }
       ],
       enabled: true
     });

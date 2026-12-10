@@ -969,7 +969,7 @@ describe('runInstall — the classification is rechecked before replacing', () =
 });
 
 describe('runInstall — restoring an overwritten foreign task', () => {
-  const SAVED: SavedJobDefinition = { files: [{ path: '/home/dev/foreign.plist', content: '<plist/>' }], enabled: true };
+  const SAVED: SavedJobDefinition = { files: [{ path: '/home/dev/foreign.plist', content: Buffer.from('<plist/>') }], enabled: true };
   const failingRegister = (): Partial<Scheduler> => ({
     register: vi.fn(async (): Promise<RegisterResult> => {
       throw new Error('register boom');
@@ -1069,7 +1069,7 @@ describe('runInstall — restoring an overwritten foreign task', () => {
     expect(harness.printed.join('\n')).toContain('Nothing was installed.');
   });
 
-  it('puts the foreign task back when writing the settings fails', async () => {
+  it('leaves the foreign task alone when writing the settings fails: register was never reached', async () => {
     const extra = { saveDefinition: vi.fn(async () => SAVED) };
     const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
     const harness = makeDeps({
@@ -1080,7 +1080,115 @@ describe('runInstall — restoring an overwritten foreign task', () => {
     });
 
     expect(await runInstall({ ...VALID_OPTS, force: true }, harness.deps)).toBe(1);
+
+    const scheduler = byName.get(DEFAULT_NAME)!;
+    expect(scheduler.unregister).not.toHaveBeenCalled();
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(scheduler.restoreDefinition).not.toHaveBeenCalled();
+    const output = harness.printed.join('\n');
+    expect(output).toContain(`The task "${DEFAULT_NAME}" was not changed.`);
+    expect(output).toContain('Nothing was installed.');
+  });
+
+  it('does not say an unsaved foreign task was removed when writing the settings fails', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob() });
+    const harness = makeDeps({
+      schedulerFor,
+      writeSettings: vi.fn(async () => {
+        throw new Error('disk full');
+      }),
+    });
+
+    expect(await runInstall({ ...VALID_OPTS, force: true }, harness.deps)).toBe(1);
+
+    expect(byName.get(DEFAULT_NAME)!.unregister).not.toHaveBeenCalled();
+    const output = harness.printed.join('\n');
+    expect(output).not.toMatch(/was removed and could not be restored/);
+    expect(output).toContain(`The task "${DEFAULT_NAME}" was not changed.`);
+  });
+
+  it('leaves the foreign task alone when removing a previous CLI job fails', async () => {
+    const previousRaw = JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: OLD_CUSTOM_NAME });
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [CUSTOM_NAME]: foreignJob(FOREIGN_ARGS, { saveDefinition: vi.fn(async () => SAVED) }),
+      [OLD_CUSTOM_NAME]: {
+        ...CLI_JOB,
+        unregister: vi.fn(async () => {
+          throw new Error('EACCES: LaunchAgents');
+        }),
+      },
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => previousRaw });
+
+    expect(await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME, force: true }, harness.deps)).toBe(1);
+
+    const foreign = byName.get(CUSTOM_NAME)!;
+    expect(foreign.unregister).not.toHaveBeenCalled();
+    expect(foreign.restoreDefinition).not.toHaveBeenCalled();
+    expect(harness.printed.join('\n')).toContain(`The task "${CUSTOM_NAME}" was not changed.`);
+    // The CLI job that was enabled before is registered again under its own name.
+    expect(byName.get(OLD_CUSTOM_NAME)!.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a task cannot be restored before asking to overwrite it', async () => {
+    const events: string[] = [];
+    const { schedulerFor } = makeNamedSchedulers({ [CUSTOM_NAME]: foreignJob() });
+    const harness = makeDeps({
+      schedulerFor,
+      isTTY: true,
+      promptTaskName: async () => CUSTOM_NAME,
+      confirmOverwrite: vi.fn(async () => {
+        events.push('asked');
+        return false;
+      }),
+      print: (line: string): void => {
+        events.push(line);
+      },
+    });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+
+    const warned = events.indexOf(`The task "${CUSTOM_NAME}" cannot be restored if the install fails.`);
+    expect(warned).toBeGreaterThanOrEqual(0);
+    expect(warned).toBeLessThan(events.indexOf('asked'));
+  });
+
+  it('does not say a task cannot be restored when a copy was made before asking', async () => {
+    const saveDefinition = vi.fn(async () => SAVED);
+    const { schedulerFor } = makeNamedSchedulers({ [CUSTOM_NAME]: foreignJob(FOREIGN_ARGS, { saveDefinition }) });
+    const confirmOverwrite = vi.fn(async () => {
+      expect(saveDefinition).toHaveBeenCalledTimes(1);
+      return false;
+    });
+    const harness = makeDeps({ schedulerFor, isTTY: true, promptTaskName: async () => CUSTOM_NAME, confirmOverwrite });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+
+    expect(confirmOverwrite).toHaveBeenCalledTimes(1);
+    expect(harness.printed.join('\n')).not.toMatch(/cannot be restored/i);
+  });
+
+  it('restores the copy taken right before replacing, not the one taken before the answer', async () => {
+    const fresh: SavedJobDefinition = { files: [{ path: '/home/dev/foreign.plist', content: Buffer.from('<plist>edited</plist>') }], enabled: true };
+    const saveDefinition = vi.fn(async () => fresh).mockImplementationOnce(async () => SAVED);
+    const extra = { ...failingRegister(), saveDefinition };
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+
+    expect(await runInstall({ ...VALID_OPTS, force: true }, makeDeps({ schedulerFor }).deps)).toBe(1);
+
+    expect(byName.get(DEFAULT_NAME)!.restoreDefinition).toHaveBeenCalledWith(fresh);
+  });
+
+  it('falls back to the copy taken before the answer when the task cannot be read again', async () => {
+    const saveDefinition = vi.fn(async (): Promise<SavedJobDefinition | null> => null).mockImplementationOnce(async () => SAVED);
+    const extra = { ...failingRegister(), saveDefinition };
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({ schedulerFor });
+
+    expect(await runInstall({ ...VALID_OPTS, force: true }, harness.deps)).toBe(1);
+
     expect(byName.get(DEFAULT_NAME)!.restoreDefinition).toHaveBeenCalledWith(SAVED);
+    expect(harness.printed.join('\n')).not.toMatch(/cannot be restored/i);
   });
 
   it('warns before overwriting and restores nothing when the definition could not be saved', async () => {

@@ -305,33 +305,56 @@ function previousRunTime(settingsRaw: string | null): string {
   }
 }
 
-/**
- * After a failed replace, unregisters the new name, puts back the settings file as stored,
- * and re-registers every CLI job that was enabled before — each under its own name, with its own
- * schedule — then tells the developer which state the machine is in. Foreign jobs that install
- * kept are never in `previous.jobs`, so they are never registered. The jobs are registered
- * as the CLI's own, from the restored settings: a standalone collector's settings are
- * collector-compatible, so its daily delivery carries on.
- */
-async function restorePreviousInstall(
-  deps: InstallDeps,
-  previous: PreviousInstall,
-  cmd: JobCommand,
-  newName: string,
-  overwritten: SavedJobDefinition | null,
-  foreignConfirmed: boolean
-): Promise<void> {
+/** What a rollback needs to know about the name install was registering. */
+interface ReplaceState {
+  newName: string;
+  /** Whether a foreign task under `newName` was confirmed for overwrite. */
+  foreignConfirmed: boolean;
+  /** The copy of that foreign task, or `null` when there is none. */
+  overwritten: SavedJobDefinition | null;
+  /** Whether `register` was reached. Until then a foreign task under `newName` is untouched:
+   * only `previous.remove` (CLI jobs) is unregistered before it. */
+  registerStarted: boolean;
+}
+
+/** Undoes a `register` that was reached: removes what it left under the new name and puts back
+ * the foreign task it replaced, when there is a copy. */
+async function undoRegister(deps: InstallDeps, state: ReplaceState): Promise<void> {
+  const { newName, overwritten } = state;
   await deps.schedulerFor(newName).unregister().catch(() => undefined);
 
-  if (foreignConfirmed && overwritten === null) {
-    deps.print(`The task "${newName}" you chose to overwrite was removed and could not be restored.`);
-  } else if (overwritten !== null) {
+  if (overwritten !== null) {
     try {
       await deps.schedulerFor(newName).restoreDefinition(overwritten);
       deps.print(`The task "${newName}" you chose to overwrite was restored.`);
     } catch (err) {
       deps.print(`The task "${newName}" you chose to overwrite could not be restored: ${errorMessage(err)}`);
     }
+  } else if (state.foreignConfirmed) {
+    deps.print(`The task "${newName}" you chose to overwrite was removed and could not be restored.`);
+  }
+}
+
+/**
+ * After a failed replace, undoes the registration when it was reached, puts back the settings
+ * file as stored, and re-registers every CLI job that was enabled before — each under its own
+ * name, with its own schedule — then tells the developer which state the machine is in. A
+ * failure before `register` leaves the new name alone, so a foreign task the user confirmed
+ * overwriting is still there. Foreign jobs that install kept are never in `previous.jobs`, so
+ * they are never registered. The jobs are registered as the CLI's own, from the restored
+ * settings: a standalone collector's settings are collector-compatible, so its daily delivery
+ * carries on.
+ */
+async function restorePreviousInstall(
+  deps: InstallDeps,
+  previous: PreviousInstall,
+  cmd: JobCommand,
+  state: ReplaceState
+): Promise<void> {
+  if (state.registerStarted) {
+    await undoRegister(deps, state);
+  } else if (state.foreignConfirmed) {
+    deps.print(`The task "${state.newName}" was not changed.`);
   }
 
   if (previous.settingsRaw === null) {
@@ -347,10 +370,10 @@ async function restorePreviousInstall(
   }
 
   if (previous.jobs.length === 0) {
-    // After a confirmed overwrite the task line above already says what happened.
+    // After an overwrite that was reached the task line above already says what happened.
     if (previous.settingsRaw !== null) {
       deps.print('Your previous settings were restored. No daily job was enabled before this install, so none is now.');
-    } else if (!foreignConfirmed) {
+    } else if (!state.foreignConfirmed || !state.registerStarted) {
       deps.print('Nothing was installed.');
     }
     return;
@@ -376,15 +399,10 @@ async function restorePreviousInstall(
   }
 }
 
-/** Keeps a copy of the foreign task the user confirmed overwriting, so a failed install can put
- * it back. When no copy can be made (the definition cannot be read) says so before
- * anything is overwritten and returns `null`. */
+/** A copy of the task under `name`, so a failed install can put it back; `null` when no copy
+ * can be made (the definition cannot be read). Never throws. */
 async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<SavedJobDefinition | null> {
-  const saved = await deps.schedulerFor(name).saveDefinition().catch(() => null);
-  if (saved === null) {
-    deps.print(`The task "${name}" cannot be restored if the install fails.`);
-  }
-  return saved;
+  return deps.schedulerFor(name).saveDefinition().catch(() => null);
 }
 
 /**
@@ -392,14 +410,16 @@ async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<Sav
  * writes the settings, registers the resolved name. On any failure after an old job was removed,
  * restores the previous settings and jobs ({@link restorePreviousInstall}). CodeMie's own jobs
  * are registered again; a foreign job the user confirmed overwriting is restored when its
- * definition could be saved, otherwise it is lost (the user was warned beforehand). Only
- * `previous.remove` is ever unregistered.
+ * definition could be saved, otherwise it is lost (the user was warned before confirming). Only
+ * `previous.remove` is ever unregistered before `register`. `confirmed` is the guard's answer:
+ * its copy of the foreign task predates the prompt and the test push, so a fresh one is taken
+ * here and the earlier one is the fallback.
  */
 async function replaceJob(
   deps: InstallDeps,
   settings: SyncSettings,
   previous: PreviousInstall,
-  foreignConfirmed: boolean
+  confirmed: OverwriteDecision
 ): Promise<RegisterResult | null> {
   let cmd: JobCommand;
   try {
@@ -420,16 +440,24 @@ async function replaceJob(
   }
 
   const newName = resolveSchedulerName(settings, process.platform);
-  const overwritten = foreignConfirmed ? await saveOverwrittenTask(deps, newName) : null;
+  const state: ReplaceState = {
+    newName,
+    foreignConfirmed: confirmed.foreignConfirmed,
+    overwritten: confirmed.foreignConfirmed
+      ? ((await saveOverwrittenTask(deps, newName)) ?? confirmed.overwritten)
+      : null,
+    registerStarted: false
+  };
   try {
     for (const name of previous.remove) {
       await deps.schedulerFor(name).unregister();
     }
     await deps.writeSettings(settings);
+    state.registerStarted = true;
     return await deps.schedulerFor(newName).register(cmd, settings.at);
   } catch (err) {
     printFailure(deps, err);
-    await restorePreviousInstall(deps, previous, cmd, newName, overwritten, foreignConfirmed);
+    await restorePreviousInstall(deps, previous, cmd, state);
     return null;
   }
 }
@@ -474,37 +502,50 @@ async function resolveTaskName(opts: InstallOptions, settings: SyncSettings, dep
   return { settings: normalized, source: resolved.source };
 }
 
+/** The overwrite guard's answer for the chosen name. */
+interface OverwriteDecision {
+  /** Whether a foreign job under the chosen name was confirmed for overwrite. */
+  foreignConfirmed: boolean;
+  /** The copy of that job taken before the answer, or `null` when there is none. */
+  overwritten: SavedJobDefinition | null;
+}
+
 /**
  * Before anything is removed: decides from what the chosen name's job runs. An absent or CLI
  * job proceeds silently. A foreign job, or one whose content cannot be read, is only replaced
- * on `--force` or after an interactive yes at a terminal (not for a `--task-name` flag).
- * Returns `null` (after printing why) when install must stop with everything untouched, else
- * whether a foreign chosen job was confirmed for overwrite.
+ * on `--force` or after an interactive yes at a terminal (not for a `--task-name` flag). The
+ * job is copied first, so a job that cannot be put back after a failed install is named in the
+ * warning the user answers, not after it. Returns `null` (after printing why) when install must
+ * stop with everything untouched, else the decision.
  */
 async function confirmNameAvailable(
   opts: InstallOptions,
   resolved: ResolvedTaskName,
   previous: PreviousInstall,
   deps: InstallDeps
-): Promise<{ foreignConfirmed: boolean } | null> {
+): Promise<OverwriteDecision | null> {
   if (previous.chosen === 'absent' || previous.chosen === 'cli') {
-    return { foreignConfirmed: false };
+    return { foreignConfirmed: false, overwritten: null };
   }
 
   const name = resolveSchedulerName(resolved.settings, process.platform);
+  const overwritten = await saveOverwrittenTask(deps, name);
   const warning =
     previous.chosen === 'foreign-readable'
       ? `The following task already exists and will be deleted and overwritten by this one: ${name}`
       : `Could not check whether a scheduler task named "${name}" already exists; if it does, it will be deleted and overwritten by this one.`;
   deps.print(warning);
+  if (overwritten === null) {
+    deps.print(`The task "${name}" cannot be restored if the install fails.`);
+  }
 
   if (opts.force === true) {
-    return { foreignConfirmed: true };
+    return { foreignConfirmed: true, overwritten };
   }
 
   if (resolved.source !== 'flag' && deps.isTTY) {
     if (await deps.confirmOverwrite(name)) {
-      return { foreignConfirmed: true };
+      return { foreignConfirmed: true, overwritten };
     }
     deps.print(`Install cancelled. The task "${name}" was not changed. Nothing was changed.`);
     return null;
@@ -523,7 +564,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
 
   let settings: SyncSettings;
   let previous: PreviousInstall;
-  let foreignConfirmed: boolean;
+  let confirmed: OverwriteDecision;
   try {
     const resolved = await resolveTaskName(opts, validated, deps);
     previous = await snapshotPreviousInstall(deps, resolveSchedulerName(resolved.settings, process.platform));
@@ -531,7 +572,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     if (guard === null) {
       return 1;
     }
-    foreignConfirmed = guard.foreignConfirmed;
+    confirmed = guard;
     settings = resolved.settings;
   } catch (err) {
     printFailure(deps, err);
@@ -545,7 +586,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
 
   const collectorReplaced =
     deps.collectorDirExists() &&
-    foreignConfirmed &&
+    confirmed.foreignConfirmed &&
     sameSchedulerName(resolveSchedulerName(settings, process.platform), defaultSchedulerName(process.platform), process.platform);
 
   if (!(await testGitTarget(deps, settings, email))) {
@@ -559,7 +600,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const registerResult = await replaceJob(deps, settings, current, foreignConfirmed);
+  const registerResult = await replaceJob(deps, settings, current, confirmed);
   if (registerResult === null) {
     return 1;
   }
