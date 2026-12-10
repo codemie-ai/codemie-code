@@ -286,7 +286,7 @@ export class CodeMieSSO {
 
       // Only the callback the local server would have answered: no state value exists to bind a foreign URL to this login
       const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-      if (!loopback || url.port !== String(port) || url.pathname !== '/') {
+      if (!loopback || url.port !== String(port)) {
         console.log(chalk.yellow(`  That URL is not this login's callback (http://localhost:${port}/...). Paste the URL again and press Enter:`));
         return;
       }

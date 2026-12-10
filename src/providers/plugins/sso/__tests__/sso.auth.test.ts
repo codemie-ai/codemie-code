@@ -216,7 +216,7 @@ describe('CodeMieSSO.authenticate storage — JWT fallback', () => {
       (parser as unknown as { codeMieUrl: string }).codeMieUrl = codeMieUrl;
       const token = Buffer.from(JSON.stringify({ cookies: { '': 'x', session: 'v\u0007' }, authorization: 'Bearer abc.def.ghi' })).toString('base64');
       const parsed = await (parser as unknown as { handleCallback(u: URL): Promise<Record<string, unknown>> })
-        .handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(token)}`));
+        .handleCallback(new URL(`http://localhost:1234/auth?token=${encodeURIComponent(token)}`));
 
       const [, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }];
       expect(init.headers).toEqual({ authorization: 'Bearer abc.def.ghi' });
@@ -265,7 +265,7 @@ describe('CodeMieSSO callback parsing', () => {
     const sso = new CodeMieSSO();
     (sso as unknown as { codeMieUrl: string }).codeMieUrl = codeMieUrl;
     const token = Buffer.from(JSON.stringify(payload)).toString('base64');
-    const url = new URL(`http://localhost:1234/?token=${encodeURIComponent(token)}`);
+    const url = new URL(`http://localhost:1234/auth?token=${encodeURIComponent(token)}`);
     return (sso as unknown as { handleCallback(u: URL): Promise<Record<string, unknown>> }).handleCallback(url);
   }
 
@@ -324,7 +324,7 @@ describe('CodeMieSSO.authenticate — pasted callback URL', () => {
       reader.emit('line', `http://evil.example.com:1234/?token=${token}`);
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(reader.close).not.toHaveBeenCalled();
-      reader.emit('line', `http://localhost:1234/?token=${token}`);
+      reader.emit('line', `http://localhost:1234/auth?token=${token}`);
 
       await expect(login).resolves.toMatchObject({ success: true, cookies });
       expect(reader.close).toHaveBeenCalled();
