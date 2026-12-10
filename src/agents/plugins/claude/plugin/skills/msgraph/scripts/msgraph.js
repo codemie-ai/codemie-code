@@ -776,7 +776,9 @@ async function cmdEmails(args) {
     } });
     if (cv.length > 500) { cv.length = 500; console.error('Note: conversation listing stopped at 500 messages; the thread is longer and the newest may be missing.'); }
     const when = m => m.sentDateTime || m.receivedDateTime || '';
-    const msgs = cv.sort((a, b) => when(b).localeCompare(when(a))).slice(0, limit);
+    // The whole thread (up to the 500 read above) unless --limit asks for fewer: the list default of 10
+    // would silently drop the oldest messages of a longer thread.
+    const msgs = cv.sort((a, b) => when(b).localeCompare(when(a))).slice(0, parseInt(args.limit) || cv.length);
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
     if (!msgs.length) { console.log('No messages in this conversation.'); return; }
     console.log(`\n${'Sent'.padEnd(UTC_DT_WIDTH)}  ${'From'.padEnd(28)}  Subject`);
@@ -790,7 +792,7 @@ async function cmdEmails(args) {
 
   const params = {
     $top:     limit,
-    $select:  'id,subject,from,receivedDateTime,isRead,hasAttachments,importance,conversationId',
+    $select:  'id,subject,from,receivedDateTime,isRead,hasAttachments,importance,bodyPreview,conversationId',
     $orderby: 'receivedDateTime desc',
   };
   if (args.search) { params.$search = `"${args.search}"`; delete params.$orderby; }
@@ -894,6 +896,7 @@ async function cmdSharepoint(args) {
     if (args[key] === true) throw new Error(`${flag} needs a value`);
   }
   if ((args.drive || args.driveFile) && args.item !== undefined && args.path !== undefined) throw new Error('Use either --item or --path, not both');
+  if (args.drive && args.max !== undefined && !(/^\d+$/.test(args.max) && +args.max > 0)) throw new Error('--max needs a positive number');
   const token = await getValidToken();
   const limit = parseInt(args.limit) || 20;
 
@@ -959,29 +962,36 @@ async function cmdSharepoint(args) {
   }
 
   if (args.drive && args.drive !== true) {
-    // --limit caps the rows in total, folders walked by --recursive included, so a tree is never read whole.
-    if (args.recursive && !parseInt(args.limit)) { console.error('Error: --recursive requires --limit N (total cap on listed items)'); process.exit(1); }
-    const driveId = args.drive;
-    const max     = parseInt(args.limit) || 200;
-    const select  = { $top: 200, $select: 'id,name,size,lastModifiedDateTime,file,folder,webUrl' };
+    // --limit caps each folder (default 200), as it always has; --max, when given, caps the rows in total
+    // across a --recursive walk. Each read asks for one row beyond the cap: that row is how "more items
+    // exist" is known without a guess.
+    const driveId   = args.drive;
+    const perFolder = parseInt(args.limit) || 200;
+    const total     = args.max !== undefined ? parseInt(args.max, 10) : Infinity;
+    const select    = { $top: 200, $select: 'id,name,size,lastModifiedDateTime,file,folder,webUrl' };
     const childrenEp = (itemId, p) => itemId ? `/drives/${driveId}/items/${itemId}/children`
       : (p ? `/drives/${driveId}/root:/${encPath(p)}:/children` : `/drives/${driveId}/root/children`);
+    const capLabel = parseInt(args.limit) ? `--limit ${perFolder}` : perFolder;
 
-    // Asks for one row beyond the cap: that row is how "more items exist" is known without a guess.
     const rows = [];
-    let more = false;
+    let stopped = false;
     async function walk(itemId, p, prefix) {
-      for (const it of await graphGetAll(childrenEp(itemId, p), token, { max: max - rows.length + 1, params: select })) {
-        if (rows.length >= max) { more = true; return; }
+      const items = await graphGetAll(childrenEp(itemId, p), token, { max: perFolder + 1, params: select });
+      if (items.length > perFolder) {
+        items.length = perFolder;
+        console.error(`Note: listing stopped at ${capLabel} items${prefix ? ` in "${prefix.slice(0, -1)}"` : ''}; more items exist.`);
+      }
+      for (const it of items) {
+        if (rows.length >= total) { stopped = true; return; }
         rows.push({ ...it, relPath: prefix + it.name });
         if (args.recursive && it.folder) {
           await walk(it.id, null, `${prefix}${it.name}/`);
-          if (more) return;
+          if (stopped) return;
         }
       }
     }
     await walk(args.item, args.path, '');
-    if (more) console.error(`Note: listing stopped at ${parseInt(args.limit) ? `--limit ${max}` : max} items; more items exist.`);
+    if (stopped) console.error(`Note: listing stopped at --max ${total} items in total; more items exist.`);
 
     if (args.json) { console.log(JSON.stringify(rows, null, 2)); return; }
     console.log(`\nDrive ${driveId} / ${args.item ? 'item ' + args.item : (args.path || 'root')}:`);
@@ -1027,7 +1037,7 @@ async function cmdSharepoint(args) {
   console.log('            --download ITEM_ID [--output FILE]');
   console.log('            --site-file SITE_ID --path FILE_PATH [--output LOCAL_PATH]');
   console.log('            --drives SITE_ID                                 (list all document libraries)');
-  console.log('            --drive DRIVE_ID [--path P | --item ID] [--recursive --limit N]');
+  console.log('            --drive DRIVE_ID [--path P | --item ID] [--limit N] [--recursive [--max N]]');
   console.log('            --drive-file DRIVE_ID (--path P | --item ID) [--output LOCAL_PATH]');
 }
 
@@ -1232,8 +1242,9 @@ async function cmdChannels(args) {
   }
 
   if (args.replies) {
+    // Reads a full page so that dropping deleted replies still leaves --limit of them (default 20).
     const data = await graphGet(`/teams/${args.teamId}/channels/${args.channelId}/messages/${args.replies}/replies`, token, { $top: 50 });
-    const msgs = (data.value || []).filter(m => m.messageType !== 'unknownFutureValue' && !m.deletedDateTime);
+    const msgs = (data.value || []).filter(m => m.messageType !== 'unknownFutureValue' && !m.deletedDateTime).slice(0, limit);
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
     console.log(`\nReplies to message ${args.replies.slice(0, 20)}...:`);
     console.log('─'.repeat(60));
@@ -2017,7 +2028,7 @@ Data:
   sharepoint [--resolve-site HOSTNAME_PATH]
              [--sites] [--site ID [--path P]] [--download ID [--output FILE]]
              [--site-file SITE_ID --path FILE_PATH [--output LOCAL_PATH]]
-             [--drives SITE_ID] [--drive DRIVE_ID [--path P | --item ID] [--recursive --limit N]]
+             [--drives SITE_ID] [--drive DRIVE_ID [--path P | --item ID] [--limit N] [--recursive [--max N]]]
              [--drive-file DRIVE_ID (--path P | --item ID) [--output LOCAL_PATH]] [--json]
   teams [--chats] [--messages CHAT_ID [--max N]] [--send MSG --chat-id ID] [--teams-list]
         [--lookup-user EMAIL] [--dm EMAIL --send MSG] [--json]

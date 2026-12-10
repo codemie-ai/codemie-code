@@ -113,7 +113,7 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --read MES
 # Send an email (--send takes only --subject and --body; it ignores --to/--cc/--bcc/--attach/--html/--body-file)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --send recipient@example.com --subject "Hello" --body "Message text"
 
-# Read every message of a conversation (conversationId is in the list --json; --conversation --json adds bodyPreview)
+# Read every message of a conversation, newest first (conversationId and bodyPreview are in the list --json; --limit N keeps the newest N)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --conversation CONV_ID
 
 # Create a draft in Drafts, never sent. --to/--cc/--bcc take comma lists. Attachments need --draft.
@@ -181,8 +181,8 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --driv
 # Browse a library (--path folder or --item folder ID, not both; a stderr note says when more items exist beyond the cap)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --path "Reports"
 
-# Walk subfolders; --recursive requires --limit (total cap on listed items)
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --recursive --limit 200
+# Walk subfolders; --limit caps each folder (default 200), --max caps the rows in total
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --recursive --max 1000
 
 # Download a file from any library by path or item ID (the general form of --site-file)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --path "Reports/q4.xlsx" --output q4.xlsx
