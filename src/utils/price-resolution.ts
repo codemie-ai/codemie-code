@@ -43,9 +43,20 @@ const ANTHROPIC_BEDROCK_KEY_PATTERN = /(?:^|[-/])anthropic-/;
  * `us-east-1/anthropic-…` (LiteLLM's route form `bedrock/us-east-1/anthropic.…`). LiteLLM prices
  * Bedrock's regional rate under geography keys (`us.anthropic.…`, `eu.…`, `jp.…`) and keys only a few
  * literal regions, so such an id would otherwise fall to the global row and lose the regional rate.
- * Groups: area (`us-gov` tried before `us`), zone, number, and the model from `anthropic-` on.
+ * Groups: area (every AWS area code, `us-gov` tried before `us`), zone, number, and the model from
+ * `anthropic-` on.
  */
-const BEDROCK_AWS_REGION_KEY_PATTERN = /^(?:.*\/)?(us-gov|us|eu|ap)-([a-z]+)-(\d+)[-/](anthropic-.+)$/;
+const BEDROCK_AWS_REGION_KEY_PATTERN =
+  /^(?:.*\/)?(us-gov|us|eu|ap|ca|sa|me|af|il|mx)-([a-z]+)-(\d+)[-/](anthropic-.+)$/;
+
+/**
+ * The geography whose row is read as a model's standard regional rate when the region's own
+ * geography has no row for it (`ca.` lists only some models). Anthropic bills every regional Bedrock
+ * endpoint of a model at the same premium over global, and LiteLLM's commercial geography rows of a
+ * model carry that one rate, so the `us.` row prices `ca-central-1` too. GovCloud is not given it:
+ * `us-gov.` rows carry a dearer rate of their own.
+ */
+const STANDARD_REGIONAL_GEOGRAPHY = 'us';
 
 /**
  * Matches a Claude id given in version-first order — `claude-<ver>-<family>[<rest>]`, where `ver`
@@ -130,11 +141,21 @@ function withoutBedrockVersion(key: string): string[] {
 /**
  * The LiteLLM geography prefixes of an AWS region's Bedrock rows, most specific first: Tokyo and
  * Osaka are `jp`, Sydney and Melbourne `au`, the India regions `in`, and every Asia Pacific region
- * falls back to `apac`. A US, US GovCloud or EU region maps to its own area.
+ * falls back to `apac`; a US, US GovCloud, EU or Canada region maps to its own area. Every
+ * commercial region then falls back to {@link STANDARD_REGIONAL_GEOGRAPHY}, so a region without a
+ * row of its own (South America, Middle East, Africa, Israel, Mexico, or a model `ca.` does not list)
+ * keeps the regional rate. GovCloud has no fallback.
  */
 function bedrockGeographies(area: string, zone: string, number: string): string[] {
-  if (area !== 'ap') return [area];
-  const n = Number(number);
+  if (area === 'us-gov') return ['us-gov'];
+  const own = ownGeographies(area, zone, Number(number));
+  return own.includes(STANDARD_REGIONAL_GEOGRAPHY) ? own : [...own, STANDARD_REGIONAL_GEOGRAPHY];
+}
+
+/** The geographies LiteLLM keys a commercial region's own rows under; empty when it has none. */
+function ownGeographies(area: string, zone: string, n: number): string[] {
+  if (area === 'us' || area === 'eu' || area === 'ca') return [area];
+  if (area !== 'ap') return [];
   if (zone === 'northeast' && (n === 1 || n === 3)) return ['jp', 'apac'];
   if (zone === 'southeast' && (n === 2 || n === 4)) return ['au', 'apac'];
   if (zone === 'south') return ['in', 'apac'];
