@@ -300,7 +300,9 @@ async function existsLinux(deps: SchedulerDeps, name: string): Promise<TaskPrese
     if (result.code === 0 || SYSTEMD_KNOWN_STATES.has(result.stdout.trim())) {
       return 'present';
     }
-    return /no such file|not found|does not exist/i.test(commandOutput(result)) ? 'absent' : 'unknown';
+    if (!/no such file|not found|does not exist/i.test(commandOutput(result))) return 'unknown';
+    // A timer with no unit file can still be running.
+    return (await succeeded(deps, 'systemctl', ['--user', 'is-active', linuxTimerUnit(name)])) ? 'present' : 'absent';
   } catch {
     return 'unknown';
   }
@@ -320,9 +322,17 @@ async function exists(deps: SchedulerDeps, name: string): Promise<TaskPresence> 
 }
 
 async function unregisterDarwin(deps: SchedulerDeps, name: string): Promise<boolean> {
-  const bootedOut = await succeeded(deps, 'launchctl', ['bootout', darwinDomainTarget(deps, name)]);
+  const target = darwinDomainTarget(deps, name);
+  const bootedOut = await succeeded(deps, 'launchctl', ['bootout', target]);
   const plistRemoved = await removeFile(deps, darwinPlistPath(deps, name));
-  return bootedOut || plistRemoved;
+  if (bootedOut) return true;
+  if (!plistRemoved) return false;
+  // A job launchd refused to boot out is not removed: with its plist gone it still runs until logout.
+  // A bootout still in progress answers as a failure too, so a job that is still there is asked for once more.
+  const loaded = (): Promise<boolean> => succeeded(deps, 'launchctl', ['print', target]);
+  if (!(await loaded())) return true;
+  await deps.sleep(BOOTSTRAP_RETRY_DELAY_MS);
+  return !(await loaded());
 }
 
 async function unregisterLinux(deps: SchedulerDeps, name: string): Promise<boolean> {
@@ -333,11 +343,14 @@ async function unregisterLinux(deps: SchedulerDeps, name: string): Promise<boole
   if (serviceRemoved || timerRemoved) {
     await succeeded(deps, 'systemctl', ['--user', 'daemon-reload']);
   }
-  return disabled || serviceRemoved || timerRemoved;
+  if (disabled) return true;
+  // A timer systemd refused to stop is not removed: with its units gone it still runs until the user's systemd stops.
+  return (serviceRemoved || timerRemoved) && !(await succeeded(deps, 'systemctl', ['--user', 'is-active', linuxTimerUnit(name)]));
 }
 
 /** Remove the job regardless of its enabled state; `true` when anything was actually present
- * (a loaded/registered job or its files), `false` when there was nothing to remove. */
+ * (a loaded/registered job or its files), `false` when there was nothing to remove or the OS
+ * refused to stop the job and it is still running. */
 async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
   switch (deps.platform) {
     case 'darwin':

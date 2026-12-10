@@ -364,12 +364,33 @@ describe('unregister', () => {
   });
 
   it('darwin: removes a plist that is not loaded and still reports it removed', async () => {
-    const { exec } = fakeExec([FAIL]);
+    const { exec } = fakeExec([FAIL, FAIL]);
     const fs = fakeFs([PLIST_PATH]);
     const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
 
     await expect(scheduler.unregister()).resolves.toBe(true);
     expect(fs.removed).toContain(PLIST_PATH);
+  });
+
+  it('darwin: a job launchd refuses to boot out is not reported removed, its plist is', async () => {
+    const { exec, calls } = fakeExec([FAIL, OK]);
+    const fs = fakeFs([PLIST_PATH]);
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toBe(false);
+    expect(calls).toEqual([
+      { command: 'launchctl', args: ['bootout', `gui/501/${LAUNCHD_LABEL}`] },
+      { command: 'launchctl', args: ['print', `gui/501/${LAUNCHD_LABEL}`] },
+      { command: 'launchctl', args: ['print', `gui/501/${LAUNCHD_LABEL}`] }
+    ]);
+    expect(fs.removed).toContain(PLIST_PATH);
+  });
+
+  it('darwin: a bootout that answers as failed and finishes a moment later is reported removed', async () => {
+    const { exec } = fakeExec([FAIL, OK, FAIL]);
+    const scheduler = createScheduler(baseDeps('darwin', exec, fakeFs([PLIST_PATH])), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toBe(true);
   });
 
   it('darwin: returns false and tolerates absence when nothing was registered', async () => {
@@ -392,6 +413,27 @@ describe('unregister', () => {
       { command: 'systemctl', args: ['--user', 'daemon-reload'] }
     ]);
     expect(fs.removed).toEqual(expect.arrayContaining([SERVICE_PATH, TIMER_PATH]));
+  });
+
+  it('linux: a timer systemd refuses to stop is not reported removed, its units are', async () => {
+    const { exec, calls } = fakeExec([FAIL, OK, OK]);
+    const fs = fakeFs([SERVICE_PATH, TIMER_PATH]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME);
+
+    await expect(scheduler.unregister()).resolves.toBe(false);
+    expect(calls).toEqual([
+      { command: 'systemctl', args: ['--user', 'disable', '--now', `${SYSTEMD_UNIT_NAME}.timer`] },
+      { command: 'systemctl', args: ['--user', 'daemon-reload'] },
+      { command: 'systemctl', args: ['--user', 'is-active', `${SYSTEMD_UNIT_NAME}.timer`] }
+    ]);
+    expect(fs.removed).toEqual(expect.arrayContaining([SERVICE_PATH, TIMER_PATH]));
+  });
+
+  it('linux: a timer whose disable failed and that is not active is reported removed with its units', async () => {
+    const { exec } = fakeExec([FAIL, OK, FAIL]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs([SERVICE_PATH, TIMER_PATH])), SYSTEMD_UNIT_NAME);
+
+    await expect(scheduler.unregister()).resolves.toBe(true);
   });
 
   it('linux: returns false when no unit exists', async () => {
@@ -545,9 +587,17 @@ describe('exists', () => {
       await expect(createScheduler(baseDeps('linux', exec, fakeFs()), NAME).exists()).resolves.toBe('present');
     });
 
-    it('is absent when systemd says the unit file does not exist', async () => {
-      const { exec } = fakeExec([{ code: 1, stdout: '', stderr: `Failed to get unit file state for ${NAME}.timer: No such file or directory` }]);
+    const noUnitFile: ExecResult = { code: 1, stdout: '', stderr: `Failed to get unit file state for ${NAME}.timer: No such file or directory` };
+
+    it('is absent when systemd says the unit file does not exist and the timer is not active', async () => {
+      const { exec } = fakeExec([noUnitFile, FAIL]);
       await expect(createScheduler(baseDeps('linux', exec, fakeFs()), NAME).exists()).resolves.toBe('absent');
+    });
+
+    it('is present for a timer that is still active with no unit file', async () => {
+      const { exec, calls } = fakeExec([noUnitFile, OK]);
+      await expect(createScheduler(baseDeps('linux', exec, fakeFs()), NAME).exists()).resolves.toBe('present');
+      expect(calls[1]).toEqual({ command: 'systemctl', args: ['--user', 'is-active', `${NAME}.timer`] });
     });
 
     it('is unknown when the failure is not a not-found message', async () => {
