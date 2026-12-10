@@ -58,7 +58,10 @@ const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 // 3: the shared Formula (no 1.6x 1h fallback; missing cache rates charged at input).
 // 4: the rate card holds every priced model, not only Claude's; a non-Claude turn cached as unpriced
 //    (an estimate) must be priced again.
-const COST_CACHE_SCHEMA = 5;
+// 5: a turn priced through a fallback rate (partial) is an estimate.
+// 6: a turn priced from an estimated row (a bare-name alias whose provider rows disagree) is an
+//    estimate, and such an alias takes the provider row with the most rates.
+const COST_CACHE_SCHEMA = 6;
 
 /** The card inlined into the bundle: the bundled LiteLLM file's date and its packed priced rows. */
 export interface FallbackPrices {
@@ -113,7 +116,7 @@ const perMillion = (rate: number | undefined): number | undefined => (rate === u
  * tokens.
  */
 export function rateCardFromLiteLlm(rows: Record<string, LiteLlmRow>) {
-  const card: Record<string, { input?: number; output?: number; cacheRead?: number; cacheCreation?: number; cacheWrite1h?: number }> = {};
+  const card: Record<string, { input?: number; output?: number; cacheRead?: number; cacheCreation?: number; cacheWrite1h?: number; estimated?: boolean }> = {};
   for (const [key, raw] of Object.entries(foldPriceKeys({ ...rawPricesFromLiteLlm(rows), ...CODEMIE_PRICES }))) {
     card[key] = {
       input: perMillion(raw.input),
@@ -121,6 +124,8 @@ export function rateCardFromLiteLlm(rows: Record<string, LiteLlmRow>) {
       cacheRead: perMillion(raw.cache_read),
       cacheCreation: perMillion(raw.cache_write),
       cacheWrite1h: perMillion(raw.cache_write_1h),
+      // Kept so a turn priced from an estimated row shows the estimate marker, as the report lists it.
+      ...(raw.estimated && { estimated: true }),
     };
   }
   return card;
@@ -219,8 +224,9 @@ function messageCost(rate, usage): { total: number; partial: boolean } | null {
 
 /**
  * Sums the real spend for a session from its transcript. Returns `{ cost, exact }` — `exact` is
- * false when at least one message named a model the rate card has no entry for, or was priced
- * through a fallback rate (a used token kind the rate card has no rate for), so the caller can
+ * false when at least one message named a model the rate card has no entry for, was priced
+ * through a fallback rate (a used token kind the rate card has no rate for), or was priced from a
+ * row flagged estimated, so the caller can
  * mark the figure an estimate rather than presenting a silent undercount. Returns null when there
  * is nothing to price or the rate card is unavailable, leaving the caller on Claude Code's number.
  * Never throws: the statusline must keep rendering even mid-write.
@@ -352,8 +358,9 @@ export async function computeSessionCost(transcriptPath, {
     const turn = rate ? messageCost(rate, usage) : null;
     if (turn === null) { exact = false; continue; }
     cost += turn.total;
-    // A fallback rate priced real tokens: the sum is an estimate and is shown with the marker.
-    if (turn.partial) exact = false;
+    // A fallback rate priced real tokens, or the row itself is an estimate: the sum is an estimate
+    // and is shown with the marker.
+    if (turn.partial || rate.estimated) exact = false;
     pricedTurns++;
   }
 
