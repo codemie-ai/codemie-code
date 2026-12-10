@@ -113,7 +113,7 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --read MES
 # Send an email (--send takes only --subject and --body; it ignores --to/--cc/--bcc/--attach/--html/--body-file)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --send recipient@example.com --subject "Hello" --body "Message text"
 
-# Read every message of a conversation (conversationId is in the list --json; this view adds bodyPreview)
+# Read every message of a conversation (conversationId is in the list --json; --conversation --json adds bodyPreview)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --conversation CONV_ID
 
 # Create a draft in Drafts, never sent. --to/--cc/--bcc take comma lists. Attachments need --draft.
@@ -332,8 +332,8 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-i
 # Post with @mentions: --send is HTML, so put <at id="N">Name</at> in the text and describe each
 # mention in --mentions-json (Graph chatMessageMention array; invalid JSON fails before any request)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID \
-  --send '<at id="0">Ann Lee</at> please review' \
-  --mentions-json '[{"id":0,"mentionText":"Ann Lee","mentioned":{"user":{"id":"USER_ID","displayName":"Ann Lee","userIdentityType":"aadUser"}}}]'
+  --send '<at id="0">CodeMie Team</at> please review' \
+  --mentions-json '[{"id":0,"mentionText":"CodeMie Team","mentioned":{"tag":{"id":"TAG_ID","displayName":"CodeMie Team"}}}]'
 
 # Team members
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --members
@@ -431,7 +431,7 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" people --contacts
 1. Run `teams --teams-list` → get the team ID
 2. Run `channels --team-id TEAM_ID --list` → get the channel ID
 3. Run `channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "message"` (add `--subject` for a
-   bold title, `--mentions-json` for @mentions; user IDs come from `channels --team-id TEAM_ID --members`)
+   bold title, `--mentions-json` for @mentions)
 
 ### "Draft an email" / "Draft an email with attachments"
 1. Run `status` → check login (a `403` on `--draft` means `login --force`, see Sign-in)

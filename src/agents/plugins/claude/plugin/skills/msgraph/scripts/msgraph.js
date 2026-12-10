@@ -1031,13 +1031,26 @@ async function cmdSharepoint(args) {
   console.log('            --drive-file DRIVE_ID (--path P | --item ID) [--output LOCAL_PATH]');
 }
 
-// Teams the user belongs to, read from /me/memberOf (Group.Read.All). The endpoint returns every
-// kind of group and the team filter runs client-side, so follow @odata.nextLink to get them all.
+// Teams the user is a member of, read from /me/memberOf (Group.Read.All). The endpoint returns
+// every kind of group, and the team filter is applied client-side, so a single page cuts off
+// teams for users who belong to many groups. Follow @odata.nextLink to get them all.
 async function listMemberTeams(token) {
-  return graphGetAll('/me/memberOf', token, {
-    params: { $select: 'id,displayName,description,resourceProvisioningOptions', $top: 999 },
-    filter: g => Array.isArray(g.resourceProvisioningOptions) && g.resourceProvisioningOptions.includes('Team'),
-  });
+  const teams = [];
+  let next = '/me/memberOf';
+  let params = { $select: 'id,displayName,description,resourceProvisioningOptions', $top: 999 };
+  const seen = new Set();
+  while (next) {
+    const page = await graphGet(next, token, params);
+    for (const g of page.value || [])
+      if (Array.isArray(g.resourceProvisioningOptions) && g.resourceProvisioningOptions.includes('Team')) teams.push(g);
+    const nl = page['@odata.nextLink'];
+    // graphGet prepends GRAPH_BASE, so only a link under it can be followed; a repeated one would loop forever.
+    if (nl && (!nl.startsWith(GRAPH_BASE + '/') || seen.has(nl))) throw new Error('Unexpected @odata.nextLink from /me/memberOf: not under ' + GRAPH_BASE + ' or repeated');
+    if (nl) seen.add(nl);
+    next = nl ? nl.slice(GRAPH_BASE.length) : null;
+    params = {};
+  }
+  return teams;
 }
 
 async function cmdTeams(args) {
@@ -1125,10 +1138,13 @@ async function cmdTeams(args) {
   }
 
   if (args.teamsList) {
-    // /me/joinedTeams needs Team.ReadBasic.All; on 403 fall back to /me/memberOf (Group.Read.All).
+    // Prefer /me/joinedTeams (needs Team.ReadBasic.All). Fall back to /me/memberOf
+    // filtered client-side to groups that are also teams (uses Group.Read.All,
+    // which the default scope set already includes).
     let teams;
     try {
-      teams = (await graphGet('/me/joinedTeams', token, { $select: 'id,displayName,description' })).value || [];
+      const data = await graphGet('/me/joinedTeams', token, { $select: 'id,displayName,description' });
+      teams = data.value || [];
     } catch (e) {
       if (e.statusCode !== 403) throw e;
       teams = await listMemberTeams(token);
