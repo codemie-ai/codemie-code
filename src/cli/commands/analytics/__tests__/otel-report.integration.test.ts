@@ -15,8 +15,10 @@ import { generateReport } from '../report/report-generator.js';
 
 const FIXTURE = join(__dirname, 'fixtures', 'otel-events.sample.jsonl');
 
+const loaded = await loadOtelSessions({ file: FIXTURE });
+
 describe('OTEL → report pipeline', () => {
-  const { rawSessions, costIndex, summary } = loadOtelSessions({ file: FIXTURE });
+  const { rawSessions, costIndex, summary } = loaded;
   const keep = new Set(
     [...costIndex.values()].filter((c) => c.tokens.total > 0).map((c) => c.sessionId)
   );

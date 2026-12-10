@@ -8,8 +8,9 @@
  * detail: tools, timeline, skills, turns, title, net lines) from OTEL data.
  */
 
-import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -276,10 +277,12 @@ describe('lookupTranscriptCwd', () => {
   });
 });
 
+// Inject a no-op transcript lookup so the test exercises the plugin session.start
+// fallback deterministically (no dependency on the real ~/.claude/projects).
+const loadedFixture = await loadOtelSessions({ file: FIXTURE, cwdLookup: () => undefined });
+
 describe('loadOtelSessions (full session detail)', () => {
-  // Inject a no-op transcript lookup so the test exercises the plugin session.start
-  // fallback deterministically (no dependency on the real ~/.claude/projects).
-  const { rawSessions, costIndex } = loadOtelSessions({ file: FIXTURE, cwdLookup: () => undefined });
+  const { rawSessions, costIndex } = loadedFixture;
   const main = rawSessions.find((r) => r.sessionId === MAIN)!;
   const sub = rawSessions.find((r) => r.sessionId === SUB)!;
 
@@ -324,5 +327,51 @@ describe('loadOtelSessions (full session detail)', () => {
   it('attaches Timeline dispatches to the cost index', () => {
     expect(costIndex.get(MAIN)!.dispatches).toHaveLength(2);
     expect(costIndex.get(SUB)!.dispatches).toBeUndefined(); // SUB has no agent/skill events
+  });
+});
+
+describe('loadOtelSessions — project and branch from the session own git repo (EPMCDME-16985)', () => {
+  const sid = '33333333-3333-3333-3333-333333333333';
+  let parent = '';
+  let clone = '';
+  let file = '';
+
+  function git(cwd: string, ...args: string[]): void {
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
+    for (const key of Object.keys(env)) if (key.startsWith('GIT_') && key !== 'GIT_CONFIG_NOSYSTEM') delete env[key];
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd, env, stdio: 'pipe' });
+  }
+
+  function writeEvents(pluginCwd: string, pluginBranch: string): void {
+    const start = { _type: 'log', ts: '2026-06-19T09:59:50.000Z', scope: 'p', name: 'claude-code-otel-plugin', attrs: { event_type: 'claude.session.start', session_id: sid, cwd: pluginCwd, git_branch: pluginBranch }, resource: {} };
+    const api = { _type: 'log', ts: '2026-06-19T10:00:05.000Z', scope: 'com.anthropic.claude_code', name: 'api_request', attrs: { 'event.name': 'api_request', 'session.id': sid, model: 'claude-opus-4-8', input_tokens: 1, output_tokens: 1, cost_usd: 0.01 }, resource: {} };
+    writeFileSync(file, [start, api].map((e) => JSON.stringify(e)).join('\n'));
+  }
+
+  beforeEach(() => {
+    parent = mkdtempSync(join(tmpdir(), 'codemie-otel-loc-'));
+    clone = join(parent, 'clone');
+    mkdirSync(clone);
+    git(clone, 'init', '-q', '-b', 'feat/x');
+    git(clone, 'commit', '-q', '--allow-empty', '-m', 'init');
+    file = join(parent, 'events.jsonl');
+  });
+
+  afterEach(() => {
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  it('exports the clone and its branch when the transcript says parent/HEAD but the plugin event says the clone', async () => {
+    writeEvents(clone, 'HEAD');
+    const { rawSessions } = await loadOtelSessions({ file, cwdLookup: () => ({ cwd: parent, branch: 'HEAD' }) });
+    expect(rawSessions[0].startEvent!.data.workingDirectory).toBe(clone);
+    expect(rawSessions[0].deltas[0].gitBranch).toBe('feat/x');
+  });
+
+  it('never exports HEAD when both sources record HEAD', async () => {
+    writeEvents(parent, 'HEAD');
+    const { rawSessions } = await loadOtelSessions({ file, cwdLookup: () => ({ cwd: parent, branch: 'HEAD' }) });
+    expect(rawSessions[0].startEvent!.data.workingDirectory).toBe(parent);
+    for (const d of rawSessions[0].deltas) expect(d.gitBranch).not.toBe('HEAD');
   });
 });

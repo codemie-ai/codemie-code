@@ -38,6 +38,8 @@ import type {
 import { MAX_SERIES_POINTS, MAX_DISPATCHES } from './cost/types.js';
 import { normalizeModelName } from '@/utils/model-normalizer.js';
 import { priceOtelEvent } from './otel-pricing.js';
+import { createSessionLocationResolver } from '@/utils/session-location.js';
+import { UNKNOWN_LABEL } from './aggregator.js';
 
 /** One flattened OTEL event line (see the contract in codemie-claude-otel/plugin/README.md). */
 export interface OtelEvent {
@@ -427,6 +429,42 @@ export function lookupTranscriptCwd(sessionId: string, projectsDir: string = def
   return undefined;
 }
 
+/** Every cwd and git branch a session's transcript head records, in file order. */
+export interface TranscriptLocations {
+  cwds: string[];
+  branches: string[];
+}
+
+/**
+ * Like {@link lookupTranscriptCwd}, but exposes every cwd and branch seen in the transcript
+ * head (not only the first line), so the session's own repo can be picked from the full list.
+ */
+export function lookupTranscriptLocations(
+  sessionId: string,
+  projectsDir: string = defaultProjectsDir()
+): TranscriptLocations | undefined {
+  const file = transcriptIndex(projectsDir).get(sessionId);
+  if (!file) return undefined;
+  const cwds: string[] = [];
+  const branches: string[] = [];
+  try {
+    for (const line of readHead(file).split('\n')) {
+      if (!line.trim()) continue;
+      let e: { cwd?: string; gitBranch?: string };
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (e.cwd && !cwds.includes(e.cwd)) cwds.push(e.cwd);
+      if (e.gitBranch) branches.push(e.gitBranch);
+    }
+  } catch {
+    /* unreadable */
+  }
+  return cwds.length || branches.length ? { cwds, branches } : undefined;
+}
+
 /**
  * Synthesize MetricDelta records for a session so the aggregator computes tools, skills,
  * agents, turns, title, and net lines. Turns are derived from user_prompt events (one delta
@@ -556,19 +594,25 @@ export function buildRawSession(sessionId: string, sessionEvents: OtelEvent[], c
 }
 
 /** Load + map an OTEL events file into the analytics pipeline inputs. */
-export function loadOtelSessions(opts: {
+export async function loadOtelSessions(opts: {
   file: string;
   filter?: OtelFilter;
   projectLabel?: string;
   /** Override the cwd/branch source (defaults to the Claude Code transcript join). */
   cwdLookup?: (sessionId: string) => CwdInfo | undefined;
-}): {
+}): Promise<{
   rawSessions: RawSessionData[];
   costIndex: SessionCostIndex;
   summary: CostSummary;
-} {
+}> {
   const projectLabel = opts.projectLabel ?? 'Unknown';
-  const cwdLookup = opts.cwdLookup ?? ((sid: string) => lookupTranscriptCwd(sid));
+  const transcriptLookup = (sid: string): TranscriptLocations | undefined => {
+    if (!opts.cwdLookup) return lookupTranscriptLocations(sid);
+    const info = opts.cwdLookup(sid);
+    if (!info) return undefined;
+    return { cwds: info.cwd ? [info.cwd] : [], branches: info.branch ? [info.branch] : [] };
+  };
+  const locationResolver = createSessionLocationResolver();
   const events = parseOtelJsonl(readFileSync(opts.file, 'utf-8'));
 
   // Owned sessions = those with an api_request matching the user/time filter.
@@ -597,11 +641,21 @@ export function loadOtelSessions(opts: {
     }
   }
 
-  const rawSessions = [...bySession.entries()].map(([sid, evs]) => {
-    // Project/branch: transcript join first (authoritative, works for all sessions),
-    // then this plugin's session.start event as a fallback.
-    const cwd = cwdLookup(sid) ?? pluginCwdMap.get(sid);
-    return buildRawSession(sid, evs, cwd, projectLabel);
-  });
+  const rawSessions: RawSessionData[] = [];
+  for (const [sid, evs] of bySession) {
+    // Project/branch: every cwd and branch from the transcript join, then this plugin's
+    // session.start event. One resolver call picks the session's own repo, so project and
+    // branch always come from the same cwd and a literal "HEAD" is never exported.
+    const transcript = transcriptLookup(sid);
+    const plugin = pluginCwdMap.get(sid);
+    const cwds = [...(transcript?.cwds ?? []), ...(plugin?.cwd ? [plugin.cwd] : [])];
+    const branches = [...(transcript?.branches ?? []), ...(plugin?.branch ? [plugin.branch] : [])];
+    const resolved = await locationResolver.resolve(cwds, branches);
+    const location: CwdInfo = {
+      cwd: resolved.cwd,
+      branch: resolved.branch === UNKNOWN_LABEL ? undefined : resolved.branch,
+    };
+    rawSessions.push(buildRawSession(sid, evs, location, projectLabel));
+  }
   return { rawSessions, costIndex: index, summary };
 }
