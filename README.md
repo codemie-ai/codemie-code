@@ -420,6 +420,8 @@ A profile binds an agent to a provider. Run `codemie setup` to create one, or `c
 
 See [Authentication](docs/AUTHENTICATION.md) and [Configuration](docs/CONFIGURATION.md) for setup details.
 
+Claude Code Remote Control works only with the Anthropic Subscription provider, see [Remote Control and /mobile](docs/AGENTS.md#remote-control-and-mobile).
+
 ### CodeMie Assistants as Claude Skills or Subagents
 
 CodeMie can connect assistants available in your CodeMie account directly into Claude Code. Register them as Claude subagents and call them with `@slug`, or register them as Claude skills and invoke them with `/slug`.
