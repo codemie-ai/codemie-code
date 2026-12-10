@@ -212,6 +212,18 @@ describe('parseLastFailure', () => {
       outcome: 'fail send second failure',
     });
   });
+
+  it('a delivery with a part not built is the last failure, printed as failed with what was sent', async () => {
+    const outcome = 'fail export JSON report not built, the marker stays and the next run tries it again: boom (sent 2 files 2048)';
+    const log = ['2026-10-28T03:00:05.000Z ok sent report.json 1234 target=git', `2026-10-29T03:00:05.000Z ${outcome} target=git`].join('\n');
+
+    expect(parseLastFailure(log, 'git')).toEqual({ at: '2026-10-29T03:00:05.000Z', outcome });
+    const { deps, printed } = makeDeps({ loadSettings: async () => GIT_SETTINGS, readLog: async () => log });
+    await runStatus(deps);
+    expect(lineStarting(printed, 'Last failure:')).toBe(
+      '  Last failure:          2026-10-29T03:00:05.000Z — failed (export JSON report not built, the marker stays and the next run tries it again: boom (sent 2 files 2048))'
+    );
+  });
 });
 
 describe('runStatus', () => {
@@ -411,5 +423,25 @@ describe('runStatus', () => {
     expect(output).not.toContain('Webhook:');
     expect(output).not.toContain('Last run:');
     expect(output).not.toContain('Last successful send:');
+  });
+});
+
+describe('runStatus — the lines of the machine\'s collection', () => {
+  it('prints them right after the first line, with the job of the saved name', async () => {
+    const job = schedulerStub('enabled');
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => job,
+      collectionLines: async (context) => [
+        context.job === job ? 'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report' : 'another job',
+        '  Sync email:            dev@example.com',
+      ],
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.slice(0, 3)).toEqual([
+      'Analytics sync: enabled',
+      'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report',
+      '  Sync email:            dev@example.com',
+    ]);
   });
 });

@@ -326,19 +326,25 @@ function priceUsage(
     // does its own normalizing internally, but also needs the raw form to detect Amazon
     // Bedrock's regional-endpoint pricing premium before that qualifier is stripped.
     const resolution = resolvePrice(rawModel);
-    const breakdown = resolution ? costBreakdown(usage, resolution.price) : null;
+    // A matched row the Formula still cannot price (no input rate, all rates 0) is unpriced too.
+    const computed = resolution ? costBreakdown(usage, resolution.price) : null;
+    const breakdown = computed && computed.status !== 'unpriced' ? computed : null;
     const costUSD = breakdown ? breakdown.total : 0;
-    if (!resolution) {
+    // A fallback rate that priced tokens actually present (partial) is an estimate too: the report
+    // adds that charge to its total, so the banner and the single-session view must say so.
+    const isEstimate = Boolean(breakdown && (resolution?.estimated || breakdown.status === 'partial'));
+    if (!breakdown) {
       unpriced.push(model);
-    } else if (resolution.estimated) {
+    } else if (isEstimate) {
       estimated.push(model);
     }
     perModel.push({
       model,
       tokens: usage,
       costUSD,
-      unpriced: !resolution,
-      ...(resolution?.estimated && { estimated: true }),
+      unpriced: !breakdown,
+      ...(isEstimate && { estimated: true }),
+      ...(breakdown?.status === 'partial' && { partial: true }),
     });
     sessionTokens = addUsage(sessionTokens, usage);
     sessionCost += costUSD;

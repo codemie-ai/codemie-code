@@ -14,7 +14,7 @@ vi.mock('@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js', () =>
 }));
 vi.mock('@/utils/project-root.js', () => ({ resolveProjectRoot: () => '/work/repo' }));
 vi.mock('@/utils/processes.js', () => ({ resolveRepositoryName: vi.fn(async () => 'repo') }));
-vi.mock('../connectors/claude-code-otlp.js', () => ({ writeClaudeCodeOtlpConfig: vi.fn() }));
+vi.mock('../connectors/claude-code-otlp.js', () => ({ writeClaudeCodeOtlpConfig: vi.fn(), CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE: 'status' }));
 vi.mock('../prompts/analytics-confirmation.js', () => ({
   buildAnalyticsDetailLines: vi.fn(() => []),
   promptAnalyticsConfirmation: promptMock,

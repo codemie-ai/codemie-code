@@ -189,6 +189,11 @@ export interface SessionState {
   sessionStateRoot?: string;
   /** Set on a sub-agent's own state: the root session its hooks and tool calls belong to. */
   parentSessionId?: string;
+  /**
+   * Billable models the session's `price_meta` already covers (every model seen, priceable or not);
+   * committed with `usageCursor`. See `nextPriceMeta`.
+   */
+  priceMetaModels?: string[];
 }
 
 const MAX_PARENT_DEPTH = 5;

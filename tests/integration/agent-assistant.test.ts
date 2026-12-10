@@ -140,10 +140,11 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('Assistant management test
   // ── TC-014: Setup assistants wizard via PTY ────────────────────────────────
   // Drives the `codemie setup assistants` interactive wizard via PTY for the
   // dynamically created AutoAssistantRandomGenerator assistant:
-  //   1. Searches for the assistant in the picker and selects it.
-  //   2. Chooses "Agent Skills" registration mode (gets a /slug command).
-  //   3. Keeps Global storage scope.
-  //   4. Confirms Target Agents screen.
+  //   1. Confirms the Target Agents screen (shown first, and only when more
+  //      than one supported agent is installed).
+  //   2. Searches for the assistant in the picker and selects it.
+  //   3. Chooses "Agent Skills" registration mode (gets a /slug command).
+  //   4. Keeps Global storage scope.
   // Verifies the config is updated, then checks the /slug command works in
   // a live codemie-claude session.
   describe('TC-014 — setup assistants wizard registers assistant as skill', () => {
@@ -170,7 +171,15 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('Assistant management test
       );
 
       try {
-        // Step 1: Assistants picker — search by name, select, then Continue.
+        // Step 1: Target Agents — every detected agent is preselected and Enter confirms from any
+        // focus. The screen is skipped when only one supported agent is installed.
+        const first = await setupProc.waitFor(/Target Agents|\d+ assistants total/, 60_000);
+        if (/Target Agents/.test(first)) {
+          await new Promise((r) => setTimeout(r, 300));
+          setupProc.write('\r');                          // Enter to confirm
+        }
+
+        // Step 2: Assistants picker — search by name, select, then Continue.
         await setupProc.waitFor(/\d+ assistants total/, 60_000);
         await new Promise((r) => setTimeout(r, 1_500));
         setupProc.write('\x1B[A');                        // Arrow Up → focus search box
@@ -188,26 +197,17 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('Assistant management test
         await new Promise((r) => setTimeout(r, 200));
         setupProc.write('\r');                            // Enter to confirm Continue
 
-        // Step 2: Mode selection — arrow down once to "Agent Skills", then Enter.
+        // Step 3: Mode selection — arrow down once to "Agent Skills", then Enter.
         await setupProc.waitFor(/Configure Registration|How would you like to register/, 45_000);
         await new Promise((r) => setTimeout(r, 300));
         setupProc.write('\x1B[B');                        // Arrow Down → Agent Skills
         await new Promise((r) => setTimeout(r, 200));
         setupProc.write('\r');                            // Enter to confirm
 
-        // Step 3: Storage scope — keep Global default.
+        // Step 4: Storage scope — keep Global default.
         await setupProc.waitFor(/Where would you like to save/, 30_000);
         await new Promise((r) => setTimeout(r, 200));
         setupProc.write('\r');                            // Enter to accept Global
-
-        // Step 4: Target Agents — arrow down twice to reach Continue, then Enter.
-        await setupProc.waitFor(/Target Agents/, 30_000);
-        await new Promise((r) => setTimeout(r, 300));
-        setupProc.write('\x1B[B');                        // Arrow Down #1
-        await new Promise((r) => setTimeout(r, 200));
-        setupProc.write('\x1B[B');                        // Arrow Down #2 → Continue button
-        await new Promise((r) => setTimeout(r, 200));
-        setupProc.write('\r');                            // Enter to confirm
 
         // Step 5: Wait for success confirmation.
         await setupProc.waitFor(/Updated \d+ assistant/, 30_000);

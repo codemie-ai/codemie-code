@@ -7,6 +7,11 @@ import { join } from 'node:path';
 import axios from 'axios';
 
 // Real SDK, real axios, real local server; only config, terminal and logging are replaced.
+// No OS keychain: a fresh keytar build makes macOS ask for keychain access and the test hangs
+// until someone answers. Credentials go to the file store instead.
+vi.mock('keytar', () => {
+  throw new Error('no keychain in this test');
+});
 const mockConfigLoad = vi.fn();
 vi.mock('ora', () => ({ default: () => ({ start: () => ({ text: '', succeed: vi.fn(), fail: vi.fn() }) }) }));
 vi.mock('@/utils/config.js', () => ({ ConfigLoader: { load: () => mockConfigLoad() } }));

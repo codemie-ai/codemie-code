@@ -122,6 +122,40 @@ elif command -v gh >/dev/null 2>&1; then
     echo "⏭️  GitHub Release needs to be created"
 fi
 
+# Bundled LiteLLM prices: the CLI downloads no prices at run time, so a release is the
+# moment they are refreshed. Skipped only when the bundled prices are at most
+# PRICES_REUSE_DAYS old (a resumed release), so a rerun does not move them again. This looks at
+# the source_date of the bundled file, not at git history: a price commit that landed after the
+# last tag (a merged PR) must not stand in for the release's own refresh.
+# PRICES_MAX_AGE_DAYS is the age npm publish refuses (prepublishOnly), checked before the tag.
+PRICES_FILES="src/utils/litellm/model_prices.json src/utils/litellm/model_prices.source.json"
+PRICES_REUSE_DAYS=1
+PRICES_MAX_AGE_DAYS=14
+PRICES_UPDATED="false"
+if [[ "$VERSION_UPDATED" == "true" || "$VERSION_COMMITTED" == "true" || "$TAG_EXISTS" == "true" ]]; then
+    # A release already under way (resumed on a later day): a new prices commit would land after the
+    # version bump or the tag, so the tag would not carry it. The 14-day check below still applies.
+    PRICES_UPDATED="true"
+    echo "✅ Release $VERSION is already under way, bundled LiteLLM prices are left as they are"
+elif node scripts/check-litellm-prices.mjs --max-age-days "$PRICES_REUSE_DAYS" >/dev/null 2>&1; then
+    PRICES_UPDATED="true"
+    echo "✅ Bundled LiteLLM prices are fresh (at most $PRICES_REUSE_DAYS day old)"
+else
+    echo "⏭️  Bundled LiteLLM prices need to be updated"
+fi
+
+# A resumed release keeps its tag, and the publish workflow checks out that tag: it publishes the prices
+# the tag holds, whatever main has moved on to. When they are older than npm publish accepts
+# (prepublishOnly), refreshing prices on main does not help: fail now, before the GitHub release.
+if [[ "$TAG_EXISTS" == "true" ]]; then
+    if ! node scripts/check-litellm-prices.mjs --max-age-days "$PRICES_MAX_AGE_DAYS" --ref "v$VERSION"; then
+        printf "\033[31m❌ Tag v%s holds bundled LiteLLM prices that npm publish would refuse (older than %s days).\033[0m\n" "$VERSION" "$PRICES_MAX_AGE_DAYS"
+        echo "   Prices refreshed on main do not change an existing tag. If v$VERSION is not published,"
+        echo "   delete the tag (git tag -d v$VERSION; git push origin :refs/tags/v$VERSION) and release again."
+        exit 1
+    fi
+fi
+
 # Check git status
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "⚠️  Working directory has uncommitted changes"
@@ -143,6 +177,10 @@ fi
 echo ""
 echo "📋 Actions that will be performed:"
 STEP=1
+if [[ "$PRICES_UPDATED" == "false" ]]; then
+    echo "$STEP. Update bundled LiteLLM prices (npm run prices:update) and commit them"
+    STEP=$((STEP + 1))
+fi
 if [[ "$VERSION_UPDATED" == "false" ]]; then
     echo "$STEP. Update package.json version to $VERSION"
     STEP=$((STEP + 1))
@@ -183,6 +221,37 @@ echo
 # Execute release
 echo ""
 echo "🚀 Executing release..."
+
+# Refresh the bundled LiteLLM prices (no network use at run time: prices ship with the release)
+if [[ "$PRICES_UPDATED" == "false" ]]; then
+    echo "💱 Updating bundled LiteLLM prices..."
+    npm run prices:update || {
+        printf "\033[31m❌ Price update failed — nothing was committed. Fix it and run the release again.\033[0m\n"
+        exit 1
+    }
+    git add $PRICES_FILES
+    if git diff --cached --quiet -- $PRICES_FILES; then
+        echo "ℹ️  Bundled prices unchanged upstream, nothing to commit."
+    else
+        # --only: whatever else is staged stays out of the prices commit. A failure here (a hook,
+        # a signing error) must stop the release: the check below reads the checkout, not the commit.
+        git commit --only -m "chore(analytics): update bundled LiteLLM prices
+
+🤖 Generated with release script" -- $PRICES_FILES || {
+            printf "\033[31m❌ Committing the updated prices failed — nothing was released. Fix it and run the release again.\033[0m\n"
+            exit 1
+        }
+    fi
+fi
+
+# Same rule as npm publish (prepublishOnly): fail now, before the tag, not after it. An existing tag
+# was checked above against its own files, so this looks at the checkout only for a tag still to come.
+if [[ "$TAG_EXISTS" == "false" ]]; then
+    node scripts/check-litellm-prices.mjs --max-age-days "$PRICES_MAX_AGE_DAYS" || {
+        printf "\033[31m❌ Bundled prices are not fit to publish — run npm run prices:update.\033[0m\n"
+        exit 1
+    }
+fi
 
 # Update version in package.json and package-lock.json
 echo "📝 Updating package versions..."

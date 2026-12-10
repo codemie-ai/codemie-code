@@ -26,7 +26,8 @@ async function realTarget(filePath: string): Promise<string> {
   }
 }
 
-async function renameWithRetry(from: string, to: string): Promise<void> {
+/** Renames `from` over `to`; on Windows a target held open for a moment (`EPERM`, `EACCES`, `EBUSY`) is tried again. */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       await fs.rename(from, to);

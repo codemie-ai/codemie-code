@@ -1,7 +1,9 @@
 /**
  * The analytics values a background daemon is started with: its sync API URL (the environment it reports to) and its
  * sync CodeMie URL (where its forwarding login is looked up). They come from the stored destination (`proxy connect`),
- * so `proxy start|restart --profile` and a hook cold start never move where background sessions are reported.
+ * so a hook cold start, and `proxy start|restart --profile` on a machine whose record is not the local folder, never
+ * move where background sessions are reported; over the local folder those two write the project record themselves,
+ * passing it here as `override`.
  *
  * The daemon's upstream (target URL, provider, model, profile name) and its request project stay the profile's (a cold
  * start: the state's): that project is the attribution header of proxied model requests (`header-injection.plugin.ts`)
