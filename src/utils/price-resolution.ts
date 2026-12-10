@@ -50,6 +50,14 @@ const BEDROCK_AWS_REGION_KEY_PATTERN =
   /^(?:.*\/)?(us-gov|us|eu|ap|ca|sa|me|af|il|mx)-([a-z]+)-(\d+)[-/](anthropic-.+)$/;
 
 /**
+ * A commercial Bedrock geography prefix before an Anthropic model in a folded id, with any provider
+ * path before it: `apac-anthropic-…` (from `apac.anthropic.…`) or `bedrock/converse/jp-anthropic-…`.
+ * Groups: geography and the model from `anthropic-` on. `us` (the standard rate itself), `global`
+ * (the global rate) and `us-gov` (a dearer rate of its own) are not listed: they have no fallback.
+ */
+const BEDROCK_GEOGRAPHY_KEY_PATTERN = /^(?:.*\/)?(apac|jp|au|in|ca|eu)-(anthropic-.+)$/;
+
+/**
  * The geography whose row is read as a model's standard regional rate when the region's own
  * geography has no row for it (`ca.` lists only some models). Anthropic bills every regional Bedrock
  * endpoint of a model at the same premium over global, and LiteLLM's commercial geography rows of a
@@ -162,21 +170,39 @@ function ownGeographies(area: string, zone: string, n: number): string[] {
   return ['apac'];
 }
 
+/** `key` followed by its suffix-less forms ({@link withoutBedrockVersion}). */
+function withSuffixlessForms(key: string): string[] {
+  return [key, ...withoutBedrockVersion(key)];
+}
+
 /**
- * For a folded id whose Anthropic Bedrock model follows a literal AWS region
- * ({@link BEDROCK_AWS_REGION_KEY_PATTERN}), the geography keys LiteLLM prices that region under,
- * each followed by its suffix-less forms ({@link withoutBedrockVersion}). Empty for any other id.
+ * The regional rows tried for a folded Anthropic Bedrock id, most specific first; empty for any other id.
+ *   - Behind a literal AWS region ({@link BEDROCK_AWS_REGION_KEY_PATTERN}): LiteLLM's own row for
+ *     that region, keyed in its route form `bedrock/<region>/anthropic.…` (so the dot form
+ *     `bedrock/us-gov-west-1.anthropic.…` reaches it too), then the geography rows of the region
+ *     ({@link bedrockGeographies}).
+ *   - Behind a commercial geography with no row of its own for the model
+ *     ({@link BEDROCK_GEOGRAPHY_KEY_PATTERN}): the geography's row, then the
+ *     {@link STANDARD_REGIONAL_GEOGRAPHY} row, so `apac.anthropic.claude-opus-4-6-v1:0` is priced at
+ *     the regional rate like the literal `ap-southeast-1` region is.
+ * Each key is followed by its suffix-less forms.
  */
 function regionalGeographyKeys(key: string): string[] {
-  const match = BEDROCK_AWS_REGION_KEY_PATTERN.exec(key);
-  if (!match) return [];
-  const [, area, zone, number, model] = match;
-  const keys: string[] = [];
-  for (const geography of bedrockGeographies(area, zone, number)) {
-    const geographyKey = `${geography}-${model}`;
-    keys.push(geographyKey, ...withoutBedrockVersion(geographyKey));
+  const region = BEDROCK_AWS_REGION_KEY_PATTERN.exec(key);
+  if (region) {
+    const [, area, zone, number, model] = region;
+    const keys = withSuffixlessForms(`bedrock/${area}-${zone}-${number}/${model}`);
+    for (const geography of bedrockGeographies(area, zone, number)) {
+      keys.push(...withSuffixlessForms(`${geography}-${model}`));
+    }
+    return keys;
   }
-  return keys;
+  const geography = BEDROCK_GEOGRAPHY_KEY_PATTERN.exec(key);
+  if (geography) {
+    const [, own, model] = geography;
+    return [...withSuffixlessForms(`${own}-${model}`), ...withSuffixlessForms(`${STANDARD_REGIONAL_GEOGRAPHY}-${model}`)];
+  }
+  return [];
 }
 
 /**
@@ -191,10 +217,12 @@ function regionalGeographyKeys(key: string): string[] {
  *      form the Bedrock provider emits) hits the regional row `us.anthropic.claude-opus-4-7`. Tried
  *      after the raw id, so a row that really carries the suffix still wins.
  *   0r. For an Anthropic Bedrock id behind a literal AWS region (`bedrock/us-east-1.anthropic.…`,
- *      `bedrock/eu-west-1/anthropic.…`), the geography row of that region ({@link regionalGeographyKeys}:
- *      `us.anthropic.…`, `eu.…`, `jp.…`), so it keeps the regional rate. Tried after the raw id, so
- *      a row LiteLLM keys under the literal region (`bedrock/us-gov-west-1/anthropic.…`) still wins,
- *      and before 0b, whose unprefixed `anthropic.…` would hit the global row.
+ *      `bedrock/eu-west-1/anthropic.…`), LiteLLM's row for the literal region in its route form
+ *      (`bedrock/us-gov-west-1/anthropic.…`, so the dot form reaches it too), then the geography row
+ *      of that region (`us.anthropic.…`, `eu.…`, `jp.…`); for one behind a commercial geography
+ *      (`apac.anthropic.…`), its own row, then the `us.` row ({@link regionalGeographyKeys}). So it
+ *      keeps the regional rate even where its region or geography has no row for the model. Tried
+ *      after the raw id and before 0b, whose unprefixed `anthropic.…` would hit the global row.
  *   0b. The raw id after its last `/`, folded the same way — so a provider-prefixed regional id
  *      such as `bedrock/converse/eu.anthropic.…` hits LiteLLM's unprefixed geo row
  *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row. Its
