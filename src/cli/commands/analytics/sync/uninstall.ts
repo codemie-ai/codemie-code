@@ -85,25 +85,69 @@ async function lostSettingsJobs(deps: UninstallDeps, findSyncJobs: () => Promise
   return { found, fallback: name };
 }
 
+/** What `runUninstall` removed and left, for its summary. */
+interface UninstallResult {
+  /** The jobs unregistered, in the order they were. */
+  removed: string[];
+  jobsLeft: string[];
+  deleted: boolean;
+  workingCopyRemoved: boolean;
+  /** The settings' job name when it was not unregistered and the scheduler could not tell its presence. */
+  unchecked: string[];
+  /** The line for no job unregistered, none left and none unchecked; `undefined` when the platform's default name,
+   * tried with the settings lost, answered `unknown`. */
+  noJobLine?: string;
+}
+
+/** Prints the summary of an uninstall that removed or left something and answers its exit code. */
+function printSummary(deps: UninstallDeps, result: UninstallResult): number {
+  const { removed, jobsLeft, deleted, workingCopyRemoved, unchecked, noJobLine } = result;
+  deps.print(
+    jobsLeft.length > 0
+      ? `Analytics sync uninstalled, but the OS job ${jobsLeft.join(', ')} could not be removed.`
+      : 'Analytics sync uninstalled.'
+  );
+  for (const name of removed) deps.print(`  The OS job ${name} was removed.`);
+  for (const name of unchecked) deps.print(`  The OS job ${name} could not be checked: it may still be registered.`);
+  if (removed.length === 0 && jobsLeft.length === 0 && unchecked.length === 0 && noJobLine !== undefined) deps.print(noJobLine);
+  if (deleted) deps.print('  The sync settings were removed.');
+  if (workingCopyRemoved) deps.print('  The local git working copy was removed.');
+  deps.print('  The last-sent markers (webhook and git) and the run log were kept.');
+  return jobsLeft.length > 0 ? 1 : 0;
+}
+
 export async function runUninstall(deps: UninstallDeps): Promise<number> {
-  let unregistered = false;
+  const removed: string[] = [];
   let deleted = false;
   let workingCopyRemoved: boolean;
   let tornDown = false;
   const jobsLeft: string[] = [];
+  const unchecked: string[] = [];
+  let noJobLine: string | undefined;
   try {
     const settings = await deps.loadSettings();
     const { found, fallback } = settings === null && deps.findSyncJobs
       ? await lostSettingsJobs(deps, deps.findSyncJobs)
       : { found: [], fallback: resolveSchedulerName(settings ?? {}, process.platform) };
+    noJobLine = settings === null ? '  No OS job of analytics sync was found.' : `  No OS job named ${fallback} was found.`;
     // A found job that stays is a job left; the settings' job name, or the platform's default name tried as well, is
-    // not one when it was not registered.
+    // one only when it is still there after `unregister()` answered false; when that cannot be told, the settings'
+    // name is unchecked and the default name, which nobody may have installed, gets no line.
     const removeInstall = async (): Promise<void> => {
       for (const name of found) {
-        if (await deps.schedulerFor(name).unregister()) unregistered = true;
+        if (await deps.schedulerFor(name).unregister()) removed.push(name);
         else jobsLeft.push(name);
       }
-      if (fallback !== undefined && (await deps.schedulerFor(fallback).unregister())) unregistered = true;
+      if (fallback !== undefined) {
+        const scheduler = deps.schedulerFor(fallback);
+        if (await scheduler.unregister()) removed.push(fallback);
+        else {
+          const presence = await scheduler.exists();
+          if (presence === 'present') jobsLeft.push(fallback);
+          else if (presence === 'unknown' && settings !== null) unchecked.push(fallback);
+          else if (presence === 'unknown') noJobLine = undefined;
+        }
+      }
       deleted = await deps.deleteSettings();
     };
     tornDown = deps.teardown ? await deps.teardown(removeInstall) : (await removeInstall(), false);
@@ -115,23 +159,11 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     return 1;
   }
 
-  if (!unregistered && !deleted && !workingCopyRemoved && !tornDown && jobsLeft.length === 0) {
+  if (removed.length === 0 && !deleted && !workingCopyRemoved && !tornDown && jobsLeft.length === 0 && unchecked.length === 0) {
     deps.print('Nothing to remove: analytics sync is not installed.');
     return 0;
   }
-
-  if (jobsLeft.length > 0) {
-    deps.print(`Analytics sync uninstalled, but the OS job ${jobsLeft.join(', ')} could not be removed.`);
-    if (deleted) deps.print('  The sync settings were removed.');
-  } else {
-    deps.print('Analytics sync uninstalled.');
-    deps.print('  The OS job and the sync settings were removed.');
-  }
-  if (workingCopyRemoved) {
-    deps.print('  The local git working copy was removed.');
-  }
-  deps.print('  The last-sent markers (webhook and git) and the run log were kept.');
-  return jobsLeft.length > 0 ? 1 : 0;
+  return printSummary(deps, { removed, jobsLeft, deleted, workingCopyRemoved, unchecked, noJobLine });
 }
 
 /** Real dependencies for `runUninstall`: the real scheduler and settings store, the git

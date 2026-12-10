@@ -288,6 +288,16 @@ email the file's name is made from (the CLI config's `userEmail`, else
 `git config --global user.email`; nothing verifies it). A hook event also names the developer
 in `developer_name`, by the machine's git identity.
 
+Claude Code's hook events also carry fields that Copilot CLI's and Copilot Chat's events do not:
+
+- `os_user` — the login name of the operating system's user, on `agent.session.start`;
+- `git_email` — the git `user.email` the session's folder resolves, on `agent.session.start`
+  and `agent.git.snapshot`;
+- `codemie_cli_email` — the email of the CLI config, on `agent.session.start`;
+- `timezone` — the machine's IANA time zone, on `agent.session.start` and `agent.session.env`;
+- `hostname_hash` — an HMAC-SHA256 of the host name keyed by the machine's installation id,
+  never the name itself, on `agent.session.env`.
+
 ### Limitations
 
 - A session is delivered only after it has finished; a session still open at a run is not in
@@ -295,9 +305,12 @@ in `developer_name`, by the machine's git identity.
 - Nothing stored is removed by itself: `~/.codemie/analytics/sessions/` grows with every
   session, and `sync uninstall` keeps it.
 - A git target's working copy holds every developer's files and grows with them.
-- The hooks and the job record the Node and the CLI script they run. When either is moved or
-  removed (a Node version manager, a reinstall elsewhere), `codemie proxy doctor` names it;
-  run the lead's `sync install` line again.
+- The hooks and the job record the Node and the CLI script they run. The Node is the `node`
+  that `PATH` names when it is the Node the CLI runs on and its folder is not a link
+  (`/opt/homebrew/bin/node` outlives a Homebrew upgrade), else the binary the CLI runs on. When
+  the Node or the script is moved or removed (a version manager that keeps a folder per Node
+  version, a reinstall elsewhere), `codemie analytics sync status` and `codemie proxy doctor`
+  name it; run the lead's `sync install` line again.
 - A run holds the gzipped OTLP files of its window in memory, not their text: measured at
   about 0.5 GB over one day of a heavy user (100 MB of stored sessions) and 0.65 GB over
   seven such days, for 2 and 10 seconds.

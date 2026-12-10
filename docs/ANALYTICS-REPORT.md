@@ -592,7 +592,10 @@ fails, the job is still registered and the failure is only a warning in the inst
 
 The job always invokes `<node> <realpath of the CLI entry script> analytics sync run
 --scheduled` — the absolute `process.execPath` and the realpath of the running entry
-script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows).
+script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows). An install
+that makes the local folder the destination records, in place of `process.execPath`, the
+`node` that `PATH` names when it is the binary the CLI runs on and the folder holding it is
+not a link.
 `--scheduled` is hidden from `--help`; a manual `codemie analytics sync run` never passes
 it. When the CLI starts with it, `bin/codemie.js` skips the update check/prompt and the
 "what's new" notice and runs pending migrations silently, since the job has no terminal and

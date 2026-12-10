@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file, following [Keep
 - `codemie analytics sync install` asks in a terminal before the local folder replaces a CodeMie project the background proxy already sends to; `codemie proxy connect`, and `codemie proxy start | restart --profile`, ask before a project replaces the local folder (`--yes` answers yes)
 - `codemie proxy status`, `codemie proxy doctor` and `codemie proxy analytics status` show the local folder: the stored sessions, the scheduled job, the last delivery per target, one line per session, and a hook or a job whose recorded Node or script is gone; `codemie analytics sync status` prints the mode and the sync email, and `codemie doctor` says when a machine with no CLI profile sends to the local folder
 - `codemie proxy connect` offers to create an SSO profile when the machine has none, and takes the project of a profile that lives in a repository's config
+- On a machine with the local folder the scheduled job and the Copilot hooks record the `node` that `PATH` names when it is the Node the CLI runs on and its folder is not a link — a Homebrew upgrade of Node does not stop them — else the binary the CLI runs on
 
 ### Changed
 
@@ -22,6 +23,7 @@ All notable changes to this project are documented in this file, following [Keep
 - An installation id file that cannot be read is no longer replaced by a new id, and a run whose id is empty or unreadable fails with the file's path instead of delivering under a name built without it
 - With a background destination saved, a stopped proxy is started again by the next hook after the profile the last connect recorded was deleted
 - `codemie proxy doctor` and `codemie proxy analytics status` name a Claude Code hook whose recorded command is gone, with the command to run
+- `codemie analytics sync uninstall` finds the scheduled job by its command when the sync settings are lost, whatever the job's name, and its summary names what it removed: each job, the settings, or that no job was found
 - `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
 
 ## [0.17.7] - 2026-12-09
@@ -78,8 +80,6 @@ All notable changes to this project are documented in this file, following [Keep
 - A session's destination record is written atomically, so an interrupted write no longer leaves a partial record that holds the session for good
 - Undelivered sessions in other destination segments keep their evidence records against eviction, and a running background daemon follows a re-login as another user to that user's segment
 - Closing the profile list at `codemie proxy connect` ends with "No profile was chosen. Nothing was changed."; a chosen profile with no address hints `codemie setup`; a `background-destination.json` with a blank project, environment, owner or login is treated as unreadable
-- `codemie proxy analytics status` on a local-mode machine no longer prints background destination lines from a leftover `background-destination.json`
-- `codemie proxy doctor` and `codemie analytics sync status` keep the local spool's session lines when the analytics folder cannot be read
 
 ### Deprecated
 

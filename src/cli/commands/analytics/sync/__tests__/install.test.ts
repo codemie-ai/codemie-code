@@ -1,6 +1,13 @@
 import { resolve } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const RECORDED_NODE = resolve('recorded', 'bin', 'node');
+const { resolveRecordedNode } = vi.hoisted(() => ({ resolveRecordedNode: vi.fn() }));
+vi.mock('@/utils/recorded-node.js', () => ({ resolveRecordedNode }));
+beforeEach(() => {
+  resolveRecordedNode.mockReset().mockResolvedValue(RECORDED_NODE);
+});
 
 import { SyncGitError, SyncIdentityMissingError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
@@ -817,6 +824,39 @@ describe('runInstall — the local folder', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('the local folder on: the job records the Node of the local folder, the rest of the job command as resolved', async () => {
+    vi.stubEnv('CODEMIE_HOME', 'relative-home');
+    try {
+      const { deps, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'local', summary: [], undo: async () => {} }) });
+
+      expect(await runInstall(VALID_OPTS, deps)).toBe(0);
+
+      const [cmd] = vi.mocked(scheduler.register).mock.calls[0];
+      expect(cmd).toEqual({ ...(await deps.resolveJobCommand()), node: RECORDED_NODE, env: { CODEMIE_HOME: resolve('relative-home') } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the JSON report alone: the job keeps the resolved Node, the recorded Node is not looked up', async () => {
+    const { deps, scheduler } = makeDeps();
+
+    expect(await runInstall(VALID_OPTS, deps)).toBe(0);
+
+    const [cmd] = vi.mocked(scheduler.register).mock.calls[0];
+    expect(cmd.node).toBe((await deps.resolveJobCommand()).node);
+    expect(resolveRecordedNode).not.toHaveBeenCalled();
+  });
+
+  it('a local folder that failed: no job, the recorded Node is not looked up', async () => {
+    const { deps, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'failed', lines: ['Install failed: x'] }) });
+
+    expect(await runInstall(VALID_OPTS, deps)).toBe(1);
+
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(resolveRecordedNode).not.toHaveBeenCalled();
   });
 
   it('a CODEMIE_HOME holding a control character is refused with one line, nothing changed', async () => {

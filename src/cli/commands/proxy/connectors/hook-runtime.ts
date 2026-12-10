@@ -4,11 +4,11 @@
  * runs the command this CLI resolves for itself — a `codemie` shim, or a Node and its script — and takes the
  * environment from its settings.
  */
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { codemieHomeEnv } from '@/cli/commands/shared/analytics-collection/codemie-home-env.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { getDirname } from '@/utils/paths.js';
-import { getCommandPath } from '@/utils/processes.js';
+import { resolveRecordedNode } from '@/utils/recorded-node.js';
 
 /** The `bin/codemie.js` of the running CLI: the script the Copilot hooks run and the doctor compares them with. */
 export function cliEntryScript(): string {
@@ -23,16 +23,10 @@ export interface HookRuntime {
   env: Record<string, string>;
 }
 
-/** The absolute Node `PATH` names, else the Node this process runs on. */
-async function recordedNode(): Promise<string> {
-  const found = await getCommandPath('node').catch(() => null);
-  return found && isAbsolute(found) ? found : process.execPath;
-}
-
 /** The runtime of the local folder's hooks and job: the recorded Node and `CODEMIE_HOME` when set. */
 export async function localHookRuntime(): Promise<HookRuntime> {
   const env = codemieHomeEnv();
-  return { node: await recordedNode(), env };
+  return { node: await resolveRecordedNode(), env };
 }
 
 /**
