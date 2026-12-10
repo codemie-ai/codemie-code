@@ -48,6 +48,19 @@ vi.mock('../parse-state.js', async (importOriginal) => {
   };
 });
 
+// Lets a test make price_meta building fail, as a missing or unusable bundled price file does.
+const priceMetaFault = vi.hoisted(() => ({ throw: false }));
+vi.mock('@/utils/price-meta.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/price-meta.js')>();
+  return {
+    ...actual,
+    buildPriceMeta: (...args: Parameters<typeof actual.buildPriceMeta>) => {
+      if (priceMetaFault.throw) throw new Error('Bundled LiteLLM price file is missing or unusable');
+      return actual.buildPriceMeta(...args);
+    },
+  };
+});
+
 import {
   openMainTranscriptPass,
   openPostCompactPass,
@@ -4414,5 +4427,141 @@ describe('reopened session without activity (EPMCDME-16993)', () => {
     const events = await mainEvents(sessionId, path, 'Stop');
 
     expect(events.filter((e) => e.type === 'agent.usage.request')).toHaveLength(1);
+  });
+});
+
+describe('price_meta on usage requests and session summaries', () => {
+  const SONNET = 'claude-sonnet-4-5-20250929';
+  const HAIKU = 'claude-haiku-4-5-20251001';
+
+  const usageOf = (events: Record<string, unknown>[]): Record<string, unknown>[] =>
+    events.filter((e) => e.type === 'agent.usage.request');
+  const metaModels = (event: Record<string, unknown> | undefined): string[] =>
+    Object.keys((event?.price_meta as { models?: Record<string, unknown> } | undefined)?.models ?? {});
+
+  it('puts a meta on exactly one usage request of the first pass, covering every priceable model of the pass', async () => {
+    const sessionId = 'session-price-meta-first';
+    const transcriptPath = writeTranscript('transcript-price-meta-first.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+      usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 10, model: HAIKU }),
+      usageLine({ uuid: 'u3', messageId: 'msg-3', outputTokens: 10, model: 'totally-unknown-model' }),
+    ]);
+
+    const usage = usageOf(await mainEvents(sessionId, transcriptPath, 'PreCompact'));
+    const withMeta = usage.filter((e) => 'price_meta' in e);
+
+    expect(usage).toHaveLength(3);
+    expect(withMeta).toHaveLength(1);
+    expect(withMeta[0].price_meta).toMatchObject({ version: 1, source: 'litellm' });
+    expect(metaModels(withMeta[0])).toEqual([HAIKU, SONNET]);
+    expect(withMeta[0]).not.toHaveProperty('price_meta.models.totally-unknown-model');
+  });
+
+  it('sends no meta on a later pass that brings no new model, and never price_meta: null', async () => {
+    const sessionId = 'session-price-meta-second';
+    const transcriptPath = writeTranscript('transcript-price-meta-second.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    await mainEvents(sessionId, transcriptPath, 'PreCompact');
+
+    appendFileSync(transcriptPath, usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 10, model: SONNET }) + '\n');
+    const usage = usageOf(await mainEvents(sessionId, transcriptPath, 'PreCompact'));
+
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).not.toHaveProperty('price_meta');
+  });
+
+  it('lists old and new models when a later pass introduces a model', async () => {
+    const sessionId = 'session-price-meta-new-model';
+    const transcriptPath = writeTranscript('transcript-price-meta-new-model.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    await mainEvents(sessionId, transcriptPath, 'PreCompact');
+
+    appendFileSync(transcriptPath, usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 10, model: HAIKU }) + '\n');
+    const usage = usageOf(await mainEvents(sessionId, transcriptPath, 'PreCompact'));
+
+    expect(usage).toHaveLength(1);
+    expect(metaModels(usage[0])).toEqual([HAIKU, SONNET]);
+  });
+
+  it('covers models first seen in a subagent pass, on the subagent pass itself', async () => {
+    const sessionId = 'session-price-meta-subagent';
+    const transcriptPath = writeTranscript('transcript-price-meta-subagent.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    await mainEvents(sessionId, transcriptPath, 'PreCompact');
+
+    const file = writeSubagentFixture(sessionId, 'a1', [
+      usageLine({ uuid: 's1', messageId: 'msg-s1', outputTokens: 10, model: HAIKU }),
+    ]);
+    const usage = usageOf(await subagentEvents(sessionId, file));
+
+    expect(usage).toHaveLength(1);
+    expect(metaModels(usage[0])).toEqual([HAIKU, SONNET]);
+  });
+
+  it.each(['Stop', 'SessionEnd'] as const)('puts a meta for every model of the session on each %s summary', async (trigger) => {
+    const sessionId = `session-price-meta-summary-${trigger}`;
+    const transcriptPath = writeTranscript(`transcript-price-meta-summary-${trigger}.jsonl`, [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+      usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 0, model: '<synthetic>', isApiErrorMessage: true }),
+    ]);
+    const first = (await mainEvents(sessionId, transcriptPath, 'Stop')).find((e) => e.type === 'agent.session.summary');
+    expect(metaModels(first)).toEqual([SONNET]);
+
+    appendFileSync(transcriptPath, usageLine({ uuid: 'u3', messageId: 'msg-3', outputTokens: 10, model: HAIKU }) + '\n');
+    const second = (await mainEvents(sessionId, transcriptPath, trigger)).find((e) => e.type === 'agent.session.summary');
+    expect(second?.price_meta).toMatchObject({ version: 1, source: 'litellm' });
+    expect(metaModels(second)).toEqual([HAIKU, SONNET]);
+
+    // A pass with nothing new still carries the full meta on its summary.
+    const third = (await mainEvents(sessionId, transcriptPath, trigger)).find((e) => e.type === 'agent.session.summary');
+    expect(metaModels(third)).toEqual([HAIKU, SONNET]);
+  });
+
+  it('still sends usage rows and the summary, without price_meta, when the price file cannot be used', async () => {
+    const sessionId = 'session-price-meta-fault';
+    const transcriptPath = writeTranscript('transcript-price-meta-fault.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    priceMetaFault.throw = true;
+    try {
+      const events = await mainEvents(sessionId, transcriptPath, 'Stop');
+      const summary = events.find((e) => e.type === 'agent.session.summary');
+
+      expect(usageOf(events)).toHaveLength(1);
+      expect(usageOf(events)[0]).not.toHaveProperty('price_meta');
+      expect(summary).toBeDefined();
+      expect(summary).not.toHaveProperty('price_meta');
+    } finally {
+      priceMetaFault.throw = false;
+    }
+  });
+
+  it('covers a model first used by a SessionEnd backstop subagent on the final summary', async () => {
+    const sessionId = 'session-price-meta-backstop';
+    const transcriptPath = writeTranscript(`${sessionId}.jsonl`, [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    writeSubagentFixture(sessionId, 'late', [
+      usageLine({ uuid: 's1', messageId: 'msg-s1', outputTokens: 10, model: HAIKU }),
+    ]);
+
+    const pass = await openSessionEndPass(sessionId, transcriptPath, '/repo');
+    await pass.finalize(true);
+
+    expect(metaModels(pass.events.find((e) => e.type === 'agent.session.summary'))).toEqual([HAIKU, SONNET]);
+  });
+
+  it('leaves price_meta off a summary when no model of the session is priceable', async () => {
+    const sessionId = 'session-price-meta-summary-none';
+    const transcriptPath = writeTranscript('transcript-price-meta-summary-none.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: 'totally-unknown-model' }),
+    ]);
+    const events = await mainEvents(sessionId, transcriptPath, 'Stop');
+
+    expect(events.find((e) => e.type === 'agent.session.summary')).not.toHaveProperty('price_meta');
+    expect(usageOf(events)[0]).not.toHaveProperty('price_meta');
   });
 });

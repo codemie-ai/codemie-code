@@ -21,11 +21,28 @@ import { normalizeModelName } from './model-normalizer.js';
 const SNAPSHOT_SUFFIX_PATTERN = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview)$/;
 
 /**
+ * A trailing Bedrock model-version suffix (`:0`, `:1`, ...) as emitted in ids such as
+ * `us.anthropic.claude-opus-4-6-v1:0`. LiteLLM keys some regional rows without it
+ * (`us.anthropic.claude-opus-4-6-v1`), so it is stripped once as a lookup fallback only.
+ */
+const BEDROCK_VERSION_SUFFIX_PATTERN = /:\d+$/;
+
+/**
+ * A trailing Bedrock model revision with its optional version suffix (`-v1:0`, `-v1`) on an
+ * Anthropic Bedrock id (folded: `us-anthropic-claude-opus-4-7-v1:0`), the form the Bedrock provider
+ * emits (`toBedrockModelId`). LiteLLM keys some regional rows without it (`us.anthropic.claude-opus-4-7`),
+ * so it is stripped as a later lookup fallback, region kept. Limited to Anthropic ids: another
+ * vendor's `-v1` can be part of the model name.
+ */
+const BEDROCK_REVISION_SUFFIX_PATTERN = /-v\d+(?::\d+)?$/;
+const ANTHROPIC_BEDROCK_KEY_PATTERN = /(?:^|[-/])anthropic-/;
+
+/**
  * Matches a Claude id given in version-first order — `claude-<ver>-<family>[<rest>]`, where `ver`
  * is one or more dash-separated numeric segments and `family` is `opus`/`sonnet`/`haiku` — so it
  * can be reordered to the family-first form (`claude-<family>-<ver>[<rest>]`) the pricing table
- * keys newer Claude generations under (e.g. `claude-sonnet-4-5`, `claude-opus-4-8`; see
- * pricing.json's own rows). Never applied to a key that is already family-first, since that
+ * keys newer Claude generations under (e.g. `claude-sonnet-4-5`, `claude-opus-4-8`; see the
+ * LiteLLM price file's own rows). Never applied to a key that is already family-first, since that
  * doesn't match this pattern in the first place.
  */
 const CLAUDE_VERSION_FIRST_PATTERN = /^claude-(\d+(?:-\d+)*)-(opus|sonnet|haiku)(-.+)?$/;
@@ -85,7 +102,37 @@ function withoutSnapshot(key: string): string | null {
 }
 
 /**
- * The ordered table keys tried for an observed id, against its {@link canonicalizeModelId} form:
+ * `key`'s suffix-less forms, most specific first: one trailing Bedrock version suffix (`:0`)
+ * stripped, then, for an Anthropic Bedrock id, the whole revision (`-v1:0` or `-v1`) stripped.
+ * Empty when it carries neither.
+ */
+function withoutBedrockVersion(key: string): string[] {
+  const forms: string[] = [];
+  const withoutVersion = key.replace(BEDROCK_VERSION_SUFFIX_PATTERN, '');
+  if (withoutVersion !== key) forms.push(withoutVersion);
+  if (ANTHROPIC_BEDROCK_KEY_PATTERN.test(key)) {
+    const withoutRevision = key.replace(BEDROCK_REVISION_SUFFIX_PATTERN, '');
+    if (withoutRevision !== key && !forms.includes(withoutRevision)) forms.push(withoutRevision);
+  }
+  return forms;
+}
+
+/**
+ * The ordered table keys tried for an observed id:
+ *   0. The raw id itself, only folded to table-key form ({@link priceTableKey}: lowercase, dots to
+ *      dashes) with no prefix stripping — so a Bedrock/Vertex id such as `us.anthropic.…` or
+ *      `bedrock/…` hits its own row (LiteLLM prices regional endpoints under their own keys).
+ *   0a. The raw id with a trailing Bedrock version suffix (`:0`) removed, region kept — so
+ *      `us.anthropic.claude-opus-4-6-v1:0` hits LiteLLM's regional row `us.anthropic.claude-opus-4-6-v1`
+ *      (keyed without the suffix) instead of falling to the global base row. Then, for an Anthropic
+ *      Bedrock id, the whole revision (`-v1:0`) removed, so `us.anthropic.claude-opus-4-7-v1:0` (the
+ *      form the Bedrock provider emits) hits the regional row `us.anthropic.claude-opus-4-7`. Tried
+ *      after the raw id, so a row that really carries the suffix still wins.
+ *   0b. The raw id after its last `/`, folded the same way — so a provider-prefixed regional id
+ *      such as `bedrock/converse/eu.anthropic.…` hits LiteLLM's unprefixed geo row
+ *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row. Its
+ *      own suffix-less form follows it, for the same reason as 0a.
+ * Then, against its {@link canonicalizeModelId} form:
  *   1. Exact match — keeps distinct dated rows (e.g. `gpt-4o-2024-05-13`) authoritative.
  *   2. Exact match after stripping one trailing snapshot suffix — e.g. `claude-opus-4-6-20260205`
  *      resolves to the `claude-opus-4-6` row.
@@ -98,7 +145,22 @@ function withoutSnapshot(key: string): string | null {
  */
 function priceKeyCandidates(model: string): Array<{ key: string; match: PriceMatch }> {
   const canonical = canonicalizeModelId(model);
-  const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: canonical, match: 'exact' }];
+  const raw = priceTableKey(model);
+  const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: raw, match: 'exact' }];
+  const rawWithoutVersion = withoutBedrockVersion(raw);
+  for (const key of rawWithoutVersion) {
+    candidates.push({ key, match: 'exact' });
+  }
+  const unprefixed = raw.slice(raw.lastIndexOf('/') + 1);
+  if (unprefixed !== raw && unprefixed !== canonical) {
+    candidates.push({ key: unprefixed, match: 'exact' });
+    for (const key of withoutBedrockVersion(unprefixed)) {
+      if (!rawWithoutVersion.includes(key)) candidates.push({ key, match: 'exact' });
+    }
+  }
+  if (canonical !== raw) {
+    candidates.push({ key: canonical, match: 'exact' });
+  }
   const snapshot = withoutSnapshot(canonical);
   if (snapshot) {
     candidates.push({ key: snapshot, match: 'snapshot' });

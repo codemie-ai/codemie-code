@@ -1,0 +1,117 @@
+{
+  "_source": "codemie-code src/utils/__tests__/fixtures/cost-vectors.json is the source copy. Other repositories copy this file verbatim and assert their own cost formula against it; change it here first and bump vectors_version.",
+  "_semantics": {
+    "rates": "USD per single token, LiteLLM field semantics: input = input_cost_per_token, output = output_cost_per_token, cache_read = cache_read_input_token_cost, cache_write = cache_creation_input_token_cost (5m TTL), cache_write_1h = cache_creation_input_token_cost_above_1hr. An absent key means the rate is missing (not zero).",
+    "tokens": "input = non-cached input tokens, output = output tokens, cache_read = cache-read tokens, cache_write = TOTAL cache-creation tokens (5m + 1h), cache_write_1h = the 1h-TTL subset of cache_write. In codemie-code TokenUsage terms: input, output, cacheRead, cacheCreation, cacheCreation1h.",
+    "formula": "Model is unpriced (cost_usd null, status unpriced) when the input rate is missing or every rate is 0. Otherwise t1h = min(cache_write_1h, cache_write); t5m = cache_write - t1h. cost = input*input_rate + output*(output ?? 0) + cache_read*(cache_read ?? input) + t5m*(cache_write ?? input) + t1h*(cache_write_1h ?? cache_write ?? input). Status is partial when a fallback priced tokens that are present (count > 0), else priced.",
+    "tolerance": "Compare cost_usd within 1e-12."
+  },
+  "vectors_version": 1,
+  "vectors": [
+    {
+      "name": "fully priced row",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.012825,
+      "status": "priced"
+    },
+    {
+      "name": "cache_write_1h missing with 1h tokens: 1h priced at cache_write",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write": 3.75e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.0126,
+      "status": "partial"
+    },
+    {
+      "name": "cache_write_1h missing without 1h tokens stays priced",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write": 3.75e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 0 },
+      "cost_usd": 0.0126,
+      "status": "priced"
+    },
+    {
+      "name": "cache_write and cache_write_1h missing: all writes priced at input",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.0123,
+      "status": "partial"
+    },
+    {
+      "name": "cache_write missing, 1h present, only 1h writes stays priced",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 100, "cache_write_1h": 100 },
+      "cost_usd": 0.0117,
+      "status": "priced"
+    },
+    {
+      "name": "cache_write missing, 1h present, 5m writes priced at input",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.0126,
+      "status": "partial"
+    },
+    {
+      "name": "cache_read missing: reads priced at input",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.018225,
+      "status": "partial"
+    },
+    {
+      "name": "output missing with output tokens: output priced at 0",
+      "rates": { "input": 3e-6, "cache_read": 3e-7, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.005325,
+      "status": "partial"
+    },
+    {
+      "name": "output missing without output tokens stays priced",
+      "rates": { "input": 3e-6, "cache_read": 3e-7, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 0, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": 0.005325,
+      "status": "priced"
+    },
+    {
+      "name": "input missing: unpriced",
+      "rates": { "output": 1.5e-5, "cache_read": 3e-7, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": null,
+      "status": "unpriced"
+    },
+    {
+      "name": "all rates 0: unpriced",
+      "rates": { "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 100 },
+      "cost_usd": null,
+      "status": "unpriced"
+    },
+    {
+      "name": "input rate 0 with a non-zero output rate is priced",
+      "rates": { "input": 0, "output": 1e-5 },
+      "tokens": { "input": 1000, "output": 100, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0 },
+      "cost_usd": 0.001,
+      "status": "priced"
+    },
+    {
+      "name": "cache_write_1h tokens above cache_write tokens: t1h clamps to cache_write",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 1000, "output": 500, "cache_read": 2000, "cache_write": 400, "cache_write_1h": 500 },
+      "cost_usd": 0.0135,
+      "status": "priced"
+    },
+    {
+      "name": "zero tokens on a priced row",
+      "rates": { "input": 3e-6, "output": 1.5e-5, "cache_read": 3e-7, "cache_write": 3.75e-6, "cache_write_1h": 6e-6 },
+      "tokens": { "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0 },
+      "cost_usd": 0,
+      "status": "priced"
+    },
+    {
+      "name": "zero tokens on a row with missing fallbacks stays priced",
+      "rates": { "input": 3e-6 },
+      "tokens": { "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0 },
+      "cost_usd": 0,
+      "status": "priced"
+    }
+  ]
+}

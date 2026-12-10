@@ -198,6 +198,60 @@ describe('enrichSessionUsage', () => {
     expect(new Set(first).size).toBe(first.length);
   });
 
+  it('attaches no price_meta, even for a priceable model: the hook stop pass and its summaries own it', async () => {
+    const record = JSON.stringify({
+      type: 'session.usage_record',
+      timestamp: new Date(END_MS + 600).toISOString(),
+      data: { usage: { model: 'claude-sonnet-4.5', apiCallId: 'api-1', inputTokens: 10, outputTokens: 2, initiator: 'user' } },
+    });
+    await writeFile(eventsFile, `${startLine}\n${record}\n${shutdownLine(END_MS + 1200)}\n`);
+    const clock = fakeClock();
+    expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+    const events = await spooled();
+    expect(events.map((e) => e.type)).toEqual(['agent.usage.request', 'agent.session.summary']);
+    expect(events[0]).toMatchObject({ model: 'claude-sonnet-4-5' });
+    expect(events.some((e) => 'price_meta' in e)).toBe(false);
+  });
+
+  describe('price_meta for a model the stop pass never saw', () => {
+    const usageRecord = (model: string, id: string, atMs: number): string => JSON.stringify({
+      type: 'session.usage_record',
+      timestamp: new Date(atMs).toISOString(),
+      data: { usage: { model, apiCallId: id, inputTokens: 10, outputTokens: 2, initiator: 'user' } },
+    });
+    const sessionLines = (): string => `${startLine}
+${usageRecord('claude-sonnet-4.5', 'a1', END_MS + 400)}
+`
+      + `${usageRecord('gpt-5.2', 'a2', END_MS + 800)}
+${shutdownLine(END_MS + 1200)}
+`;
+    const models = (meta: unknown): string[] => Object.keys((meta as { models: Record<string, unknown> }).models);
+
+    it('puts the rates of a model first seen in the final slice on its row and on the final summary', async () => {
+      await updateSessionState(SID, { priceMetaModels: ['claude-sonnet-4-5'] });
+      await writeFile(eventsFile, sessionLines());
+      const clock = fakeClock();
+      expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+
+      const events = await spooled();
+      const rows = events.filter((e) => e.type === 'agent.usage.request');
+      const summary = events.find((e) => e.type === 'agent.session.summary')!;
+      // The covered model's row stays as it was; the new model's row carries the meta of both models.
+      expect(rows.find((r) => r.model === 'claude-sonnet-4-5')).not.toHaveProperty('price_meta');
+      expect(models(rows.find((r) => r.model === 'gpt-5.2')?.price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+      expect(models(summary.price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+      expect(summary).toMatchObject({ is_final: true });
+    });
+
+    it('attaches nothing when the stop pass already covered every model of the session', async () => {
+      await updateSessionState(SID, { priceMetaModels: ['claude-sonnet-4-5', 'gpt-5.2'] });
+      await writeFile(eventsFile, sessionLines());
+      const clock = fakeClock();
+      expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+      expect((await spooled()).some((e) => 'price_meta' in e)).toBe(false);
+    });
+  });
+
   it('emits only the final summary when the shutdown carries no model usage', async () => {
     await writeFile(eventsFile, `${startLine}\n${JSON.stringify({ type: 'session.shutdown', timestamp: new Date(END_MS + 1200).toISOString(), data: {} })}\n`);
     const clock = fakeClock();

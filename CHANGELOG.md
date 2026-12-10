@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 - The JSON report `codemie analytics sync run` delivers is named `codemie-analytics-<email slug>-<8 hex>-<UTC date>.report.json`: the eight hex digits tell a developer's machines apart, so two machines of one developer, or two emails that give one slug, no longer write one report over the other. A reader that matches the earlier name must accept the new one
 - `codemie proxy connect` stops and saves nothing when the request that checks project access fails; an answer with no project lists still goes on with a notice
+- The CLI no longer downloads LiteLLM prices at run time, neither in the proxy daemon nor in `codemie analytics`: the prices bundled with the package are the only source, and a new price list arrives with a new release. The statusline prices every model, not only Claude, from the same bundled list
 
 ### Fixed
 
