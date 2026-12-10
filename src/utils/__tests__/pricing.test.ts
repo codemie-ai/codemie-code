@@ -11,7 +11,6 @@ import type { LiteLlmPriceFile } from '../litellm-prices.js';
 
 const fixture = vi.hoisted((): LiteLlmPriceFile => ({
   sourceDate: '2026-12-01',
-  origin: 'bundled',
   rows: {
     'claude-sonnet-4-5': {
       input_cost_per_token: 3e-6,

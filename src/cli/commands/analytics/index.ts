@@ -15,7 +15,6 @@ import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
 import { logger } from '../../../utils/logger.js';
-import { withFreshPrices } from './price-refresh.js';
 import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
@@ -89,11 +88,11 @@ export function createAnalyticsCommand(): Command {
       '--include-external [policy]',
       `Also count native agent sessions CodeMie did not launch (e.g. plain \`claude\`): ${INCLUDE_EXTERNAL_ACCEPTED}`
     )
-    .action(withFreshPrices((options: AnalyticsOptions & { includeExternal?: string | true }) => {
+    .action((options: AnalyticsOptions & { includeExternal?: string | true }) => {
       const includeExternal = resolveIncludeExternal(options.includeExternal, false);
       if (includeExternal === null) return;
       return runAnalytics({ ...options, includeExternal }, new SessionsSource());
-    }));
+    });
   registerDeprecation(BARE_INCLUDE_EXTERNAL);
 
   // `codemie analytics otel --file <path>` — OTEL file source.
@@ -102,13 +101,13 @@ export function createAnalyticsCommand(): Command {
   applyCommonOptions(otel)
     .requiredOption('--file <path>', 'Path to the flattened OTEL events file')
     .option('--user <id>', 'Scope to one user (native user.email or user.id)')
-    .action(withFreshPrices((_options: OtelCommandOptions, command: Command) => {
+    .action((_options: OtelCommandOptions, command: Command) => {
       // The shared options (--export, --from, …) are registered on BOTH the parent and this
       // subcommand, so commander binds them to the PARENT when they appear after `otel`.
       // optsWithGlobals() merges parent + subcommand options into the full set the runner needs.
       const opts = command.optsWithGlobals() as OtelCommandOptions;
       return runAnalytics(opts, new OtelSource(opts.file, opts.user));
-    }));
+    });
   command.addCommand(otel);
 
   // `codemie analytics view --input <export.json>` — numbers, a session trace or the HTML report

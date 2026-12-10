@@ -3,7 +3,6 @@
 // statusline.ts by scripts/bundle-statusline.mjs, so it must stay free of the logger, config and
 // keychain modules (see the note on imports in statusline.ts).
 import fs from 'fs/promises';
-import { readdirSync, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { parseRoutingHeaders } from '@/utils/routing-headers.mjs';
@@ -17,12 +16,8 @@ import { priceTableKey, resolvePriceKey } from '@/utils/price-resolution.js';
 import { costBreakdown } from '@/cli/commands/analytics/cost/cost-calculator.js';
 import {
   CODEMIE_PRICES,
-  cachedLiteLlmFileDate,
   foldPriceKeys,
-  pricesRefreshDisabled,
   rawPricesFromLiteLlm,
-  readNewestCachedLiteLlmFile,
-  todayUtc,
   unpackLiteLlmRows,
   type LiteLlmRow,
   type PackedLiteLlmRow,
@@ -45,46 +40,50 @@ const HOME = process.env.CODEMIE_HOME || path.join(os.homedir(), '.codemie');
 //      upstream populates it, split into 5m/1h buckets that bill at different rates. Prefer the
 //      split when it is non-zero, since 1h writes cost more than the flat rate assumes.
 //
-// Prices come from the same LiteLLM price file the analytics report and `price_meta` use: the newest
-// valid downloaded copy in <codemie home>/cache/litellm-prices (same selection rule as
-// loadLiteLlmPrices()), else a fallback inlined into the bundle at build time by
-// scripts/bundle-statusline.mjs — the bundled file's claude/anthropic rows only, CodeMie's own rows
-// come from CODEMIE_PRICES. Run unbundled (unit tests, ts sources) there is no inlined fallback and
-// callers inject `readPrices`.
+// Prices come from the same LiteLLM price file the analytics report and `price_meta` use: the copy
+// bundled with the package, inlined into this bundle at build time by scripts/bundle-statusline.mjs
+// (every priced row, not only Claude's; CodeMie's own rows come from CODEMIE_PRICES). Nothing is
+// downloaded. Run unbundled (unit tests, ts sources) there is no inlined card and callers inject
+// `readPrices`.
 
 // Replaced by esbuild `define` with `{ sourceDate, rows }` (rows packed by packLiteLlmRows());
 // absent outside the bundle.
 declare const __CODEMIE_FALLBACK_PRICES__: string | undefined;
+// Replaced by esbuild `define` with the date of that file (a string); absent outside the bundle. It
+// lets the cost-cache key be built without parsing the card.
+declare const __CODEMIE_PRICE_SIGNATURE__: string | undefined;
 
 const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 // Bump when the cached shape or the cost formula changes, to discard pre-upgrade entries.
 // 3: the shared Formula (no 1.6x 1h fallback; missing cache rates charged at input).
-const COST_CACHE_SCHEMA = 3;
-const PRICE_CACHE_DIR = path.join(HOME, 'cache', 'litellm-prices');
+// 4: the rate card holds every priced model, not only Claude's; a non-Claude turn cached as unpriced
+//    (an estimate) must be priced again.
+const COST_CACHE_SCHEMA = 4;
 
-/** The fallback inlined into the bundle: the bundled LiteLLM file's date and packed claude rows. */
+/** The card inlined into the bundle: the bundled LiteLLM file's date and its packed priced rows. */
 export interface FallbackPrices {
   sourceDate: string;
   rows: Record<string, PackedLiteLlmRow>;
 }
 
-/** Where the statusline reads prices from; both default to the deployed bundle's own. */
+/** Where the statusline reads prices from; defaults to the deployed bundle's own. */
 export interface PriceSourceOptions {
-  /** Directory of downloaded price files (`model_prices.<date>.json`). */
-  dir?: string;
-  /** The inlined fallback; undefined outside the bundle. */
+  /** The inlined card; undefined outside the bundle. */
   fallback?: FallbackPrices;
 }
 
+// The inlined card is parsed at most once per process: it is parsed only when the rate card is built
+// (a cost-cache miss), never to build the cache key.
+let embeddedMemo: FallbackPrices | undefined;
+
 function embeddedFallback(): FallbackPrices | undefined {
-  return typeof __CODEMIE_FALLBACK_PRICES__ === 'undefined' ? undefined : JSON.parse(__CODEMIE_FALLBACK_PRICES__);
+  if (typeof __CODEMIE_FALLBACK_PRICES__ === 'undefined') return undefined;
+  embeddedMemo ??= JSON.parse(__CODEMIE_FALLBACK_PRICES__) as FallbackPrices;
+  return embeddedMemo;
 }
 
-function priceSource(opts: PriceSourceOptions): { dir: string; fallback: FallbackPrices | undefined } {
-  return {
-    dir: opts.dir ?? PRICE_CACHE_DIR,
-    fallback: 'fallback' in opts ? opts.fallback : embeddedFallback(),
-  };
+function priceSource(opts: PriceSourceOptions): FallbackPrices | undefined {
+  return 'fallback' in opts ? opts.fallback : embeddedFallback();
 }
 
 /**
@@ -128,47 +127,24 @@ export function rateCardFromLiteLlm(rows: Record<string, LiteLlmRow>) {
 }
 
 /**
- * The statusline's rate card: the newest usable downloaded file in `dir` dated within [fallback
- * date, today] (the selection rule of loadLiteLlmPrices()), else the inlined fallback. Throws when
- * there is no fallback (an unbundled run), which leaves the caller on Claude Code's own figure.
+ * The statusline's rate card, built from the card inlined into the bundle. Throws when there is none
+ * (an unbundled run), which leaves the caller on Claude Code's own figure.
  */
 export function readStatuslinePrices(opts: PriceSourceOptions = {}): ReturnType<typeof rateCardFromLiteLlm> {
-  const { dir, fallback } = priceSource(opts);
+  const fallback = priceSource(opts);
   if (!fallback) throw new Error('no embedded rate card');
-  // A missing, unreadable or corrupt cache file yields undefined (never throws): use the fallback.
-  // CODEMIE_PRICES_REFRESH=off: the bundled copy only, as the report does.
-  const cached = pricesRefreshDisabled() ? undefined : readNewestCachedLiteLlmFile(dir, fallback.sourceDate);
-  return rateCardFromLiteLlm(cached?.rows ?? unpackLiteLlmRows(fallback.rows));
+  return rateCardFromLiteLlm(unpackLiteLlmRows(fallback.rows));
 }
 
 /**
- * Identity of the price file {@link readStatuslinePrices} would pick, without parsing it: the
- * fallback date plus name, mtime and size of every eligible downloaded file (or `off` under the
- * kill switch). Part of the cost cache key, so a newer price file re-prices a cached session.
+ * Identity of the price card {@link readStatuslinePrices} builds, without parsing it: the date of the
+ * file it was taken from plus a hash of its packed rows (a separate build-time constant in the
+ * bundle, so the card itself is not parsed). Part of the cost cache key, so any change of a price,
+ * a new release's included, re-prices a cached session.
  */
 export function statuslinePriceSignature(opts: PriceSourceOptions = {}): string {
-  const { dir, fallback } = priceSource(opts);
-  if (!fallback) return 'none';
-  if (pricesRefreshDisabled()) return `off:${fallback.sourceDate}`;
-  const today = todayUtc();
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter((name) => {
-      const date = cachedLiteLlmFileDate(name);
-      return date !== undefined && date >= fallback.sourceDate && date <= today;
-    });
-  } catch {
-    names = []; // no cache dir yet
-  }
-  const files = names.sort().map((name) => {
-    try {
-      const { mtimeMs, size } = statSync(path.join(dir, name));
-      return `${name}:${mtimeMs}:${size}`;
-    } catch {
-      return `${name}:gone`;
-    }
-  });
-  return [fallback.sourceDate, ...files].join('|');
+  if ('fallback' in opts) return opts.fallback ? opts.fallback.sourceDate : 'none';
+  return typeof __CODEMIE_PRICE_SIGNATURE__ === 'undefined' ? 'none' : __CODEMIE_PRICE_SIGNATURE__;
 }
 
 // Both sides of the lookup must be folded the same way: the id through canonicalizeModelId(), the
@@ -312,7 +288,7 @@ export async function computeSessionCost(transcriptPath, {
     // No cache, unreadable, or a stale schema — recompute below.
   }
 
-  // Read the rate card only on a cache miss: with a downloaded price file it is a multi-MB parse.
+  // Read the rate card only on a cache miss: building it from the inlined rows is not free.
   // Only a missing rate card leaves us unable to price at all — that is the one case that falls
   // back to Claude Code's figure. An unreadable transcript does NOT: Claude Code writes the file
   // lazily, so a session that has not made a billable call yet has no transcript on disk. Treating
