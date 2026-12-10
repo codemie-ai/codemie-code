@@ -54,6 +54,11 @@ export interface AnalyticsCollection {
   daemon?: CollectionDaemon;
   /** The lines `analytics sync status` prints after its first. */
   statusLines?(context: CollectionStatusContext): Promise<string[]>;
+  /**
+   * The sentence a command prints where it needs a project destination and the background destination is the local
+   * folder.
+   */
+  noProjectDestination?: string;
   /** What `proxy status`, `proxy doctor`, `proxy analytics status` and `codemie doctor` print for the destination. */
   doctorSections?(): Promise<CollectionDoctorSection[]>;
   /** The per-session lines those commands print. */

@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { chmod, lstat, mkdtemp, mkdir, writeFile, readFile, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 import {
   CODEMIE_COMMAND_MARKER,
@@ -57,9 +57,10 @@ vi.mock('@/utils/project-root.js', () => ({
   resolveProjectRoot: vi.fn(),
 }));
 
-vi.mock('@/utils/paths.js', () => ({
+vi.mock('@/utils/paths.js', async (importOriginal) => ({
   resolveHomeDir: vi.fn(),
   getCodemiePath: vi.fn(),
+  isSamePath: (await importOriginal<typeof import('@/utils/paths.js')>()).isSamePath,
 }));
 
 vi.mock('@/utils/logger.js', () => ({
@@ -1874,6 +1875,41 @@ describe('claude-code-otlp connector', () => {
         await removeClaudeCodeOtlpConfig();
         expect(await readJson(settingsPath())).toEqual({ env: { CODEMIE_HOME: homeB } });
       } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('the remove takes away the CODEMIE_HOME of this home written with a trailing separator', async () => {
+      vi.stubEnv('CODEMIE_HOME', homeA);
+      try {
+        await writeClaudeCodeOtlpConfig({ runtime });
+        const settings = await readJson(settingsPath());
+        settings.env.CODEMIE_HOME = homeA + sep;
+        await writeFile(settingsPath(), JSON.stringify(settings));
+
+        await removeClaudeCodeOtlpConfig();
+
+        expect(existsSync(settingsPath())).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('the remove leaves a relative CODEMIE_HOME that resolves to this home from the working folder', async () => {
+      vi.stubEnv('CODEMIE_HOME', homeA);
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(homeA);
+      try {
+        await writeClaudeCodeOtlpConfig({ runtime });
+        const settings = await readJson(settingsPath());
+        settings.env.CODEMIE_HOME = '.';
+        await writeFile(settingsPath(), JSON.stringify(settings));
+
+        await removeClaudeCodeOtlpConfig();
+
+        expect(existsSync(settingsPath())).toBe(true);
+        expect(await readJson(settingsPath())).toEqual({ env: { CODEMIE_HOME: '.' } });
+      } finally {
+        cwd.mockRestore();
         vi.unstubAllEnvs();
       }
     });

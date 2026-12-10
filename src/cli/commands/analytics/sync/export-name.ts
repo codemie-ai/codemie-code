@@ -13,14 +13,16 @@ const REMEDY = 'Remove the file and the next run makes a new id.';
 
 /**
  * `codemie-analytics-<slug of the lowercased email>-<first 8 hex of SHA-256 of lower(email) + "\n" + id>-<UTC date>`.
- * An id that is empty or blank throws a `ConfigurationError` naming the id file: no name is built without it.
+ * The id is taken trimmed; one that is empty or blank throws a `ConfigurationError` naming the id file: no name is
+ * built without it.
  */
 export function exportBaseName(email: string, now: Date, installationId: string): string {
-  if (installationId.trim() === '') {
+  const id = installationId.trim();
+  if (id === '') {
     throw new ConfigurationError(`The installation id in ${installationIdPath()} is empty. ${REMEDY}`);
   }
   const lower = email.toLowerCase();
-  const hash = createHash('sha256').update(`${lower}\n${installationId}`).digest('hex').slice(0, 8);
+  const hash = createHash('sha256').update(`${lower}\n${id}`).digest('hex').slice(0, 8);
   return `codemie-analytics-${emailSlug(lower)}-${hash}-${formatUtcDate(now)}`;
 }
 

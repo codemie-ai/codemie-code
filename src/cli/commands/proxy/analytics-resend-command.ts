@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import { renderHint } from '@/utils/hint.js';
 import { releaseHeldSessions, type HoldReleaseResult } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/hold-release.js';
 import { assertClaudeOnly, requireIdentity, type Identity } from './analytics-consent-command.js';
-import { withConnectorOptions, withErrorHandling, type ConnectorOptions } from './analytics-targets.js';
+import { localFolderSentence, withConnectorOptions, withErrorHandling, type ConnectorOptions } from './analytics-targets.js';
 import { isDaemonAlive, readState } from './daemon-manager.js';
 import { backgroundDestination, spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
@@ -125,7 +125,12 @@ const sessionLine = (r: HoldReleaseResult): string =>
 
 async function resendHeld(opts: ResendOptions): Promise<void> {
   await withErrorHandling(async () => {
+    const noProjectDestination = await localFolderSentence();
     assertClaudeOnly(opts);
+    if (noProjectDestination) {
+      console.log(chalk.yellow(`${noProjectDestination} Nothing was released.`));
+      return;
+    }
     const target = await resendTarget();
     const { identity, segment } = target;
     const scope = segment ? { segment } : {};

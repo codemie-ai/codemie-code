@@ -66,8 +66,8 @@ async function fileSize(path: string): Promise<number> {
   }
 }
 
-/** Session ids with a move marker in the folder. */
-async function markedSessionIds(): Promise<string[]> {
+/** Session ids with a move marker in the folder; none when the folder is missing. */
+export async function markedSessionIds(): Promise<string[]> {
   let entries: string[];
   try {
     entries = await readdir(analyticsFolderRoot());
@@ -92,7 +92,14 @@ const isSizeRecord = (value: unknown): value is Record<string, number> =>
 const isStreamRange = (value: unknown): value is Record<MovedStream, number> =>
   isSizeRecord(value) && MOVED_STREAMS.every((stream) => isSize(value[stream]));
 
-/** The session's marker; a read error is thrown as it is, content that is no marker as a `NotAMarkerError`. */
+/** A size for the folder file of every stream of the session. */
+const hasFolderLengths = (value: Record<string, number>, sessionId: string): boolean =>
+  FOLDER_STREAMS.every((stream) => isSize(value[folderFileName(sessionId, stream)]));
+
+/**
+ * The session's marker; a read error is thrown as it is, content that is no marker — a length missing for a folder
+ * file included — as a `NotAMarkerError`.
+ */
 async function readMarker(sessionId: string): Promise<MoveMarker> {
   const raw = await readFile(markerPath(sessionId), 'utf-8');
   let value: unknown;
@@ -104,7 +111,8 @@ async function readMarker(sessionId: string): Promise<MoveMarker> {
   const marker = value as Partial<MoveMarker> | null;
   if (
     typeof marker !== 'object' || marker === null ||
-    !isSizeRecord(marker.lengths) || !isStreamRange(marker.from) || !isStreamRange(marker.upto) ||
+    !isSizeRecord(marker.lengths) || !hasFolderLengths(marker.lengths, sessionId) ||
+    !isStreamRange(marker.from) || !isStreamRange(marker.upto) ||
     !Number.isFinite(marker.nowMs)
   ) {
     throw new NotAMarkerError(`the move marker of ${sessionId} is not a move marker`);
@@ -118,7 +126,7 @@ async function readMarker(sessionId: string): Promise<MoveMarker> {
  */
 async function cutToLengths(sessionId: string, marker: MoveMarker): Promise<void> {
   for (const stream of FOLDER_STREAMS) {
-    const length = marker.lengths[folderFileName(sessionId, stream)] ?? 0;
+    const length = marker.lengths[folderFileName(sessionId, stream)];
     const path = folderPath(sessionId, stream);
     if ((await fileSize(path)) > length) await truncate(path, length);
   }
@@ -170,7 +178,7 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
   await cutToLengths(sessionId, marker);
 
   const hooksName = folderFileName(sessionId, 'hooks');
-  const seen = await eventIdsBelow(folderPath(sessionId, 'hooks'), marker.lengths[hooksName] ?? 0);
+  const seen = await eventIdsBelow(folderPath(sessionId, 'hooks'), marker.lengths[hooksName]);
   await copyStream(sessionId, 'hooks', marker, (line, lineId) => {
     const envelope = parseHookEnvelope(line);
     if (!envelope) return null;

@@ -13,6 +13,7 @@ import {
   localSpoolRoot,
   MOVING_SUFFIX,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
+import { markedSessionIds } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { listSessionIdsIn } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
 import { getErrorMessage } from '@/utils/errors.js';
 import { parseHookCommandHead, resolveCodemieBinary } from '@/utils/hook-command.js';
@@ -108,7 +109,8 @@ async function folderRows(sessions: Map<string, number> | null): Promise<Collect
     return [{ status: 'warn', message: `Local analytics folder is missing (${analyticsFolderRoot()})`, hint: INSTALL_HINT }];
   }
   if (sessions.size === 0) return [{ status: 'ok', message: 'Local analytics folder: 0 sessions' }];
-  const newest = new Date(Math.max(...sessions.values())).toISOString();
+  // No spread: the folder is never cleaned, and one argument per session would pass the engine's argument limit.
+  const newest = new Date([...sessions.values()].reduce((a, b) => Math.max(a, b))).toISOString();
   return [{ status: 'ok', message: `Local analytics folder: ${sessions.size} session${sessions.size === 1 ? '' : 's'}, newest ${newest}` }];
 }
 
@@ -210,10 +212,13 @@ export async function localDoctorSections(
 }
 
 /**
- * One line per session of the local spool and of the folder inside the lookback, newest first, at most 50 and then
- * `… and N more`: `<id> · local folder · moved <ISO> | not moved yet · last delivery <target>: <ISO> | not delivered yet`;
- * a session is delivered to a target when its newest folder file is not newer than that target's marker. `folder` is
- * the listing of the analytics folder, shared with `localDoctorSections` in one composition.
+ * One line per session of the local spool, of the folder inside the lookback and with a move marker in the folder,
+ * newest first, at most 50 and then `… and N more`:
+ * `<id> · local folder · moved <ISO> | not moved yet | move not finished · last delivery <target>: <ISO> | not delivered yet`;
+ * a session is delivered to a target when its newest folder file is not newer than that target's marker. A session
+ * with a move marker reads `move not finished` and not delivered to any target: the daily run leaves it out while the
+ * marker is there. `folder` is the listing of the analytics folder, shared with `localDoctorSections` in one
+ * composition.
  */
 export async function localSessionLines(
   status: StatusDeps,
@@ -228,16 +233,20 @@ export async function localSessionLines(
   const sessions = new Map<string, number | undefined>();
   for (const [id, time] of moved) if (time >= since) sessions.set(id, time);
   for (const id of await listSessionIdsIn(localSpoolRoot())) if (!sessions.has(id)) sessions.set(id, undefined);
+  const marked = new Set(await markedSessionIds());
+  for (const id of marked) if (!sessions.has(id)) sessions.set(id, moved.get(id));
   const markers = await Promise.all(
     targetsOf(settings).map(async (target) => ({ target, at: await status.readMarker(target, now).catch(() => null) }))
   );
   const ordered = [...sessions].sort(([a, ta], [b, tb]) => (tb ?? Infinity) - (ta ?? Infinity) || (a < b ? -1 : 1));
   const lines = ordered.slice(0, SESSION_LINE_LIMIT).map(([id, time]) => {
+    const moving = marked.has(id);
     const delivery = markers.length === 0
       ? ['not delivered yet']
       : markers.map(({ target, at }) =>
-        `last delivery ${target}: ${time !== undefined && at !== null && time <= at.getTime() ? at.toISOString() : 'not delivered yet'}`);
-    return [id, 'local folder', time !== undefined ? `moved ${new Date(time).toISOString()}` : 'not moved yet', ...delivery].join(' · ');
+        `last delivery ${target}: ${!moving && time !== undefined && at !== null && time <= at.getTime() ? at.toISOString() : 'not delivered yet'}`);
+    const move = moving ? 'move not finished' : time !== undefined ? `moved ${new Date(time).toISOString()}` : 'not moved yet';
+    return [id, 'local folder', move, ...delivery].join(' · ');
   });
   if (ordered.length > SESSION_LINE_LIMIT) lines.push(`… and ${ordered.length - SESSION_LINE_LIMIT} more`);
   return lines;

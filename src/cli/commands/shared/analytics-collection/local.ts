@@ -128,6 +128,7 @@ export function localCollection(): AnalyticsCollection {
   const collection: AnalyticsCollection = {
     hookPolicy: () => new LocalPolicy(),
     destination: async () => null,
+    noProjectDestination: 'The background destination is the local folder: the background proxy sends nothing to a CodeMie project.',
     launcher: () => ensureLocalOtlpProxy(stillLocal),
     intake: localIntake,
     statusLines: async (context) => (await import('./local-lines.js')).localStatusLines(context),

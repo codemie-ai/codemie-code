@@ -43,6 +43,12 @@ describe('exportBaseName', () => {
     expect(exportBaseName('jane-doe@example.com', NOW, ID)).toBe('codemie-analytics-jane-doe-example-com-f7e5d0a0-2026-12-09');
   });
 
+  it('an id with a space or a newline around it gives the name of the id itself', async () => {
+    const { exportBaseName } = await load();
+    expect(exportBaseName('Jane.Doe@Example.com', NOW, `${ID}\n`)).toBe('codemie-analytics-jane-doe-example-com-c0728e0c-2026-12-09');
+    expect(exportBaseName('Jane.Doe@Example.com', NOW, `  ${ID}`)).toBe('codemie-analytics-jane-doe-example-com-c0728e0c-2026-12-09');
+  });
+
   it.each(['', '  \n'])('an id %j → a ConfigurationError naming the id file and the remedy', async (id) => {
     const { exportBaseName } = await load();
     const error = (() => {

@@ -6,7 +6,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import type { HookEvent } from '@anthropic-ai/claude-agent-sdk';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { writeFileAtomic } from '@/utils/atomic-write.js';
@@ -14,6 +14,7 @@ import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
+import { isSamePath } from '@/utils/paths.js';
 import {
   isAbsoluteCodemiePath,
   parseHookCommandHead,
@@ -477,9 +478,10 @@ function stripCodemieManagedContent(existing: ClaudeSettings): StripCodemieManag
     removedEnvKeys = true;
     delete env[CODEMIE_ANALYTICS_PROJECT_FILTER_ENV];
   }
-  // A local install writes the home its hooks run with; another home's value is not this one's to remove.
+  // A local install writes the absolute home its hooks run with; another home's value, or a relative one CodeMie never
+  // writes, is not this one's to remove.
   const home = process.env.CODEMIE_HOME;
-  if (home && env.CODEMIE_HOME === resolve(home)) {
+  if (home && typeof env.CODEMIE_HOME === 'string' && isAbsolute(env.CODEMIE_HOME) && isSamePath(env.CODEMIE_HOME, resolve(home))) {
     removedEnvKeys = true;
     delete env.CODEMIE_HOME;
   }

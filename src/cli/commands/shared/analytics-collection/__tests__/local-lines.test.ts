@@ -92,6 +92,48 @@ describe('the lines of the local folder', () => {
     ]);
   });
 
+  it('sessions: a move marker → move not finished and not delivered, with folder files, without, outside the lookback, still in the local spool', async () => {
+    const { localSessionLines } = await import('../local-lines.js');
+    folderFile('s-cut.hooks.jsonl', new Date('2026-12-08T10:00:00.000Z'));
+    folderFile('s-cut.moving', new Date('2026-12-08T10:00:00.000Z'));
+    folderFile('s-bare.moving', new Date('2026-12-08T11:00:00.000Z'));
+    folderFile('s-stale.hooks.jsonl', new Date('2026-11-20T00:00:00.000Z'));
+    folderFile('s-stale.moving', new Date('2026-11-20T00:00:00.000Z'));
+    folderFile('s-done.hooks.jsonl', new Date('2026-12-07T10:00:00.000Z'));
+    folderFile('s-held.moving', new Date('2026-12-08T12:00:00.000Z'));
+    folderFile('s-held-cut.hooks.jsonl', new Date('2026-12-08T12:00:00.000Z'));
+    folderFile('s-held-cut.moving', new Date('2026-12-08T12:00:00.000Z'));
+    const spool = join(home, '.codemie', 'analytics', 'spool');
+    mkdirSync(spool, { recursive: true });
+    writeFileSync(join(spool, 's-held.hooks.ndjson'), '{}\n');
+    writeFileSync(join(spool, 's-held-cut.hooks.ndjson'), '{}\n');
+
+    const lines = await localSessionLines(status(new Date('2026-12-09T03:00:00.000Z')));
+
+    expect(lines).toEqual([
+      's-bare · local folder · move not finished · last delivery webhook: not delivered yet',
+      's-held · local folder · move not finished · last delivery webhook: not delivered yet',
+      's-held-cut · local folder · move not finished · last delivery webhook: not delivered yet',
+      's-cut · local folder · move not finished · last delivery webhook: not delivered yet',
+      's-done · local folder · moved 2026-12-07T10:00:00.000Z · last delivery webhook: 2026-12-09T03:00:00.000Z',
+      's-stale · local folder · move not finished · last delivery webhook: not delivered yet',
+    ]);
+  });
+
+  it('sessions: a move marker and no target → move not finished · not delivered yet', async () => {
+    const { localSessionLines } = await import('../local-lines.js');
+    folderFile('s-cut.hooks.jsonl', new Date('2026-12-08T10:00:00.000Z'));
+    folderFile('s-cut.moving', new Date('2026-12-08T10:00:00.000Z'));
+    folderFile('s-done.hooks.jsonl', new Date('2026-12-07T10:00:00.000Z'));
+
+    const lines = await localSessionLines({ ...status(null), loadSettings: async () => null });
+
+    expect(lines).toEqual([
+      's-cut · local folder · move not finished · not delivered yet',
+      's-done · local folder · moved 2026-12-07T10:00:00.000Z · not delivered yet',
+    ]);
+  });
+
   it('doctor: the folder missing, the job enabled, each with its hint; no sign-in or delivery-to-backend row', async () => {
     const { localDoctorSections } = await import('../local-lines.js');
 
@@ -110,6 +152,16 @@ describe('the lines of the local folder', () => {
       { status: 'info', message: 'Last run (webhook): never' },
       { status: 'info', message: 'Last delivery to webhook: not delivered yet' },
     ]);
+  });
+
+  it('doctor: the folder row over 300 000 sessions names the count and the newest time', async () => {
+    const { localDoctorSections } = await import('../local-lines.js');
+    const sessions = new Map<string, number>();
+    for (let i = 0; i < 300_000; i++) sessions.set(`s${i}`, Date.parse('2026-12-01T00:00:00.000Z') + i);
+
+    const [section] = await localDoctorSections(status(null), Promise.resolve(sessions));
+
+    expect(section.rows[0]).toEqual({ status: 'ok', message: 'Local analytics folder: 300000 sessions, newest 2026-12-01T00:04:59.999Z' });
   });
 
   describe('doctor: the Claude Code hook', () => {

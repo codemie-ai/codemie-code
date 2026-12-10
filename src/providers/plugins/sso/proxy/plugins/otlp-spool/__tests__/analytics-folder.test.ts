@@ -569,12 +569,24 @@ describe('sweepToFolder', () => {
     expect(folderText('b2.otel_logs.jsonl')).toBe('line\n');
   });
 
-  it('resolveMarkers removes markers that hold null, {}, a negative length, a fractional or negative offset or no finite time and goes on: the valid marker\'s files cut, the others\' untouched', async () => {
+  it('resolveMarkers removes markers that hold null, {}, a negative length, lengths missing a stream or empty, a fractional or negative offset or no finite time and goes on: the valid marker\'s files cut, the others\' untouched', async () => {
     const m = await modules();
     mkdirSync(folderDir(), { recursive: true });
     writeFileSync(join(folderDir(), 'n1.moving'), 'null');
     writeFileSync(join(folderDir(), 'n2.moving'), '{}');
-    for (const id of ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7']) writeFileSync(join(folderDir(), `${id}.otel_logs.jsonl`), 'line\nextra');
+    for (const id of ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9']) writeFileSync(join(folderDir(), `${id}.otel_logs.jsonl`), 'line\nextra');
+    writeFileSync(join(folderDir(), 'n8.moving'), JSON.stringify({
+      lengths: { 'n8.hooks.jsonl': 0, 'n8.otel_metrics.jsonl': 0, 'n8.otel_traces.jsonl': 0 },
+      from: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      upto: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      nowMs: start,
+    }));
+    writeFileSync(join(folderDir(), 'n9.moving'), JSON.stringify({
+      lengths: {},
+      from: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      upto: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      nowMs: start,
+    }));
     writeFileSync(join(folderDir(), 'n4.moving'), JSON.stringify({
       lengths: { 'n4.hooks.jsonl': 0, 'n4.otel_logs.jsonl': -1, 'n4.otel_metrics.jsonl': 0, 'n4.otel_traces.jsonl': 0 },
       from: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
@@ -611,9 +623,9 @@ describe('sweepToFolder', () => {
 
     expect(folderFiles()).toEqual([
       'n1.otel_logs.jsonl', 'n2.otel_logs.jsonl', 'n3.otel_logs.jsonl', 'n4.otel_logs.jsonl', 'n5.otel_logs.jsonl',
-      'n6.otel_logs.jsonl', 'n7.otel_logs.jsonl',
+      'n6.otel_logs.jsonl', 'n7.otel_logs.jsonl', 'n8.otel_logs.jsonl', 'n9.otel_logs.jsonl',
     ]);
-    for (const id of ['n1', 'n2', 'n4', 'n5', 'n6', 'n7']) expect(folderText(`${id}.otel_logs.jsonl`)).toBe('line\nextra');
+    for (const id of ['n1', 'n2', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9']) expect(folderText(`${id}.otel_logs.jsonl`)).toBe('line\nextra');
     expect(folderText('n3.otel_logs.jsonl')).toBe('line\n');
   });
 
@@ -632,6 +644,29 @@ describe('sweepToFolder', () => {
     expect(folderText('bad.moving')).toBe('{}');
     expect(spoolFilesOf('bad').sort()).toEqual(spoolBefore);
     expect(spoolFilesOf('good')).toEqual([]);
+  });
+
+  it('a sweep keeps a session whose marker lacks the length of one folder file where it is, that file\'s bytes as they were', async () => {
+    const m = await modules();
+    await writeSession('bad', { hooks: EVENTS('bad'), logs: true });
+    mkdirSync(folderDir(), { recursive: true });
+    writeFileSync(join(folderDir(), 'bad.otel_metrics.jsonl'), 'line\n');
+    const marker = JSON.stringify({
+      lengths: { 'bad.hooks.jsonl': 0, 'bad.otel_logs.jsonl': 0, 'bad.otel_traces.jsonl': 0 },
+      from: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      upto: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      nowMs: start,
+    });
+    writeFileSync(join(folderDir(), 'bad.moving'), marker);
+    const spoolBefore = spoolFilesOf('bad').sort();
+    past();
+
+    await m.sweepToFolder();
+
+    expect(folderText('bad.otel_metrics.jsonl')).toBe('line\n');
+    expect(folderFiles()).toEqual(['bad.moving', 'bad.otel_metrics.jsonl']);
+    expect(folderText('bad.moving')).toBe(marker);
+    expect(spoolFilesOf('bad').sort()).toEqual(spoolBefore);
   });
 
   it('the marker exists before the first truncate and append, and is removed after the status write', async () => {

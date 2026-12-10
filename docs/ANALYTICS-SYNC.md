@@ -224,6 +224,8 @@ read nothing is gathered, and `sync status` and `sync uninstall` stop until it i
 
 - **The local proxy.** `sync install` starts it; when it is not running, the next event of a
   client starts it again. `codemie proxy start`, `restart` and `stop` work on it.
+  `codemie proxy analytics consent grant` refuses, and `consent revoke`, `consent list` and
+  `resend` do nothing — each saying that the background destination is the local folder.
 - **Storing a finished session.** A session is finished 15 minutes after its client reported
   its end, or an hour after its last event when no end was reported (Copilot Chat reports
   none). It is then moved into `~/.codemie/analytics/sessions/` as OTLP JSON lines — one file
@@ -389,6 +391,10 @@ line when the scheduled job points at a Node or a script that is gone. `codemie 
 the stored sessions, the job, a hook whose recorded Node or script is gone or belongs to
 another CLI, a client that is on the machine and not set up, the last delivery per target,
 and one line per session (`<id> · local folder · moved <time> · last delivery <target>: <time>`).
+A session whose move into the folder is not finished reads `move not finished` in place of
+`moved <time>` or `not moved yet`, and not delivered to any target: while its move marker is
+there the daily run leaves the session out. A marker that stays is cleared by
+`codemie analytics sync uninstall` ([Limitations](#limitations)).
 Every hint there names the lead's `sync install` line.
 
 ### Send now
