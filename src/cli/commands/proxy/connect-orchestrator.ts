@@ -110,6 +110,7 @@ import {
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { profileDirToRecord } from './profile-scope.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import { confirmLocalReplacement, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
@@ -1233,6 +1234,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
   let otlpDisplay: ClaudeCodeOtlpDisplay | undefined;
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
+  /** The `profileDir` the connection record gets (`writeConnectionRecord`); absent keeps the record's. */
+  let recordedDir: string | null | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
   /** The destination this connect saves (its owner owns the consent answer); none without a background connector. */
   let connectDestination: ConnectDestination | null | undefined;
@@ -1272,7 +1275,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     }
 
     profile = config.name ?? 'default';
-    projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
+    const recordProfileDir = 'profileDir' in resolved ? resolved.profileDir : undefined;
+    const foundIn = 'foundIn' in resolved ? resolved.foundIn : undefined;
+    projectBinding = await reportDaemonProfileIdentity(config, 'proxy', recordProfileDir);
+    // A profile loaded from the working folder records it; one found through the record's folder, or built from the
+    // record, keeps the record's folder.
+    const fromWorkingFolder = resolved.profileSource !== 'record' || foundIn === 'local' || foundIn === 'global';
+    recordedDir = fromWorkingFolder ? await profileDirToRecord(profile) : undefined;
     // Resolved here because the confirmation header needs the profile and the effective URL.
     otlpDisplay = activeTargets.claudeCodeOtlp
       ? {
@@ -1487,7 +1496,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     await runClient('omp', '--omp', runOmp(Boolean(opts.overwrite)));
   }
 
-  const wired = await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  const wired = await finishConnect({ results, state, profile, profileDir: recordedDir, targetOk, saveDestination, settingsSwitch, startedInThisRun });
   return { wired, targets: wiredTargets };
 }
 
@@ -1501,12 +1510,13 @@ async function finishConnect(run: {
   results: TargetResult[];
   state: DaemonState;
   profile: string;
+  profileDir: string | null | undefined;
   targetOk: ReadonlyMap<string, boolean>;
   saveDestination: () => Promise<void>;
   settingsSwitch: ProviderSettingsSwitch | null;
   startedInThisRun: boolean;
 }): Promise<boolean> {
-  const { results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
+  const { results, state, profile, profileDir, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
   const anyFailed = results.some((r) => !r.ok && !r.skipped);
   const allFailed = results.every((r) => !r.ok);
   const wired = results.some((r) => r.ok);
@@ -1516,7 +1526,7 @@ async function finishConnect(run: {
   // Only such a connect moves the other clients off the shared key, as `proxy start` and `proxy restart` do.
   if (wired) {
     await saveDestination();
-    await writeConnectionRecord(state, profile, { port: state.port });
+    await writeConnectionRecord(state, profile, { port: state.port, ...(profileDir !== undefined ? { profileDir } : {}) });
     await moveClientsToNamedKeys(state, targetOk);
     await printAnalyticsProject({ profile: state.profile });
   }

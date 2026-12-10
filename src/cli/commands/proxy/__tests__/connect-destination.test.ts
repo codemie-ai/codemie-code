@@ -557,6 +557,31 @@ describe('resolveConnectDestination — a connection record naming a profile thi
     expect(await readFile(file, 'utf-8')).toBe(before);
   });
 
+  it('the record\'s folder holds the profile, a destination stored: the profile\'s own config loaded from that folder', async () => {
+    await store(WORK_DESTINATION);
+    await arrangeGone();
+    const repo = join(home, 'repo');
+    const { ConfigLoader } = await import('@/utils/config.js');
+    const { readConnectionRecord } = await import('../daemon-manager.js');
+    vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'gone', profileDir: repo, updatedAt: '2026-12-01T00:00:00Z' });
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation((async (dir: string) =>
+      (dir === repo ? { name: 'gone' } : {})) as unknown as typeof ConfigLoader.loadLocalConfigProfile);
+    vi.mocked(ConfigLoader.load).mockImplementation(async (dir, options) =>
+      (dir === repo && (options as { name?: string } | undefined)?.name === 'gone'
+        ? { ...PROFILES.work, name: 'gone', codeMieProject: 'repo-proj' }
+        : { name: 'default', provider: 'openai' }) as unknown as Awaited<ReturnType<typeof ConfigLoader.load>>
+    );
+    const { chooseConnectProfile, resolveConnectDestination } = await import('../connect-destination.js');
+
+    const r = await resolveConnectDestination({ yes: false });
+
+    expect(ConfigLoader.load).toHaveBeenCalledWith(repo, { name: 'gone' });
+    expect(r).toMatchObject({ profileSource: 'record' });
+    expect(r?.config).toMatchObject({ name: 'gone', baseUrl: 'https://work.example.com/api', codeMieProject: 'repo-proj' });
+    // The destination carries no folder; the choice it was confirmed from does.
+    expect(await chooseConnectProfile({ yes: false })).toMatchObject({ profileDir: repo, foundIn: 'record' });
+  });
+
   it.each([
     ['no destination stored', false, false],
     ['the profile found in the global config and not SSO-backed', true, true],

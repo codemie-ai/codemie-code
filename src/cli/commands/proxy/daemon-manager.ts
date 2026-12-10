@@ -1,6 +1,6 @@
 import { writeFile, readFile, unlink, rename } from 'node:fs/promises';
 import type { ProjectBindingState } from '../../../utils/project-binding.js';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { getCodemieHome } from '../../../utils/paths.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
@@ -55,7 +55,8 @@ export interface DaemonState {
 
 /**
  * The last daemon start, persisted in proxy-connection.json (no secrets, URL, model, provider or project): its
- * profile and the port the clients were connected with. The legacy identity fields are kept as an older CLI left them,
+ * profile, the port the clients were connected with and `profileDir`, the absolute path of the folder whose own config
+ * holds that profile (absent for a global profile). The legacy identity fields are kept as an older CLI left them,
  * read for the daemon's default client and never written.
  */
 export interface ProxyConnectionRecord {
@@ -63,6 +64,7 @@ export interface ProxyConnectionRecord {
   profile: string;
   updatedAt: string;
   port?: number;
+  profileDir?: string;
   clientType?: string;
   telemetryMode?: 'none' | 'claude-desktop';
 }
@@ -190,6 +192,12 @@ function normalizeConnectionRecord(data: Record<string, unknown>): ProxyConnecti
     logger.warn('[daemon-manager] Dropping proxy-connection.json field "port": not a valid port');
   }
 
+  if (typeof data.profileDir === 'string' && data.profileDir !== '' && isAbsolute(data.profileDir)) {
+    record.profileDir = data.profileDir;
+  } else if (data.profileDir !== undefined) {
+    logger.warn('[daemon-manager] Dropping proxy-connection.json field "profileDir": not an absolute path');
+  }
+
   return record;
 }
 
@@ -220,19 +228,27 @@ async function readExistingRecord(file: string): Promise<Record<string, unknown>
   return {};
 }
 
-/** Merges the daemon's profile (and `port`, when given) over the existing record, keeping every other field. */
+/**
+ * Merges the daemon's profile (and `port`, when given) over the existing record, keeping every other field.
+ * `profileDir`: a string is written, `null` removes it, absent keeps the existing one — unless the profile changes, which
+ * drops it.
+ */
 function buildConnectionRecord(
   existing: Record<string, unknown>,
   state: DaemonState,
-  port: number | undefined
+  port: number | undefined,
+  profileDir: string | null | undefined
 ): Record<string, unknown> {
-  return {
+  const record: Record<string, unknown> = {
     ...existing,
     version: 1,
     profile: state.profile,
     ...(port !== undefined ? { port } : {}),
     updatedAt: new Date().toISOString()
   };
+  if (typeof profileDir === 'string') record.profileDir = profileDir;
+  else if (profileDir === null || existing.profile !== state.profile) delete record.profileDir;
+  return record;
 }
 
 /** Replaces the record file by tmp + rename; false (with a warning) when that fails. Never throws. */
@@ -254,13 +270,14 @@ async function replaceRecordFile(record: Record<string, unknown>, file: string):
 }
 
 /**
- * Records a daemon start: the daemon's profile, and `options.port` when given (else the record's port stays).
- * `profile` is what the caller asked for; the write is refused (false) when the daemon state disagrees. Never throws.
+ * Records a daemon start: the daemon's profile, and `options.port` when given (else the record's port stays);
+ * `options.profileDir` as `buildConnectionRecord` takes it. `profile` is what the caller asked for; the write is refused
+ * (false) when the daemon state disagrees. Never throws.
  */
 export async function writeConnectionRecord(
   state: DaemonState,
   profile: string,
-  options: { port?: number } = {},
+  options: { port?: number; profileDir?: string | null } = {},
   file: string = CONNECTION_FILE
 ): Promise<boolean> {
   if (state.profile !== profile) {
@@ -269,7 +286,7 @@ export async function writeConnectionRecord(
     );
     return false;
   }
-  return replaceRecordFile(buildConnectionRecord(await readExistingRecord(file), state, options.port), file);
+  return replaceRecordFile(buildConnectionRecord(await readExistingRecord(file), state, options.port, options.profileDir), file);
 }
 
 /** Sets the port of an existing valid record and nothing else; with no record nothing is written. Never throws. */
@@ -361,6 +378,8 @@ export interface SpawnOptions {
   syncCodeMieUrl?: string;
   /** Record this start's profile in proxy-connection.json (default true). Not passed to the daemon. */
   writeRecord?: boolean;
+  /** The record's `profileDir`, as `writeConnectionRecord` takes it; ignored with `writeRecord: false`. Not passed to the daemon. */
+  profileDir?: string | null;
   /**
    * With `writeRecord: false`: still record `port` as the record's port once the daemon runs on it, when the
    * record has none (default true). Not passed to the daemon.
@@ -406,7 +425,7 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
   const state = await launchDaemonProcess(args);
   const port = await startPortToRecord(opts.port, state);
   if (opts.writeRecord !== false) {
-    await writeConnectionRecord(state, opts.profile, { port });
+    await writeConnectionRecord(state, opts.profile, { port, profileDir: opts.profileDir });
   } else if (opts.recordPort !== false && port !== undefined) {
     await writeConnectionPort(port);
   }

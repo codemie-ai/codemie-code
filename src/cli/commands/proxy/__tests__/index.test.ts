@@ -1296,7 +1296,7 @@ describe('proxy start', () => {
 
     expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toEqual({
       targetUrl: 'https://t', provider: 'ai-run-sso', profile: 'p', project: 'A', projectBinding: 'own',
-      syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', port: 4001, writeRecord: true, model: 'm1',
+      syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', port: 4001, writeRecord: true, profileDir: null, model: 'm1',
     });
   });
 
@@ -1334,7 +1334,7 @@ describe('proxy start', () => {
     const { pid: _pid, url: _url, startedAt: _startedAt, ...values } = older;
     expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toEqual({ ...values, writeRecord: false });
     if (args.length > 0) {
-      expect(writeConnectionRecord).toHaveBeenCalledWith(replaced, 'p');
+      expect(writeConnectionRecord).toHaveBeenCalledWith(replaced, 'p', { profileDir: null });
     } else {
       expect(seedConnectionRecord).toHaveBeenCalledWith(replaced);
       expect(writeConnectionRecord).not.toHaveBeenCalled();
@@ -1362,7 +1362,7 @@ describe('proxy start', () => {
       vi.mocked(readState).mockReset();
     }
 
-    expect(writeConnectionRecord).toHaveBeenCalledWith(replaced, 'p');
+    expect(writeConnectionRecord).toHaveBeenCalledWith(replaced, 'p', { profileDir: null });
     expect(writeConnectionPort).toHaveBeenCalledWith(4100);
     expect(vi.mocked(writeConnectionRecord).mock.invocationCallOrder[0])
       .toBeLessThan(vi.mocked(writeConnectionPort).mock.invocationCallOrder[0]);
@@ -1683,7 +1683,7 @@ describe('proxy start', () => {
 
       await command.parseAsync(['start', '--profile', 'custom'], { from: 'user' });
 
-      expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'custom');
+      expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'custom', { profileDir: null });
       expect(daemon.seedConnectionRecord).not.toHaveBeenCalled();
       expect(spawner.spawnDaemon).not.toHaveBeenCalled();
     });
@@ -3430,9 +3430,14 @@ describe('proxy restart', () => {
 
   it('re-spawns a running daemon of an older CLI whose state has no model with the global profile\'s model', async () => {
     const { ConfigLoader, spawner, command } = await setup({ running: true, state: { ...runningState, model: undefined } as typeof runningState });
-    vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValueOnce({ name: 'work', model: 'global-model' });
+    // The global config answers the same on every read: the restart finds the profile there before it reads the model.
+    vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({ name: 'work', model: 'global-model' });
 
-    await command.parseAsync(['restart'], { from: 'user' });
+    try {
+      await command.parseAsync(['restart'], { from: 'user' });
+    } finally {
+      vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({});
+    }
 
     expect(ConfigLoader.loadGlobalConfigProfile).toHaveBeenCalledWith('work');
     expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0].model).toBe('global-model');
@@ -3515,7 +3520,7 @@ describe('proxy restart', () => {
 
     expect(vi.mocked(spawner.spawnDaemon).mock.calls[0][0]).toEqual({
       targetUrl: 'https://t', provider: 'ai-run-sso', profile: 'p', project: 'A', projectBinding: 'own',
-      syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', port: 4001, writeRecord: true, model: 'm1',
+      syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', port: 4001, writeRecord: true, profileDir: null, model: 'm1',
     });
   });
 
@@ -3563,7 +3568,7 @@ describe('proxy restart', () => {
       expect(spawned.port).toBe(port);
       expect(spawned).not.toHaveProperty('clientType');
       expect(spawned).not.toHaveProperty('telemetryMode');
-      expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(expect.objectContaining({ port }), 'work');
+      expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(expect.objectContaining({ port }), 'work', {});
       expect(loggedOutput()).toContain(`✓ Proxy restarted at http://127.0.0.1:${port}`);
     });
 
@@ -3617,7 +3622,8 @@ describe('proxy restart', () => {
       expect(daemon.writeConnectionRecord).toHaveBeenCalledTimes(1);
       expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(
         expect.objectContaining({ profile: 'work', port: 4001 }),
-        'work'
+        'work',
+        {}
       );
     });
 
@@ -3629,7 +3635,8 @@ describe('proxy restart', () => {
 
       expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(
         expect.objectContaining({ profile: 'other' }),
-        'other'
+        'other',
+        { profileDir: null }
       );
     });
 
@@ -3649,7 +3656,7 @@ describe('proxy restart', () => {
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(expect.objectContaining({ profile: 'work' }), 'work');
+      expect(daemon.writeConnectionRecord).toHaveBeenCalledWith(expect.objectContaining({ profile: 'work' }), 'work', {});
       await expectMovedToNamedKeys(files, 'k', consoleLogSpy.mock.calls.map((call: unknown[]) => String(call[0])));
     });
 

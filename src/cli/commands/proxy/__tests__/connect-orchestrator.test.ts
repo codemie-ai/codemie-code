@@ -29,8 +29,9 @@ vi.mock('../../../../utils/config.js', () => {
     load,
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
-    loadLocalConfigProfile: vi.fn(),
-    loadGlobalConfigProfile: vi.fn(),
+    // No config holds a profile unless a test says otherwise: the profile a connect loads is recorded with no folder.
+    loadLocalConfigProfile: vi.fn(async () => ({})),
+    loadGlobalConfigProfile: vi.fn(async () => ({})),
     resolveProfileIdentity: vi.fn(),
     // The profile's global analytics project: unless a test says otherwise, the project of the config `load` answers
     // for that name (read from the mock's implementation, so no `load` call is recorded for it).
@@ -1420,7 +1421,64 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(writeConnectionRecord).toHaveBeenCalledTimes(1);
-      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, profileDir: null });
+    });
+
+    it.each([
+      ['the working folder\'s config', 'local', process.cwd()],
+      ['the global config', 'global', null],
+    ] as const)('a connect with a profile of %s records the profileDir of a %s profile', async (_label, scope, profileDir) => {
+      await setupHappyMocks();
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const found = { name: 'p' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>;
+      if (scope === 'local') vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async (dir) => (dir === process.cwd() ? found : {}));
+      else vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue(found);
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      try {
+        await connectTargets({ targets: { claudeDesktop: true } });
+      } finally {
+        // The mocks keep their implementations across this file's tests: back to no config holding a profile.
+        vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async () => ({}));
+        vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockImplementation(async () => ({}));
+      }
+
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, profileDir });
+    });
+
+    it.each([
+      ['no profileDir, the working folder\'s config holds it: the record gets the working folder', undefined, process.cwd(), { profileDir: process.cwd() }],
+      ['the profileDir of another folder that holds it, the working folder does not: the record keeps its folder', join(tmpdir(), 'repo-p'), join(tmpdir(), 'repo-p'), {}],
+    ] as const)('a plain connect on the record\'s profile with %s', async (_label, recordedDir, holder, option) => {
+      await setupHappyMocks();
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus, readConnectionRecord, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', ...(recordedDir ? { profileDir: recordedDir } : {}) });
+      vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async (dir) => (dir === holder ? { name: 'p' } : {}));
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      try {
+        await connectTargets({ targets: { claudeDesktop: true } });
+      } finally {
+        vi.mocked(readConnectionRecord).mockReset();
+        vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async () => ({}));
+      }
+
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, ...option });
+      if (!('profileDir' in option)) expect(vi.mocked(writeConnectionRecord).mock.calls[0][2]).not.toHaveProperty('profileDir');
     });
 
     it('a connect that wired something prints the destination it saved, whatever the profile says (AC1)', async () => {
@@ -1459,7 +1517,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(writeConnectionRecord).toHaveBeenCalledWith(
         expect.objectContaining({ gatewayKey: 'gk' }),
         'p',
-        { port: 4001 }
+        { port: 4001, profileDir: null }
       );
     });
 
@@ -1476,7 +1534,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(process.exitCode).toBe(1);
       expect(writeConnectionRecord).toHaveBeenCalledTimes(1);
-      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001, profileDir: null });
     });
 
     it('all targets fail (daemon started this run, rolled back) writes no record', async () => {
@@ -2521,7 +2579,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(1);
       expect(w.writeDesktopConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
-      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001, profileDir: null });
     });
 
     it('no terminal and no --yes with Claude Code found: refused before the daemon, naming --claude-otlp', async () => {
@@ -4777,6 +4835,10 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
     );
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
     vi.mocked(daemon.writeConnectionRecord).mockResolvedValue(true);
+    vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({});
+    vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({});
     const { connectTargets } = await import('../connect-orchestrator.js');
     return { daemon, spawner, connectTargets };
   }
@@ -4791,7 +4853,7 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
 
       expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'p', { port: 4001 });
+      expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'p', { port: 4001, profileDir: null });
     }
   );
 
@@ -4820,7 +4882,7 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
 
     expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(spawnedState, 'p', { port: 62000 });
+    expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(spawnedState, 'p', { port: 62000, profileDir: null });
   });
 });
 

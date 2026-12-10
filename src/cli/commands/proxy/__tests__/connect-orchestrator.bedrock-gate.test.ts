@@ -14,8 +14,8 @@ vi.mock('../../../../utils/config.js', () => ({
     load: vi.fn(),
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
-    loadLocalConfigProfile: vi.fn(),
-    loadGlobalConfigProfile: vi.fn(),
+    loadLocalConfigProfile: vi.fn(async () => ({})),
+    loadGlobalConfigProfile: vi.fn(async () => ({})),
     // The global analytics project of the one profile these tests load (`p`): the project connect saves.
     analyticsProjectOf: vi.fn(async () => 'proj'),
   },

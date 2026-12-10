@@ -140,6 +140,11 @@ async function readSettings(configPath: string): Promise<SettingsReadResult> {
   return { settings: parsed as Record<string, unknown>, raw };
 }
 
+/** Reads and parses VS Code's `settings.json` as the removal does, changing nothing; throws its `ConfigurationError`. */
+export async function readVsCodeChatSettings(): Promise<void> {
+  await readSettings(getVsCodeChatSettingsPath());
+}
+
 function detectFormattingOptions(raw: string): FormattingOptions {
   const eol = raw.includes('\r\n') ? '\r\n' : '\n';
   const indentMatch = raw.match(/\r?\n([ \t]+)\S/);

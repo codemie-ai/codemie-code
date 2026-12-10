@@ -29,7 +29,7 @@ import {
 } from './connect-orchestrator.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
 import { profileConfigOfRecord } from './connect-destination.js';
-import { profileScope } from './profile-scope.js';
+import { recordedProfileDir, type ProfileFoundIn } from './profile-scope.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '../../../agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import {
@@ -104,19 +104,21 @@ const PROFILE_NOT_FOUND = 'profile not found';
 const NO_BASE_URL = 'no baseUrl configured';
 
 /**
- * Loads the recorded profile (a repo-local one wins over the global one) and checks it can
- * start a daemon. Returns the config, or the reason it cannot, with the scope that was found.
+ * Loads the recorded profile from the folder it resolves in (`recordedProfileDir`: the working folder, a repo-local
+ * profile winning over the global one, else the connection record's folder) and checks it can start a daemon. Returns
+ * the config, or the reason it cannot, with where it was found (`'local'`, `'global'` or `'record'`) and that folder.
  */
 export async function resolveColdStartProfile(
   name: string
-): Promise<{ scope?: 'local' | 'global'; config?: LoadedConfig; skipReason?: string }> {
-  const scope = await profileScope(name);
-  if (!scope) return { skipReason: PROFILE_NOT_FOUND };
+): Promise<{ scope?: ProfileFoundIn; config?: LoadedConfig; skipReason?: string; profileDir?: string }> {
+  const found = await recordedProfileDir(name);
+  if (!found) return { skipReason: PROFILE_NOT_FOUND };
+  const { profileDir, foundIn: scope } = found;
 
-  const config = await ConfigLoader.load(process.cwd(), { name });
-  if (config.name !== name) return { scope, skipReason: `profile resolved to '${config.name}'` };
-  if (!config.baseUrl?.trim()) return { scope, skipReason: NO_BASE_URL };
-  return { scope, config };
+  const config = await ConfigLoader.load(profileDir, { name });
+  if (config.name !== name) return { scope, profileDir, skipReason: `profile resolved to '${config.name}'` };
+  if (!config.baseUrl?.trim()) return { scope, profileDir, skipReason: NO_BASE_URL };
+  return { scope, config, profileDir };
 }
 
 /** Whether a daemon of a profile `resolveColdStartProfile` refused this way starts from the stored project record. */
@@ -232,7 +234,7 @@ async function localBackground(): Promise<boolean> {
  */
 async function coldStartOnRecord(name: string, port: number, stopOlder: boolean, stored: StoredDestination | null): Promise<void> {
   try {
-    const { scope, config, skipReason } = await resolveColdStartProfile(name);
+    const { scope, config, skipReason, profileDir } = await resolveColdStartProfile(name);
     if (!config && stored && startsFromRecord(skipReason)) {
       await startFromRecord(name, stored, port, stopOlder, skipReason);
       return;
@@ -249,7 +251,7 @@ async function coldStartOnRecord(name: string, port: number, stopOlder: boolean,
 
     logger.info(`[ensureOtlpProxy] cold start (profile: ${name}, ${scope} scope)`);
     // An unowned profile is only logged here, never printed or prompted.
-    const projectBinding = await reportDaemonProfileIdentity(config, 'hook', process.cwd());
+    const projectBinding = await reportDaemonProfileIdentity(config, 'hook', profileDir);
     await startDaemon(name, config, projectBinding, port, stopOlder);
   } catch (error) {
     logger.warn(`[ensureOtlpProxy] cold start failed (profile: ${name})`, ...sanitizeLogArgs(error));

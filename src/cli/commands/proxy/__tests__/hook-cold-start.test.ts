@@ -25,6 +25,11 @@ vi.mock('../connectors/desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/desktop.js')>()),
   readDesktopGateway: vi.fn(async () => null),
 }));
+// Observed, not replaced: which folder the daemon's identity is reported for.
+vi.mock('../../../../agents/core/launch-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../agents/core/launch-identity.js')>();
+  return { ...actual, reportDaemonProfileIdentity: vi.fn(actual.reportDaemonProfileIdentity) };
+});
 
 describe('ensureOtlpProxy reaching spawnDaemon', () => {
   let home: string;
@@ -292,6 +297,87 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     expect(arg('--target-url')).toBe('https://x.example.com/code-assistant-api');
     expect(arg('--profile')).toBe('work');
     expect(spawnArgs).not.toContain('--project');
+  });
+
+  describe('a recorded profile the working folder does not find, with the record\'s folder', () => {
+    const repo = (): string => join(home, 'repo');
+
+    /** Records `work` with the repo folder, stores a destination and stubs the spawn; answers the spawn arguments. */
+    async function arrangeRecordedFolder(folderProfile: string | undefined): Promise<() => string[]> {
+      writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: 'work', profileDir: repo(), updatedAt: 'x' }), 'utf-8');
+      writeFileSync(join(home, 'background-destination.json'), JSON.stringify({
+        version: 1, project: 'Proj-A', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'dev@example.invalid',
+        loginUrl: 'https://x.example.com', savedAt: 1,
+      }));
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { spawnDetached } = await import('@/utils/processes.js');
+      const { logger } = await import('../../../../utils/logger.js');
+      for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
+        vi.spyOn(logger, method).mockImplementation(() => undefined);
+      }
+      vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation((async (dir: string) =>
+        (dir === repo() && folderProfile ? { name: folderProfile } : {})) as unknown as typeof ConfigLoader.loadLocalConfigProfile);
+      vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({ name: 'default' } as Awaited<ReturnType<typeof ConfigLoader.loadGlobalConfigProfile>>);
+      vi.mocked(ConfigLoader.load).mockResolvedValue({
+        name: 'work',
+        provider: 'ai-run-sso',
+        baseUrl: 'https://repo.example.com/api',
+        codeMieUrl: 'https://repo.example.com',
+        codeMieProject: 'Proj-R',
+        model: 'claude-sonnet-4-6',
+      } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+      let spawnArgs: string[] = [];
+      vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[]) => {
+        spawnArgs = args;
+        const arg = (name: string): string => args[args.indexOf(name) + 1];
+        writeFileSync(arg('--state-file'), JSON.stringify({
+          pid: process.pid, port: 4001, url: 'http://127.0.0.1:4001', profile: arg('--profile'),
+          gatewayKey: arg('--gateway-key'), targetUrl: arg('--target-url'), provider: arg('--provider'), startedAt: 'x',
+        }), 'utf-8');
+        return process.pid;
+      }) as unknown as typeof spawnDetached);
+      return () => spawnArgs;
+    }
+
+    it('starts on the profile\'s own config loaded from that folder, its project and model included', async () => {
+      const spawnArgs = await arrangeRecordedFolder('work');
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+
+      await ensureOtlpProxy(AGENT);
+
+      expect(ConfigLoader.load).toHaveBeenCalledWith(repo(), { name: 'work' });
+      const { reportDaemonProfileIdentity } = await import('../../../../agents/core/launch-identity.js');
+      expect(reportDaemonProfileIdentity).toHaveBeenCalledWith(expect.objectContaining({ name: 'work' }), 'hook', repo());
+      const args = spawnArgs();
+      const arg = (name: string): string => args[args.indexOf(name) + 1];
+      expect(arg('--project')).toBe('Proj-R');
+      expect(arg('--model')).toBe('claude-sonnet-4-6');
+      expect(arg('--profile')).toBe('work');
+      expect(arg('--target-url')).toBe('https://repo.example.com/api');
+    });
+
+    it('a folder whose config no longer holds the profile: started from the record with no --project', async () => {
+      const spawnArgs = await arrangeRecordedFolder(undefined);
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+
+      await ensureOtlpProxy(AGENT);
+
+      const args = spawnArgs();
+      expect(args[args.indexOf('--target-url') + 1]).toBe('https://x.example.com/code-assistant-api');
+      expect(args).not.toContain('--project');
+    });
+
+    it('a folder whose config holds another profile than the recorded one: started from the record with no --project', async () => {
+      const spawnArgs = await arrangeRecordedFolder('other');
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+
+      await ensureOtlpProxy(AGENT);
+
+      const args = spawnArgs();
+      expect(args[args.indexOf('--target-url') + 1]).toBe('https://x.example.com/code-assistant-api');
+      expect(args).not.toContain('--project');
+    });
   });
 
   describe('over a live daemon of the local folder', () => {

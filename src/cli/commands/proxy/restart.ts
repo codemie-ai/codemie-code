@@ -24,6 +24,7 @@ import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/da
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
 import { profileConfigOfRecord, type LoadedProfileConfig } from './connect-destination.js';
+import { profileDirToRecord } from './profile-scope.js';
 
 export interface ProxyRestartOptions {
   profile?: string;
@@ -40,22 +41,25 @@ function printRestarted(daemonState: DaemonState): void {
 
 /**
  * Nothing (alive) to preserve: a stale state file is ignored, as `proxy start` does. The profile is `--profile`,
- * else the recorded one, else the working directory's active one; the port is the one the clients were connected
- * with (`requestedDaemonPort`). Prepared before the daemon lock, spawned under it.
+ * else the recorded one, loaded from the folder it resolves in (`restartConfig`), else the working directory's active
+ * one; the port is the one the clients were connected with (`requestedDaemonPort`). Prepared before the daemon lock,
+ * spawned under it.
  */
 async function prepareStopped(opts: ProxyRestartOptions, replacing: Replacing): Promise<() => Promise<DaemonState>> {
   const port = await requestedDaemonPort();
-  const profileName = opts.profile ?? (await readConnectionRecord())?.profile ??
-    await ConfigLoader.getActiveProfileName(process.cwd());
-  const config = await ConfigLoader.load(process.cwd(), profileName ? { name: profileName } : undefined);
+  const { config, profileDir } = await restartConfig((await readConnectionRecord())?.profile, opts);
   const profile = config.name ?? 'default';
-  const projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
+  const projectBinding = await reportDaemonProfileIdentity(config, 'proxy', profileDir);
   // `--profile` chooses the upstream and the request project; the sync URLs are the stored destination's.
   const analytics = await daemonAnalyticsOf(config, replacing);
   const prepared = await prepareDaemonLaunch(config, profile);
   const writeRecord = await shouldWriteConnectionRecord(opts.profile);
+  // A record is written only for `--profile` or with no record: the profile was taken from the working folder.
+  const recordDir = writeRecord ? await profileDirToRecord(profile) : undefined;
   return async () => {
-    const daemonState = await spawnForProfile(prepared, profile, { ...analytics, port, projectBinding, writeRecord });
+    const daemonState = await spawnForProfile(prepared, profile, {
+      ...analytics, port, projectBinding, writeRecord, profileDir: recordDir,
+    });
     printRestarted(daemonState);
     return daemonState;
   };
@@ -123,18 +127,28 @@ export function restartProject(
 }
 
 /**
- * The profile of a running daemon's restart: `--profile`, else the state's. A state's profile that the cold start
- * would not start on — no config holds it, or it has no `baseUrl` (`startsFromRecord`) —, with a destination stored,
- * is the profile built from that destination (`profileConfigOfRecord`): a cold start or connect started the daemon from it.
+ * The profile of a restart and the folder it was loaded from: `--profile` from the working folder; else `recorded` (the
+ * state's profile, or the record's for a stopped daemon) from the folder it resolves in (`resolveColdStartProfile`);
+ * with neither, the working folder's active profile. A recorded profile that the cold start would not start on — no
+ * config holds it, or it has no `baseUrl` (`startsFromRecord`) —, with a destination stored, is the profile built from
+ * that destination (`profileConfigOfRecord`): a cold start or connect started the daemon from it.
  */
-async function restartConfig(state: DaemonState, opts: ProxyRestartOptions): Promise<LoadedProfileConfig> {
-  if (opts.profile === undefined) {
-    const read = await readStoredDestination();
-    if (read.kind === 'stored' && startsFromRecord((await resolveColdStartProfile(state.profile)).skipReason)) {
-      return profileConfigOfRecord(state.profile, read.value);
-    }
+async function restartConfig(
+  recorded: string | undefined,
+  opts: ProxyRestartOptions
+): Promise<{ config: LoadedProfileConfig; profileDir?: string }> {
+  if (opts.profile !== undefined) return { config: await ConfigLoader.load(process.cwd(), { name: opts.profile }) };
+  if (recorded === undefined) {
+    const active = await ConfigLoader.getActiveProfileName(process.cwd());
+    return { config: await ConfigLoader.load(process.cwd(), active ? { name: active } : undefined) };
   }
-  return ConfigLoader.load(process.cwd(), { name: opts.profile ?? state.profile });
+  const read = await readStoredDestination();
+  const resolved = await resolveColdStartProfile(recorded);
+  if (read.kind === 'stored' && startsFromRecord(resolved.skipReason)) {
+    return { config: profileConfigOfRecord(recorded, read.value) };
+  }
+  const profileDir = resolved.profileDir ?? process.cwd();
+  return { config: resolved.config ?? (await ConfigLoader.load(profileDir, { name: recorded })), profileDir };
 }
 
 /**
@@ -148,9 +162,9 @@ async function prepareRunning(
   opts: ProxyRestartOptions,
   replacing: Replacing
 ): Promise<() => Promise<DaemonState>> {
-  const config = await restartConfig(state, opts);
+  const { config, profileDir } = await restartConfig(state.profile, opts);
   const profile = config.name ?? opts.profile ?? state.profile;
-  const resolvedBinding = await reportDaemonProfileIdentity(config, 'proxy');
+  const resolvedBinding = await reportDaemonProfileIdentity(config, 'proxy', profileDir);
   const { project, projectBinding } = restartProject(state, opts, config.codeMieProject, resolvedBinding);
   // The sync URLs are the stored destination's when one is stored; the request project is the one `restartProject` keeps.
   const analytics = await daemonAnalyticsOf(config, replacing);
@@ -158,6 +172,8 @@ async function prepareRunning(
   // `--profile`: the new profile's own model, never the old one, which its tenant may not serve. Otherwise the state's
   // model, else the global profile's of the state's name, else the loaded config's.
   const model = opts.profile ? undefined : await modelFromState(state);
+  // `--profile` was taken from the working folder; the state's profile keeps the record's folder.
+  const recordOptions = opts.profile ? { profileDir: await profileDirToRecord(profile) } : {};
   return async () => {
     await stopDaemon();
     await stopRacingDaemon();
@@ -185,7 +201,7 @@ async function prepareRunning(
     }
     // `profile` is the one the daemon was just spawned for (equal to daemonState.profile).
     if (await shouldWriteConnectionRecord(opts.profile)) {
-      await writeConnectionRecord(daemonState, profile);
+      await writeConnectionRecord(daemonState, profile, recordOptions);
     }
     printRestarted(daemonState);
     return daemonState;

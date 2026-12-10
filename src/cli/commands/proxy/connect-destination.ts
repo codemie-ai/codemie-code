@@ -28,7 +28,7 @@ import {
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { readConnectionRecord } from './daemon-manager.js';
-import { profileScope } from './profile-scope.js';
+import { recordedProfileDir, type ProfileFoundIn } from './profile-scope.js';
 import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
 import { checkProjectAccess } from './project-access.js';
@@ -89,6 +89,13 @@ export interface ConnectProfileChoice {
   profileSource: ConnectProfileSource;
   /** The stored destination, when one is stored. */
   stored: StoredDestination | null;
+  /**
+   * The folder the recorded profile was loaded from (`profileSource: 'record'`, the profile found), the working folder
+   * included.
+   */
+  profileDir?: string;
+  /** Where the recorded profile was found (`recordedProfileDir`); absent for a profile built from the record. */
+  foundIn?: ProfileFoundIn;
 }
 
 export interface ConnectDestination {
@@ -115,9 +122,17 @@ export async function listSsoProfileNames(): Promise<string[]> {
 
 type SsoProxyConfig = { config: LoadedProfileConfig; profileSource: 'explicit' | 'active' };
 
-/** `profileName` as the proxy's profile; throws, naming the SSO-backed profiles to try, when it is not SSO-backed. */
-async function explicitSsoProxyConfig(profileName: string, clientLabel: string, commandExample: string): Promise<SsoProxyConfig> {
-  const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
+/**
+ * `profileName`, loaded from `profileDir`, as the proxy's profile; throws, naming the SSO-backed profiles to try, when it
+ * is not SSO-backed.
+ */
+async function explicitSsoProxyConfig(
+  profileName: string,
+  clientLabel: string,
+  commandExample: string,
+  profileDir: string = process.cwd()
+): Promise<SsoProxyConfig> {
+  const explicitConfig = await ConfigLoader.load(profileDir, { name: profileName });
   const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
   if (explicitProvider?.authType === 'sso') return { config: explicitConfig, profileSource: 'explicit' };
 
@@ -166,16 +181,18 @@ async function activeSsoProxyConfig(clientLabel: string, commandExample: string)
 }
 
 /**
- * Resolve an SSO-backed CodeMie profile for the proxy: `profileName`, else the active profile. `commandExample` is the
- * base command echoed back in remediation messages (e.g. `codemie proxy connect --claude-desktop`).
+ * Resolve an SSO-backed CodeMie profile for the proxy: `profileName` (loaded from `profileDir`, the working folder by
+ * default), else the active profile. `commandExample` is the base command echoed back in remediation messages (e.g.
+ * `codemie proxy connect --claude-desktop`).
  */
 export async function resolveSsoProxyConfig(
   profileName: string | undefined,
   clientLabel: string,
-  commandExample: string
+  commandExample: string,
+  profileDir?: string
 ): Promise<SsoProxyConfig> {
   return profileName
-    ? explicitSsoProxyConfig(profileName, clientLabel, commandExample)
+    ? explicitSsoProxyConfig(profileName, clientLabel, commandExample, profileDir)
     : activeSsoProxyConfig(clientLabel, commandExample);
 }
 
@@ -232,7 +249,8 @@ async function offerSsoProfileSetup(): Promise<boolean> {
 /**
  * The profile connect runs on (spec "Choosing it"), before any side effect. An unreadable stored destination refuses
  * here, naming the file. `--profile` wins; else the connection record's profile — not while the record is the local
- * folder; a record's profile this folder cannot find, with a destination stored, is built from that destination
+ * folder —, loaded from the folder it resolves in (`recordedProfileDir`); a record's profile found nowhere, with a
+ * destination stored, is built from that destination
  * (`profileConfigOfRecord`) and the stored destination kept with no request, as with a profile that is found; else, with
  * a destination stored, the active profile (the destination stays the stored one); else `--yes` takes the active
  * profile with the deprecation notice; else the only SSO-backed profile, or the one picked from a list. With no
@@ -257,11 +275,12 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
   }
   const record = (await readBackgroundChoice()).kind === 'local-folder' ? null : await readConnectionRecord();
   if (record?.profile) {
-    if (stored && !(await profileScope(record.profile))) {
+    const found = await recordedProfileDir(record.profile);
+    if (stored && !found) {
       return { config: profileConfigOfRecord(record.profile, stored), profileSource: 'record', stored };
     }
-    const { config } = await resolveSsoProxyConfig(record.profile, label, example);
-    return { config, profileSource: 'record', stored };
+    const { config } = await resolveSsoProxyConfig(record.profile, label, example, found?.profileDir);
+    return { config, profileSource: 'record', stored, ...found };
   }
   if (stored) {
     if (!opts.yes && (await listSsoProfileNames()).length === 0 && (await offerSsoProfileSetup())) {

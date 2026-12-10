@@ -65,6 +65,8 @@ OtlpAgentAdapter.processOtlpEvent(rawEvent, deps)   (base class, fixed flow)
         │    unreadable ~/.codemie/background-destination.json starts nothing;
         │    the daemon's analytics values (sync API URL, login) come from
         │    background-destination.json when one is stored, not the profile;
+        │    a recorded profile of a repository's config is loaded from the
+        │    folder the record keeps for it (profileDir);
         │    a stored destination whose recorded profile is gone starts the
         │    daemon from the destination itself (its environment and login,
         │    no request project); with the local-folder record the hook

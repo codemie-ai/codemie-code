@@ -5,12 +5,10 @@
  */
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { getClaudeSettingsPath } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { excludedSessionsRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-exclusion-mark.js';
 import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
-import { readSettingsFile } from '../../proxy/connectors/claude-code-otlp.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
 import { clearState, CONNECTION_FILE, readState, stopDaemon, type DaemonState } from '../../proxy/daemon-manager.js';
 import { ensureLocalOtlpProxy, restartLocalDaemon, startLocalDaemon } from '../../proxy/local-daemon.js';
@@ -83,21 +81,22 @@ async function leftoversTeardown(removeInstall: () => Promise<void>): Promise<bo
 }
 
 /**
- * `sync uninstall` of the local folder. A Claude Code settings file that cannot be read or parsed stops it before
- * anything is removed. Then: every client holding CodeMie's entries cleared; the leftovers under the lock; the
- * command's own removal of the job and the settings; the exclusion marks; the local-folder record and a connection
- * record beside it; and, under the lock again, a local daemon a hook started meanwhile with what it wrote.
+ * `sync uninstall` of the local folder. First every client of `LOCAL_CLIENTS` that holds CodeMie's entries is checked
+ * (`unreadable`): one whose settings cannot be read or parsed stops it before anything is removed. Then: every such
+ * client cleared, in order; the leftovers under the lock; the command's own removal of the job and the settings; the
+ * exclusion marks; the local-folder record and a connection record beside it; and, under the lock again, a local daemon a hook started meanwhile with what it wrote.
  */
 async function localTeardown(removeInstall: () => Promise<void>): Promise<boolean> {
-  await readSettingsFile(getClaudeSettingsPath());
   const { LOCAL_CLIENTS } = await import('./local-plan.js');
-  let tookAway = false;
+  const holding: typeof LOCAL_CLIENTS[number][] = [];
   for (const client of LOCAL_CLIENTS) {
     if (await client.hasEntries()) {
-      await client.remove();
-      tookAway = true;
+      await client.unreadable();
+      holding.push(client);
     }
   }
+  for (const client of holding) await client.remove();
+  let tookAway = holding.length > 0;
   tookAway = (await removeLocalLeftovers()) || tookAway;
   await removeInstall();
   tookAway = (await removeExclusionMarks()) || tookAway;

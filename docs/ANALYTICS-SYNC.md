@@ -439,10 +439,12 @@ On a machine with the local folder it also stops the local proxy, removes the lo
 record, removes CodeMie's hooks and telemetry settings from every client that holds them
 (nothing a user or another tool wrote is touched), and drops what the proxy had not stored
 yet. The proxy commands then work as on any other machine. It acts on the machine wherever it
-is typed, a CodeMie launcher's session included. A Claude Code settings file that cannot be
-read stops the uninstall before anything is removed; so does a sync settings file that does
-not parse — mend it, or run `sync install` again (with `--force` when the job has a name of
-its own). When the settings file is simply gone, the uninstall still finds the job by its
+is typed, a CodeMie launcher's session included. The settings of every client that holds
+CodeMie's entries are read first — Claude Code's settings, VS Code's `settings.json` for
+Copilot Chat, the Copilot connector config for Copilot Chat and Copilot CLI — and one that
+cannot be read stops the uninstall before anything is removed; mend the file it names and run
+the uninstall again. So does a sync settings file that does not parse — mend it, or run
+`sync install` again (with `--force` when the job has a name of its own). When the settings file is simply gone, the uninstall still finds the job by its
 command.
 
 What stays:

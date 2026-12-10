@@ -24,6 +24,7 @@ import {
 } from './connect-orchestrator.js';
 import { isRestartableState, startFromState } from './otlp-cold-start.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { profileDirToRecord } from './profile-scope.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
 
@@ -78,7 +79,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   /** `--profile` records the running daemon with its profile; without it an absent record is seeded. */
   const recordConnection = async (state: DaemonState): Promise<void> => {
     if (opts.profile) {
-      await writeConnectionRecord(state, state.profile);
+      await writeConnectionRecord(state, state.profile, { profileDir: await profileDirToRecord(state.profile) });
     } else {
       await seedConnectionRecord(state);
     }
@@ -119,11 +120,13 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
       return replaced;
     }
 
+    const writeRecord = await shouldWriteConnectionRecord(opts.profile);
     const daemonState = await spawnForProfile(prepared, profile, {
       ...analytics,
       port: requestedPort,
       projectBinding,
-      writeRecord: await shouldWriteConnectionRecord(opts.profile),
+      writeRecord,
+      profileDir: writeRecord ? await profileDirToRecord(profile) : undefined,
     });
     await recordExplicitPort(daemonState);
     console.log(chalk.green(`✓ Proxy running at ${daemonState.url}  (profile: ${daemonState.profile})`));

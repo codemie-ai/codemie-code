@@ -8,7 +8,11 @@ import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
 import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
-import { getCopilotConnectorsConfigPath, readCopilotConnectorScope } from '@/agents/core/copilot-connector-scope.js';
+import {
+  getCopilotConnectorsConfigPath,
+  readCopilotConnectorScope,
+  readCopilotConnectorsFile,
+} from '@/agents/core/copilot-connector-scope.js';
 import {
   analyticsFolderRoot,
   ensureAnalyticsFolder,
@@ -31,6 +35,7 @@ import {
   getCopilotChatHookFilePath,
   getVsCodeChatSettingsPath,
   hasCopilotChatOtlpHooks,
+  readVsCodeChatSettings,
   removeCopilotChatOtlpConfig,
   writeCopilotChatOtlpConfig,
 } from '../../proxy/connectors/copilot-chat-otlp.js';
@@ -69,6 +74,8 @@ export interface LocalClient {
   hasEntries(): Promise<boolean>;
   /** Throws a `ConfigurationError` when the client's own config keeps the plan from setting it up; only reads. */
   refused?(): Promise<void>;
+  /** Throws a `ConfigurationError` when what `remove` reads before and between its writes cannot be read; only reads. */
+  unreadable(): Promise<void>;
   write(runtime: HookRuntime, daemon: { url: string; gatewayKey: string } | undefined): Promise<void>;
   remove(): Promise<void>;
   /** Every file `write` may change: what the step's undo puts back. */
@@ -107,6 +114,8 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
       return hasClaudeCodeOtlpHooks();
     },
     refused: claudeCodeRefused,
+    // `hasEntries`, asked first, has read and parsed the settings `remove` reads.
+    unreadable: async () => undefined,
     async write(runtime, daemon) {
       await claudeCodeRefused();
       if (daemon === undefined && !(await isLiveLocal(await readState()))) {
@@ -126,6 +135,9 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     home: copilotCliHome,
     setUp: () => copilotEnabled(COPILOT_CLI_OTLP_AGENT_NAME),
     hasEntries: hasCopilotCliOtlpHooks,
+    unreadable: async () => {
+      await readCopilotConnectorsFile();
+    },
     write: async (runtime) => {
       await writeCopilotCliOtlpConfig({ keepProjectList: true, runtime });
     },
@@ -142,6 +154,10 @@ export const LOCAL_CLIENTS: readonly LocalClient[] = [
     setUp: () => copilotEnabled(COPILOT_CHAT_OTLP_AGENT_NAME),
     hasEntries: hasCopilotChatOtlpHooks,
     refused: copilotChatRefused,
+    unreadable: async () => {
+      await readVsCodeChatSettings();
+      await readCopilotConnectorsFile();
+    },
     write: async (runtime) => {
       await copilotChatRefused();
       await writeCopilotChatOtlpConfig({ keepProjectList: true, runtime });
