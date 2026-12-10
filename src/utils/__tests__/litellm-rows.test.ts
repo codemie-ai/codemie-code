@@ -5,6 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  LOCAL_FALLBACK_PRICES,
   isPricedRow,
   packLiteLlmRows,
   rawPricesFromLiteLlm,
@@ -121,6 +122,49 @@ describe('rawPricesFromLiteLlm', () => {
       'vendor/bad-cache': row({ cache_read_input_token_cost: '1e-7' }),
     });
 
-    expect(Object.keys(raw)).toEqual(['good-model']);
+    // The hand-kept local fallbacks are added to every card; they are not LiteLLM rows.
+    expect(Object.keys(raw).filter((key) => raw[key].origin !== 'local')).toEqual(['good-model']);
+  });
+});
+
+describe('rawPricesFromLiteLlm: bare-name aliases and local fallbacks', () => {
+  const row = (input: number, output: number, extra: Partial<LiteLlmRow> = {}): LiteLlmRow => ({
+    input_cost_per_token: input, output_cost_per_token: output, mode: 'chat', ...extra,
+  });
+
+  it('aliases a bare name exactly when every provider row of it carries the same price', () => {
+    const raw = rawPricesFromLiteLlm({ 'a/model-x': row(1e-6, 2e-6), 'b/model-x': row(1e-6, 2e-6) });
+    expect(raw['model-x'].input).toBe(1e-6);
+    expect(raw['model-x'].estimated).toBeFalsy();
+  });
+
+  it('aliases a bare name whose provider rows disagree to the first in key order, flagged as an estimate', () => {
+    const raw = rawPricesFromLiteLlm({ 'b/model-y': row(3e-6, 9e-6), 'a/model-y': row(1e-6, 2e-6) });
+    expect(raw['model-y'].input).toBe(1e-6); // 'a/' sorts first: the choice is stable, not a guess dressed as exact
+    expect(raw['model-y'].estimated).toBe(true);
+    expect(raw['a/model-y'].estimated).toBeFalsy(); // the provider rows themselves stay exact
+  });
+
+  it('never replaces a real bare row with an alias', () => {
+    const raw = rawPricesFromLiteLlm({ 'model-z': row(5e-6, 6e-6), 'a/model-z': row(1e-6, 2e-6) });
+    expect(raw['model-z'].input).toBe(5e-6);
+    expect(raw['model-z'].estimated).toBeFalsy();
+  });
+
+  it('adds a local fallback only for a key no LiteLLM row has, flagged local and estimated', () => {
+    const raw = rawPricesFromLiteLlm({ 'claude-sonnet-5': row(3e-6, 1.5e-5) });
+    expect(raw['kimi-for-coding']).toMatchObject({ origin: 'local', estimated: true });
+    expect(raw['kimi-for-coding']).toEqual(LOCAL_FALLBACK_PRICES['kimi-for-coding']);
+  });
+
+  it('lets a direct LiteLLM row replace a local fallback of the same key', () => {
+    const raw = rawPricesFromLiteLlm({ 'gemini-3-flash': row(9e-7, 4e-6) });
+    expect(raw['gemini-3-flash']).toMatchObject({ input: 9e-7, origin: 'litellm' });
+    expect(raw['gemini-3-flash'].estimated).toBeFalsy();
+  });
+
+  it('keeps a local fallback over a reseller alias of the same bare name', () => {
+    const raw = rawPricesFromLiteLlm({ 'vertex_ai/claude-3-5-haiku': row(1e-6, 5e-6) });
+    expect(raw['claude-3-5-haiku']).toMatchObject({ input: 8e-7, output: 4e-6, cache_read: 8e-8, origin: 'local' });
   });
 });

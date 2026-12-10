@@ -30,10 +30,11 @@ export interface PerTokenPrice {
 }
 
 /**
- * Where a row came from: the LiteLLM file, or {@link CODEMIE_PRICES} (CodeMie's own router
- * models). CodeMie rows are never reported in `price_meta`, which declares `source: 'litellm'`.
+ * Where a row came from: the LiteLLM file, {@link CODEMIE_PRICES} (CodeMie's own router models), or
+ * {@link LOCAL_FALLBACK_PRICES} (a hand-kept price for a model LiteLLM has no direct row for). Only
+ * LiteLLM rows are reported in `price_meta`, which declares `source: 'litellm'`.
  */
-export type PriceOrigin = 'litellm' | 'codemie';
+export type PriceOrigin = 'litellm' | 'codemie' | 'local';
 
 /** A raw row before key normalization: per-token rates plus provenance. */
 export interface RawPrice extends PerTokenPrice {
@@ -62,6 +63,31 @@ export const CODEMIE_PRICES: Readonly<Record<string, RawPrice>> = {
   'claude-smart-router': {
     input: 1e-6, output: 5e-6, cache_read: 1e-7, cache_write: 1.25e-6, cache_write_1h: 2e-6, origin: 'codemie',
   },
+};
+
+/**
+ * Prices of models the LiteLLM file has no direct row for (it carries only a reseller's row, such as
+ * Vertex, or none), kept from the table the CLI priced with before it moved to LiteLLM, USD per
+ * token. They are a fallback: a direct LiteLLM row for the same key always wins, and no reseller
+ * alias replaces them, so a LiteLLM refresh that adds the real row takes over by itself. Every row is
+ * flagged `estimated` (a hand-kept price, not a confirmed one), and none is reported in `price_meta`.
+ * Review them when a refresh changes the picture; drop a row once LiteLLM carries the model directly.
+ */
+export const LOCAL_FALLBACK_PRICES: Readonly<Record<string, RawPrice>> = {
+  // Kimi Code's recommended model: the Kimi reader supplies this id, LiteLLM has no row for it.
+  'kimi-for-coding': { input: 6e-7, output: 3e-6, cache_read: 1e-7, origin: 'local', estimated: true },
+  // Claude 3.5 Haiku direct from Anthropic: LiteLLM keeps only the Vertex rows (dearer, no cache rates).
+  'claude-3-5-haiku': {
+    input: 8e-7, output: 4e-6, cache_read: 8e-8, cache_write: 1e-6, cache_write_1h: 1.6e-6, origin: 'local', estimated: true,
+  },
+  'claude-3-5-haiku-20241022': {
+    input: 8e-7, output: 4e-6, cache_read: 8e-8, cache_write: 1e-6, cache_write_1h: 1.6e-6, origin: 'local', estimated: true,
+  },
+  'claude-3-5-haiku-latest': {
+    input: 8e-7, output: 4e-6, cache_read: 8e-8, cache_write: 1e-6, cache_write_1h: 1.6e-6, origin: 'local', estimated: true,
+  },
+  // Gemini 3 Flash: LiteLLM has only Kyma and Replicate rows, which disagree with each other.
+  'gemini-3-flash': { input: 5e-7, output: 3e-6, cache_read: 5e-8, origin: 'local', estimated: true },
 };
 
 /**
@@ -130,8 +156,11 @@ export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmR
 
 /**
  * Converts LiteLLM rows to raw rows: keeps the rows {@link isPricedRow} accepts, each under its
- * own key; then, in sorted key order, adds an alias
- * under the part after the last `/` when no row already has that bare key (first alias wins).
+ * own key; adds {@link LOCAL_FALLBACK_PRICES} for the keys no row has; then adds an alias under the
+ * part after the last `/` when no row already has that bare key. When the provider rows of that bare
+ * name disagree on the price, the first in sorted key order is used but flagged `estimated`: a bare
+ * model name does not say which provider served it, so the figure must not read as an exact match
+ * (leaving the name unpriced would drop most models LiteLLM lists only under a provider).
  */
 export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<string, RawPrice> {
   const out: Record<string, RawPrice> = {};
@@ -140,13 +169,24 @@ export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<s
       out[key] = rawPriceFromLiteLlm(row);
     }
   }
+  for (const [key, price] of Object.entries(LOCAL_FALLBACK_PRICES)) {
+    if (!Object.hasOwn(out, key)) {
+      out[key] = price;
+    }
+  }
+  const byAlias = new Map<string, string[]>();
   for (const key of Object.keys(out).sort()) {
     const slash = key.lastIndexOf('/');
     if (slash === -1) continue;
     const alias = key.slice(slash + 1);
     if (alias && !Object.hasOwn(out, alias)) {
-      out[alias] = out[key];
+      byAlias.set(alias, [...(byAlias.get(alias) ?? []), key]);
     }
+  }
+  for (const [alias, keys] of byAlias) {
+    const first = out[keys[0]];
+    const agree = keys.every((key) => rawPricesEqual(out[key], first));
+    out[alias] = agree ? first : { ...first, estimated: true };
   }
   return out;
 }

@@ -373,3 +373,18 @@ describe('buildPriceTable', () => {
     expect(buildPriceTable({ 'foo-bar': { input: 1e-6 } })['foo-bar'].origin).toBe('litellm');
   });
 });
+
+describe('local fallback prices through the real rate card', () => {
+  it('prices Kimi Code, direct Claude 3.5 Haiku and Gemini 3 Flash from the hand-kept rows, flagged as estimates', async () => {
+    vi.resetModules();
+    const { LOCAL_FALLBACK_PRICES, rawPricesFromLiteLlm } = await import('../litellm-rows.js');
+    const { buildPriceTable } = await import('../pricing.js');
+    const table = buildPriceTable({ ...rawPricesFromLiteLlm({ 'vertex_ai/claude-3-5-haiku': { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, mode: 'chat' } }) });
+    expect(table['kimi-for-coding']).toBeDefined();
+    expect(table['kimi-for-coding'].origin).toBe('local');
+    expect(table['kimi-for-coding'].estimated).toBe(true);
+    // Direct Anthropic Haiku 3.5, not the Vertex row: input 0.80, cache read 0.08 USD per 1M tokens.
+    expect(table['claude-3-5-haiku'].perToken).toMatchObject({ input: 8e-7, cache_read: 8e-8 });
+    expect(Object.keys(LOCAL_FALLBACK_PRICES)).toContain('gemini-3-flash');
+  });
+});

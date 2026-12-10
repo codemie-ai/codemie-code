@@ -16,7 +16,7 @@ const { buildPriceMeta, priceMetaDiscriminator, PRICE_META_MAX_BYTES } = await i
 
 type Rates = PriceResolution['perToken'];
 
-function resolution(perToken: Rates, origin: 'litellm' | 'codemie' = 'litellm'): PriceResolution {
+function resolution(perToken: Rates, origin: 'litellm' | 'codemie' | 'local' = 'litellm'): PriceResolution {
   return {
     price: { perToken, origin },
     perToken,
@@ -37,6 +37,7 @@ describe('buildPriceMeta', () => {
       if (model === 'claude-sonnet-4-5') return resolution(SONNET);
       if (model === 'claude-haiku-4-5') return resolution(HAIKU);
       if (model === 'claude-smart-router') return resolution({ input: 1e-6, output: 2e-6 }, 'codemie');
+      if (model === 'kimi-for-coding') return resolution({ input: 6e-7, output: 3e-6 }, 'local');
       return null;
     });
   });
@@ -90,6 +91,11 @@ describe('buildPriceMeta', () => {
   it('falls back to the sent model when the lookup id is unpriced or a codemie row', () => {
     expect(buildPriceMeta([['claude-haiku-4-5', 'no-such-model']])?.models).toEqual({ 'claude-haiku-4-5': HAIKU });
     expect(buildPriceMeta([['claude-haiku-4-5', 'claude-smart-router']])?.models).toEqual({ 'claude-haiku-4-5': HAIKU });
+  });
+
+  it('never reports a hand-kept local fallback price: price_meta declares source litellm', () => {
+    expect(buildPriceMeta([['kimi-for-coding', undefined]])).toBeNull();
+    expect(buildPriceMeta([['kimi-for-coding', undefined], ['claude-haiku-4-5', undefined]])?.models).toEqual({ 'claude-haiku-4-5': HAIKU });
   });
 
   it('returns null and drops everything when the compact JSON exceeds the cap', () => {
