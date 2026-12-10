@@ -4,6 +4,7 @@ import { extractSlashCommand, isSubagentPrompt } from '@/agents/plugins/copilot-
 import { buildUsageRows, stableEventId, USAGE_REQUEST_EVENT_TYPE, type PendingMessage } from './copilot-cli-otlp.request-usage.js';
 import { buildUnhookedToolEvents } from './copilot-cli-otlp.unhooked-tools.js';
 import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
+import { attachFinalPassPriceMeta } from './copilot-cli-otlp.price-meta.js';
 
 export type { PendingMessage };
 
@@ -224,6 +225,12 @@ export interface DeferredUsageOptions {
    * real, later enrichment produces — so both would be stored and double-count.
    */
   withoutSummary?: boolean;
+  /**
+   * The session state's `priceMetaModels`: the models the stop pass already sent `price_meta` for. When
+   * given, a model of the final slice outside it gets its rates (on its first row and on the final
+   * summary); nothing is attached when it is absent or every model is covered.
+   */
+  coveredModels?: readonly string[];
 }
 
 /**
@@ -236,7 +243,7 @@ export function buildDeferredUsageEvents(
   fallbackClientVersion = '',
   options: DeferredUsageOptions = {}
 ): Record<string, unknown>[] {
-  const { truncated = false, withoutSummary = false } = options;
+  const { truncated = false, withoutSummary = false, coveredModels } = options;
   const sessionId = String(template['session_id'] ?? '');
   const common: Record<string, unknown> = {};
   for (const key of TEMPLATE_FIELDS) {
@@ -245,6 +252,9 @@ export function buildDeferredUsageEvents(
   if (!common['client_version'] && fallbackClientVersion) common['client_version'] = fallbackClientVersion;
 
   const slice = summarizeSlice(sessionId, events, 'full', { isFinal: true });
+  const finalPriceMeta = coveredModels === undefined
+    ? null
+    : attachFinalPassPriceMeta(slice.rows, coveredModels, Object.keys(slice.counters.models));
   const start = events.find((e) => e.type === 'session.start')?.data as { startTime?: string } | undefined;
   const lastShutdown = [...events].reverse().find((e) => e.type === 'session.shutdown');
   const endedAt = lastShutdown?.timestamp ?? '';
@@ -260,6 +270,7 @@ export function buildDeferredUsageEvents(
       startedAt: start?.startTime ?? events[0]?.timestamp ?? endedAt,
       endedAt,
       usagePartial: slice.partial,
+      priceMeta: finalPriceMeta,
     }));
   }
 

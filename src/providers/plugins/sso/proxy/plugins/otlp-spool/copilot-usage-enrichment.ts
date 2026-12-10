@@ -128,7 +128,11 @@ async function flushDeferredUsage(
   options: DeferredUsageOptions
 ): Promise<void> {
   const start = events.find((e) => e.type === 'session.start')?.data as { copilotVersion?: string } | undefined;
-  const wire = buildDeferredUsageEvents(template, events, start?.copilotVersion ?? '', options);
+  // The models the stop pass already covered (its state is deleted only after this flush), so a model
+  // first seen in this final slice gets its rates. Absent when the stop pass never recorded coverage:
+  // then this pass attaches nothing, as before.
+  const coveredModels = readSessionState(sessionId).priceMetaModels;
+  const wire = buildDeferredUsageEvents(template, events, start?.copilotVersion ?? '', { ...options, coveredModels });
   if (wire.length === 0) return;
   await appendSpool(sessionId, 'hooks', wire
     .map((hookEvent) => JSON.stringify({ agentName: COPILOT_CLI_OTLP_AGENT, hookEvent: JSON.stringify(hookEvent) }))
