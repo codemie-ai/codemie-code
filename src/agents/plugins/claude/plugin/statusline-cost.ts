@@ -61,7 +61,9 @@ const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 // 5: a turn priced through a fallback rate (partial) is an estimate.
 // 6: a turn priced from an estimated row (a bare-name alias whose provider rows disagree) is an
 //    estimate, and such an alias takes the provider row with the most rates.
-const COST_CACHE_SCHEMA = 6;
+// 7: such an alias takes the price most provider rows share, then the most non-zero rates, with
+//    rows grouped by table key (litellm-rows.ts consensusKey()).
+const COST_CACHE_SCHEMA = 7;
 
 /** The card inlined into the bundle: the bundled LiteLLM file's date and its packed priced rows. */
 export interface FallbackPrices {

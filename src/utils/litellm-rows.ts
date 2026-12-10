@@ -179,10 +179,9 @@ export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmR
 /**
  * Converts LiteLLM rows to raw rows: keeps the rows {@link isPricedRow} accepts, each under its
  * own key; adds {@link LOCAL_FALLBACK_PRICES} for the keys no row has; then adds an alias under the
- * part after the last `/` when no row already has that bare key. When the provider rows of that bare
- * name disagree on the price, the one carrying the most rates is used (the first in sorted key order on
- * a tie) but flagged `estimated`: a bare
- * model name does not say which provider served it, so the figure must not read as an exact match
+ * part after the last `/` (in table-key form) when no row already has that key. When the provider rows
+ * of that bare name disagree on the price, the row {@link consensusKey} picks is used but flagged
+ * `estimated`: a bare model name does not say which provider served it, so the figure must not read as an exact match
  * (leaving the name unpriced would drop most models LiteLLM lists only under a provider).
  */
 export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<string, RawPrice> {
@@ -197,38 +196,55 @@ export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<s
       out[key] = price;
     }
   }
+  // Grouped by table key (lowercased, dots to dashes), so `gemini-3.1-pro` and `gemini-3-1-pro`
+  // provider rows compete as one name rather than as two spellings the fold later picks between.
+  const tableKeys = new Set(Object.keys(out).map(priceTableKey));
   const byAlias = new Map<string, string[]>();
   for (const key of Object.keys(out).sort()) {
     const slash = key.lastIndexOf('/');
     if (slash === -1) continue;
-    const alias = key.slice(slash + 1);
-    if (alias && !Object.hasOwn(out, alias)) {
+    const alias = priceTableKey(key.slice(slash + 1));
+    if (alias && !tableKeys.has(alias)) {
       byAlias.set(alias, [...(byAlias.get(alias) ?? []), key]);
     }
   }
   for (const [alias, keys] of byAlias) {
     const first = out[keys[0]];
     const agree = keys.every((key) => rawPricesEqual(out[key], first));
-    out[alias] = agree ? first : { ...out[mostCompleteKey(keys, out)], estimated: true };
+    out[alias] = agree ? first : { ...out[consensusKey(keys, out)], estimated: true };
   }
   return out;
 }
 
-/** How many of the five rates a raw row carries. */
-function rateCount(price: RawPrice): number {
-  return RAW_PRICE_FIELDS.filter((field) => price[field] !== undefined).length;
+/** How many of the five rates a raw row carries with a non-zero value (a 0 prices nothing). */
+function pricedRateCount(price: RawPrice): number {
+  return RAW_PRICE_FIELDS.filter((field) => (price[field] ?? 0) > 0).length;
 }
 
 /**
- * Of provider rows that disagree, the one carrying the most rates (the first in sorted key order on
- * a tie): a row without cache rates would charge cache reads and writes at the input rate.
+ * Of provider rows that disagree, the one a bare name is priced from:
+ *   1. the input/output price most of the rows share (the list price most providers resell at),
+ *      the lower input rate on a tie, so one dear reseller does not set the price;
+ *   2. among the rows at that price, the one with the most non-zero rates, so cache tokens keep
+ *      their own rates where a reseller lists them;
+ *   3. the first in sorted key order on a remaining tie.
  */
-function mostCompleteKey(sortedKeys: readonly string[], rows: Record<string, RawPrice>): string {
-  let best = sortedKeys[0];
-  for (const key of sortedKeys) {
-    if (rateCount(rows[key]) > rateCount(rows[best])) best = key;
+function consensusKey(sortedKeys: readonly string[], rows: Record<string, RawPrice>): string {
+  const priceOf = (key: string): string => `${rows[key].input}|${rows[key].output ?? ''}`;
+  const counts = new Map<string, number>();
+  for (const key of sortedKeys) counts.set(priceOf(key), (counts.get(priceOf(key)) ?? 0) + 1);
+  let chosen = priceOf(sortedKeys[0]);
+  for (const [price, count] of counts) {
+    const best = counts.get(chosen) ?? 0;
+    const cheaper = Number(price.split('|')[0]) < Number(chosen.split('|')[0]);
+    if (count > best || (count === best && cheaper)) chosen = price;
   }
-  return best;
+  let pick = '';
+  for (const key of sortedKeys) {
+    if (priceOf(key) !== chosen) continue;
+    if (pick === '' || pricedRateCount(rows[key]) > pricedRateCount(rows[pick])) pick = key;
+  }
+  return pick;
 }
 
 /** Two raw keys that fold to the same table key with different prices. */
