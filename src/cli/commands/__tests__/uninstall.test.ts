@@ -13,6 +13,7 @@ const { spinner, mockAgent } = vi.hoisted(() => {
     mockAgent: {
       name: 'opencode',
       displayName: 'OpenCode',
+      metadata: {},
       isInstalled: vi.fn(),
       uninstall: vi.fn(),
     },
