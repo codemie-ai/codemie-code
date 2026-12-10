@@ -25,7 +25,9 @@ function litellmRates(id: string | undefined): PerTokenPrice | null {
   }
   const hit = resolvePrice(id);
   // CodeMie's own router rows are not LiteLLM prices; `price_meta` declares `source: 'litellm'`.
-  if (!hit || hit.origin !== 'litellm') {
+  // An estimated row (a bare-name alias whose provider rows disagree) is not an exact LiteLLM price
+  // either: CodeMie would store it as the session's price, so the model is left to its own catalog.
+  if (!hit || hit.origin !== 'litellm' || hit.estimated) {
     return null;
   }
   const rates: PerTokenPrice = {};
@@ -41,7 +43,7 @@ function litellmRates(id: string | undefined): PerTokenPrice | null {
 /**
  * Builds `price_meta` for a set of models. Each entry is `[sentModel, lookupId]`: the result is
  * keyed by `sentModel`, and the price is resolved by `lookupId` first, then `sentModel`.
- * Models the CLI cannot price from the LiteLLM file are omitted. Returns `null` when none is
+ * Models the CLI cannot price from an exact LiteLLM row are omitted. Returns `null` when none is
  * priceable or when the compact JSON would exceed {@link PRICE_META_MAX_BYTES}.
  */
 export function buildPriceMeta(entries: Iterable<[string, string | undefined]>): PriceMeta | null {
