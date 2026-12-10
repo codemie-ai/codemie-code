@@ -12,6 +12,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from 'commander';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const runBootstrapMock = vi.fn();
 vi.mock('../commands/analytics/sync/bootstrap/run-bootstrap.js', () => ({
@@ -66,6 +69,25 @@ async function parse(argv: string[]): Promise<void> {
 }
 
 const GIT_REPO = 'https://example.invalid/team/repo.git';
+
+// `analytics sync run --scheduled` runs the real switch of the local folder, which writes client files: every home
+// those writers read is the test's own.
+let clientHome: string;
+beforeEach(async () => {
+  clientHome = await mkdtemp(join(tmpdir(), 'program-client-home-'));
+  for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
+    vi.stubEnv(name, clientHome);
+  }
+  vi.stubEnv('CODEMIE_HOME', join(clientHome, '.codemie'));
+  vi.stubEnv('COPILOT_HOME', join(clientHome, '.copilot'));
+  vi.stubEnv('CODEX_HOME', join(clientHome, '.codex'));
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
+  await (await import('@/utils/logger.js')).logger.close();
+  await rm(clientHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 const sub = (cmd: Command, name: string): Command | undefined =>
   cmd.commands.find(c => c.name() === name);

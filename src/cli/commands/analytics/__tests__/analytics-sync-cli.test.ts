@@ -45,9 +45,18 @@ vi.mock('../sync/status.js', () => ({
 
 const runSyncMock = vi.fn();
 const realSyncDepsMock = vi.fn();
+const appendSyncLogMock = vi.fn(async (_line: string) => undefined);
 vi.mock('../sync/run-sync.js', () => ({
   runSync: (...a: unknown[]) => runSyncMock(...a),
   realSyncDeps: (...a: unknown[]) => realSyncDepsMock(...a),
+  appendSyncLog: (line: string) => appendSyncLogMock(line),
+}));
+
+// The scheduled run's switch of the local folder reads and writes the CodeMie home: none here.
+const switchMock = vi.fn(async (): Promise<unknown> => null);
+vi.mock('../../shared/analytics-collection/local-switch.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../shared/analytics-collection/local-switch.js')>()),
+  switchToLocalFolder: () => switchMock(),
 }));
 
 const runUninstallMock = vi.fn();
@@ -104,11 +113,13 @@ describe('analytics sync CLI wiring — command surface', () => {
     );
 
     const install = sync.commands.find((c) => c.name() === 'install')!;
-    expect(install.description()).toBe('Developer: register the daily delivery job on this machine');
+    expect(install.description()).toBe(
+      'Developer: register the daily delivery job on this machine and make the local folder its analytics destination (Claude Code, Copilot CLI and Copilot Chat set up to send there)'
+    );
 
     const run = sync.commands.find((c) => c.name() === 'run')!;
     expect(run.description()).toBe(
-      'Developer or the daily scheduled job: send the pending analytics report to the configured webhook and/or team git repository now'
+      'Developer or the daily scheduled job: send the pending analytics report and the OTLP files of the local folder to the configured webhook and/or team git repository now'
     );
 
     for (const name of ['status', 'run', 'uninstall']) {
@@ -282,6 +293,18 @@ describe('analytics sync CLI wiring — subcommand dispatch', () => {
     runSyncMock.mockResolvedValue(0);
     await parse(['sync', 'run', '--scheduled']);
 
+    expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('"sync run --scheduled" whose switch rejects: the warn line in the run log, then runSync', async () => {
+    runSyncMock.mockResolvedValue(0);
+    switchMock.mockRejectedValueOnce(new Error('EACCES: permission denied'));
+    await parse(['sync', 'run', '--scheduled']);
+
+    expect(appendSyncLogMock.mock.calls.map(([line]) => line.replace(/^\S+ /, ''))).toEqual([
+      'warn local folder not turned on: EACCES: permission denied',
+    ]);
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
     expect(process.exitCode).toBe(0);
   });

@@ -23,6 +23,11 @@ vi.mock('../../../../utils/config.js', () => ({
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: { getProvider: vi.fn() },
 }));
+// The account's projects the project access check fetches (the network boundary): an answer with no project lists.
+vi.mock('../../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/core/codemie-auth-helpers.js')>()),
+  fetchCodeMieUserInfo: vi.fn(async () => ({})),
+}));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   isDaemonAlive: (await importOriginal<typeof import('../daemon-manager.js')>()).isDaemonAlive,
   checkStatus: vi.fn(),
@@ -209,9 +214,14 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     vi.clearAllMocks();
     process.exitCode = 0;
     console_ = spyConsole();
-    // The background destination a connect saves stays in this test's own home.
+    // The background destination a connect saves and every client config a connect writes stay in this test's own home.
     home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
+    for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
+      vi.stubEnv(name, home);
+    }
     vi.stubEnv('CODEMIE_HOME', home);
+    vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
+    vi.stubEnv('CODEX_HOME', join(home, '.codex'));
   });
 
   afterEach(async () => {

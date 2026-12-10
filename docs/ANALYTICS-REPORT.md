@@ -560,8 +560,13 @@ on this machine to trust it, then retry. Credentials come from the developer's o
 (SSH key, credential helper, …); no token is ever requested or stored, and a `--git-repo` URL
 embedding `user:token@`/`user:pass@` credentials is rejected at install time.
 
-Each report is pushed to `<git-path>/<lowercased email slug>/codemie-analytics-<slug>-<UTC
-date>.report.json` in the configured repository (repo root when `--git-path` is unset) —
+Each report is pushed to `<git-path>/<lowercased email slug>/codemie-analytics-<slug>-<8
+hex>-<UTC date>.report.json` in the configured repository (repo root when `--git-path` is
+unset); the eight hex digits are a hash of the email and the machine's installation id, so
+two machines of one developer do not write one file over the other. On a machine with the
+[local folder](ANALYTICS-SYNC.md#the-local-folder) the run's OTLP files
+(`….otlp.jsonl.gz`, or `….part-<k>-of-<n>.otlp.jsonl.gz`) go into the same folder in the same
+commit —
 each developer writes only inside their own slug folder, so concurrent pushes from different
 developers never conflict on content. `codemie analytics sync install`'s test push proves
 access to that same folder with a small placeholder file before anything is registered.
@@ -597,9 +602,11 @@ no user to notify.
 
 Exports the window since the last successful send (never narrower than the lookback) as
 the priced JSON report and POSTs it to the webhook in the collector's message shape, with
-the attachment name `codemie-analytics-<lowercased email slug>-<UTC date>.report.json`
-(the email slug is lowercased for sync only — the interactive `--export` naming is
-unchanged). Existing downstream Power Automate flows and harvesting keep working
+the attachment name `codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date>.report.json`
+(the email slug is lowercased and the machine hash added for sync only — the interactive
+`--export` naming is unchanged). A run on a machine with the
+[local folder](ANALYTICS-SYNC.md#the-local-folder) also sends its OTLP files, one request per
+file, before the report. Existing downstream Power Automate flows and harvesting keep working
 unchanged. The marker moves to the run's start time only after the webhook returns a 2xx.
 No sessions in the window sends nothing and leaves the marker untouched. The export has the
 same 70 MB ceiling as `--export json`; an export larger than that, a failed/unreachable

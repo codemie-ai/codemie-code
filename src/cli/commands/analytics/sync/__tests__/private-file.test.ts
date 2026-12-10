@@ -1,7 +1,23 @@
 import { mkdtemp, readFile, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** Set by a test: called once each `writeFile` of the module under test has put half its bytes on disk. */
+let midWrite: ((target: string) => Promise<void>) | undefined;
+vi.mock('fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...real,
+    writeFile: (async (target: string, data: string, options?: Parameters<typeof real.writeFile>[2]) => {
+      if (midWrite === undefined || typeof data !== 'string') return real.writeFile(target, data, options);
+      // A write the disk has taken half of: what a reader sees at that moment.
+      await real.writeFile(target, data.slice(0, Math.floor(data.length / 2)), options);
+      await midWrite(target);
+      return real.writeFile(target, data, options);
+    }) as typeof real.writeFile,
+  };
+});
 
 import { writePrivateJson } from '../private-file.js';
 
@@ -46,5 +62,23 @@ describe('writePrivateJson', () => {
       const mode = (await stat(flatPath)).mode & 0o777;
       expect(mode).toBe(0o600);
     }
+  });
+
+  it('a read during a rewrite sees the old file or the new one, never half of it', async () => {
+    await writePrivateJson(path, { at: 'old' });
+    const seen: string[] = [];
+    midWrite = async () => {
+      seen.push(await readFile(path, 'utf-8'));
+    };
+    try {
+      await writePrivateJson(path, { at: 'new', padding: 'x'.repeat(64) });
+    } finally {
+      midWrite = undefined;
+    }
+
+    const whole = [JSON.stringify({ at: 'old' }, null, 2), JSON.stringify({ at: 'new', padding: 'x'.repeat(64) }, null, 2)];
+    expect(seen.length).toBeGreaterThan(0);
+    for (const text of seen) expect(whole).toContain(text);
+    await expect(readFile(path, 'utf-8')).resolves.toBe(whole[1]);
   });
 });

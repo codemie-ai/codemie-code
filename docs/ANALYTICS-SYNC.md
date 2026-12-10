@@ -19,6 +19,10 @@ the analytics owner can.
 
 `sync` is one-way: reports go to the team, nothing comes back.
 
+A team with no CodeMie backend gets more from the same job: on a machine whose analytics go
+to [the local folder](#the-local-folder), the run also delivers the sessions the CodeMie
+proxy gathered there, as OTLP files beside the report.
+
 Command groups and worked use cases: [Proxy and Analytics Commands](PROXY-AND-ANALYTICS.md).
 
 ## Quickstart
@@ -137,6 +141,9 @@ nothing to send yet, which is fine. Anything starting with `fail` is explained u
 From now on it runs every day at 03:00. If the machine is asleep or off at that time, it
 runs on the next wake. It updates along with the CLI, so you don't need to come back to it.
 
+The same command also turns on [the local folder](#the-local-folder) when it can set up at
+least one of Claude Code, Copilot CLI and Copilot Chat; its summary says so in a `Mode:` line.
+
 ### Delivering to a git repository
 
 A team can collect into a repository instead of, or as well as, a webhook. The team lead
@@ -164,6 +171,146 @@ The rest of this page goes into more detail. The most common tasks come first.
 - [Known gaps](#known-gaps)
 - [Reference: settings and files](#reference-settings-and-files)
 - [Moving from the standalone collector](#moving-from-the-standalone-collector)
+
+## The local folder
+
+For a team with no CodeMie backend. The CodeMie proxy on a developer's machine has one
+destination for the analytics it gathers in the background: a CodeMie project, or the local
+folder — never both. With the local folder the machine needs no CodeMie profile and no
+login, sends nothing to any backend, and the daily job delivers what was gathered.
+
+### What install does
+
+`codemie analytics sync install` makes the local folder the destination when it sets up at
+least one supported client, and lists what it did:
+
+```text
+  Mode:             local — delivers the OTLP files of ~/.codemie/analytics/sessions beside the JSON report
+  Clients set up:   Claude Code, Copilot CLI
+  Skipped:          Copilot Chat — its hook file is outside the home folder
+  Not found:        …
+```
+
+Underneath it starts a local proxy, records the local folder as the background destination
+(`background-destination.json`) and writes CodeMie's hooks and telemetry address into each
+client's own settings. A client whose settings already send its telemetry elsewhere, or whose
+files cannot be read or written, is left as it is and listed as skipped; the others are set
+up. When no client can be set up on a machine that is not local yet, the local steps are
+undone and the job delivers the JSON report alone; on a machine already local such an install
+fails and leaves the local folder, the job and the settings as they were.
+
+A CodeMie profile on the machine is no obstacle. A session started through a CodeMie launcher
+(`codemie-claude`, `codemie-copilot`) on a CodeMie profile goes to that profile's project
+through the launcher's own proxy, as on any machine, and is not gathered into the folder.
+
+### What is gathered
+
+- Sessions of **Claude Code, Copilot CLI and Copilot Chat**: their hook events, and Claude
+  Code's own telemetry with the cost of every request. Codex, Gemini, Pi and the other
+  assistants are not gathered into the folder; they stay in the JSON report.
+- Only when the lead's `--include-external` includes sessions on that platform: `always`
+  everywhere, `windows` on Windows alone, `never` nowhere. With `never` nothing is gathered,
+  and no command warns of it.
+- Not in a folder the developer's own filters leave out
+  (`codemie proxy analytics enable|disable|include|exclude`). A session that fires an event
+  in such a folder is not gathered from then on, a return to a tracked folder included.
+
+Nothing is asked of the developer and no consent is recorded: the lead's line decides. That
+line's `--include-external` value is kept in the sync settings: while that file cannot be
+read nothing is gathered, and `sync status` and `sync uninstall` stop until it is mended or
+`sync install` runs again.
+
+### What runs by itself
+
+- **The local proxy.** `sync install` starts it; when it is not running, the next event of a
+  client starts it again. `codemie proxy start`, `restart` and `stop` work on it.
+- **Storing a finished session.** A session is finished 15 minutes after its client reported
+  its end, or an hour after its last event when no end was reported (Copilot Chat reports
+  none). It is then moved into `~/.codemie/analytics/sessions/` as OTLP JSON lines — one file
+  per session and stream (`<session id>.hooks.jsonl`, `.otel_logs.jsonl`, `.otel_metrics.jsonl`,
+  `.otel_traces.jsonl`), a hook event as one OTLP log record, every line carrying an id in the
+  resource attribute `codemie.line_id`. The local proxy moves finished sessions when it starts
+  and every 15 minutes; a run moves them itself only when no local proxy is running.
+- **The daily job.** It delivers the stored sessions written to inside the run's window as
+  OTLP files, and the JSON report beside them (see [How a run works](#how-a-run-works)).
+
+### A machine that already sends to a CodeMie project
+
+When the background proxy already has a CodeMie destination — a project chosen with
+`codemie proxy connect`, or a proxy running against a backend — `sync install` does not
+replace it by itself:
+
+- **In a terminal** it shows that the local folder replaces the project, lists the
+  applications whose model requests go through the proxy, says that what the proxy has not
+  sent to that project yet is sent only by a CodeMie launcher on that login, and asks
+  `Replace it with the local folder? (y/N)`. On yes those applications are given back their
+  own login and the local folder is turned on; when one of them cannot be given back its
+  login, the project stays and the summary names the application. On no nothing of the proxy
+  changes.
+- **With no terminal** nothing of the proxy changes, and the command says why:
+  ``Local folder not turned on: the background proxy sends to project `<name>`.``
+
+In both cases where the project stays, the job is registered and delivers the JSON report.
+
+### Going back to a CodeMie project
+
+On a machine with the local folder, `codemie proxy connect` — and `codemie proxy start` or
+`restart` with `--profile` — check the project first, then show that it replaces the local
+folder and ask `Replace the local folder with this project?`. `--yes` answers yes; with no
+terminal and no `--yes` nothing changes and the command exits 1. On yes the background proxy
+sends to that project from then on; the sessions already stored are still delivered by the
+daily job, and what the local proxy had not stored yet is dropped. `codemie proxy disconnect`
+works as on any machine.
+
+### An install made by an earlier CLI
+
+A scheduled run switches such a machine to the local folder once, by itself:
+
+- a machine where an earlier release had already turned its local mode on — whatever profile
+  or email it holds, as long as the background proxy has no CodeMie destination;
+- a machine where `sync install` ran before the local folder existed — only with no CLI
+  profile, no email in the CLI config, no trace of a CodeMie proxy, and an
+  `--include-external` value that includes sessions on its platform.
+
+The run log gets a line `ok local folder turned on: Clients set up: …`, and the next `codemie`
+command run in a terminal prints it once. On any other machine the job goes on delivering the
+JSON report alone until `sync install` runs again.
+
+### What the delivered files hold
+
+For the lead, before sharing the install line: an OTLP file holds what the clients report
+about a session — emails, file and transcript paths, the branch and the repository, shell
+commands and tool parameters, the start of a prompt. Nothing is cut from the lines. Every
+line carries the developer's email, in full, as the resource attribute `user.email`: the
+email the file's name is made from (the CLI config's `userEmail`, else
+`git config --global user.email`; nothing verifies it). A hook event also names the developer
+in `developer_name`, by the machine's git identity.
+
+### Limitations
+
+- A session is delivered only after it has finished; a session still open at a run is not in
+  that run's files.
+- Nothing stored is removed by itself: `~/.codemie/analytics/sessions/` grows with every
+  session, and `sync uninstall` keeps it.
+- A git target's working copy holds every developer's files and grows with them.
+- The hooks and the job record the Node and the CLI script they run. When either is moved or
+  removed (a Node version manager, a reinstall elsewhere), `codemie proxy doctor` names it;
+  run the lead's `sync install` line again.
+- A run holds the gzipped OTLP files of its window in memory, not their text: measured at
+  about 0.5 GB over one day of a heavy user (100 MB of stored sessions) and 0.65 GB over
+  seven such days, for 2 and 10 seconds.
+- With Copilot Chat, a CodeMie home outside the user's home folder (`CODEMIE_HOME`) is not
+  supported: VS Code loads a hook file only from the workspace or from under `~/`, so the
+  client is listed as skipped.
+- **Earlier CLI versions on the same machine.** A CLI of 0.17.6 reads the local-folder record
+  as unreadable: its `proxy connect` and `proxy start` refuse and change nothing, its Claude
+  Code hook gathers nothing, and its `sync install` writes settings for the JSON report alone.
+  A CLI of 0.17.5 or earlier does not read the record at all: a proxy it starts against a
+  backend is replaced by the local proxy at the next event of a client, and an application it
+  routed through that proxy (Claude Desktop) then gets no answer to its model requests until
+  `codemie proxy disconnect` gives it back its own login. A Copilot hook of an earlier CLI is
+  gathered while the local proxy runs, under the lead's `--include-external`, and its events
+  are stored as that version writes them.
 
 ## Everyday tasks
 
@@ -236,6 +383,14 @@ policy, the webhook host (signature masked), the git target, the last run's outc
 the last successful send. "disabled" means the job was removed outside the CLI; run install
 again.
 
+On a machine with the local folder it also prints `Mode: local — …`, the sync email, and a
+line when the scheduled job points at a Node or a script that is gone. `codemie proxy doctor`,
+`codemie proxy status` and `codemie proxy analytics status` show the rest of the local side:
+the stored sessions, the job, a hook whose recorded Node or script is gone or belongs to
+another CLI, a client that is on the machine and not set up, the last delivery per target,
+and one line per session (`<id> · local folder · moved <time> · last delivery <target>: <time>`).
+Every hint there names the lead's `sync install` line.
+
 ### Send now
 
 ```bash
@@ -261,7 +416,19 @@ This removes the scheduled job, the settings file that holds the webhook, and th
 working copy (`analytics-sync-repo/`). It's safe to run when nothing is installed, and safe
 to run twice.
 
+On a machine with the local folder it also stops the local proxy, removes the local-folder
+record, removes CodeMie's hooks and telemetry settings from every client that holds them
+(nothing a user or another tool wrote is touched), and drops what the proxy had not stored
+yet. The proxy commands then work as on any other machine. It acts on the machine wherever it
+is typed, a CodeMie launcher's session included. A Claude Code settings file that cannot be
+read stops the uninstall before anything is removed; so does a sync settings file that does
+not parse — mend it, or run `sync install` again (with `--force` when the job has a name of
+its own). When the settings file is simply gone, the uninstall still finds the job by its
+command.
+
 What stays:
+
+- The sessions already stored in `~/.codemie/analytics/sessions/`.
 
 - The last-sent marker(s) and the run log, so a later re-install neither re-sends nor
   duplicates what was already delivered.
@@ -276,10 +443,16 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | Log line | What it means | What to do |
 | --- | --- | --- |
 | `ok sent <name> <bytes> target=…` | The target accepted the file. | Nothing. |
+| `ok sent <n> files <total bytes> target=…` | The target accepted every file of the run: the OTLP files and the report. | Nothing. |
+| `ok sent … (warning: 1 session record left out, fix or remove it: <path> (<why>)) target=…` | A session record is broken (not a JSON object, or its `agentName` is not text). The other sessions were delivered. | Fix or remove the file named. |
+| `ok sent … (warning: OTLP files built without 1 session: <id> (Export size … exceeds limit …)) target=…` | One line of that session is above 70 MB by itself. The session is left out; the others were delivered. | Nothing: no run can send it. |
+| `ok sent … (warning: OTLP files built without 1 session, the marker stays and the next run tries them again: <id> (<why>)) target=…` | A file of that session could not be read. The session is left out of this run and the others were delivered; the marker stays, so the next run covers this period again. | If it repeats, look at that session's files in `~/.codemie/analytics/sessions/` and fix or remove the one named. |
 | `skip no sessions in window … target=…` | There were no CodeMie sessions in the window. | Nothing. Nothing was sent, and the next run covers this period too. |
 | `fail setup No sync identity configured …` | No email in the CodeMie CLI config or in git. | Run `codemie profile login`, or `git config --global user.email you@example.com`, then run install again. |
 | `fail setup No sync target configured …` | This machine has nowhere to send to. | Run the install command again. |
 | `fail export …` | The report could not be built, or it is above the 70 MB limit. | Run `codemie analytics --last 1d` by hand to see why. See [Export size limit](#export-size-limit). |
+| `fail export The installation id in <path> is empty …` / `… cannot be read …` | The file the names of the delivered files rest on cannot be used. Nothing was sent and the marker stayed. | Remove the file named; the next run makes a new id. |
+| `ok local folder turned on: …` / `warn local folder not turned on: …` | A scheduled run tried, once, to switch an earlier install to [the local folder](#an-install-made-by-an-earlier-cli). | Nothing for `ok`. For `warn`, run the lead's `sync install` line in a terminal. |
 | `fail send … target=webhook` | The webhook refused the request, or the network failed. | The next run retries the whole gap. If it keeps failing, the flow may be off or its URL rotated; ask your team lead. |
 | `fail send … target=git` | The push failed. | Check `git push` works from this machine without a prompt. For an unknown SSH host key, run `ssh -T <host>` once. |
 
@@ -312,13 +485,19 @@ trigger allows **Anyone**, and that you copied the whole URL.
    fails.
 2. **Work out the window** per target, since that target's last confirmed send (see below).
 3. **Build the report** in process: the same priced JSON that `codemie analytics --export json`
-   writes.
-4. **Skip** a target without sending, and without moving its marker, when the window has no
-   sessions.
-5. **Deliver**: one HTTPS POST to the webhook (5-minute timeout, no redirects), and/or a
-   commit and push to the repository.
-6. **Record** the run's start time in that target's marker, only after it accepted the file.
-7. **Log** one line per target.
+   writes. A broken session record is left out and named on the run's line; the others are in.
+4. **Build the OTLP files**, when `~/.codemie/analytics/sessions/` holds a session written to
+   inside the window — whatever the background destination is now, so a machine that moved to
+   a CodeMie project still delivers what its folder held. First, when no local proxy is
+   running, the run moves the finished sessions into the folder itself.
+5. **Skip** a target without sending, and without moving its marker, when the window has no
+   sessions and no stored session.
+6. **Deliver**: one HTTPS POST per file to the webhook (5-minute timeout, no redirects), and/or
+   one commit and push to the repository.
+7. **Record** the run's start time in that target's marker, only after it accepted every file
+   of a run that built all of them. A part that could not be built does not hold the rest
+   back: the rest is delivered with a warning and the marker stays.
+8. **Log** one line per target.
 
 A failed run exits non-zero, so the OS scheduler records it. It doesn't retry: the next run
 covers the gap anyway. A scheduled run (`sync run --scheduled`, which the job passes) skips
@@ -344,7 +523,9 @@ sent. That makes an outage heal itself instead of leaving a permanent hole.
 
 ### What gets sent to the webhook
 
-The body is a Teams webhook message with the report as its only attachment:
+Each file travels in a request of its own. The body is a Teams webhook message with the file
+as its only attachment — the report as below, an OTLP file with `"contentType":
+"application/gzip"` and its own name:
 
 ```json
 {
@@ -352,7 +533,7 @@ The body is a Teams webhook message with the report as its only attachment:
   "attachments": [
     {
       "contentType": "application/json",
-      "name": "codemie-analytics-<email-slug>-<date>.report.json",
+      "name": "codemie-analytics-<email-slug>-<8 hex>-<date>.report.json",
       "contentBytes": "<base64 of the report>"
     }
   ]
@@ -366,12 +547,24 @@ existing flows keep working.
 ### The file name
 
 ```text
-codemie-analytics-<lowercased email slug>-<UTC date>.report.json
+codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date>.report.json
+codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date>.otlp.jsonl.gz
+codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date>.part-01-of-03.otlp.jsonl.gz
 ```
 
-Every developer's file lands in the same folder, so the email slug keeps them apart. The
-result is one file per developer per day. A second run on the same UTC day sends a file with
-the same name, which replaces the earlier one (see [Known gaps](#known-gaps)).
+Every developer's files land in the same folder. The email slug names the developer, and the
+eight hex digits tell that developer's machines apart: they are a hash of the email and of
+the machine's installation id (`~/.codemie/installation-id`). Two machines of one developer,
+or two emails that give one slug (`john.doe@` and `john_doe@`), no longer write one file over
+the other. The result is one report per developer, machine and day. A second run on the same
+UTC day sends a report with the same name, which replaces the earlier one (see
+[Known gaps](#known-gaps)).
+
+An OTLP file is a gzip of whole lines — not a zip or a tar — and can be read by itself. It
+may hold several gzip members one after another: `gunzip`, `zcat` and Python's `gzip` read
+them all, and a reader that stops at the first member loses the rest. The
+slug is lossy and is not the identity: every line of an OTLP file carries the email in full
+as `user.email`.
 
 In a git repository the file goes to `<git-path>/<email slug>/<file name>`. Each developer
 writes only inside their own folder, so pushes from different developers never conflict on
@@ -385,6 +578,12 @@ report is about 93 MB on the wire. The run logs `fail export` with the size and 
 the marker. A fixed `--lookback-days` above the default makes this likelier, so reinstall
 without it. After a long outage the window since the last send can still be too big; `sync`
 has no flag to shorten a single run (see [Known gaps](#known-gaps)).
+
+An OTLP file is built no larger than 50 MB gzipped. A run whose OTLP output is larger cuts it,
+at a line, into files named `….part-<k>-of-<n>.otlp.jsonl.gz`. A single line that is larger
+than 50 MB by itself gets a file of its own and is sent while it is no larger than 70 MB; a
+session with a line above 70 MB is left out whole, named on the run's line, and does not hold
+the marker. A line keeps its id whatever the cut.
 
 ## Platform notes
 
@@ -445,16 +644,20 @@ both produce no file for that day.
 
 **`ok` means accepted, not saved.** See [Troubleshooting](#troubleshooting).
 
-**A second run on the same UTC day replaces the first.** It sends a file with the same name.
-The replacement covers the same week or more, so no session drops out.
+**A second run on the same UTC day replaces the first.** It sends a report with the same name.
+The replacement covers the same week or more, so no session drops out. OTLP files are named
+by their cut: when a later run of the same day cuts its lines differently, the earlier parts
+stay in the target beside the new ones, and a reader keeps one copy of a line by its
+`codemie.line_id`.
 
 **A session can still arrive incomplete.** A session open at 03:00 is sent as it is then.
 Later runs re-send it with its later activity, but an analysis tool that keeps the first copy
 it reads keeps the incomplete one.
 
-**A window too large to send can't be split.** After a long outage the window since the last
-send can exceed the 70 MB limit, and every run fails the same way until the marker moves.
-There is no flag to send it in parts.
+**A report too large to send can't be split.** After a long outage the window since the last
+send can make the JSON report exceed the 70 MB limit, and every run fails the same way until
+the marker moves. There is no flag to send it in parts. The OTLP files are cut into parts and
+do not have this limit.
 
 **No manual backfill.** The standalone collector's `--last`/`--from`/`--to` backfill isn't
 part of `sync`. For a one-off longer period, export it with `codemie analytics --export json`
@@ -474,6 +677,12 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 | `logs/analytics-sync.log` | each run | one line per target per run |
 | `logs/analytics-sync.launchd.log` | macOS only | launchd's own stdout/stderr |
 | `analytics-sync-bootstrap.json` | `sync bootstrap` (team leads only) | saved wizard answers: chosen targets, the webhook URL and the git repository, branch and path (mode 600) |
+| `background-destination.json` | `sync install`, `proxy connect` | where the background proxy sends: the local folder, or a CodeMie project |
+| `analytics/sessions/` | the local proxy, `sync run` | the stored sessions as OTLP JSON lines; never cleaned |
+| `analytics/spool/` | the local proxy | sessions not finished yet; removed by `sync uninstall` and when a project replaces the local folder |
+| `analytics/excluded/` | a client's hook | one empty file per session the developer's filters left out; removed by `sync uninstall` |
+| `installation-id` | the CLI, once | the machine's id the delivered names are hashed from |
+| `analytics-local-notice.txt` | a scheduled run | the line the next `codemie` command prints once |
 
 Commands and every option: [COMMANDS.md](COMMANDS.md#team-lead-setup-analytics-sync-bootstrap).
 Delivery contract and per-platform scheduler detail:

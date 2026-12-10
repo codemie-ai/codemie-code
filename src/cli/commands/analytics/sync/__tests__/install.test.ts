@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { SyncGitError, SyncIdentityMissingError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
@@ -20,6 +22,7 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
     unregister: vi.fn(async () => false),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
+    command: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -65,12 +68,14 @@ function makeDeps(overrides: Partial<InstallDeps> & { scheduler?: Scheduler } = 
       node: '/usr/bin/node',
       entry: '/home/dev/.codemie/bin/codemie.js',
       args: ['analytics', 'sync', 'run', '--scheduled'],
+      env: {},
     }),
     testGitPush,
     removeWorkingCopy,
     print: (line: string): void => {
       printed.push(line);
     },
+    localFolder: async () => ({ kind: 'json', summary: [] }),
     ...overrides,
   };
 
@@ -327,6 +332,18 @@ describe('runInstall', () => {
 
     expect(code).toBe(0);
     expect(printed.join('\n')).toMatch(/loginctl enable-linger failed/);
+  });
+
+  it('prints the variable warning when register reports one', async () => {
+    const scheduler = makeScheduler({
+      register: vi.fn(async (): Promise<RegisterResult> => ({ envWarning: 'CODEMIE_HOME is not passed to the Windows job; the job runs without it' })),
+    });
+    const { deps, printed } = makeDeps({ scheduler });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(0);
+    expect(printed.slice(-2)).toEqual(['', 'Warning: CODEMIE_HOME is not passed to the Windows job; the job runs without it']);
   });
 });
 
@@ -686,5 +703,135 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
 
     expect(code).toBe(0);
     expect([...byName.keys()].sort()).toEqual([CUSTOM_NAME, DEFAULT_NAME].sort());
+  });
+});
+
+describe('runInstall — the local folder', () => {
+  it('prints the plan\'s summary after the email and registers the job', async () => {
+    const summary = ['  Mode:             local — delivers the OTLP files of /h/analytics/sessions beside the JSON report', '  Clients set up:   Claude Code'];
+    const { deps, printed, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'local', summary, undo: async () => {} }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(0);
+    expect(scheduler.register).toHaveBeenCalledTimes(1);
+    const email = printed.indexOf('  Email:            dev@example.com');
+    expect(printed.slice(email + 1, email + 3)).toEqual(summary);
+  });
+
+  it('a machine local already whose plan set no client up: the lines, exit 1, no job registered', async () => {
+    const lines = ['Install failed: no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat).'];
+    const { deps, printed, scheduler, writeSettings } = makeDeps({ localFolder: async () => ({ kind: 'failed', lines }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed).toContain(lines[0]);
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(writeSettings).not.toHaveBeenCalled();
+  });
+
+  it('a local folder whose replacement stopped with exit 1: the JSON-report job registered, the summary, exit 1', async () => {
+    const summary = ['  Local folder:     not turned on — Codex Desktop kept its CodeMie proxy route; the background proxy still sends to project `P`'];
+    const { deps, printed, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'json', summary, exitCode: 1 }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(scheduler.register).toHaveBeenCalledTimes(1);
+    expect(printed).toContain(summary[0]);
+  });
+
+  it('a local folder that rejects: the failure line and that nothing was changed, exit 1, no job registered', async () => {
+    const { deps, printed, scheduler, writeSettings } = makeDeps({ localFolder: async () => { throw new Error('EACCES: permission denied'); } });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed.slice(-2)).toEqual(['Install failed: EACCES: permission denied', 'Nothing was changed.']);
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(writeSettings).not.toHaveBeenCalled();
+  });
+
+  it('a job that cannot be registered undoes the local plan', async () => {
+    const undo = vi.fn(async () => {});
+    const scheduler = makeScheduler({ register: vi.fn(async () => { throw new Error('launchctl failed'); }) });
+    const { deps } = makeDeps({ scheduler, localFolder: async () => ({ kind: 'local', summary: [], undo }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(undo).toHaveBeenCalled();
+  });
+
+  it('a job that cannot be registered after a JSON-report outcome: the applications given back named after the failure, exit 1', async () => {
+    const scheduler = makeScheduler({ register: vi.fn(async () => { throw new Error('launchctl failed'); }) });
+    const { deps, printed } = makeDeps({
+      scheduler,
+      localFolder: async () => ({ kind: 'json', summary: [], givenBack: 'Given back their own login: Claude Desktop' }),
+    });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeGreaterThan(-1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeLessThan(printed.length - 1);
+    expect(printed.at(-1)).toBe('Given back their own login: Claude Desktop');
+  });
+
+  it('a job that cannot be registered after a local outcome: the undo, then the applications given back named, exit 1', async () => {
+    const scheduler = makeScheduler({ register: vi.fn(async () => { throw new Error('launchctl failed'); }) });
+    const printed: string[] = [];
+    const { deps } = makeDeps({
+      scheduler,
+      print: (line: string): void => {
+        printed.push(line);
+      },
+      localFolder: async () => ({
+        kind: 'local',
+        summary: [],
+        givenBack: 'Given back their own login: Claude Desktop',
+        undo: async () => {
+          printed.push('(the local plan undone)');
+        },
+      }),
+    });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeGreaterThan(-1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeLessThan(printed.length - 2);
+    expect(printed.slice(-2)).toEqual(['(the local plan undone)', 'Given back their own login: Claude Desktop']);
+  });
+
+  it('the job carries CODEMIE_HOME as an absolute folder when it is set', async () => {
+    vi.stubEnv('CODEMIE_HOME', 'relative-home');
+    try {
+      const { deps, scheduler } = makeDeps();
+
+      expect(await runInstall(VALID_OPTS, deps)).toBe(0);
+
+      const [cmd] = vi.mocked(scheduler.register).mock.calls[0];
+      expect(cmd.env).toEqual({ CODEMIE_HOME: resolve('relative-home') });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a CODEMIE_HOME holding a control character is refused with one line, nothing changed', async () => {
+    vi.stubEnv('CODEMIE_HOME', '/home/u/a\nb');
+    try {
+      const localFolder = vi.fn(async () => ({ kind: 'json' as const, summary: [] }));
+      const { deps, printed, scheduler } = makeDeps({ localFolder });
+
+      expect(await runInstall(VALID_OPTS, deps)).toBe(1);
+
+      expect(printed).toContain('Install failed: CODEMIE_HOME holds a control character and cannot be written into a hook or the scheduled job.');
+      expect(localFolder).not.toHaveBeenCalled();
+      expect(scheduler.register).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

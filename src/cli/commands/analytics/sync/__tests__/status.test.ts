@@ -410,3 +410,23 @@ describe('runStatus', () => {
     expect(output).not.toContain('Last successful send:');
   });
 });
+
+describe('runStatus — the lines of the machine\'s collection', () => {
+  it('prints them right after the first line, with the job of the saved name', async () => {
+    const job = schedulerStub('enabled');
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => job,
+      collectionLines: async (context) => [
+        context.job === job ? 'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report' : 'another job',
+        '  Sync email:            dev@example.com',
+      ],
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.slice(0, 3)).toEqual([
+      'Analytics sync: enabled',
+      'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report',
+      '  Sync email:            dev@example.com',
+    ]);
+  });
+});

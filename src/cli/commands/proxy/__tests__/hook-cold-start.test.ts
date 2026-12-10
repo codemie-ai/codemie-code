@@ -3,6 +3,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -205,5 +206,166 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
 
     expect(spawnDetached).not.toHaveBeenCalled();
     expect(ConfigLoader.load).not.toHaveBeenCalled();
+  });
+
+  it('a deleted profile with a project record: started from the record with no --project; sessions wait for the record\'s login', async () => {
+    writeFileSync(join(home, 'background-destination.json'), JSON.stringify({
+      version: 1, project: 'Proj-A', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'dev@example.invalid',
+      loginUrl: 'https://x.example.com', savedAt: 1,
+    }));
+    const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { resolveSSOAuth } = await import('../../../../providers/plugins/sso/auth/index.js');
+    const { spawnDetached } = await import('@/utils/processes.js');
+    const { logger } = await import('../../../../utils/logger.js');
+    for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
+      vi.spyOn(logger, method).mockImplementation(() => undefined);
+    }
+    // The recorded profile `work` is in neither config: a legacy global config answers `default` for any name.
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({} as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>);
+    vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({ name: 'default' } as Awaited<ReturnType<typeof ConfigLoader.loadGlobalConfigProfile>>);
+    // No login is stored for the record's environment.
+    vi.mocked(resolveSSOAuth).mockResolvedValue(null as unknown as Awaited<ReturnType<typeof resolveSSOAuth>>);
+    let spawnArgs: string[] = [];
+    vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[]) => {
+      spawnArgs = args;
+      const arg = (name: string): string => args[args.indexOf(name) + 1];
+      writeFileSync(arg('--state-file'), JSON.stringify({
+        pid: process.pid, port: 4001, url: 'http://127.0.0.1:4001', profile: arg('--profile'),
+        gatewayKey: arg('--gateway-key'), targetUrl: arg('--target-url'), provider: arg('--provider'), startedAt: 'x',
+      }), 'utf-8');
+      return process.pid;
+    }) as unknown as typeof spawnDetached);
+
+    await ensureOtlpProxy(AGENT);
+
+    const arg = (name: string): string => spawnArgs[spawnArgs.indexOf(name) + 1];
+    expect(arg('--target-url')).toBe('https://x.example.com/code-assistant-api');
+    expect(arg('--provider')).toBe('ai-run-sso');
+    expect(arg('--profile')).toBe('work');
+    expect(arg('--sync-api-url')).toBe('https://x.example.com/code-assistant-api');
+    expect(arg('--sync-codemie-url')).toBe('https://x.example.com');
+    expect(spawnArgs).not.toContain('--project');
+
+    // A hook of a session the daemon cannot forward for want of the login holds it under the record's segment.
+    const { enqueuePendingOwner } = await import('@/agents/core/evidence/owner-pending.js');
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const { projectSessionLines, renderSessionLines } = await import('../session-lines.js');
+    const fp = spoolSegment({ environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'dev@example.invalid' });
+    expect(await enqueuePendingOwner({
+      fp, agentName: AGENT, api_identity: 'x', session_id: 's-1', fields: { project: 'Proj-A' } as never, events: [],
+    })).toBe(true);
+    const [line] = renderSessionLines(await projectSessionLines(), { doctor: false });
+    expect(line).toContain('Waiting for login');
+    expect(line).toContain('codemie profile login --url https://x.example.com');
+  });
+
+  it('a recorded profile with no baseUrl and a project record: started from the record with no --project', async () => {
+    writeFileSync(join(home, 'background-destination.json'), JSON.stringify({
+      version: 1, project: 'Proj-A', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'dev@example.invalid',
+      loginUrl: 'https://x.example.com', savedAt: 1,
+    }));
+    const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { spawnDetached } = await import('@/utils/processes.js');
+    const { logger } = await import('../../../../utils/logger.js');
+    for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
+      vi.spyOn(logger, method).mockImplementation(() => undefined);
+    }
+    // The recorded profile `work` is found, but holds no address to send to.
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({ name: 'work' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>);
+    vi.mocked(ConfigLoader.load).mockResolvedValue({ name: 'work', provider: 'ai-run-sso' } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+    let spawnArgs: string[] = [];
+    vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[]) => {
+      spawnArgs = args;
+      const arg = (name: string): string => args[args.indexOf(name) + 1];
+      writeFileSync(arg('--state-file'), JSON.stringify({
+        pid: process.pid, port: 4001, url: 'http://127.0.0.1:4001', profile: arg('--profile'),
+        gatewayKey: arg('--gateway-key'), targetUrl: arg('--target-url'), provider: arg('--provider'), startedAt: 'x',
+      }), 'utf-8');
+      return process.pid;
+    }) as unknown as typeof spawnDetached);
+
+    await ensureOtlpProxy(AGENT);
+
+    const arg = (name: string): string => spawnArgs[spawnArgs.indexOf(name) + 1];
+    expect(arg('--target-url')).toBe('https://x.example.com/code-assistant-api');
+    expect(arg('--profile')).toBe('work');
+    expect(spawnArgs).not.toContain('--project');
+  });
+
+  describe('over a live daemon of the local folder', () => {
+    let sleeper: ChildProcess;
+    const version = (JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8')) as { version: string }).version;
+    /** Every argument list the stand-in spawn was given. */
+    let spawned: string[][];
+
+    beforeEach(async () => {
+      // A live process stands for the local daemon: the backend cold start stops it when it replaces it.
+      sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      writeFileSync(join(home, 'proxy-daemon.json'), JSON.stringify({
+        pid: sleeper.pid, port: 4999, url: 'http://127.0.0.1:4999', profile: '', gatewayKey: 'codemie-proxy',
+        mode: 'local', version, startedAt: 'x',
+      }), 'utf-8');
+      spawned = [];
+      const { ConfigLoader } = await import('@/utils/config.js');
+      const { spawnDetached } = await import('@/utils/processes.js');
+      const { logger } = await import('@/utils/logger.js');
+      for (const method of ['debug', 'status', 'warn', 'success', 'info'] as const) {
+        vi.spyOn(logger, method).mockImplementation(() => undefined);
+      }
+      vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({ name: 'work' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>);
+      vi.mocked(ConfigLoader.load).mockResolvedValue({
+        name: 'work',
+        provider: 'ai-run-sso',
+        baseUrl: 'https://x.example.com/api',
+        codeMieUrl: 'https://x.example.com',
+      } as Awaited<ReturnType<typeof ConfigLoader.load>>);
+      vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[]) => {
+        spawned.push(args.slice(1));
+        const arg = (name: string): string => args[args.indexOf(name) + 1];
+        writeFileSync(arg('--state-file'), JSON.stringify({
+          pid: process.pid, port: 4999, url: 'http://127.0.0.1:4999', profile: arg('--profile'),
+          gatewayKey: arg('--gateway-key'), targetUrl: arg('--target-url'), provider: arg('--provider'), startedAt: 'x',
+        }), 'utf-8');
+        return process.pid;
+      }) as unknown as typeof spawnDetached);
+    });
+
+    afterEach(() => {
+      sleeper.kill('SIGKILL');
+    });
+
+    const exited = (): Promise<boolean> =>
+      sleeper.exitCode !== null || sleeper.signalCode !== null
+        ? Promise.resolve(true)
+        : new Promise((resolve) => sleeper.once('exit', () => resolve(true)));
+
+    it('under a local-folder record: not adopted and not replaced, nothing started', async () => {
+      writeFileSync(join(home, 'background-destination.json'), JSON.stringify({ version: 2, kind: 'local-folder', savedAt: 1 }));
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+
+      await ensureOtlpProxy(AGENT, 'UserPromptSubmit');
+
+      expect(spawned).toEqual([]);
+      expect(JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8'))).toMatchObject({ pid: sleeper.pid, mode: 'local' });
+      expect(sleeper.exitCode).toBeNull();
+    });
+
+    it('under a project record: not adopted, replaced by the profile\'s daemon', async () => {
+      writeFileSync(join(home, 'background-destination.json'), JSON.stringify({
+        version: 1, project: 'Proj-A', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'dev@example.invalid',
+        loginUrl: 'https://x.example.com', savedAt: 1,
+      }));
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+
+      await ensureOtlpProxy(AGENT, 'UserPromptSubmit');
+
+      expect(await exited()).toBe(true);
+      expect(spawned.map((args) => args[args.indexOf('--target-url') + 1])).toEqual(['https://x.example.com/api']);
+      const state = JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8'));
+      expect(state).toMatchObject({ profile: 'work', targetUrl: 'https://x.example.com/api' });
+      expect(state).not.toHaveProperty('mode');
+    });
   });
 });

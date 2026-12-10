@@ -13,8 +13,22 @@ vi.mock('../daemon-manager.js', () => ({
   readState: () => readState(),
   isOlderDaemon: async () => false,
 }));
+// The OS scheduler is the boundary: a job named by the settings is queried here, never on the machine.
+vi.mock('@/cli/commands/analytics/sync/scheduler/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/cli/commands/analytics/sync/scheduler/index.js')>()),
+  createScheduler: () => ({
+    preflight: async () => undefined,
+    register: async () => ({}),
+    unregister: async () => false,
+    query: async () => 'disabled',
+    exists: async () => 'absent',
+    command: async () => null,
+  }),
+}));
 const readStoredDestination = vi.fn();
+const readBackgroundChoice = vi.fn(async () => ({ kind: 'none' }));
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readBackgroundChoice: () => readBackgroundChoice(),
   readStoredDestination: () => readStoredDestination(),
   storedDestinationPath: () => '/home/.codemie/background-destination.json',
 }));
@@ -406,6 +420,48 @@ describe('composeProxyDoctor', () => {
     expect(hints).toHaveLength(1);
     expect(hints[0]).toContain('— run: codemie proxy connect');
     expect(signIn).not.toHaveBeenCalled();
+  });
+
+  it('the local folder, daemon running: no sign-in, delivery or Desktop section; its rows under `local`; connect hints name the lead\'s line', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = mkdtempSync(join(tmpdir(), 'compose-local-'));
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    writeFileSync(join(home, '.codemie', 'analytics-sync.json'), JSON.stringify({
+      webhookUrl: 'https://hook.example.com/x', format: 'json', at: '03:00', includeExternal: 'never', taskName: 'com.epam.codemie.analytics-sync',
+    }));
+    vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+    clientConnected.mockResolvedValue(false);
+    claudeCollect.mockResolvedValue(claudeStatus());
+    try {
+      const report = await compose();
+
+      expect(report.sections.filter((s) => ['auth', 'upstream', 'delivery', 'desktop', 'analytics-project', 'sessions'].includes(s.id))).toEqual([]);
+      expect(report.sections.filter((s) => s.id === 'local').slice(0, 2)).toEqual([
+        {
+          id: 'local',
+          status: 'warn',
+          message: `Local analytics folder is missing (${join(home, '.codemie', 'analytics', 'sessions')})`,
+          hint: 'Run the `codemie analytics sync install` line your team lead shared.',
+        },
+        {
+          id: 'local',
+          status: 'error',
+          message: 'Scheduled job com.epam.codemie.analytics-sync: not registered or disabled',
+          hint: 'Run the `codemie analytics sync install` line your team lead shared.',
+        },
+      ]);
+      expect(signIn).not.toHaveBeenCalled();
+      expect(report.sections.filter((s) => s.hint?.includes('codemie proxy connect'))).toEqual([]);
+    } finally {
+      readBackgroundChoice.mockResolvedValue({ kind: 'none' });
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   describe('the Desktop section', () => {
