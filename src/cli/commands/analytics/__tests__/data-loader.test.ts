@@ -527,3 +527,27 @@ describe('report / export inclusion of a live session', () => {
     expect(analytics.totalSessions).toBe(1);
   });
 });
+
+describe('managed session export is unchanged (EPMCDME-16985, AC8)', () => {
+  it('keeps the recorded non-git working directory and a HEAD delta branch as stored (known limitation)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codemie-managed-head-'));
+    try {
+      const id = 'managed-head-1';
+      writeFileSync(
+        join(dir, `${id}.json`),
+        JSON.stringify({ sessionId: id, startTime: 1000, status: 'active', agentName: 'claude', provider: 'ai-run-sso', workingDirectory: dir })
+      );
+      writeFileSync(
+        join(dir, `${id}_metrics.jsonl`),
+        JSON.stringify({ recordId: 'd1', sessionId: id, agentSessionId: id, timestamp: 2000, gitBranch: 'HEAD', tools: { Read: 1 }, syncStatus: 'pending', syncAttempts: 0 }) + '\n'
+      );
+
+      const [session] = new MetricsDataLoader(dir).loadSessions();
+
+      expect(session.startEvent!.data.workingDirectory).toBe(dir);
+      expect(session.deltas.map((d) => d.gitBranch)).toEqual(['HEAD']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
