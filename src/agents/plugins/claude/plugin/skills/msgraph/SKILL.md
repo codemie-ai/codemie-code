@@ -11,6 +11,9 @@ description: >
   Invoke proactively any time the user mentions Outlook, Teams, SharePoint, OneDrive, OneNote,
   Planner, Microsoft To Do, or wants to interact with their Microsoft 365 account. The skill uses a
   local Node.js CLI (msgraph.js) that handles authentication, token caching, and all API calls.
+metadata:
+  author: codemie-team
+  version: "0.1.3"
 ---
 
 # Microsoft Graph API Skill
@@ -24,7 +27,7 @@ or extra packages needed, only the Node.js that CodeMie already requires.
 **Check login status first** — always run this before any other command:
 
 ```bash
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js status
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" status
 ```
 
 **Output interpretation:**
@@ -35,7 +38,7 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js status
 ### Login Flow (first time or after expiry)
 
 ```bash
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js login
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" login
 ```
 
 This opens the **system browser** for Microsoft authentication (PKCE flow). If the browser
@@ -45,7 +48,7 @@ subsequent commands run silently.
 
 Use `--force` to re-authenticate even when already logged in:
 ```bash
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js login --force
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" login --force
 ```
 
 ### When NOT logged in or token expired
@@ -54,7 +57,7 @@ If status returns `NOT_LOGGED_IN` or `TOKEN_EXPIRED`, tell the user:
 
 > "You need to log in to Microsoft first. Run this command in your terminal:
 > ```
-> node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js login
+> node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" login
 > ```
 > Your browser will open for Microsoft sign-in. If it doesn't open automatically, a URL
 > will appear in the terminal — navigate to it to complete authentication."
@@ -67,64 +70,64 @@ If status returns `NOT_LOGGED_IN` or `TOKEN_EXPIRED`, tell the user:
 
 ```bash
 # Your profile
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js me
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" me
 
 # Your manager
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js org --manager
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" org --manager
 
 # Your direct reports
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js org --reports
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" org --reports
 ```
 
 ### Emails
 
 ```bash
 # List recent emails (default 10)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails
 
 # More emails
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --limit 25
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --limit 25
 
 # Unread only
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --unread
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --unread
 
 # Search emails
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --search "invoice Q4"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --search "invoice Q4"
 
 # Read a specific email by ID (copy ID from list output)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --read MESSAGE_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --read MESSAGE_ID
 
 # Send an email
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --send recipient@example.com --subject "Hello" --body "Message text"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --send recipient@example.com --subject "Hello" --body "Message text"
 
 # Create a draft (saved to Drafts, never sent) with optional attachments
 # --to/--cc/--bcc and --attach take comma-separated lists; use --html (or a .html --body-file) for an HTML body
 # Files under 3 MB are attached directly, larger ones (up to 150 MB) via an upload session
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --draft --to a@example.com,b@example.com --cc c@example.com --subject "Report" --body-file body.html --attach report.pdf,data.xlsx
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --draft --to a@example.com,b@example.com --cc c@example.com --subject "Report" --body-file body.html --attach report.pdf,data.xlsx
 
 # Browse specific folder (inbox, sentitems, drafts, deleteditems, junkemail)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --folder sentitems --limit 5
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --folder sentitems --limit 5
 
 # Machine-readable JSON output
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --json
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --json
 ```
 
 ### Calendar
 
 ```bash
 # Upcoming events (default 10)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js calendar
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" calendar
 
 # More events
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js calendar --limit 20
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" calendar --limit 20
 
 # Create an event
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js calendar --create "Team Standup" \
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" calendar --create "Team Standup" \
   --start "2024-03-20T09:00" --end "2024-03-20T09:30" \
   --location "Teams" --timezone "Europe/Berlin"
 
 # Check availability for a time window
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js calendar --availability \
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" calendar --availability \
   --start "2024-03-20T09:00:00" --end "2024-03-20T18:00:00"
 ```
 
@@ -132,30 +135,30 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js calendar --availabi
 
 ```bash
 # List followed/joined SharePoint sites
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --sites
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --sites
 
 # Browse files in a specific site (use ID from --sites output)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --site SITE_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --site SITE_ID
 
 # Browse a subfolder within a site
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --site SITE_ID --path "Documents/Reports"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --site SITE_ID --path "Documents/Reports"
 
 # Download a file
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --download ITEM_ID --output report.xlsx
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --download ITEM_ID --output report.xlsx
 
 # Resolve a site you don't follow (note the colon before the path) to get its SITE_ID
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --resolve-site "contoso.sharepoint.com:/sites/TeamSite"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --resolve-site "contoso.sharepoint.com:/sites/TeamSite"
 
 # List ALL document libraries of a site (--site/--site-file only see the default one)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --drives SITE_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drives SITE_ID
 
 # Browse any library by DRIVE_ID (from --drives): by path, or by folder item ID, optionally the whole tree
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --drive DRIVE_ID --path "Folder/Sub"
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --drive DRIVE_ID --item FOLDER_ITEM_ID --recursive --limit 300 [--json]
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --path "Folder/Sub"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --item FOLDER_ITEM_ID --recursive --limit 300 [--json]
 
 # Download a file from any library, by path or item ID (item IDs are printed by --drive)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --drive-file DRIVE_ID --path "Folder/file.pptx" --output file.pptx
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --drive-file DRIVE_ID --item ITEM_ID --output file.pptx
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --path "Folder/file.pptx" --output file.pptx
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --item ITEM_ID --output file.pptx
 ```
 
 > `--drive` output truncates long names; use the printed item ID (or `--json`) rather than retyping a displayed name.
@@ -165,61 +168,61 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js sharepoint --drive-
 
 ```bash
 # List all Teams chats
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js teams --chats
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --chats
 
 # Read messages from a chat (use chat ID from --chats output)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js teams --messages CHAT_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --messages CHAT_ID
 
 # Send a message to a chat
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js teams --send "Hello team!" --chat-id CHAT_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --send "Hello team!" --chat-id CHAT_ID
 
 # List teams you're a member of
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js teams --teams-list
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --teams-list
 ```
 
 ### OneDrive
 
 ```bash
 # List root files
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onedrive
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onedrive
 
 # Browse a folder
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onedrive --path "Documents"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onedrive --path "Documents"
 
 # Upload a file
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onedrive --upload ./report.pdf --dest "Documents/report.pdf"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onedrive --upload ./report.pdf --dest "Documents/report.pdf"
 
 # Download a file by ID
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onedrive --download ITEM_ID --output local_copy.pdf
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onedrive --download ITEM_ID --output local_copy.pdf
 
 # File metadata
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onedrive --info ITEM_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onedrive --info ITEM_ID
 ```
 
 ### OneNote
 
 ```bash
 # List all notebooks
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --notebooks
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --notebooks
 
 # List sections in a notebook (use ID from --notebooks output)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --sections NOTEBOOK_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --sections NOTEBOOK_ID
 
 # List pages in a section (use ID from --sections output)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --pages SECTION_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --pages SECTION_ID
 
 # Read a page's content (use ID from --pages output)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --read PAGE_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --read PAGE_ID
 
 # Search pages across all notebooks
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --search "meeting notes"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --search "meeting notes"
 
 # Create a new page in a section
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --create "My Note" \
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --create "My Note" \
   --section SECTION_ID --body "Note content here"
 
 # Machine-readable JSON output
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js onenote --notebooks --json
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" onenote --notebooks --json
 ```
 
 ### Planner
@@ -230,29 +233,29 @@ automatic).
 
 ```bash
 # List all plans shared with you (one call)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --plans
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --plans
 
 # Tasks assigned to you across all plans (the usual starting point)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --my-tasks
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --my-tasks
 
 # List tasks in a specific plan (use ID from --plans)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --plan-id PLAN_ID --tasks
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --plan-id PLAN_ID --tasks
 
 # List buckets (columns) in a plan
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --plan-id PLAN_ID --buckets
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --plan-id PLAN_ID --buckets
 
 # Show one task's details (description, % complete, due date)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --task-id TASK_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --task-id TASK_ID
 
 # Create a task in a plan (bucket, due date and assignee are optional)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --plan-id PLAN_ID \
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --plan-id PLAN_ID \
   --create "Write release notes" --bucket-id BUCKET_ID --due 2026-06-20 --assign USER_AAD_ID
 
 # Mark a task complete (reads the etag, then sets it to 100%)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --complete TASK_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --complete TASK_ID
 
 # Machine-readable JSON output (on any read command)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js planner --my-tasks --json
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" planner --my-tasks --json
 ```
 
 > `--my-tasks` returns only `planId`/`bucketId` (no names). To turn an ID into a readable
@@ -264,64 +267,64 @@ Personal Microsoft To Do task lists (simpler than Planner — flat lists of task
 
 ```bash
 # List your task lists
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js todo --lists
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" todo --lists
 
 # List tasks in a list (use ID from --lists)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js todo --list-id LIST_ID --tasks
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" todo --list-id LIST_ID --tasks
 
 # Create a task
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js todo --list-id LIST_ID \
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" todo --list-id LIST_ID \
   --create "Renew certificate" --body "Before it expires" --due 2026-06-15
 
 # Mark a task complete
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js todo --list-id LIST_ID --complete TASK_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" todo --list-id LIST_ID --complete TASK_ID
 ```
 
 ### Channels
 
 ```bash
 # List channels in a team (use team ID from teams --teams-list)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js channels --team-id TEAM_ID --list
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --list
 
 # Read recent messages in a channel
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages
 
 # Read messages with their reply threads (needed to detect unanswered/clarification-only threads)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages --expand-replies --json
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages --expand-replies --json
 
 # Post a message to a channel
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "Hello channel!"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "Hello channel!"
 ```
 
 ### Transcripts
 
 ```bash
 # List online meetings in a date range (defaults to last 7 days)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --start 2026-03-06
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --start 2026-03-06
 
 # List online meetings in a specific date range
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --start 2026-03-06 --end 2026-03-07
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --start 2026-03-06 --end 2026-03-07
 
 # Find meetings by subject keyword and show their transcripts
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --start 2026-03-06 --subject "standup"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --start 2026-03-06 --subject "standup"
 
 # List transcripts for a known meeting ID
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --meeting MEETING_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --meeting MEETING_ID
 
 # Read transcript content (plain text, printed to stdout)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --meeting MEETING_ID --transcript TRANSCRIPT_ID
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --meeting MEETING_ID --transcript TRANSCRIPT_ID
 
 # Save transcript to a file
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --meeting MEETING_ID --transcript TRANSCRIPT_ID --output meeting.txt
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --meeting MEETING_ID --transcript TRANSCRIPT_ID --output meeting.txt
 
 # Download as VTT (timestamped captions format)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --meeting MEETING_ID --transcript TRANSCRIPT_ID --vtt --output meeting.vtt
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --meeting MEETING_ID --transcript TRANSCRIPT_ID --vtt --output meeting.vtt
 
 # AI meeting recap (Copilot-generated notes, action items, mentions) for a known meeting
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --meeting MEETING_ID --insights
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --meeting MEETING_ID --insights
 
 # AI recap by date + subject (resolves the meeting for you)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --start 2026-06-09 --subject "planning" --insights
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" transcripts --start 2026-06-09 --subject "planning" --insights
 ```
 
 > **AI Insights require a Microsoft 365 Copilot license.** Insights are generated only after a
@@ -332,13 +335,13 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js transcripts --start
 
 ```bash
 # Frequent collaborators (AI-ranked by Microsoft)
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js people
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" people
 
 # Search people by name
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js people --search "Alice"
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" people --search "Alice"
 
 # Outlook address book contacts
-node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js people --contacts
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" people --contacts
 ```
 
 ---

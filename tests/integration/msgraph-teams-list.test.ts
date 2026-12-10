@@ -239,4 +239,26 @@ describe('msgraph.js teams --teams-list', () => {
       expect(result.stderr).not.toBe('');
     }, RUN_TIMEOUT_MS + 5_000);
   });
+
+  describe.each([
+    ['outside the Graph base URL', 'https://evil.example.com/v1.0/me/memberOf?$skiptoken=p2'],
+    ['repeating itself', `${GRAPH}/me/memberOf?$skiptoken=loop`],
+  ])('memberOf nextLink %s', (_label, nextLink) => {
+    it('stops with an error instead of following it', async () => {
+      const result = await runTeamsList([
+        JOINED_403,
+        {
+          match: '/me/memberOf',
+          status: 200,
+          body: { value: [team('77777777-7777-7777-7777-777777777777', 'Team Echo')], '@odata.nextLink': nextLink },
+        },
+      ]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Unexpected @odata.nextLink from /me/memberOf');
+      expect(result.paths.some(p => p.includes('evil.example.com'))).toBe(false);
+      expect(memberOfPaths(result.paths).length).toBeLessThanOrEqual(2);
+    }, RUN_TIMEOUT_MS + 5_000);
+  });
 });

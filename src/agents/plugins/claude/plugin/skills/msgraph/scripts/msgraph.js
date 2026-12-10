@@ -388,25 +388,68 @@ async function tryGetToken() {
 }
 
 // ── Formatters ────────────────────────────────────────────────────────────────
+// Formats an ISO timestamp as UTC with a "(UTC)" label, e.g. "2026-11-20 09:00 (UTC)", so it is
+// never mistaken for local time next to the calendar's local times. Unparseable values print raw.
+// Width of a UTC date column: fits '2026-11-20 09:00 (UTC)'.
+const UTC_DT_WIDTH = 22;
+
 function fmtDt(iso) {
   if (!iso) return 'N/A';
-  try { return new Date(iso).toISOString().slice(0, 16).replace('T', ' '); }
+  try { return `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} (UTC)`; }
   catch { return (iso || '').slice(0, 16).replace('T', ' '); }
 }
 
-// Formats a Graph dateTimeTimeZone object ({ dateTime, timeZone }). To Do returns a
-// zone-less dateTime, so a UTC value would otherwise be parsed as local time by fmtDt.
-function fmtDtTz(dtz) {
-  if (!dtz?.dateTime) return 'N/A';
+// Parses a Graph dateTimeTimeZone object ({ dateTime, timeZone }) into a Date.
+// Graph returns zone-less dateTime values; they are UTC when timeZone is UTC, which is
+// always the case today because no `Prefer: outlook.timezone` header is sent. A zone-less
+// value in any other zone can't be converted without a zone database, so it returns null
+// and callers print the raw value instead of guessing.
+function graphDate(dtz) {
+  if (!dtz?.dateTime) return null;
   let s = dtz.dateTime;
-  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(s) && (dtz.timeZone || '').toUpperCase() === 'UTC') s += 'Z';
-  return fmtDt(s);
+  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
+    if ((dtz.timeZone || '').toUpperCase() !== 'UTC') return null;
+    s += 'Z';
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
 }
 
-// Formats a calendar event start/end as local time with an offset label, e.g.
-// "2026-11-20 12:00 (UTC+3)". All-day events print the date only.
-// Zone-less values with a non-UTC timeZone are not handled; this cannot happen today
-// because no `Prefer: outlook.timezone` header is sent, so Graph returns UTC.
+// Raw Graph value plus its zone name, for values graphDate can't convert.
+function fmtRawTz(dtz) {
+  return `${dtz.dateTime.slice(0, 16).replace('T', ' ')}${dtz.timeZone ? ` (${dtz.timeZone})` : ''}`;
+}
+
+// Formats a Graph dateTimeTimeZone object as UTC (used by To Do due dates).
+function fmtDtTz(dtz) {
+  if (!dtz?.dateTime) return 'N/A';
+  const d = graphDate(dtz);
+  return d ? fmtDt(d.toISOString()) : fmtRawTz(dtz);
+}
+
+// Width of the calendar date column: fits the longest fmtLocal label, e.g. '2026-11-20 13:00 (UTC+12:45)'.
+const CAL_DT_WIDTH = 28;
+
+// Formats a Date as local time with an offset label, e.g. "2026-11-20 12:00 (UTC+3)".
+
+function fmtLocal(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const abs = Math.abs(off);
+  const mm = abs % 60;
+  const label = off === 0 ? 'UTC' : `UTC${off < 0 ? '-' : '+'}${Math.floor(abs / 60)}${mm ? ':' + p(mm) : ''}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} (${label})`;
+}
+
+// Formats an ISO timestamp (e.g. createdDateTime) as local time with an offset label.
+function fmtLocalDt(iso) {
+  if (!iso) return 'N/A';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? fmtDt(iso) : fmtLocal(d);
+}
+
+// Formats a calendar event start/end as local time with an offset label.
+// All-day events print the date only.
 function fmtCalDt(ev, which) {
   const dtz = ev?.[which];
   if (!dtz?.dateTime) return 'N/A';
@@ -417,16 +460,15 @@ function fmtCalDt(ev, which) {
     last.setUTCDate(last.getUTCDate() - 1);
     return `${last.toISOString().slice(0, 10)} (all day)`;
   }
-  let s = dtz.dateTime;
-  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(s) && (dtz.timeZone || '').toUpperCase() === 'UTC') s += 'Z';
-  const d = new Date(s);
-  if (isNaN(d.getTime())) return fmtDtTz(dtz);
-  const p = (n) => String(n).padStart(2, '0');
-  const off = -d.getTimezoneOffset();
-  const abs = Math.abs(off);
-  const mm = abs % 60;
-  const label = off === 0 ? 'UTC' : `UTC${off < 0 ? '-' : '+'}${Math.floor(abs / 60)}${mm ? ':' + p(mm) : ''}`;
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} (${label})`;
+  const d = graphDate(dtz);
+  return d ? fmtLocal(d) : fmtRawTz(dtz);
+}
+
+// Formats an event's start-end range; a single-day all-day event prints its date once.
+function fmtCalRange(ev) {
+  const start = fmtCalDt(ev, 'start');
+  const end   = fmtCalDt(ev, 'end');
+  return start === end ? start : `${start} — ${end}`;
 }
 
 function fmtSize(n) {
@@ -659,11 +701,11 @@ async function cmdEmails(args) {
     msgs = msgs.slice(0, limit);
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
     if (!msgs.length) { console.log('No messages in this conversation.'); return; }
-    console.log(`\n${'Sent'.padEnd(16)}  ${'From'.padEnd(28)}  Subject`);
+    console.log(`\n${'Sent'.padEnd(UTC_DT_WIDTH)}  ${'From'.padEnd(28)}  Subject`);
     console.log('─'.repeat(80));
     for (const m of msgs) {
       const from = (m.from?.emailAddress?.name || '').slice(0, 28).padEnd(28);
-      console.log(`${fmtDt(m.sentDateTime || m.receivedDateTime).padEnd(16)}  ${from}  ${(m.subject || '(no subject)').slice(0, 40)}`);
+      console.log(`${fmtDt(m.sentDateTime || m.receivedDateTime).padEnd(UTC_DT_WIDTH)}  ${from}  ${(m.subject || '(no subject)').slice(0, 40)}`);
     }
     return;
   }
@@ -683,14 +725,14 @@ async function cmdEmails(args) {
   if (args.json) { console.log(JSON.stringify(emails, null, 2)); return; }
   if (!emails.length) { console.log('No emails found.'); return; }
 
-  console.log(`\n${'ID'.padEnd(36)}  ${'Date'.padEnd(16)}  Rd  Subject`);
+  console.log(`\n${'ID'.padEnd(36)}  ${'Date'.padEnd(UTC_DT_WIDTH)}  Rd  Subject`);
   console.log('─'.repeat(80));
   for (const e of emails) {
     const mark    = e.isRead ? '✓' : '●';
     const att     = e.hasAttachments ? '📎' : '  ';
     const subject = (e.subject || '(no subject)').slice(0, 45);
     const sender  = (e.from?.emailAddress?.name || '').slice(0, 20);
-    console.log(`${e.id.slice(0,36)}  ${fmtDt(e.receivedDateTime).padEnd(16)}  ${mark}   ${att} ${subject}  (${sender})`);
+    console.log(`${e.id.slice(0,36)}  ${fmtDt(e.receivedDateTime).padEnd(UTC_DT_WIDTH)}  ${mark}   ${att} ${subject}  (${sender})`);
   }
 }
 
@@ -738,7 +780,7 @@ async function cmdCalendar(args) {
     } else {
       console.log(`\nBusy slots (${events.length} events):`);
       for (const e of events)
-        console.log(`  ${fmtCalDt(e, 'start')} — ${fmtCalDt(e, 'end')}: ${e.subject || '(no title)'}`);
+        console.log(`  ${fmtCalRange(e)}: ${e.subject || '(no title)'}`);
     }
     return;
   }
@@ -758,14 +800,14 @@ async function cmdCalendar(args) {
   if (args.json) { console.log(JSON.stringify(events, null, 2)); return; }
   if (!events.length) { console.log('No upcoming events.'); return; }
 
-  console.log(`\n${'Date & Time'.padEnd(28)}    Title`);
+  console.log(`\n${'Date & Time'.padEnd(CAL_DT_WIDTH)}    Title`);
   console.log('─'.repeat(80));
   for (const e of events) {
     const online    = e.isOnlineMeeting ? '🎥' : '  ';
     const title     = (e.subject || '(no title)').slice(0, 45);
     const organizer = (e.organizer?.emailAddress?.name || '').slice(0, 20);
     const loc       = (e.location?.displayName || '').slice(0, 20);
-    console.log(`${fmtCalDt(e, 'start').padEnd(28)}  ${online}  ${title}  (${organizer})${loc ? `  @ ${loc}` : ''}`);
+    console.log(`${fmtCalDt(e, 'start').padEnd(CAL_DT_WIDTH)}  ${online}  ${title}  (${organizer})${loc ? `  @ ${loc}` : ''}`);
   }
 }
 
@@ -917,12 +959,16 @@ async function listMemberTeams(token) {
   const teams = [];
   let next = '/me/memberOf';
   let params = { $select: 'id,displayName,description,resourceProvisioningOptions', $top: 999 };
+  const seen = new Set();
   while (next) {
     const page = await graphGet(next, token, params);
     for (const g of page.value || [])
       if (Array.isArray(g.resourceProvisioningOptions) && g.resourceProvisioningOptions.includes('Team')) teams.push(g);
     const nl = page['@odata.nextLink'];
-    next = nl ? nl.replace(GRAPH_BASE, '') : null;
+    // graphGet prepends GRAPH_BASE, so only a link under it can be followed; a repeated one would loop forever.
+    if (nl && (!nl.startsWith(GRAPH_BASE + '/') || seen.has(nl))) throw new Error('Unexpected @odata.nextLink from /me/memberOf: not under ' + GRAPH_BASE + ' or repeated');
+    if (nl) seen.add(nl);
+    next = nl ? nl.slice(GRAPH_BASE.length) : null;
     params = {};
   }
   return teams;
@@ -939,11 +985,11 @@ async function cmdTeams(args) {
     const data  = await graphGet('/me/chats', token, { $top: limit, $expand: 'lastMessagePreview' });
     const chats = data.value || [];
     if (args.json) { console.log(JSON.stringify(chats, null, 2)); return; }
-    console.log(`\n${'Chat ID'.padEnd(50)}  ${'Type'.padEnd(10)}  Last msg            Topic`);
+    console.log(`\n${'Chat ID'.padEnd(50)}  ${'Type'.padEnd(10)}  ${'Last msg'.padEnd(UTC_DT_WIDTH)}  Topic`);
     console.log('─'.repeat(80));
     for (const c of chats) {
       const last = c.lastMessagePreview?.createdDateTime || c.lastUpdatedDateTime || '';
-      console.log(`${(c.id || '').padEnd(50)}  ${(c.chatType || '').padEnd(10)}  ${fmtDt(last).padEnd(18)}  ${c.topic || '(direct message)'}`);
+      console.log(`${(c.id || '').padEnd(50)}  ${(c.chatType || '').padEnd(10)}  ${fmtDt(last).padEnd(UTC_DT_WIDTH)}  ${c.topic || '(direct message)'}`);
     }
     return;
   }
@@ -1027,7 +1073,7 @@ async function cmdTeams(args) {
       const data = await graphGet('/me/joinedTeams', token, { $select: 'id,displayName,description' });
       teams = data.value || [];
     } catch (e) {
-      if (!/403|Forbidden/.test(e.message)) throw e;
+      if (e.statusCode !== 403) throw e;
       teams = await listMemberTeams(token);
     }
     if (args.json) { console.log(JSON.stringify(teams, null, 2)); return; }
@@ -1093,7 +1139,7 @@ async function cmdChannels(args) {
   if (args.replies) {
     // --replies MSG_ID  →  replies to a specific channel message
     const data = await graphGet(`/teams/${args.teamId}/channels/${args.channelId}/messages/${args.replies}/replies`, token, { $top: limit });
-    const reps = data.value || [];
+    const reps = (data.value || []).filter(m => m.messageType !== 'unknownFutureValue' && !m.deletedDateTime);
     if (args.json) { console.log(JSON.stringify(reps, null, 2)); return; }
     console.log(`\nReplies to message ${args.replies.slice(0, 20)}...:`);
     console.log('─'.repeat(60));
@@ -1195,7 +1241,7 @@ async function printMeetingInsights(token, oid, meetingId, args) {
 
   for (const ai of full) {
     console.log(`\n${'═'.repeat(60)}`);
-    console.log(`AI Insight ${ai.id || ''}  (${fmtDt(ai.createdDateTime)})`);
+    console.log(`AI Insight ${ai.id || ''}  (${fmtLocalDt(ai.createdDateTime)})`);
 
     const notes = ai.meetingNotes || [];
     if (notes.length) {
@@ -1221,7 +1267,7 @@ async function printMeetingInsights(token, oid, meetingId, args) {
     if (mentions.length) {
       console.log('\nMentions:');
       for (const m of mentions)
-        console.log(`  @ ${fmtDt(m.eventDateTime)} ${m.speaker?.user?.displayName || ''}: ${(m.transcriptUtterance || '').slice(0, 200)}`);
+        console.log(`  @ ${fmtLocalDt(m.eventDateTime)} ${m.speaker?.user?.displayName || ''}: ${(m.transcriptUtterance || '').slice(0, 200)}`);
     }
   }
 }
@@ -1318,7 +1364,7 @@ async function cmdTranscripts(args) {
               console.log('No transcripts available for this meeting.');
             } else {
               for (const t of transcripts)
-                console.log(`Transcript ID: ${t.id}  Created: ${fmtDt(t.createdDateTime)}`);
+                console.log(`Transcript ID: ${t.id}  Created: ${fmtLocalDt(t.createdDateTime)}`);
             }
           } catch (e3) {
             console.log(`Transcripts error: ${e3.message}`);
@@ -1332,7 +1378,7 @@ async function cmdTranscripts(args) {
     console.log(`\nOnline meetings (${startDate} – ${endDate}):`);
     console.log('─'.repeat(80));
     for (const e of events)
-      console.log(`  ${fmtCalDt(e, 'start').padEnd(28)}  ${e.subject || '(no title)'}`);
+      console.log(`  ${fmtCalDt(e, 'start').padEnd(CAL_DT_WIDTH)}  ${e.subject || '(no title)'}`);
     return;
   }
 
@@ -1343,7 +1389,7 @@ async function cmdTranscripts(args) {
     console.log(`\nTranscripts for meeting ${args.meeting.slice(0, 30)}...:`);
     console.log('─'.repeat(60));
     for (const t of transcripts)
-      console.log(`ID: ${t.id}  Created: ${fmtDt(t.createdDateTime)}`);
+      console.log(`ID: ${t.id}  Created: ${fmtLocalDt(t.createdDateTime)}`);
     return;
   }
 
@@ -1602,10 +1648,10 @@ async function cmdOnenote(args) {
     const notebooks = data.value || [];
     if (args.json) { console.log(JSON.stringify(notebooks, null, 2)); return; }
     if (!notebooks.length) { console.log('No notebooks found.'); return; }
-    console.log(`\n${'ID'.padEnd(36)}  ${'Modified'.padEnd(18)}  Name`);
+    console.log(`\n${'ID'.padEnd(36)}  ${'Modified'.padEnd(UTC_DT_WIDTH)}  Name`);
     console.log('─'.repeat(80));
     for (const nb of notebooks)
-      console.log(`${(nb.id || '').padEnd(36)}  ${fmtDt(nb.lastModifiedDateTime).padEnd(18)}  ${nb.displayName || 'N/A'}`);
+      console.log(`${(nb.id || '').padEnd(36)}  ${fmtDt(nb.lastModifiedDateTime).padEnd(UTC_DT_WIDTH)}  ${nb.displayName || 'N/A'}`);
     return;
   }
 
@@ -1628,10 +1674,10 @@ async function cmdOnenote(args) {
     if (args.json) { console.log(JSON.stringify(pages, null, 2)); return; }
     if (!pages.length) { console.log('No pages found.'); return; }
     console.log(`\nPages in section ${args.pages.slice(0, 20)}...:`);
-    console.log(`${'ID'.padEnd(36)}  ${'Modified'.padEnd(18)}  Title`);
+    console.log(`${'ID'.padEnd(36)}  ${'Modified'.padEnd(UTC_DT_WIDTH)}  Title`);
     console.log('─'.repeat(80));
     for (const p of pages)
-      console.log(`${(p.id || '').padEnd(36)}  ${fmtDt(p.lastModifiedDateTime).padEnd(18)}  ${p.title || '(untitled)'}`);
+      console.log(`${(p.id || '').padEnd(36)}  ${fmtDt(p.lastModifiedDateTime).padEnd(UTC_DT_WIDTH)}  ${p.title || '(untitled)'}`);
     return;
   }
 
@@ -1704,11 +1750,11 @@ async function cmdPlanner(args) {
     const tasks = (data.value || []).slice(0, limit);
     if (args.json) { console.log(JSON.stringify(tasks, null, 2)); return; }
     if (!tasks.length) { console.log('No tasks assigned to you.'); return; }
-    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(16)}  Title`);
+    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(UTC_DT_WIDTH)}  Title`);
     console.log('─'.repeat(80));
     for (const t of tasks) {
       const due = t.dueDateTime ? fmtDt(t.dueDateTime) : '';
-      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, 16)}  ${t.title || '(untitled)'}`);
+      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, UTC_DT_WIDTH)}  ${t.title || '(untitled)'}`);
     }
     return;
   }
@@ -1748,11 +1794,11 @@ async function cmdPlanner(args) {
     const tasks = (data.value || []).slice(0, limit);
     if (args.json) { console.log(JSON.stringify(tasks, null, 2)); return; }
     if (!tasks.length) { console.log('No tasks in this plan.'); return; }
-    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(16)}  Title`);
+    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(UTC_DT_WIDTH)}  Title`);
     console.log('─'.repeat(80));
     for (const t of tasks) {
       const due = t.dueDateTime ? fmtDt(t.dueDateTime) : '';
-      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, 16)}  ${t.title || '(untitled)'}`);
+      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, UTC_DT_WIDTH)}  ${t.title || '(untitled)'}`);
     }
     return;
   }
@@ -1850,6 +1896,8 @@ async function cmdTodo(args) {
 
 // ── CLI Parser ────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
+  // 'messages' is not in BOOL: `teams --messages CHAT_ID` takes a value. `channels ... --messages`
+  // still parses to true, because it is followed by another flag or ends the line.
   const BOOL = new Set(['json','unread','sites','chats','teamsList','contacts',
     'manager','reports','availability','notebooks','list','vtt','help','force',
     'plans','buckets','tasks','myTasks','lists','insights','expandReplies','members','recursive',
