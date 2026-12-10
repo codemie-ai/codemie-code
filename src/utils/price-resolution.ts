@@ -28,6 +28,16 @@ const SNAPSHOT_SUFFIX_PATTERN = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview)$/;
 const BEDROCK_VERSION_SUFFIX_PATTERN = /:\d+$/;
 
 /**
+ * A trailing Bedrock model revision with its optional version suffix (`-v1:0`, `-v1`) on an
+ * Anthropic Bedrock id (folded: `us-anthropic-claude-opus-4-7-v1:0`), the form the Bedrock provider
+ * emits (`toBedrockModelId`). LiteLLM keys some regional rows without it (`us.anthropic.claude-opus-4-7`),
+ * so it is stripped as a later lookup fallback, region kept. Limited to Anthropic ids: another
+ * vendor's `-v1` can be part of the model name.
+ */
+const BEDROCK_REVISION_SUFFIX_PATTERN = /-v\d+(?::\d+)?$/;
+const ANTHROPIC_BEDROCK_KEY_PATTERN = /(?:^|[-/])anthropic-/;
+
+/**
  * Matches a Claude id given in version-first order — `claude-<ver>-<family>[<rest>]`, where `ver`
  * is one or more dash-separated numeric segments and `family` is `opus`/`sonnet`/`haiku` — so it
  * can be reordered to the family-first form (`claude-<family>-<ver>[<rest>]`) the pricing table
@@ -91,10 +101,20 @@ function withoutSnapshot(key: string): string | null {
   return stripped === key ? null : stripped;
 }
 
-/** `key` with one trailing Bedrock version suffix (`:0`) stripped, or null when it carries none. */
-function withoutBedrockVersion(key: string): string | null {
-  const stripped = key.replace(BEDROCK_VERSION_SUFFIX_PATTERN, '');
-  return stripped === key ? null : stripped;
+/**
+ * `key`'s suffix-less forms, most specific first: one trailing Bedrock version suffix (`:0`)
+ * stripped, then, for an Anthropic Bedrock id, the whole revision (`-v1:0` or `-v1`) stripped.
+ * Empty when it carries neither.
+ */
+function withoutBedrockVersion(key: string): string[] {
+  const forms: string[] = [];
+  const withoutVersion = key.replace(BEDROCK_VERSION_SUFFIX_PATTERN, '');
+  if (withoutVersion !== key) forms.push(withoutVersion);
+  if (ANTHROPIC_BEDROCK_KEY_PATTERN.test(key)) {
+    const withoutRevision = key.replace(BEDROCK_REVISION_SUFFIX_PATTERN, '');
+    if (withoutRevision !== key && !forms.includes(withoutRevision)) forms.push(withoutRevision);
+  }
+  return forms;
 }
 
 /**
@@ -104,8 +124,10 @@ function withoutBedrockVersion(key: string): string | null {
  *      `bedrock/…` hits its own row (LiteLLM prices regional endpoints under their own keys).
  *   0a. The raw id with a trailing Bedrock version suffix (`:0`) removed, region kept — so
  *      `us.anthropic.claude-opus-4-6-v1:0` hits LiteLLM's regional row `us.anthropic.claude-opus-4-6-v1`
- *      (keyed without the suffix) instead of falling to the global base row. Tried after the raw
- *      id, so a row that really carries the suffix still wins.
+ *      (keyed without the suffix) instead of falling to the global base row. Then, for an Anthropic
+ *      Bedrock id, the whole revision (`-v1:0`) removed, so `us.anthropic.claude-opus-4-7-v1:0` (the
+ *      form the Bedrock provider emits) hits the regional row `us.anthropic.claude-opus-4-7`. Tried
+ *      after the raw id, so a row that really carries the suffix still wins.
  *   0b. The raw id after its last `/`, folded the same way — so a provider-prefixed regional id
  *      such as `bedrock/converse/eu.anthropic.…` hits LiteLLM's unprefixed geo row
  *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row. Its
@@ -126,15 +148,14 @@ function priceKeyCandidates(model: string): Array<{ key: string; match: PriceMat
   const raw = priceTableKey(model);
   const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: raw, match: 'exact' }];
   const rawWithoutVersion = withoutBedrockVersion(raw);
-  if (rawWithoutVersion) {
-    candidates.push({ key: rawWithoutVersion, match: 'exact' });
+  for (const key of rawWithoutVersion) {
+    candidates.push({ key, match: 'exact' });
   }
   const unprefixed = raw.slice(raw.lastIndexOf('/') + 1);
   if (unprefixed !== raw && unprefixed !== canonical) {
     candidates.push({ key: unprefixed, match: 'exact' });
-    const unprefixedWithoutVersion = withoutBedrockVersion(unprefixed);
-    if (unprefixedWithoutVersion && unprefixedWithoutVersion !== rawWithoutVersion) {
-      candidates.push({ key: unprefixedWithoutVersion, match: 'exact' });
+    for (const key of withoutBedrockVersion(unprefixed)) {
+      if (!rawWithoutVersion.includes(key)) candidates.push({ key, match: 'exact' });
     }
   }
   if (canonical !== raw) {
