@@ -40,6 +40,8 @@ const fixture = vi.hoisted((): LiteLlmPriceFile => ({
     'eu.anthropic.claude-haiku-4-5-20251001-v1:0': { input_cost_per_token: 1.1e-6, output_cost_per_token: 5.5e-6, mode: 'chat' },
     'global.anthropic.claude-haiku-4-5-20251001-v1:0': { input_cost_per_token: 1e-6, output_cost_per_token: 5e-6, mode: 'chat' },
     'claude-opus-4-6': { input_cost_per_token: 5e-6, output_cost_per_token: 2.5e-5, mode: 'chat' },
+    // Regional row keyed WITHOUT the Bedrock model-version suffix (`:0`), as LiteLLM ships some.
+    'us.anthropic.claude-opus-4-6-v1': { input_cost_per_token: 5.5e-6, output_cost_per_token: 2.75e-5, mode: 'chat' },
     'claude-3-5-sonnet': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, mode: 'chat' },
     'claude-3-7-sonnet-20250219': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, mode: 'chat' },
     'gpt-4o': { input_cost_per_token: 2.5e-6, output_cost_per_token: 1e-5, cache_read_input_token_cost: 1.25e-6, mode: 'chat' },
@@ -292,6 +294,38 @@ describe('resolvePrice', () => {
   it('resolves a converse/-prefixed geo id to its regional row, and a global id to the global rate', () => {
     expect(resolvePrice('converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0')!.perToken.input).toBe(1.1e-6);
     expect(resolvePrice('bedrock/converse/global.anthropic.claude-haiku-4-5-20251001-v1:0')!.perToken.input).toBe(1e-6);
+  });
+
+  it('resolves a regional Bedrock id with a :0 suffix to the regional row keyed without the suffix', () => {
+    const resolution = resolvePrice('us.anthropic.claude-opus-4-6-v1:0');
+    expect(resolution).not.toBeNull();
+    expect(resolution!.key).toBe('us-anthropic-claude-opus-4-6-v1');
+    expect(resolution!.perToken.input).toBe(5.5e-6);
+    expect(resolution!.match).toBe('exact');
+  });
+
+  it('resolves a bedrock/-prefixed regional id with a :0 suffix to the regional row', () => {
+    const resolution = resolvePrice('bedrock/us.anthropic.claude-opus-4-6-v1:0');
+    expect(resolution).not.toBeNull();
+    expect(resolution!.key).toBe('us-anthropic-claude-opus-4-6-v1');
+    expect(resolution!.perToken.input).toBe(5.5e-6);
+    expect(resolution!.match).toBe('exact');
+  });
+
+  it.each([
+    'anthropic.claude-opus-4-6-v1:0',
+    'apac.anthropic.claude-opus-4-6-v1:0',
+  ])('keeps %s on the global claude-opus-4-6 row when no regional row exists for it', (model) => {
+    const resolution = resolvePrice(model);
+    expect(resolution).not.toBeNull();
+    expect(resolution!.key).toBe('claude-opus-4-6');
+    expect(resolution!.perToken.input).toBe(5e-6);
+  });
+
+  it('prefers a row that literally carries the :0 suffix over the suffix-less fallback', () => {
+    const resolution = resolvePrice('us.anthropic.claude-sonnet-4-5-20250929-v1:0');
+    expect(resolution!.key).toBe('us-anthropic-claude-sonnet-4-5-20250929-v1:0');
+    expect(resolution!.perToken.input).toBe(3.3e-6);
   });
 
   it.each([

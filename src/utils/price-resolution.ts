@@ -21,6 +21,13 @@ import { normalizeModelName } from './model-normalizer.js';
 const SNAPSHOT_SUFFIX_PATTERN = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview)$/;
 
 /**
+ * A trailing Bedrock model-version suffix (`:0`, `:1`, ...) as emitted in ids such as
+ * `us.anthropic.claude-opus-4-6-v1:0`. LiteLLM keys some regional rows without it
+ * (`us.anthropic.claude-opus-4-6-v1`), so it is stripped once as a lookup fallback only.
+ */
+const BEDROCK_VERSION_SUFFIX_PATTERN = /:\d+$/;
+
+/**
  * Matches a Claude id given in version-first order — `claude-<ver>-<family>[<rest>]`, where `ver`
  * is one or more dash-separated numeric segments and `family` is `opus`/`sonnet`/`haiku` — so it
  * can be reordered to the family-first form (`claude-<family>-<ver>[<rest>]`) the pricing table
@@ -84,14 +91,25 @@ function withoutSnapshot(key: string): string | null {
   return stripped === key ? null : stripped;
 }
 
+/** `key` with one trailing Bedrock version suffix (`:0`) stripped, or null when it carries none. */
+function withoutBedrockVersion(key: string): string | null {
+  const stripped = key.replace(BEDROCK_VERSION_SUFFIX_PATTERN, '');
+  return stripped === key ? null : stripped;
+}
+
 /**
  * The ordered table keys tried for an observed id:
  *   0. The raw id itself, only folded to table-key form ({@link priceTableKey}: lowercase, dots to
  *      dashes) with no prefix stripping — so a Bedrock/Vertex id such as `us.anthropic.…` or
  *      `bedrock/…` hits its own row (LiteLLM prices regional endpoints under their own keys).
+ *   0a. The raw id with a trailing Bedrock version suffix (`:0`) removed, region kept — so
+ *      `us.anthropic.claude-opus-4-6-v1:0` hits LiteLLM's regional row `us.anthropic.claude-opus-4-6-v1`
+ *      (keyed without the suffix) instead of falling to the global base row. Tried after the raw
+ *      id, so a row that really carries the suffix still wins.
  *   0b. The raw id after its last `/`, folded the same way — so a provider-prefixed regional id
  *      such as `bedrock/converse/eu.anthropic.…` hits LiteLLM's unprefixed geo row
- *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row.
+ *      (`eu.anthropic.…`) and keeps its regional rate instead of falling to the global row. Its
+ *      own suffix-less form follows it, for the same reason as 0a.
  * Then, against its {@link canonicalizeModelId} form:
  *   1. Exact match — keeps distinct dated rows (e.g. `gpt-4o-2024-05-13`) authoritative.
  *   2. Exact match after stripping one trailing snapshot suffix — e.g. `claude-opus-4-6-20260205`
@@ -107,9 +125,17 @@ function priceKeyCandidates(model: string): Array<{ key: string; match: PriceMat
   const canonical = canonicalizeModelId(model);
   const raw = priceTableKey(model);
   const candidates: Array<{ key: string; match: PriceMatch }> = [{ key: raw, match: 'exact' }];
+  const rawWithoutVersion = withoutBedrockVersion(raw);
+  if (rawWithoutVersion) {
+    candidates.push({ key: rawWithoutVersion, match: 'exact' });
+  }
   const unprefixed = raw.slice(raw.lastIndexOf('/') + 1);
   if (unprefixed !== raw && unprefixed !== canonical) {
     candidates.push({ key: unprefixed, match: 'exact' });
+    const unprefixedWithoutVersion = withoutBedrockVersion(unprefixed);
+    if (unprefixedWithoutVersion && unprefixedWithoutVersion !== rawWithoutVersion) {
+      candidates.push({ key: unprefixedWithoutVersion, match: 'exact' });
+    }
   }
   if (canonical !== raw) {
     candidates.push({ key: canonical, match: 'exact' });
