@@ -101,8 +101,8 @@ describe('runUninstall - job ownership', () => {
     expect(harness.removeWorkingCopy).toHaveBeenCalledTimes(1);
     const output = harness.printed.join('\n');
     expect(output).toMatch(/kept.*not a CodeMie/i);
-    expect(output).toMatch(/The OS task \S+ was kept\./);
-    expect(output).not.toMatch(/OS job \S+ was removed/);
+    expect(output).toContain(`The OS task ${defaultSchedulerName(process.platform)} was kept.`);
+    expect(output).not.toMatch(/OS job .+ was removed/);
   });
 
   it('keeps a readable foreign job even when the settings file names it', async () => {
@@ -248,8 +248,8 @@ describe('runUninstall', () => {
     expect(code).toBe(0);
     const output = printed.join('\n');
     expect(output).toMatch(/The sync settings were removed\./);
-    expect(output).not.toMatch(/OS task \S+ was kept/);
-    expect(output).not.toMatch(/OS job \S+ was removed/);
+    expect(output).not.toMatch(/OS task .+ was kept/);
+    expect(output).not.toMatch(/OS job .+ was removed/);
   });
 
   it('does not claim settings were removed when only the OS job existed', async () => {
@@ -262,7 +262,7 @@ describe('runUninstall', () => {
     await runUninstall(deps);
 
     const output = printed.join('\n');
-    expect(output).toMatch(/The OS job \S+ was removed\./);
+    expect(output).toContain(`The OS job ${defaultSchedulerName(process.platform)} was removed.`);
     expect(output).not.toMatch(/settings were removed/);
   });
 
@@ -277,7 +277,7 @@ describe('runUninstall', () => {
 
     const output = printed.join('\n');
     expect(output).toMatch(/local git working copy was removed/);
-    expect(output).not.toMatch(/OS job \S+ was removed|OS task|settings were removed/);
+    expect(output).not.toMatch(/OS job .+ was removed|OS task|settings were removed/);
   });
 
   it('keeps both last-sent markers and the run log (never calls anything related to them)', async () => {
