@@ -48,9 +48,9 @@ function file(name: string, text: string, mtime: Date = new Date('2026-11-24T12:
 
 const INSTALLATION_ID = 'install-0001';
 
-/** A build for `email`; `cap` is both sizes unless `max` names the limit apart. */
-async function build(email = 'A.B@example.com', cap?: number, max: number | undefined = cap, installationId = INSTALLATION_ID) {
-  const input = { window: WINDOW, email, baseName: exportBaseName(email, NOW, installationId) };
+/** A build for `email` over `window`; `cap` is both sizes unless `max` names the limit apart. */
+async function build(email = 'A.B@example.com', cap?: number, max: number | undefined = cap, installationId = INSTALLATION_ID, window = WINDOW) {
+  const input = { window, email, baseName: exportBaseName(email, NOW, installationId) };
   return cap === undefined ? buildOtlpFiles(input) : buildOtlpFiles(input, { build: cap, max: max! });
 }
 
@@ -230,26 +230,26 @@ describe('buildOtlpFiles', () => {
 
   describe('a session that cannot be read', () => {
     /** A folder "file" that is a directory: its read fails on every platform. */
-    function unreadable(name: string): void {
+    function unreadable(name: string, mtime: Date = new Date('2026-11-24T12:00:00.000Z')): void {
       mkdirSync(join(folder(), name), { recursive: true });
-      const mtime = new Date('2026-11-24T12:00:00.000Z');
       utimesSync(join(folder(), name), mtime, mtime);
     }
 
-    it('is left out for this run and named in the warning, the good session beside it is built', async () => {
-      unreadable('bad.hooks.jsonl');
+    /** A window reaching back 40 days from `NOW`. */
+    const WIDE = { from: new Date(NOW.getTime() - 40 * 86_400_000), to: NOW, label: 'wide' };
+
+    it('a stream that is not a regular file: its session left out with the marker not kept, the good session beside it built', async () => {
+      unreadable('bad.otel_logs.jsonl');
       file('good.hooks.jsonl', 'good\n');
 
       const reports = (await build())!;
 
       expect(reports.map((report) => gunzipSync(report.bytes).toString('utf-8'))).toEqual(['good\n']);
-      expect(reports.warning).toMatch(
-        /^OTLP files built without 1 session, the marker stays and the next run tries them again: bad \(/
-      );
-      expect(reports.leftOut).toBeUndefined();
+      expect(reports.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: bad (bad.otel_logs.jsonl is not a file)');
+      expect(reports.warning).toBeUndefined();
     });
 
-    it('a line above the cap and an unreadable file beside a good one: the first in leftOut, the second in the warning', async () => {
+    it('a line above the cap and a stream that is not a file beside a good one: both in leftOut, the line first', async () => {
       file('big.hooks.jsonl', hexLines('big', 1));
       unreadable('bad.hooks.jsonl');
       file('ok.hooks.jsonl', 'ok\n');
@@ -257,42 +257,38 @@ describe('buildOtlpFiles', () => {
       const reports = (await build('A.B@example.com', 50))!;
 
       expect(reports.map((report) => gunzipSync(report.bytes).toString('utf-8'))).toEqual(['ok\n']);
-      expect(reports.leftOut).toMatch(/^OTLP files built without 1 session: big \(Export size \d+ bytes exceeds limit of 50 bytes\)$/);
-      expect(reports.warning).toMatch(
-        /^OTLP files built without 1 session, the marker stays and the next run tries them again: bad \(/
+      expect(reports.leftOut).toMatch(
+        /^OTLP files built without 1 session: big \(Export size \d+ bytes exceeds limit of 50 bytes\); OTLP files built without 1 session, the marker is not kept for them: bad \(bad\.hooks\.jsonl is not a file\)$/
       );
+      expect(reports.warning).toBeUndefined();
     });
 
-    it('five unreadable sessions: the warning names the first three in order, then the count of the rest', async () => {
+    it('five sessions with a stream that is not a file: leftOut names the first three in order, then the count of the rest', async () => {
       for (const id of ['s1', 's2', 's3', 's4', 's5']) unreadable(`${id}.hooks.jsonl`);
 
       const reports = (await build())!;
 
       expect(reports).toHaveLength(0);
-      expect(reports.warning).toMatch(
-        /^OTLP files built without 5 sessions, the marker stays and the next run tries them again: s1 \(.+\), s2 \(.+\), s3 \(.+\), and 2 more$/
-      );
-      expect(reports.warning).not.toContain('s4');
-      expect(reports.leftOut).toBeUndefined();
+      expect(reports.leftOut).toMatch(/^OTLP files built without 5 sessions, the marker is not kept for them: s1 \(.+\), s2 \(.+\), s3 \(.+\), and 2 more$/);
+      expect(reports.leftOut).not.toContain('s4');
+      expect(reports.warning).toBeUndefined();
     });
 
-    it('edge: a session with a line above the cap and an unreadable file → the read fails first: named in the warning', async () => {
+    it('edge: a session with a line above the cap and a stream that is not a file → named in the marker-not-kept text', async () => {
       file('mix.hooks.jsonl', hexLines('mix', 1));
       unreadable('mix.otel_logs.jsonl');
 
       const reports = (await build('A.B@example.com', 50))!;
 
-      expect(reports.warning).toMatch(
-        /^OTLP files built without 1 session, the marker stays and the next run tries them again: mix \(/
-      );
-      expect(reports.leftOut).toBeUndefined();
+      expect(reports.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: mix (mix.otel_logs.jsonl is not a file)');
+      expect(reports.warning).toBeUndefined();
     });
 
-    it('edge: left out at one run and readable at the next → a warning at the first, built at the next', async () => {
+    it('edge: a stream that is not a file at one run and readable at the next → named in leftOut at the first, built at the next', async () => {
       unreadable('bad.hooks.jsonl');
       const first = (await build())!;
-      expect(first.warning).toMatch(/^OTLP files built without 1 session, the marker stays and the next run tries them again: bad /);
-      expect(first.leftOut).toBeUndefined();
+      expect(first.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: bad (bad.hooks.jsonl is not a file)');
+      expect(first.warning).toBeUndefined();
 
       rmSync(join(folder(), 'bad.hooks.jsonl'), { recursive: true });
       file('bad.hooks.jsonl', 'bad\n');
@@ -317,7 +313,7 @@ describe('buildOtlpFiles', () => {
       expect(reports.warning).toMatch(/^OTLP files built without 1 session, the marker stays and the next run tries them again: bad \(/);
     });
 
-    it('edge: a stat that fails in a session outside the window → the session skipped, no warning', async () => {
+    it('edge: a stat that fails in a session whose other stream is outside the window → left out with the marker not kept', async () => {
       const before = new Date('2026-11-20T00:00:00.000Z');
       file('old.hooks.jsonl', 'old-hook\n', before);
       file('old.otel_logs.jsonl', 'x\n', before);
@@ -329,10 +325,11 @@ describe('buildOtlpFiles', () => {
       const reports = (await build())!;
 
       expect(reports.map((report) => gunzipSync(report.bytes).toString('utf-8'))).toEqual(['good\n']);
+      expect(reports.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: old (i/o error)');
       expect(reports.warning).toBeUndefined();
     });
 
-    it('edge: a stat that fails for the one stream of a session → the window cannot be judged: skipped, no warning', async () => {
+    it('edge: a stat that fails for the one stream of a session → left out with the marker not kept', async () => {
       file('lone.hooks.jsonl', 'lone-hook\n');
       file('good.hooks.jsonl', 'good\n');
       beforeStat = (path) => {
@@ -342,6 +339,7 @@ describe('buildOtlpFiles', () => {
       const reports = (await build())!;
 
       expect(reports.map((report) => gunzipSync(report.bytes).toString('utf-8'))).toEqual(['good\n']);
+      expect(reports.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: lone (i/o error)');
       expect(reports.warning).toBeUndefined();
     });
 
@@ -351,8 +349,75 @@ describe('buildOtlpFiles', () => {
 
       const reports = (await build())!;
 
-      expect(reports.warning).toContain('bad (bad.otel_logs.jsonl is not a file)');
-      expect(reports.warning).not.toMatch(/[\\/]bad\.otel_logs\.jsonl/);
+      expect(reports.leftOut).toContain('bad (bad.otel_logs.jsonl is not a file)');
+      expect(reports.leftOut).not.toMatch(/[\\/]bad\.otel_logs\.jsonl/);
+      expect(reports.warning).toBeUndefined();
+    });
+
+    it('edge: a read that fails in a session whose newest file is 30 days old → left out with the marker not kept', async () => {
+      file('aged.hooks.jsonl', 'aged\n', new Date(NOW.getTime() - 30 * 86_400_000));
+      beforeRead = (path) => {
+        if (path.endsWith('aged.hooks.jsonl')) throw new Error('open failed');
+      };
+
+      const reports = (await build('A.B@example.com', undefined, undefined, INSTALLATION_ID, WIDE))!;
+
+      expect(reports.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: aged (open failed)');
+      expect(reports.warning).toBeUndefined();
+    });
+
+    it('edge: a read that fails in a session whose newest file is 30 days less 1 ms old → named in the warning', async () => {
+      file('young.hooks.jsonl', 'young\n', new Date(NOW.getTime() - 30 * 86_400_000 + 1));
+      beforeRead = (path) => {
+        if (path.endsWith('young.hooks.jsonl')) throw new Error('open failed');
+      };
+
+      const reports = (await build('A.B@example.com', undefined, undefined, INSTALLATION_ID, WIDE))!;
+
+      expect(reports.warning).toBe(
+        'OTLP files built without 1 session, the marker stays and the next run tries them again: young (open failed)'
+      );
+      expect(reports.leftOut).toBeUndefined();
+    });
+
+    it('edge: a stat that fails in a session whose other stream is inside the window and 31 days old → the marker not kept', async () => {
+      file('aged.hooks.jsonl', 'aged\n', new Date(NOW.getTime() - 31 * 86_400_000));
+      file('aged.otel_logs.jsonl', 'x\n', new Date(NOW.getTime() - 31 * 86_400_000));
+      beforeStat = (path) => {
+        if (path.endsWith('aged.otel_logs.jsonl')) throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+      };
+
+      const reports = (await build('A.B@example.com', undefined, undefined, INSTALLATION_ID, WIDE))!;
+
+      expect(reports.leftOut).toBe('OTLP files built without 1 session, the marker is not kept for them: aged (i/o error)');
+      expect(reports.warning).toBeUndefined();
+    });
+
+    it('edge: a line above the cap in a session whose newest file is 31 days old → left out by its size', async () => {
+      file('big.hooks.jsonl', hexLines('big', 1), new Date(NOW.getTime() - 31 * 86_400_000));
+
+      const reports = (await build('A.B@example.com', 50, 50, INSTALLATION_ID, WIDE))!;
+
+      expect(reports.leftOut).toMatch(/^OTLP files built without 1 session: big \(Export size \d+ bytes exceeds limit of 50 bytes\)$/);
+      expect(reports.warning).toBeUndefined();
+    });
+
+    it('edge: four sessions whose one stream cannot be stat-ed → the first three named, then the count of the rest', async () => {
+      for (const id of ['a', 'b', 'c', 'd']) file(`${id}.hooks.jsonl`, `${id}\n`);
+      beforeStat = (path) => {
+        if (path.endsWith('.hooks.jsonl')) throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+      };
+
+      const reports = (await build())!;
+
+      expect(reports.leftOut).toBe('OTLP files built without 4 sessions, the marker is not kept for them: a (i/o error), b (i/o error), c (i/o error), and 1 more');
+      expect(reports.warning).toBeUndefined();
+    });
+
+    it('edge: a session with a stream that is not a file, outside the window → no piece and no word: null', async () => {
+      unreadable('old.hooks.jsonl', new Date('2026-11-20T00:00:00.000Z'));
+
+      expect(await build()).toBeNull();
     });
 
     it('edge: a line above the cap in the first stream and a later stream whose open fails → left out by its size', async () => {

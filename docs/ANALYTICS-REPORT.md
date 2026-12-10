@@ -609,8 +609,8 @@ the attachment name `codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date
 (the email slug is lowercased and the machine hash added for sync only — the interactive
 `--export` naming is unchanged). A run on a machine with the
 [local folder](ANALYTICS-SYNC.md#the-local-folder) also sends its OTLP files, one request per
-file, before the report. Existing downstream Power Automate flows and harvesting keep working
-unchanged. The marker moves to the run's start time only after the webhook returns a 2xx.
+file, before the report. The message shape is unchanged; a flow or a harvester that matches the
+attachment by its name must accept the machine-hash segment `-<8 hex>-`. The marker moves to the run's start time only after the webhook returns a 2xx.
 No sessions in the window sends nothing and leaves the marker untouched. The export has the
 same 70 MB ceiling as `--export json`; an export larger than that, a failed/unreachable
 webhook, or missing settings/identity are all logged and failed without moving the marker,
@@ -628,7 +628,8 @@ redacted:
 ```
 
 `setup` covers missing/invalid settings and identity errors; `export` covers a report-build
-failure or the 70 MB ceiling (the detail carries the size); `send` covers any other webhook
+failure or the 70 MB ceiling (the detail carries the size) — when the other part of the run
+was delivered, the detail carries `(sent …)`; `send` covers any other webhook
 delivery failure. `run` exits non-zero on `fail`, zero on `ok`/`skip`, and never throws.
 
 ### `status`

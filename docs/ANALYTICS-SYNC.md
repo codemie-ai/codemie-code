@@ -465,11 +465,13 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | `ok sent <n> files <total bytes> target=…` | The target accepted every file of the run: the OTLP files and the report. | Nothing. |
 | `ok sent … (warning: 1 session record left out, fix or remove it: <path> (<why>)) target=…` | A session record is broken (not a JSON object, or its `agentName` is not text). The other sessions were delivered. | Fix or remove the file named. |
 | `ok sent … (warning: OTLP files built without 1 session: <id> (Export size … exceeds limit …)) target=…` | One line of that session is above 70 MB by itself. The session is left out; the others were delivered. | Nothing: no run can send it. |
-| `ok sent … (warning: OTLP files built without 1 session, the marker stays and the next run tries them again: <id> (<why>)) target=…` | A file of that session could not be read. The session is left out of this run and the others were delivered; the marker stays, so the next run covers this period again. | If it repeats, look at that session's files in `~/.codemie/analytics/sessions/` and fix or remove the one named. |
+| `ok sent … (warning: OTLP files built without 1 session, the marker stays and the next run tries them again: <id> (<why>)) target=…` | A file of that session could not be read. The session is left out of this run and the others were delivered; the marker stays, so the next run covers this period again — for as long as the session's newest file is younger than 30 days. | If it repeats, look at that session's files in `~/.codemie/analytics/sessions/` and fix or remove the one named. |
+| `… (warning: OTLP files built without 1 session, the marker is not kept for them: <id> (<why>)) target=…` | That session is left out and the run does not wait for it: one of its files is not a regular file; or a file of it could not be read or checked and its newest file is 30 days old or older; or a file check failed and its other files do not put it inside the window. The others were delivered. A session whose file check keeps failing is named at every run. | Look at that session's files in `~/.codemie/analytics/sessions/` and fix or remove the one named. |
 | `skip no sessions in window … target=…` | There were no CodeMie sessions in the window. | Nothing. Nothing was sent, and the next run covers this period too. |
 | `fail setup No sync identity configured …` | No email in the CodeMie CLI config or in git. | Run `codemie profile login`, or `git config --global user.email you@example.com`, then run install again. |
 | `fail setup No sync target configured …` | This machine has nowhere to send to. | Run the install command again. |
-| `fail export …` | The report could not be built, or it is above the 70 MB limit. | Run `codemie analytics --last 1d` by hand to see why. See [Export size limit](#export-size-limit). |
+| `fail export OTLP files not built, … (sent …) … target=…` / `fail export JSON report not built, … (sent …) … target=…` | A whole part of the run could not be built. What was built was delivered, the marker stays, so the next run covers this period again, and the run exits non-zero. The same `(warning: …)` parts as on an `ok sent` line can follow `(sent …)`. | For the report, run `codemie analytics --last 1d` by hand to see why. For the OTLP files, check that `~/.codemie/analytics/sessions/` can be read. |
+| `fail export …` | The report could not be built, or it is above the 70 MB limit; or no file could be built at all, and the line names what was not built or the session that was not read. | For the report, run `codemie analytics --last 1d` by hand to see why; see [Export size limit](#export-size-limit). For a session, look at its files in `~/.codemie/analytics/sessions/`. |
 | `fail export The installation id in <path> is empty …` / `… cannot be read …` | The file the names of the delivered files rest on cannot be used. Nothing was sent and the marker stayed. | Remove the file named; the next run makes a new id. |
 | `ok local folder turned on: …` / `warn local folder not turned on: …` | A scheduled run tried, once, to switch an earlier install to [the local folder](#an-install-made-by-an-earlier-cli). | Nothing for `ok`. For `warn`, run the lead's `sync install` line in a terminal. |
 | `fail send … target=webhook` | The webhook refused the request, or the network failed. | The next run retries the whole gap. If it keeps failing, the flow may be off or its URL rotated; ask your team lead. |
@@ -514,8 +516,11 @@ trigger allows **Anyone**, and that you copied the whole URL.
 6. **Deliver**: one HTTPS POST per file to the webhook (5-minute timeout, no redirects), and/or
    one commit and push to the repository.
 7. **Record** the run's start time in that target's marker, only after it accepted every file
-   of a run that built all of them. A part that could not be built does not hold the rest
-   back: the rest is delivered with a warning and the marker stays.
+   of a run that built all of them. A whole part that could not be built — the OTLP files or
+   the report — does not hold the rest back: the rest is delivered, the marker stays, and the
+   run is logged as `fail export` and exits non-zero. A session that could not be read is left
+   out with a warning; the marker stays for it only while its newest file is younger than 30
+   days.
 8. **Log** one line per target.
 
 A failed run exits non-zero, so the OS scheduler records it. It doesn't retry: the next run

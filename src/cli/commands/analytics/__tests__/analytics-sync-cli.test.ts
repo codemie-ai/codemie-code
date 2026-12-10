@@ -286,6 +286,7 @@ describe('analytics sync CLI wiring — subcommand dispatch', () => {
     await parse(['sync', 'run']);
 
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
+    expect(switchMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);
   });
 
@@ -294,6 +295,7 @@ describe('analytics sync CLI wiring — subcommand dispatch', () => {
     await parse(['sync', 'run', '--scheduled']);
 
     expect(runSyncMock).toHaveBeenCalledWith({ fake: 'sync-deps' });
+    expect(switchMock).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(0);
   });
 

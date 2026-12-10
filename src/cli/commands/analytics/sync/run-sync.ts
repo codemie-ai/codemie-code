@@ -18,10 +18,13 @@
  *   `<ISO> ok sent <name> <bytes> target=<id>` (one file), `<ISO> ok sent <n> files <total bytes> target=<id>`
  *   `<ISO> skip <reason> target=<id>`
  *   `<ISO> fail <setup|export|send> <redacted detail> target=<id>`
- * An `ok sent` line carries ` (warning: <what>)` for a part of the run not built (a folder or a session file that could
- * not be read, a report that could not be built) and for what no run can build (left out and named), before the
- * marker's own warning; a `skip` line carries the second alone; a run with no file and such a part not built is
- * `fail export`.
+ *   `<ISO> fail export <part> not built, …: <error> (sent <what the ok line names>) (warning: …) target=<id>`, the
+ *   same ` (warning: …)` parts as an `ok sent` line
+ * A whole part not built (the OTLP files or the JSON report, its builder having thrown) fails the target: what was
+ * built is delivered and the line is the last shape above. An `ok sent` line carries ` (warning: <what>)` for a session
+ * file that could not be read (the marker stays) and for what the run leaves out and names without keeping the marker
+ * for it (a run that delivers moves the marker when nothing else keeps it), before the marker's own warning; a `skip`
+ * line carries the second alone; a run with no file and a part not built or a session not read is `fail export`.
  * A setup failure resolved before any target is chosen (no settings file, no configured
  * target, no resolvable identity) carries no ` target=<id>` suffix and counts for every
  * target in `status`; a target whose own marker cannot be read fails `setup` with its
@@ -31,8 +34,8 @@
  * `ExportTooLargeError` (its message carries the byte count), else `send`; a git delivery
  * failure is `send`, with its detail carrying {@link gitHint}, but for a file too large, `export` as for the webhook.
  * A name that cannot be built (the installation id empty or unreadable) fails that target's files `export`. The
- * marker for a target only moves (to the run's `now()`) after that target's delivery resolves and no part of the run
- * was left unbuilt — never on `skip` or `fail`. A marker write that fails after delivery keeps the `ok sent` outcome
+ * marker for a target only moves (to the run's `now()`) after that target's delivery resolves with no part not built
+ * and no session not read — never on `skip` or `fail`. A marker write that fails after delivery keeps the `ok sent` outcome
  * (exit 0 for that target) with a warning suffix; a run-log append that fails is ignored.
  */
 import { appendFile, chmod, mkdir } from 'fs/promises';
@@ -141,7 +144,8 @@ function configuredTargets(settings: SyncSettings): TargetId[] {
 }
 
 /** Run one target end to end: its own window, report build, delivery and marker move, each
- * resulting in exactly one `emit`. Returns whether the target failed. */
+ * resulting in exactly one `emit`. The marker moves only when no part was left unbuilt and no session unread. Returns
+ * whether the target failed: a delivery of a run with a part not built fails it. */
 async function runTarget(
   deps: SyncDeps,
   now: Date,
@@ -184,27 +188,32 @@ async function runTarget(
     return true;
   }
 
-  // A part of the run not built keeps the marker, so the next run covers this window again.
-  const markerWarning = files.warning === undefined ? await moveMarker(deps, target, now) : '';
-  await emit(deps, now, ...filesLine(files, window.label, markerWarning), target);
-  return false;
+  // A part not built or a session not read keeps the marker, so the next run covers this window again.
+  const keepMarker = files.notBuilt !== undefined || files.warning !== undefined;
+  const markerWarning = keepMarker ? '' : await moveMarker(deps, target, now);
+  const [outcome, rest] = filesLine(files, window.label, markerWarning);
+  await emit(deps, now, outcome, rest, target);
+  return outcome === 'fail';
 }
 
 /**
- * The outcome and text of a target's line for its built files: with none, `fail export` when a part was not built,
- * else `skip`; with some, `ok sent`, `markerWarning` last. A part not built and what was left out are named as warnings.
+ * The outcome and text of a target's line for its built files. With none: `fail export <notBuilt>; <warning>` when
+ * either is set, else `skip`, the `leftOut` warning after. With some: `fail export <notBuilt> (sent …)` when a part was
+ * not built, else `ok sent …`; the `warning` and `leftOut` warnings after, `markerWarning` last.
  */
 function filesLine(files: SyncFiles, windowLabel: string, markerWarning = ''): [Outcome, string] {
-  const notBuilt = files.warning === undefined ? '' : ` (warning: ${files.warning})`;
+  const notRead = files.warning === undefined ? '' : ` (warning: ${files.warning})`;
   const leftOut = files.leftOut === undefined ? '' : ` (warning: ${files.leftOut})`;
   if (files.length === 0) {
-    return files.warning === undefined
+    const failed = [files.notBuilt, files.warning].filter((text): text is string => text !== undefined);
+    return failed.length === 0
       ? ['skip', `no sessions in window ${windowLabel}${leftOut}`]
-      : ['fail', `export ${files.warning}${leftOut}`];
+      : ['fail', `export ${failed.join('; ')}${leftOut}`];
   }
   const total = files.reduce((sum, file) => sum + file.bytes.length, 0);
   const sent = files.length === 1 ? `${files[0].fileName} ${total}` : `${files.length} files ${total}`;
-  return ['ok', `sent ${sent}${notBuilt}${leftOut}${markerWarning}`];
+  const head: [Outcome, string] = files.notBuilt === undefined ? ['ok', `sent ${sent}`] : ['fail', `export ${files.notBuilt} (sent ${sent})`];
+  return [head[0], `${head[1]}${notRead}${leftOut}${markerWarning}`];
 }
 
 /**
@@ -219,30 +228,30 @@ function leftOutRecordsText(records: LeftOutRecord[]): string {
 
 /**
  * One target's files: the OTLP files of the analytics folder, then the JSON report. A part that throws is not built
- * and is named in the answer's `warning`; the folder's own `warning` and `leftOut` are carried, and the session
+ * and is named in the answer's `notBuilt`; the folder's own `warning` and `leftOut` are carried, and the session
  * records the report left out are added to `leftOut`.
  */
 async function buildFiles(
   deps: SyncDeps,
   input: { window: SyncWindow; email: string; includeExternal: boolean; now: Date; baseName: string }
 ): Promise<SyncFiles> {
-  const warnings: string[] = [];
+  const notBuilt: string[] = [];
   let otlp: SyncFiles = [];
   try {
     otlp = (await deps.buildOtlpFiles(input)) ?? [];
   } catch (err) {
-    warnings.push(`OTLP files not built, the marker stays and the next run tries them again: ${errorMessage(err)}`);
+    notBuilt.push(`OTLP files not built, the marker stays and the next run tries them again: ${errorMessage(err)}`);
   }
-  if (otlp.warning !== undefined) warnings.push(otlp.warning);
   let built: SyncReportBuild | null = null;
   try {
     built = await deps.buildReport({ source: deps.source, ...input });
   } catch (err) {
-    warnings.push(`JSON report not built, the marker stays and the next run tries it again: ${errorMessage(err)}`);
+    notBuilt.push(`JSON report not built, the marker stays and the next run tries it again: ${errorMessage(err)}`);
   }
   const { leftOut: records = [], ...report } = built ?? { leftOut: [] };
   const files: SyncFiles = [...otlp, ...('fileName' in report ? [report] : [])];
-  if (warnings.length > 0) files.warning = warnings.join('; ');
+  if (notBuilt.length > 0) files.notBuilt = notBuilt.join('; ');
+  if (otlp.warning !== undefined) files.warning = otlp.warning;
   const leftOut = [...(otlp.leftOut === undefined ? [] : [otlp.leftOut]), ...(records.length === 0 ? [] : [leftOutRecordsText(records)])];
   if (leftOut.length > 0) files.leftOut = leftOut.join('; ');
   return files;

@@ -8,7 +8,7 @@ import { ExportTooLargeError, SyncGitError, SyncIdentityMissingError } from '@/u
 
 import { runSync } from '../run-sync.js';
 import type { SyncDeps, TargetId } from '../run-sync.js';
-import type { GitSettings, SyncReport, SyncSettings } from '../types.js';
+import type { GitSettings, SyncFiles, SyncReport, SyncSettings } from '../types.js';
 import type { AnalyticsSource } from '../../sources/types.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -187,7 +187,7 @@ describe('runSync', () => {
     expect(logged.some((line) => /fail export/.test(line) && line.endsWith(' target=webhook'))).toBe(true);
   });
 
-  it('the OTLP files not built → the JSON report alone is delivered with the warning, the marker kept', async () => {
+  it('the OTLP files not built → the JSON report alone is delivered, fail export naming what was sent, the marker kept, exit 1', async () => {
     const writeMarker = vi.fn(async () => {});
     const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
     const { deps, printed } = makeDeps({
@@ -198,12 +198,144 @@ describe('runSync', () => {
       writeMarker,
     });
 
-    expect(await runSync(deps)).toBe(0);
+    expect(await runSync(deps)).toBe(1);
 
     expect(deliver).toHaveBeenCalledWith('webhook', BASE_SETTINGS, 'Jane.Doe@x.com', expect.anything());
     expect([...deliver.mock.calls[0][3]]).toEqual([REPORT]);
-    expect(printed[0]).toContain(`ok sent ${REPORT.fileName} ${REPORT.bytes.length} (warning: OTLP files not built`);
+    expect(printed[0]).toBe(
+      `${NOW.toISOString()} fail export OTLP files not built, the marker stays and the next run tries them again: folder unreadable (sent ${REPORT.fileName} ${REPORT.bytes.length}) target=webhook`
+    );
     expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  /** Two OTLP files of 1024 bytes each, as the folder's builder answers. */
+  const twoOtlpFiles = (extra: { warning?: string; leftOut?: string } = {}): SyncFiles =>
+    Object.assign(
+      [
+        { fileName: 'a.part-01-of-02.otlp.jsonl.gz', bytes: Buffer.alloc(1024), contentType: 'application/gzip' },
+        { fileName: 'a.part-02-of-02.otlp.jsonl.gz', bytes: Buffer.alloc(1024), contentType: 'application/gzip' },
+      ],
+      extra
+    );
+
+  it('the JSON report not built beside two OTLP files → the two delivered, fail export naming what was sent, exit 1', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      buildReport: async () => {
+        throw new Error('aggregate failed');
+      },
+      buildOtlpFiles: async () => twoOtlpFiles(),
+      deliver,
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver.mock.calls[0][3].map((file) => file.fileName)).toEqual(['a.part-01-of-02.otlp.jsonl.gz', 'a.part-02-of-02.otlp.jsonl.gz']);
+    expect(printed).toEqual([
+      `${NOW.toISOString()} fail export JSON report not built, the marker stays and the next run tries it again: aggregate failed (sent 2 files 2048) target=webhook`,
+    ]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('a session not read beside built files → ok sent with the warning, exit 0, the marker kept', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => twoOtlpFiles({ warning: 'W', leftOut: 'L' }),
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed).toEqual([`${NOW.toISOString()} ok sent 3 files 2055 (warning: W) (warning: L) target=webhook`]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('no file built and a session left out → skip with the warning, exit 0, the marker kept', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const { deps, printed } = makeDeps({
+      buildReport: async () => null,
+      buildOtlpFiles: async () => Object.assign([], { leftOut: 'L' }),
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed).toEqual([`${NOW.toISOString()} skip no sessions in window 2026-10-22-to-2026-10-29 (warning: L) target=webhook`]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('edge: both builders throw → nothing delivered, one fail export line naming both, exit 1', async () => {
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      buildReport: async () => {
+        throw new Error('aggregate failed');
+      },
+      deliver,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver).not.toHaveBeenCalled();
+    expect(printed).toEqual([
+      `${NOW.toISOString()} fail export OTLP files not built, the marker stays and the next run tries them again: folder unreadable; ` +
+        'JSON report not built, the marker stays and the next run tries it again: aggregate failed target=webhook',
+    ]);
+  });
+
+  it('edge: a part not built with two targets → both delivered, two fail export lines, no marker, exit 1', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const deliver = vi.fn<SyncDeps['deliver']>(async () => {});
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => BOTH_SETTINGS,
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      deliver,
+      writeMarker,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(deliver.mock.calls.map((call) => call[0])).toEqual(['webhook', 'git']);
+    const line = `${NOW.toISOString()} fail export OTLP files not built, the marker stays and the next run tries them again: folder unreadable (sent ${REPORT.fileName} ${REPORT.bytes.length})`;
+    expect(printed).toEqual([`${line} target=webhook`, `${line} target=git`]);
+    expect(writeMarker).not.toHaveBeenCalled();
+  });
+
+  it('edge: a part not built and a delivery that throws → the fail send line alone, exit 1', async () => {
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => {
+        throw new Error('folder unreadable');
+      },
+      deliver: async () => {
+        throw new Error('connection refused');
+      },
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(printed).toEqual([`${NOW.toISOString()} fail send connection refused target=webhook`]);
+  });
+
+  it('edge: a part not built, a session not read and a session left out → fail export, the two warnings in that order', async () => {
+    const { deps, printed } = makeDeps({
+      buildReport: async () => {
+        throw new Error('aggregate failed');
+      },
+      buildOtlpFiles: async () => twoOtlpFiles({ warning: 'W-not-read', leftOut: 'L-left-out' }),
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(printed).toEqual([
+      `${NOW.toISOString()} fail export JSON report not built, the marker stays and the next run tries it again: aggregate failed (sent 2 files 2048) ` +
+        '(warning: W-not-read) (warning: L-left-out) target=webhook',
+    ]);
   });
 
   it('a move of the local spool that fails → the run goes on: ok sent, exit 0', async () => {
@@ -785,16 +917,16 @@ describe('runSync — the files of a run', () => {
     );
   });
 
-  it('a session file that cannot be read → sent with a warning, the marker kept', async () => {
+  it('a session stream that is not a file → sent, the session named, the marker moved, exit 0', async () => {
     folderSession('good', ['{"resourceLogs":[]}']);
     mkdirSync(join(folder(), 'bad.hooks.jsonl'));
     const at = new Date(NOW.getTime() - HOUR_MS);
     utimesSync(join(folder(), 'bad.hooks.jsonl'), at, at);
     const { deps, printed } = await harness();
 
-    await runSync(deps);
+    expect(await runSync(deps)).toBe(0);
 
-    expect(printed[0]).toContain(` ok sent 2 files ${deliveredSizes[0] + deliveredSizes[1]} (warning: OTLP files built without 1 session, the marker stays`);
-    expect(markers).toEqual([]);
+    expect(printed[0]).toContain(` ok sent 2 files ${deliveredSizes[0] + deliveredSizes[1]} (warning: OTLP files built without 1 session, the marker is not kept for them: `);
+    expect(markers).toEqual(['webhook']);
   });
 });
