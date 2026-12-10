@@ -26,6 +26,7 @@ import { stripClear } from '../../../agents/plugins/claude/session/strip-clear.j
 import { SESSION_ORIGIN } from '../../../agents/core/session/types.js';
 import { isCodexFamilyAgent } from './cost/codex-agent.js';
 import { isPiFamilyAgent, sessionAdapterKey } from './cost/pi-agent.js';
+import { isAgyFamilyAgent } from './cost/agy-agent.js';
 import { firstCodexUserText } from '../../../agents/plugins/codex/session/codex-user-prompt.js';
 import { collectCodexChildThreadIds } from '../../../agents/plugins/codex/session/codex-collab-links.js';
 import { firstPiUserText } from '../../../agents/plugins/pi/session/pi-user-prompt.js';
@@ -42,9 +43,10 @@ import {
   type PiToolCall,
 } from '../../../agents/plugins/pi/pi.types.js';
 import { COPILOT_CLI_AGENT_NAME, COPILOT_DESKTOP_AGENT_NAME } from '../../../agents/plugins/copilot-cli/copilot-cli.constants.js';
+import { stepTime, userPromptText, type AgyStep } from '../../../agents/plugins/agy/session/agy-transcript.js';
 
 /** Agents whose native logs we discover + synthesize. */
-const NATIVE_AGENTS = ['claude', 'codex', 'copilot-cli', 'pi', 'gemini'] as const;
+const NATIVE_AGENTS = ['claude', 'codex', 'copilot-cli', 'pi', 'gemini', 'agy'] as const;
 
 /**
  * Agents CodeMie only reads analytics for and never installs, launches, or manages.
@@ -656,6 +658,31 @@ export function synthesizePiRawSession(
 }
 
 /**
+ * Synthesize {@link RawSessionData} from a parsed agy transcript: steps, not Claude-shaped messages.
+ * A turn per USER_INPUT, the models the replies name, and the first prompt as the title. The
+ * transcript names no project or branch.
+ */
+export function synthesizeAgyRawSession(
+  agentName: string,
+  descriptor: SessionDescriptor,
+  parsed: ParsedSession
+): RawSessionData {
+  const steps = (parsed.messages ?? []) as AgyStep[];
+  const times = steps.map(stepTime).filter((time): time is number => time !== undefined);
+  const prompts = steps.filter((step) => step.type === 'USER_INPUT');
+  const replyModels = steps.flatMap((step) => (step.type === 'PLANNER_RESPONSE' && step.model ? [step.model] : []));
+
+  return buildNativeRawSession(agentName, descriptor, parsed, {
+    cwd: descriptor.projectPath ?? 'Unknown',
+    startTime: times[0] ?? descriptor.createdAt,
+    endTime: times.at(-1) ?? descriptor.updatedAt ?? descriptor.createdAt,
+    turns: Math.max(prompts.length, 1),
+    models: [...new Set(replyModels)],
+    openingPrompt: prompts[0] ? (userPromptText(prompts[0]) ?? undefined) : undefined,
+  });
+}
+
+/**
  * Synthesize a {@link RawSessionData} from a parsed native session, dispatching to the reader
  * that understands the agent's log shape. The Claude-shaped path below is the fallback: turns
  * map to assistant messages, since Claude interleaves tool results into `user` messages and so
@@ -674,6 +701,9 @@ export function synthesizeRawSession(
   }
   if (isPiFamilyAgent(agentName)) {
     return synthesizePiRawSession(agentName, descriptor, parsed);
+  }
+  if (isAgyFamilyAgent(agentName)) {
+    return synthesizeAgyRawSession(agentName, descriptor, parsed);
   }
   const messages = stripClear((parsed.messages ?? []) as RawMessage[]) as RawMessage[];
   const assistantMsgs = messages.filter(isAssistant);

@@ -10,10 +10,10 @@
  */
 
 import { dirname, join } from 'path';
-import { homedir as osHomedir, userInfo } from 'os';
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
+import { homedir as osHomedir, tmpdir, userInfo } from 'os';
+import { access, mkdir, rm, writeFile } from 'fs/promises';
 
-import { exec as realExec } from '@/utils/exec.js';
+import { exec as realExec, type ExecResult } from '@/utils/exec.js';
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
@@ -21,23 +21,11 @@ import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
-  isSyncJobCommand,
   launchdPlist,
-  parseLaunchdPlist,
-  parseSystemdService,
-  parseTaskSchedulerXml,
   systemdUnits,
+  taskSchedulerXml,
   type JobCommand
 } from './generators.js';
-import { commandOutput, errorDetail, succeeded } from './exec.js';
-import {
-  existsWindows,
-  queryWindows,
-  registerWindows,
-  unregisterWindows,
-  windowsJobNames,
-  windowsTaskXml
-} from './windows.js';
 
 export { assertNameSupportedOnPlatform, resolveJobCommand, validateSchedulerName } from './generators.js';
 
@@ -78,10 +66,6 @@ export interface SchedulerFs {
   rm(path: string, options?: { force?: boolean }): Promise<void>;
   /** Whether `path` exists (any file type). */
   exists(path: string): Promise<boolean>;
-  /** The text of the file at `path`, read as UTF-8. */
-  readFile(path: string): Promise<string>;
-  /** The names of the entries of the folder at `path`. */
-  readdir(path: string): Promise<string[]>;
 }
 
 export interface SchedulerDeps {
@@ -102,9 +86,6 @@ export interface RegisterResult {
   /** Set (never thrown) when Linux `loginctl enable-linger` fails — the job is still
    * registered; the caller surfaces this as a warning. */
   lingerWarning?: string;
-  /** Set (never thrown) when a variable of the command is left out of the Windows task — the
-   * job is still registered, without it; the caller surfaces this as a warning. */
-  envWarning?: string;
 }
 
 export type JobState = 'enabled' | 'disabled';
@@ -120,9 +101,6 @@ export interface Scheduler {
   query(): Promise<JobState>;
   /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. */
   exists(): Promise<TaskPresence>;
-  /** The command the registered job of this name runs; `null` when there is none, it cannot be read
-   * or does not parse. Never throws. */
-  command(): Promise<JobCommand | null>;
 }
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -149,6 +127,29 @@ function linuxTimerUnit(name: string): string {
 
 function linuxTimerPath(deps: SchedulerDeps, name: string): string {
   return join(linuxUnitDir(deps), linuxTimerUnit(name));
+}
+
+/** Temp file schtasks reads the task XML from. Not injected: it is write-then-read within
+ * a single `register()` call and the real OS tmpdir is always writable. */
+function windowsTaskXmlPath(): string {
+  return join(tmpdir(), 'codemie-analytics-sync-task.xml');
+}
+
+function errorDetail(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function commandOutput(result: ExecResult): string {
+  return result.stderr || result.stdout;
+}
+
+/** Run an OS command and report whether it exited 0; a spawn failure counts as "no". */
+async function succeeded(deps: SchedulerDeps, command: string, args: string[]): Promise<boolean> {
+  try {
+    return (await deps.exec(command, args)).code === 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Remove `path`, reporting whether it existed (no `force`, so a missing file rejects). */
@@ -247,6 +248,24 @@ async function registerLinux(deps: SchedulerDeps, name: string, cmd: JobCommand,
   return enableLinger(deps);
 }
 
+async function registerWindows(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
+  const xmlPath = windowsTaskXmlPath();
+  const xml = taskSchedulerXml(cmd, at);
+  const withBom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
+  await deps.fs.writeFile(xmlPath, withBom);
+
+  // Tolerates the task not existing yet.
+  await deps.exec('schtasks', ['/Delete', '/F', '/TN', name]).catch(() => undefined);
+
+  const create = await deps.exec('schtasks', ['/Create', '/XML', xmlPath, '/TN', name, '/F']);
+  if (create.code !== 0) {
+    const output = commandOutput(create);
+    throw new SyncSchedulerRegisterError(`schtasks /Create failed: ${output}`, output);
+  }
+
+  return {};
+}
+
 async function register(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
   switch (deps.platform) {
     case 'darwin':
@@ -268,6 +287,18 @@ async function queryLinux(deps: SchedulerDeps, name: string): Promise<JobState> 
   try {
     const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)]);
     return result.stdout.trim() === 'enabled' ? 'enabled' : 'disabled';
+  } catch {
+    return 'disabled';
+  }
+}
+
+async function queryWindows(deps: SchedulerDeps, name: string): Promise<JobState> {
+  try {
+    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V']);
+    if (result.code !== 0) {
+      return 'disabled';
+    }
+    return /Status:\s*Disabled/i.test(result.stdout) ? 'disabled' : 'enabled';
   } catch {
     return 'disabled';
   }
@@ -318,6 +349,27 @@ async function existsLinux(deps: SchedulerDeps, name: string): Promise<TaskPrese
   }
 }
 
+/** Matches the first CSV field (`"\\Task Name"`) of each `schtasks /Query /FO CSV /NH` line. */
+const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
+
+async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+  try {
+    // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
+    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
+    if (result.code !== 0) {
+      return 'unknown';
+    }
+    const wanted = `\\${name}`.toLowerCase();
+    const found = result.stdout.split(/\r?\n/).some((line) => {
+      const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');
+      return field !== undefined && field.toLowerCase() === wanted;
+    });
+    return found ? 'present' : 'absent';
+  } catch {
+    return 'unknown';
+  }
+}
+
 async function exists(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
   switch (deps.platform) {
     case 'darwin':
@@ -348,6 +400,11 @@ async function unregisterLinux(deps: SchedulerDeps, name: string): Promise<boole
   return disabled || serviceRemoved || timerRemoved;
 }
 
+async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<boolean> {
+  // Deletes the task whether it is enabled or was disabled outside the CLI.
+  return succeeded(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
+}
+
 /** Remove the job regardless of its enabled state; `true` when anything was actually present
  * (a loaded/registered job or its files), `false` when there was nothing to remove. */
 async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
@@ -363,85 +420,13 @@ async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
   }
 }
 
-/** A job text read back: `null` when it holds U+FFFD (a path the console could not carry is
- * never reported as another, missing one) or does not parse. */
-function parsedCommand(text: string, parse: (text: string) => JobCommand | null): JobCommand | null {
-  return text.includes('\uFFFD') ? null : parse(text);
-}
-
-async function commandOf(deps: SchedulerDeps, name: string): Promise<JobCommand | null> {
-  try {
-    switch (deps.platform) {
-      case 'darwin':
-        return parsedCommand(await deps.fs.readFile(darwinPlistPath(deps, name)), parseLaunchdPlist);
-      case 'linux':
-        return parsedCommand(await deps.fs.readFile(linuxServicePath(deps, name)), parseSystemdService);
-      case 'win32': {
-        const xml = await windowsTaskXml(deps, name);
-        return xml === null ? null : parsedCommand(xml, parseTaskSchedulerXml);
-      }
-      default:
-        return null;
-    }
-  } catch {
-    // A missing or unreadable job is no command.
-    return null;
-  }
-}
-
-/** The names of the user's jobs on the platform, each a candidate for {@link commandOf}. */
-async function jobNames(deps: SchedulerDeps): Promise<string[]> {
-  switch (deps.platform) {
-    case 'darwin':
-      return (await deps.fs.readdir(join(deps.homedir(), 'Library', 'LaunchAgents')))
-        .filter((file) => file.endsWith('.plist'))
-        .map((file) => file.slice(0, -'.plist'.length));
-    case 'linux':
-      return (await deps.fs.readdir(linuxUnitDir(deps)))
-        .filter((file) => file.endsWith('.service'))
-        .map((file) => file.slice(0, -'.service'.length));
-    case 'win32':
-      return windowsJobNames(deps);
-    default:
-      return [];
-  }
-}
-
-/** A job of analytics sync the search found by its command. */
-export interface FoundSyncJob {
-  name: string;
-  command: JobCommand;
-}
-
-/**
- * The user's jobs of analytics sync, found by their command ({@link isSyncJobCommand}): every
- * LaunchAgents plist, every systemd user service, every top-level task. A folder that does not
- * exist or a listing that fails answers `[]`; a job that cannot be read is skipped. Never throws.
- */
-export async function findSyncJobs(deps: SchedulerDeps): Promise<FoundSyncJob[]> {
-  let names: string[];
-  try {
-    names = [...new Set(await jobNames(deps))];
-  } catch {
-    // No folder or no listing: no job is found.
-    return [];
-  }
-  const jobs: FoundSyncJob[] = [];
-  for (const name of names) {
-    const command = await commandOf(deps, name);
-    if (command !== null && isSyncJobCommand(command)) jobs.push({ name, command });
-  }
-  return jobs;
-}
-
 export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
   return {
     preflight: () => preflight(deps),
     register: (cmd: JobCommand, at: string) => register(deps, name, cmd, at),
     unregister: () => unregister(deps, name),
     query: () => query(deps, name),
-    exists: () => exists(deps, name),
-    command: () => commandOf(deps, name)
+    exists: () => exists(deps, name)
   };
 }
 
@@ -464,16 +449,7 @@ export function createRealSchedulerDeps(): SchedulerDeps {
       mkdir,
       writeFile,
       rm,
-      exists: async (path: string) => {
-        try {
-          await access(path);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      readFile: (path: string) => readFile(path, 'utf-8'),
-      readdir: (path: string) => readdir(path)
+      exists: (path: string) => access(path).then(() => true, () => false)
     }
   };
 }

@@ -28,10 +28,14 @@ vi.mock('@/utils/logger.js', () => ({
   },
 }));
 vi.mock('../proxy/otlp-cold-start.js', () => ({ ensureOtlpProxy: vi.fn() }));
-vi.mock('../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../providers/core/codemie-auth-helpers.js')>()),
-  getStoredAnalyticsCredentials: vi.fn(async () => ({ credentials: { cookies: { session: 'abc' } } })),
-}));
+vi.mock('../../../providers/plugins/sso/auth/index.js', async (importOriginal) => {
+  const { toSSOAuth } = await import('../../../providers/plugins/sso/auth/selection.js');
+  return {
+    ...(await importOriginal<typeof import('../../../providers/plugins/sso/auth/index.js')>()),
+    resolveAnalyticsSSOAuth: vi.fn(async (ssoUrl: string) =>
+      toSSOAuth({ type: 'cookie', record: { cookies: { session: 'abc' }, apiUrl: ssoUrl } }, ssoUrl)),
+  };
+});
 vi.mock('@/agents/core/evidence/hook-identity.js', () => ({
   currentEvidenceIdentity: vi.fn(async () => ({ api_identity: 'api-x', owner_hash: 'owner-x' })),
 }));
@@ -52,7 +56,8 @@ const { deliverSession, isDeliveryDone } = await import('../hook/delivery.js');
 const { getSessionMetricsPath } = await import('@/agents/core/session/session-config.js');
 const { SessionStore } = await import('@/agents/core/session/SessionStore.js');
 const { getCodemiePath } = await import('@/utils/paths.js');
-const { consentStorePath, connectFolder, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { consentStorePath, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
 const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice } = await import('@/agents/core/evidence/stop-marker.js');
 const { writeAccepted } = await import('@/agents/core/evidence/accepted-marker.js');
@@ -359,7 +364,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
 
     it('freezes the analytics project, and once the OTLP side is accepted for it start and end are POSTed to it', async () => {
       const nativeId = 'agent-17054-proxy-a';
-      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'proxy-p');
 
       const sessionId = await runProxySession(nativeId);
@@ -373,7 +378,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
 
     it("an acceptance for the launcher's project alone publishes nothing: the gate waits for the project the record is stamped with", async () => {
       const nativeId = 'agent-17054-proxy-b';
-      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'test321');
 
       const sessionId = await runProxySession(nativeId);
@@ -388,7 +393,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
 
     it('the usage metrics name the analytics project too, not the launcher project', async () => {
       const nativeId = 'agent-17054-proxy-usage';
-      await connectFolder({ ...IDENTITY, project: 'proxy-p' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'proxy-p');
 
       await runProxySession(nativeId, async () => {}, true);
@@ -404,7 +409,7 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
         session_id: nativeId, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
         project: 'test321', project_source: 'profile', api_identity: IDENTITY.api_identity, owner_hash: IDENTITY.owner_hash,
       } as never);
-      await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'test321');
 
       const sessionId = await runProxySession(nativeId, async () => {}, true);
@@ -417,9 +422,20 @@ describe('EPMCDME-17054 legacy /v1/metrics work-consent gate', () => {
       expect(metricCalls().every((m) => m.project === 'test321')).toBe(true);
     });
 
-    it("a folder consent granted for the launcher's project covers the proxy profile's analytics project", async () => {
-      const nativeId = 'agent-17054-proxy-c';
+    it("a folder consent granted for the launcher's project does not cover the proxy profile's analytics project", async () => {
+      const nativeId = 'agent-17054-proxy-folder-only';
       await connectFolder({ ...IDENTITY, project: 'test321' }, repo);
+      await acceptFor(nativeId, 'proxy-p');
+
+      const sessionId = await runProxySession(nativeId);
+
+      expect(metricCalls()).toEqual([]);
+      expect(await endMetricSkipped(sessionId)).toBe('no-work-consent');
+    });
+
+    it("an all-folders consent covers the proxy profile's analytics project", async () => {
+      const nativeId = 'agent-17054-proxy-c';
+      await connectAllFolders(IDENTITY);
       await acceptFor(nativeId, 'proxy-p');
 
       const sessionId = await runProxySession(nativeId);

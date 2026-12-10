@@ -3,7 +3,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalPolicy } from '@/cli/commands/shared/analytics-collection/local-policy.js';
 const backendPolicy = new BackendPolicy();
 
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuth: vi.fn() }));
@@ -270,23 +269,6 @@ describe('CopilotChatOtlpPlugin', () => {
     }
 
     const PATH_EVENTS = PATHS.flatMap((path) => ENFORCED.map((event) => [path, event] as const));
-
-    it.each(PATH_EVENTS)('local policy, %s path, %s: names the scope file and the install, no reconnect', async (path, event) => {
-      corruptScope(path);
-      const { captured } = log();
-
-      await plugin.processOtlpEvent(hookInput({ hook_event_name: event, prompt: 'hi' }), {
-        policy: new LocalPolicy(true),
-        ensureOtlpProxy,
-        forwardOtlpEventsToSpool,
-      });
-
-      const reason = reasonOf(captured());
-      expect(reason).toBe(
-        `CodeMie cannot safely process this event (connector scope configuration is corrupt; fix or delete ${join(home, 'copilot-connectors.json')} and run \`codemie analytics sync install\`). Fix the issue, then re-send your prompt.`
-      );
-      expect(reason).not.toContain('reconnect');
-    });
 
     it.each(PATH_EVENTS)('backend policy, %s path, %s: today\'s reconnect reason', async (path, event) => {
       corruptScope(path);

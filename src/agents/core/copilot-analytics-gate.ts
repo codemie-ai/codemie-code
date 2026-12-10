@@ -7,6 +7,7 @@
  * existing scope-based code already builds, without re-deriving that logic themselves.
  */
 
+import type { CollectionPolicy } from './types.js';
 import { isCopilotAnalyticsProjectExcluded, readCopilotAnalyticsPreferences } from './copilot-analytics-preferences.js';
 import { isCopilotProjectTracked, readCopilotConnectorScope } from './copilot-connector-scope.js';
 
@@ -30,10 +31,13 @@ export const COPILOT_FILTER_REASONS: ReadonlySet<CopilotAnalyticsGateReason> = n
 
 export type CopilotAnalyticsGateDecision = { tracked: true } | { tracked: false; reason: CopilotAnalyticsGateReason };
 
+/** `policy`: the hook's collection policy; one that always tracks (a session-proxy session) passes every filter. */
 export async function evaluateCopilotAnalyticsGate(
   connectorId: string,
-  cwd: string | undefined
+  cwd: string | undefined,
+  policy?: Pick<CollectionPolicy, 'alwaysTracked'>
 ): Promise<CopilotAnalyticsGateDecision> {
+  if (policy?.alwaysTracked?.() === true) return { tracked: true };
   const prefs = await readCopilotAnalyticsPreferences(connectorId);
   if (prefs.kind === 'corrupt') {
     return { tracked: false, reason: 'preferences-corrupt' };

@@ -6,6 +6,8 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
+import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,6 +59,7 @@ async function load() {
     rec: await import('@/agents/core/evidence/record-store.js'),
     stamp: await import('@/agents/core/evidence/stamp.js'),
     consent: await import('@/agents/core/evidence/consent-store.js'),
+    seed: await import('@/agents/core/evidence/__tests__/work-consent-seed.js'),
     stop: await import('@/agents/core/evidence/stop-marker.js'),
     io: await import('../spool-io.js'),
     tick: await import('../tick-processor.js'),
@@ -66,7 +69,7 @@ async function load() {
 }
 type M = Awaited<ReturnType<typeof load>>;
 
-const credentials = () => h.creds as import('../../../../../../core/types.js').SSOCredentials;
+const credentials = () => h.creds as SSOAuth;
 const identity = (m: M) => m.io.forwarderIdentity(credentials())!;
 const keyOf = (m: M, sid: string) => m.rec.recordKey(identity(m).api_identity, identity(m).owner_hash, sid);
 
@@ -82,7 +85,7 @@ const stamp = (m: M, sid: string, org: string | undefined, funding: Funding) =>
     }
   );
 const connect = (m: M, project = 'proj-orig') =>
-  m.consent.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project }, work);
+  m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project }, work);
 const disconnect = (m: M) => m.consent.disconnectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity }, work);
 
 const hook = (m: M, sid: string) =>
@@ -116,7 +119,7 @@ beforeEach(() => {
   for (const k of ['CODEMIE_PROJECT', 'CLAUDE_PROJECT_DIR', 'CODEMIE_SESSION_ID']) delete process.env[k];
   process.env.CODEMIE_HOME = home;
   process.env.OTLP_SEND_MAX_ATTEMPTS = '0';
-  h.creds = { cookies: { codemie_access_token: jwt('dev@example.com') }, apiUrl: 'https://analytics.example.com', timestamp: 0 };
+  h.creds = toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: jwt('dev@example.com') }, apiUrl: 'https://analytics.example.com', timestamp: 0 } }, 'https://analytics.example.com');
   h.cfg.project = 'proj-orig';
   h.be.policy = { status: 200, body: { organizations: ['corp'], version: 'v1', publication_contracts: ['1'] } };
   h.fetch.mockReset();
@@ -184,7 +187,7 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     const m = await load();
     const unrelated = join(home, 'unrelated');
     mkdirSync(unrelated);
-    await m.consent.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
+    await m.seed.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
     expect(
       await m.stamp.stampEvidence(
         { cwd: unrelated, sessionId: 's1' },
@@ -379,6 +382,27 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(await release(m)).toEqual([]); // nothing is held any more: a rerun is a no-op
   });
 
+  it('a session held inside the signed-in login\'s destination segment is released next to the root one (CR-018)', async () => {
+    const m = await load();
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const { withSpoolSegment } = await import('../spool-paths.js');
+    const { claimSessionDestination } = await import('../session-destination.js');
+    const recorded = { project: 'proj-orig', environmentUrl: credentials().apiUrl, owner: 'dev@example.com' };
+    const segment = spoolSegment(recorded);
+    await heldPersonal(m, 's1');
+    // A segment session is delivered to its recorded destination: the session proxy recorded it when it spooled it.
+    await claimSessionDestination('s2', recorded);
+    await withSpoolSegment(segment, () => heldPersonal(m, 's2'));
+    expect(await withSpoolSegment(segment, async () => (await m.st.readStatus('s2'))!.holds?.session?.reason)).toBe(HELD);
+    await connect(m);
+
+    // The root, then the segment: the segment session is released next to the root one.
+    expect(await release(m, { segment })).toEqual([
+      { sessionId: 's1', reason: HELD, outcome: 'released' },
+      { sessionId: 's2', reason: HELD, outcome: 'released' },
+    ]);
+  });
+
   it('a consent on a parent folder releases a session held in a sub-folder', async () => {
     const m = await load();
     const sub = join(work, 'sub');
@@ -393,7 +417,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     await heldPersonal(m, 's1');
     const elsewhere = join(home, 'elsewhere');
     mkdirSync(elsewhere);
-    await m.consent.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, elsewhere);
+    await m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, elsewhere);
     await connect(m, 'some-other-project');
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent' }]);
     await connect(m);
@@ -403,7 +427,21 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(posts()).toEqual([]);
   });
 
-  it('a session recorded before the folder was stored is released by an all-folders consent only', async () => {
+  it('a session recorded by an older build is released by the consent granted for its project', async () => {
+    const m = await load();
+    await heldPersonal(m, 's1');
+    const r = JSON.parse(readFileSync(recordFile(m, 's1'), 'utf-8'));
+    delete r.session_folder;
+    writeFileSync(recordFile(m, 's1'), JSON.stringify(r));
+    expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent' }]);
+
+    const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+    await writeAnswer({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, 'yes');
+
+    expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
+  });
+
+  it('a session recorded by an older build is not covered by an earlier agreement narrower than the whole account', async () => {
     const m = await load();
     await heldPersonal(m, 's1');
     const r = JSON.parse(readFileSync(recordFile(m, 's1'), 'utf-8'));
@@ -412,7 +450,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
 
     await connect(m);
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent' }]);
-    await m.consent.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
+    await m.seed.connectAllFolders({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity });
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
     await drain(m, 's1');
     expect(posts().length).toBeGreaterThan(0);

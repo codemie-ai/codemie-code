@@ -8,6 +8,8 @@ CodeMie CLI supports multiple authentication methods:
 - **JWT Bearer Authorization** - Token-based authentication for CI/CD and external auth systems
 - **API Key** - Direct API key authentication for other providers (OpenAI, Anthropic, etc.)
 
+> **Note:** Claude Code Remote Control (`--remote-control`, `/rc`) is available only with the Anthropic Subscription provider. See [Remote Control and /mobile](./AGENTS.md#remote-control-and-mobile).
+
 ## AI/Run CodeMie SSO Setup
 
 For enterprise environments with AI/Run CodeMie SSO (Single Sign-On):
@@ -156,7 +158,7 @@ codemie-claude --jwt-token "<YOUR_JWT_TOKEN>" "analyze this code"
 
 **Without Any Prior Setup:**
 
-`--jwt-token` works standalone — no `codemie setup` needed (a machine in the local analytics mode refuses every launcher until `codemie analytics sync uninstall`). Just supply `--base-url` if the URL is not already configured. You can pass either the root CodeMie host or the `/code-assistant-api` path directly — the CLI appends `/code-assistant-api` automatically when it's missing:
+`--jwt-token` works standalone — no `codemie setup` needed. Just supply `--base-url` if the URL is not already configured. You can pass either the root CodeMie host or the `/code-assistant-api` path directly — the CLI appends `/code-assistant-api` automatically when it's missing:
 
 ```bash
 codemie-claude \

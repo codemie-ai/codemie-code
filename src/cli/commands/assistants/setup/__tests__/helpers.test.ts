@@ -26,6 +26,16 @@ vi.mock('@/cli/commands/assistants/setup/generators/claude-skill-generator.js', 
 	unregisterClaudeSkill: vi.fn(),
 }));
 
+vi.mock('@/cli/commands/assistants/setup/generators/gemini-skill-generator.js', () => ({
+	registerGeminiAssistantSkill: vi.fn(),
+	unregisterGeminiAssistantSkill: vi.fn(),
+}));
+
+vi.mock('@/cli/commands/assistants/setup/generators/agy-skill-generator.js', () => ({
+	registerAgyAssistantSkill: vi.fn(),
+	unregisterAgyAssistantSkill: vi.fn(),
+}));
+
 vi.mock('ora', () => ({
 	default: vi.fn(() => ({
 		start: vi.fn().mockReturnThis(),
@@ -41,7 +51,10 @@ import { RegistrationItemNotFoundError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { registerClaudeSubagent, unregisterClaudeSubagent } from '@/cli/commands/assistants/setup/generators/claude-agent-generator.js';
 import { registerClaudeSkill, unregisterClaudeSkill } from '@/cli/commands/assistants/setup/generators/claude-skill-generator.js';
+import { registerGeminiAssistantSkill } from '@/cli/commands/assistants/setup/generators/gemini-skill-generator.js';
+import { registerAgyAssistantSkill, unregisterAgyAssistantSkill } from '@/cli/commands/assistants/setup/generators/agy-skill-generator.js';
 import { REGISTRATION_MODE } from '../manualConfiguration/constants.js';
+import { StorageScope } from '@/env/types.js';
 
 describe('Assistants Setup Helpers - helpers.ts', () => {
 	let consoleLogSpy: any;
@@ -509,6 +522,60 @@ describe('Assistants Setup Helpers - helpers.ts', () => {
 
 			expect(result?.registrationMode).toBe('agent'); // Default
 		});
+	});
+});
+
+describe('Antigravity CLI target', () => {
+	const assistant: Assistant = {
+		id: 'assistant-1',
+		name: 'Test Assistant',
+		slug: 'test-assistant',
+		description: 'Test description',
+	};
+
+	const registered: CodemieAssistant = {
+		id: 'assistant-1',
+		name: 'Test Assistant',
+		slug: 'test-assistant',
+		registeredAt: '2026-01-01T00:00:00.000Z',
+		registrationMode: 'agent',
+		agentTargets: ['agy'],
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it.each([REGISTRATION_MODE.AGENT, REGISTRATION_MODE.SKILL])(
+		'registers an agy skill and nothing for Claude Code in %s mode',
+		async (mode) => {
+			await registerAssistant(assistant, mode, StorageScope.LOCAL, '/work/project', ['agy']);
+
+			expect(registerAgyAssistantSkill).toHaveBeenCalledWith(assistant, StorageScope.LOCAL, '/work/project');
+			expect(registerClaudeSubagent).not.toHaveBeenCalled();
+			expect(registerClaudeSkill).not.toHaveBeenCalled();
+		}
+	);
+
+	it('registers for Gemini CLI and Antigravity CLI together and records both targets', async () => {
+		const result = await registerAssistant(assistant, REGISTRATION_MODE.AGENT, StorageScope.GLOBAL, undefined, ['gemini', 'agy']);
+
+		expect(registerGeminiAssistantSkill).toHaveBeenCalledWith(assistant, StorageScope.GLOBAL, undefined);
+		expect(registerAgyAssistantSkill).toHaveBeenCalledWith(assistant, StorageScope.GLOBAL, undefined);
+		expect(result.agentTargets).toEqual(['gemini', 'agy']);
+	});
+
+	it('unregisters only the agy skill for an agy target', async () => {
+		await unregisterAssistant(registered, StorageScope.LOCAL, '/work/project', ['agy']);
+
+		expect(unregisterAgyAssistantSkill).toHaveBeenCalledWith('test-assistant', StorageScope.LOCAL, '/work/project');
+		expect(unregisterClaudeSubagent).not.toHaveBeenCalled();
+		expect(unregisterClaudeSkill).not.toHaveBeenCalled();
 	});
 });
 

@@ -1,0 +1,1267 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved over CR-029: the requested plugin-level segment test exists and passes but was untracked and outside the frozen check diff"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "54 findings, 29 blocking (4 need a human decision: CR-007, CR-010, CR-013, CR-020); confidence low"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "27 of 28 fix-set ids resolved; CR-029 unresolved"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved over CR-029: the requested plugin-level segment test exists and passes but was untracked and outside the frozen check diff"
+    }
+  ],
+  "reviewed_head": "c85a71446e01a39e9054ee603598f36064c62860",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 28 fix-set findings against the fix-up diff and current source: 27 resolved (23 code, 4 recorded decisions: CR-007, CR-010, CR-013, CR-020), 1 unresolved: CR-029, the plugin's own segment walk is still observed by no test (the plugin suite still mocks walkSpool and ownSpoolSegment). CR-001 is outside the fix set (waived) and was not graded, so the AC13/AC3/AC7 rows stay as carried forward; no tests were run in this round and no new findings were looked for.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "auth",
+    "breaking-change",
+    "public-api",
+    "high-blast-radius",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 23,
+    "moot": 0,
+    "decided": 4,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "evidence",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/superpowers/tasks/2026-12-01-session-proxy-analytics/task-11-report.md",
+      "title": "AC13 real-session evidence missing for AC3, AC7",
+      "problem": "AC13 requires AC2, AC3, AC7 and AC8 shown on real sessions with evidence in the task folder. The report (DONE_WITH_CONCERNS) marks AC3 (Copilot session under six minutes) and AC7 (held, then sent after sign-in) NOT RUN and has no ac13-* files for them. The AC2 other-profile run used a daemon with the same login and environment.",
+      "impact": "The original task asks to test on real sessions; the two flows with the most open code findings (Copilot usage summary, login-less hold) have no real-session proof.",
+      "recommendation": "Run the AC3 (codemie-copilot SSO session under six minutes, both homes) and AC7 (held, sign-in, later delivery, including more than 24 h) real sessions and save ac13-* evidence files in the task folder; re-run the AC2 other-profile case with a daemon on a different login or environment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The user deferred the real-session checks for AC3 (codemie-copilot; the Copilot CLI is not installed) and AC7 (held session sent after sign-in) to slice 3's whole-target real-session verification on 2026-12-02. Both keep unit-test coverage in this slice.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1271,
+      "title": "Session analytics given to every non-JWT launch",
+      "problem": "buildProxyConfig gives an analytics key and destination to every launch whose CODEMIE_AUTH_METHOD is not exactly 'jwt' (unset or any other value), while the comments and CHANGELOG say SSO launches only. The only gate before it is shouldUseProxy.",
+      "impact": "A proxy-using launch of a non-SSO provider would get the session-analytics env and with it the policy that ignores the user's exclusions and disable switch, plus a stored-login lookup. Reachability unconfirmed: shouldUseProxy was not read, so which providers reach this is not established.",
+      "recommendation": "Give the analytics key and destination only to a launch that is an SSO launch (state the rule for an unset CODEMIE_AUTH_METHOD explicitly, by provider auth type), and add a test for a proxy-using non-SSO provider. If every non-JWT proxy launch is meant, say so in the comment and CHANGELOG.",
+      "status": "resolved",
+      "check_notes": "BaseAgentAdapter.ts:1273-1276: analytics key and destination only when the provider's authType is 'sso' and the auth method is sso or unset; comment states the rule; test for an SSO provider with a non-SSO auth method added.",
+      "fix": {
+        "change": "buildProxyConfig gives the analytics key and destination only to an SSO launch: provider authType sso and CODEMIE_AUTH_METHOD unset or sso.",
+        "test": "BaseAgentAdapter.test.ts: a proxy launch of an SSO provider whose auth method is not SSO gets no session analytics (CR-002)"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1359,
+      "title": "Empty owner or environment recorded for good",
+      "problem": "When the stored login is missing or its lookup throws, sessionAnalyticsLogin returns empty strings and setupProxy still exports CODEMIE_SESSION_ANALYTICS_URL/KEY with an empty owner and, without CODEMIE_SYNC_API_URL, an empty environment. The connector hook then stands down, credentialsOfDestination returns null on an empty environment (hook-credentials.ts:62), asDestination accepts empty strings and claimSessionDestination returns that record for the session id forever. spoolSegment hashes the exact pair, so a proxy started after sign-in has another segment. AC7 is partial on this.",
+      "impact": "A session launched without a valid login is never delivered: its hooks fail the stamp, its spool sits in a segment no signed-in proxy matches until the 90-day removal, and a resume after sign-in cannot repair the record. Before this change the connector path could hold or deliver it.",
+      "recommendation": "Do not export a session-proxy destination (key, URL, owner, environment) when the launch resolved no environment or no owner; let the connector/background path hold the session instead, or record the destination only once both are known. Reject empty strings in asDestination. Add the hold, sign-in, deliver test AC7 asks for.",
+      "status": "resolved",
+      "check_notes": "BaseAgentAdapter.ts:1369-1373 drops the destination and key when owner or environment is empty, so the env export at 1394 is skipped; asDestination and claimSessionDestination reject empty values; setupProxy and intake tests added.",
+      "fix": {
+        "change": "setupProxy drops the analytics key and destination when the launch resolved no owner or no environment, so no session-proxy env is exported; asDestination and claimSessionDestination reject an empty owner or environment.",
+        "test": "BaseAgentAdapter.test.ts: SSO launch with no stored login exports no session-proxy destination (CR-003); otlp-intake.test.ts: a recorded destination with an empty owner or environment is not a destination (CR-003); spool-segments.test.ts: a session held for its destination owner (CR-007, AC7)"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1392,
+      "title": "JWT notice printed on stdout for every launch",
+      "problem": "setupProxy prints the JWT analytics notice with console.log for every JWT launch of every agent, with no guard for non-interactive or protocol-on-stdout launches (ACP variants, task or JSON output modes).",
+      "impact": "A stray stdout line can corrupt an ACP JSON-RPC stream or a parsed task output of an existing JWT launch, which the task says must not break. Reachability unconfirmed: whether the launcher's stdout is the protocol stream at this point was not traced.",
+      "recommendation": "Write the notice to stderr and skip it for non-interactive and protocol launches (ACP variants, task/JSON output), reusing the existing silence rule; add a test for a JWT ACP launch asserting stdout stays clean.",
+      "status": "resolved",
+      "check_notes": "BaseAgentAdapter.ts:1407-1412: notice written to stderr and skipped when metadata.silentMode is set; tests assert a clean stdout and a silent JWT launch.",
+      "fix": {
+        "change": "The JWT notice is written to stderr and skipped for a silent (ACP/protocol) launch.",
+        "test": "BaseAgentAdapter.test.ts: JWT launch prints the analytics notice once on stderr; a silent (protocol) JWT launch prints no analytics notice on either stream (CR-004)"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/OtlpAgentAdapter.ts",
+      "line": 137,
+      "title": "Hook process writes the session destination record",
+      "problem": "Behaviour 4 says a session's destination is written by the proxy from its own launch configuration. sessionDestination() calls claimSessionDestination(sessionId, current) in the hook process, from env variables, as soon as the payload parses and before the tracked gate. Whichever of hook and proxy runs first fixes the session's project, environment and owner.",
+      "impact": "The record is not exclusively proxy-written: a hook process with a different or hand-set env can fix a session's destination for good, which the spec rules out.",
+      "recommendation": "Let only the session proxy create the record: in the hook, read the recorded destination (readSessionDestination) and fall back to the launch's own value without writing; the proxy's inSessionSegment keeps the exclusive create.",
+      "status": "resolved",
+      "check_notes": "OtlpAgentAdapter.ts:137-142 only reads the record (readSessionDestination) and falls back to the launch's value; the claim import is gone; test asserts the hook writes no record.",
+      "fix": {
+        "change": "The hook only reads the session destination record (readSessionDestination) and falls back to the launch's own value; only the session proxy creates it.",
+        "test": "project-parity.test.ts: the hook process writes no destination record: only the session proxy creates it (CR-005)"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/OtlpAgentAdapter.ts",
+      "line": 158,
+      "title": "JWT do-not-send hook still runs gates and can block",
+      "problem": "On a JWT launch the connector's unmarked entry does not stand down (no CODEMIE_SESSION_ANALYTICS_URL) and resolveCollection pairs the 'none' destination with SessionProxyPolicy (resolve.ts:69), so the hook passes the tracked gate even in an excluded folder and runs the transition gate and evaluate although nothing can be sent. For Copilot enforced events (userPromptTransformed, preToolUse) a batch that is not accepted throws AnalyticsSourceError (line 218) and onHookError emits a block with 'an internal CodeMie error'. For Claude, UserPromptSubmit with no identity goes through ensureProxyAuth and can block the prompt. The only JWT test drives sessionStart.",
+      "impact": "A JWT codemie-copilot or codemie-claude launch on a connected home may have prompts and tool calls blocked or delayed where the same hook forwarded to the daemon before. Reachability unconfirmed: the Copilot transition gate and the Claude identity lookup for a 'none' destination were not read, either may stop the hook quietly first.",
+      "recommendation": "Return from processWithPolicy as soon as the destination's source is 'none', before isTracked, the transition gate and evaluate, and do not pair a 'none' destination with SessionProxyPolicy in resolveCollection. Add JWT cases for userPromptTransformed, preToolUse and a Claude UserPromptSubmit asserting no stdout output, no fetch and no SSO auth call.",
+      "status": "resolved",
+      "check_notes": "OtlpAgentAdapter.ts:154-157 returns for a 'none' destination before isTracked, the transition gate and evaluate; resolve.ts no longer pairs 'none' with SessionProxyPolicy; Copilot and Claude JWT cases added.",
+      "fix": {
+        "change": "processWithPolicy returns for a 'none' destination before any gate, transition check or evaluate; resolveCollection no longer pairs a 'none' destination with SessionProxyPolicy.",
+        "test": "project-parity.test.ts: JWT launch hook cases for userPromptTransformed, preToolUse and Claude UserPromptSubmit (CR-006); resolve.test.ts: a JWT launch gets the do-not-send destination without the always-tracked policy (CR-006)"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/agents/core/OtlpAgentAdapter.ts",
+      "line": 274,
+      "title": "Login-less session-proxy hook events dropped, not held",
+      "problem": "Behaviour 6 (a missing login holds only that session) is met on the proxy side only. In prepareForward a batch whose evidence stamp fails is held for the owner only when readsDaemonState(context.destination) is true; for a session-proxy destination it falls through to 'event not enqueued' and sends only an evidence_loss report. No replacement hold exists, and no test stamps with a destination whose owner is unresolved (regression-gap: removing the conjunct fails no test).",
+      "impact": "Hook events of a session-proxy session with no usable login are lost instead of held, so AC7 (held, then sent after sign-in) cannot be met for them.",
+      "recommendation": "Decide where a session-proxy session with no usable login is held (spooled unstamped in its segment by the session proxy, an owner-pending queue replayed into the segment, or another route) given the spec's \"no recovery sender\" non-goal, then implement it and add a test with a session-proxy destination whose stamp answers pending. Question for the owner: which hold satisfies Behaviour 6 and AC7 without a recovery sender?",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence (outcome a, rationale present): the session proxy holds the unstamped batch for the destination owner. Source matches: ownerPendingBatch, intake holdForDestinationOwner, segment-bound replay, tests.",
+      "fix": {
+        "change": "A session-proxy hook with no usable login posts its built events to the session proxy as owner_pending; the proxy holds them in the owner-pending queue bound to the destination segment it recorded, and the proxy whose own segment matches stamps and spools them into that segment after sign-in.",
+        "test": "OtlpAgentAdapter.session-hold.test.ts; otlp-intake.test.ts: a batch the hook could not stamp is held for the session destination owner (CR-007); spool-segments.test.ts: a session held for its destination owner (CR-007, AC7)"
+      },
+      "decision": {
+        "outcome": "(a) The hook still posts the events to its session proxy; the session proxy holds the batch for the session's destination owner, and a matching proxy stamps and sends it after sign-in. Existing hold/release path reused, no new sender.",
+        "rationale": "User decision 2026-12-02. Implemented with the existing owner-pending queue: the session proxy enqueues the unstamped batch bound to the destination segment it recorded, and the proxy whose own segment matches replays it into that segment (processPendingOwner)."
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/copilot-analytics-gate.ts",
+      "line": 40,
+      "title": "Copilot gate session-proxy bypass has no test",
+      "problem": "regression-gap: the alwaysTracked bypass at line 40 and its caller CopilotCliOtlpPlugin.isTracked are run by no test. project-parity.test.ts:51 replaces the whole gate with a stub that always tracks; per the lens's search the gate's own tests pass two arguments only.",
+      "impact": "Consumer: CopilotCliOtlpPlugin.isTracked for every hook of a session-proxy Copilot launch. Deleting the bypass makes a codemie-copilot SSO launch on a never-connected machine report nothing (scope disabled), the case the CHANGELOG promises, and no test fails.",
+      "recommendation": "In copilot-analytics-gate.test.ts assert that with the connector scope absent or disabled, analytics disabled and the folder excluded, evaluateCopilotAnalyticsGate('copilot-cli-otlp', cwd, new SessionProxyPolicy()) is { tracked: true } and a BackendPolicy stays untracked; add one CopilotCliOtlpPlugin run with the real gate that asserts one POST to the intake.",
+      "status": "resolved",
+      "check_notes": "Test gap; the gate file itself is unchanged. copilot-analytics-gate.test.ts now asserts the SessionProxyPolicy bypass against a BackendPolicy, and project-parity.test.ts runs CopilotCliOtlpPlugin with the real gate and one POST.",
+      "fix": {
+        "change": "Tests only: the alwaysTracked bypass of the Copilot gate and one CopilotCliOtlpPlugin run with the real gate.",
+        "test": "copilot-analytics-gate.test.ts: a session-proxy policy tracks whatever the off-switches say (CR-008); project-parity.test.ts: with the real Copilot gate on a never-connected machine a session-proxy launch still posts once (CR-008)"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/event-fields/identity-fields.ts",
+      "line": 135,
+      "title": "Empty project stamped when the launch sets none",
+      "problem": "For a session-proxy destination resolveAnalyticsProject returns destinationProject(), which answers { project: '' } when the launch profile set no CODEMIE_PROJECT; the former env/cwd fallback chain is skipped.",
+      "impact": "Events and the evidence record of such a launch carry an empty project or fail the stamp, where the previous path resolved one. Reachability unconfirmed: whether an SSO profile can launch without CODEMIE_PROJECT was not established.",
+      "recommendation": "For a session-proxy destination with an empty project, fall back to the previous chain (fallbackProject(cwd, policy)) or refuse to build the session-proxy destination at launch; add a test for an SSO launch whose profile sets no CODEMIE_PROJECT.",
+      "status": "resolved",
+      "check_notes": "identity-fields.ts destinationProject falls back to fallbackProject(cwd, policy) when the session-proxy destination names no project; test with an empty CODEMIE_PROJECT added.",
+      "fix": {
+        "change": "A session-proxy destination with an empty project falls back to fallbackProject(cwd, policy), unpinned, instead of stamping an empty project.",
+        "test": "project-parity.test.ts: a launch whose profile sets no CODEMIE_PROJECT stamps the project of the previous chain (CR-009)"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/agents/core/hook-credentials.ts",
+      "line": 69,
+      "title": "Env-supplied owner replaces the stored login's email",
+      "problem": "security-practices.md (CRITICAL: Project & User Attribution) forbids deriving an attribution identifier from a new source without a recorded security-review sign-off. The change makes CODEMIE_SESSION_ANALYTICS_OWNER, CODEMIE_SESSION_ANALYTICS_ENV_URL and CODEMIE_PROJECT the source of owner, environment and project, and credentialsOfDestination() returns { ...credentials, email: destination.owner } without verifying it against the stored login. The owner value comes from an env variable or a JSON record in the spool.",
+      "impact": "The stamped owner can differ from the account whose cookies send the data (re-login as another user, a hand-set env). The guide and the review checklist make this a blocking change with no sign-off visible in the repository.",
+      "recommendation": "Record the security-review sign-off for the attribution change in the PR description as the guide requires. If the env-supplied owner must not be trusted alone, take the owner through withVerifiedOwner() and use the env value only when it matches.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence: no sign-off on file, the env owner only selects the stored login. hook-credentials.ts returns the stored login only when its verified email equals the owner, else null. Sign-off is to be noted in the PR.",
+      "fix": {
+        "change": "credentialsOfDestination verifies the stored login with withVerifiedOwner() and returns it only when its email is the destination owner; otherwise null, which holds the session.",
+        "test": "hook-credentials.test.ts: a session-proxy destination names the stored login only when its owner is that login (CR-010)"
+      },
+      "decision": {
+        "outcome": "No recorded security-review sign-off. The env-supplied owner goes through withVerifiedOwner() and is used only when it matches the stored login's email; on a mismatch the session is held, not stamped. The user notes the attribution change for security sign-off in the PR.",
+        "rationale": "User decision 2026-12-02. credentialsOfDestination now returns the stored login only when its verified email equals the destination owner, else null, which routes the batch to the destination-owner hold."
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 240,
+      "title": "Claude adapter untested with a session-proxy destination",
+      "problem": "regression-gap: currentEvidenceIdentity(this.destination) (lines 240, 255) and resolveLocalProxy(this.destination) (line 142) are never run with a session-proxy destination. Per the lens's search the only adapter-level session-proxy run is the Copilot adapter on sessionStart, and the transitions test mocks currentEvidenceIdentity.",
+      "impact": "Consumer: ClaudeCodeOtlpPlugin.transitionGate, invoked by the shipped plugin's marked entries. Dropping the destination argument makes a codemie-claude SSO launch on a machine with no daemon run the SSO auth wait on UserPromptSubmit and stop non-fresh hooks, and no test fails. Test absence was not re-checked in this round.",
+      "recommendation": "Add a ClaudeCodeOtlpPlugin processOtlpEvent case (SessionStart startup, then UserPromptSubmit) with the destination from destinationFromEnv, SessionProxyPolicy and readState stubbed to throw: assert one POST per hook to <intake>/v1/analytics/hooks, no SSO auth wait, and codemie_project_name equal to the launch project.",
+      "status": "resolved",
+      "check_notes": "Test gap; the plugin file is unchanged. project-parity.test.ts adds a ClaudeCodeOtlpPlugin SessionStart + UserPromptSubmit case with a session-proxy destination: one POST each, launch project, no SSO authenticate, no daemon read.",
+      "fix": {
+        "change": "Tests only: ClaudeCodeOtlpPlugin SessionStart and UserPromptSubmit with a session-proxy destination, SessionProxyPolicy and readState throwing.",
+        "test": "project-parity.test.ts: Claude adapter: SessionStart then UserPromptSubmit each post once to the session proxy (CR-011)"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 646,
+      "title": "JWT launch does not stop Claude's OTel export",
+      "problem": "AC10 requires a JWT launch to send no OTel. The diff stops hooks (the off marker) but sessionProxyTelemetryEnv yields nothing for JWT, so no per-launch settings env is written and the pre-spawn refresh still runs. On a connected home the user-settings env block keeps exporting to the background daemon's intake. No test asserts no OTel.",
+      "impact": "Claude Code's OTel of a JWT launch still reaches the local daemon spool. Reachability of a backend send is unconfirmed: with no hooks the daemon's completeness gate may skip the session, which was not read.",
+      "recommendation": "On a JWT launch write a per-launch settings env that turns Claude Code's telemetry export off (the route step 0 showed beats the user settings env block), and add a test asserting a JWT launch on a connected home exports no OTel.",
+      "status": "resolved",
+      "check_notes": "claude.plugin.ts writes TELEMETRY_OFF_ENV into the per-launch settings file when the JWT off marker is set; preflight test asserts the file content and no key. Not shown on a real JWT session.",
+      "fix": {
+        "change": "A JWT launch writes a per-launch settings env that turns Claude Code telemetry off (CLAUDE_CODE_ENABLE_TELEMETRY=0, the three exporters none).",
+        "test": "claude.plugin.otlp-preflight.test.ts: a JWT launch turns Claude Code's own OTel export off through the per-launch settings file (CR-012)"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 654,
+      "title": "Launch bearer key written to a plaintext temp file",
+      "problem": "security-practices.md (Credential Storage) says never store tokens in plaintext files, with only the analytics-sync webhook files as exceptions. The launch writes the session proxy's bearer key (OTEL_EXPORTER_OTLP_HEADERS) into a JSON settings file in the OS temp directory, created 0600 and exclusively, removed only by a best-effort exit handler. The spec's Behaviour 1 selects exactly this mechanism.",
+      "impact": "The spec and the security guide disagree; the file outlives a launch killed without exit handlers. The key is per-launch and guards only the local intake.",
+      "recommendation": "Either document this per-launch settings file as an exception in security-practices.md alongside the webhook exception, or remove the file as soon as Claude Code has read it and on signal-driven teardown as well as on normal exit.",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence (outcome c). temp-config.ts removes temp configs on exit and on SIGINT/SIGTERM/SIGHUP; security-practices.md names the per-launch settings file as an exception with its rules.",
+      "fix": {
+        "change": "Temp config files are removed on SIGINT, SIGTERM and SIGHUP as well as on exit; security-practices.md names the per-launch settings file as an exception.",
+        "test": "temp-config.signals.test.ts"
+      },
+      "decision": {
+        "outcome": "(c) Both: remove the per-launch settings file on signal-driven teardown as well as on normal exit (not right after Claude Code starts, because --resume needs it), and document it as a named exception in security-practices.md next to the webhook exception.",
+        "rationale": "User decision 2026-12-02. temp-config.ts removes temp configs on SIGINT, SIGTERM and SIGHUP and on exit; the guide's Credential Storage section names the exception and its rules."
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 678,
+      "title": "JWT launch still runs heal and daemon start",
+      "problem": "Behaviour 11 removes the launch-time daemon start for launches that have a session proxy. The pre-spawn block is skipped only when sessionTelemetry is set (URL and key, SSO only). A JWT launch also runs through setupProxy but gets no URL or key, so on a connected home it still runs healClaudeSettingsHooks() and ensureOtlpProxy().",
+      "impact": "A JWT launch still writes ~/.claude/settings.json and starts the background daemon, the side effects the spec removes for these launches.",
+      "recommendation": "Skip the pre-spawn block for every launch that has a session proxy, JWT included (for example also when CODEMIE_SESSION_ANALYTICS_OFF is set), and add a JWT case to the preflight test asserting no heal and no ensureOtlpProxy call.",
+      "status": "resolved",
+      "check_notes": "claude.plugin.ts pre-spawn block now also skipped when CODEMIE_SESSION_ANALYTICS_OFF is 'jwt'; preflight test asserts no heal and no ensureOtlpProxy on a connected home.",
+      "fix": {
+        "change": "The pre-spawn heal and daemon start are skipped for a JWT launch (the off marker) as well as for an SSO session-proxy launch.",
+        "test": "claude.plugin.otlp-preflight.test.ts: a JWT launch (the off marker) runs no heal and starts no daemon on a connected home (CR-014)"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/copilot-cli/copilot-cli.plugin.ts",
+      "line": 104,
+      "title": "Raw error message logged without sanitizeLogArgs",
+      "problem": "security-practices.md requires sanitizeLogArgs() for log arguments. The new syncLauncherHookFile() interpolates a raw error message into logger.warn, while the equivalent new call in claude.plugin.ts passes it through sanitizeLogArgs.",
+      "impact": "A blocking security-guide rule is unmet on a line added in this range; the message is a file-system error holding the managed home path.",
+      "recommendation": "Log a constant message and pass the detail as ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }).",
+      "status": "resolved",
+      "check_notes": "copilot-cli.plugin.ts logs a constant message and passes the error text through sanitizeLogArgs; test asserts the constant message.",
+      "fix": {
+        "change": "syncLauncherHookFile logs a constant message with the detail through sanitizeLogArgs.",
+        "test": "copilot-cli.plugin.session-hooks.test.ts: a failed hook-file write leaves the marker unset and logs no raw error text (CR-015, CR-016)"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/hook.ts",
+      "line": 1651,
+      "title": "Connector hook stands down without a marked entry",
+      "problem": "otlpHookStandsDown stands the connector's unmarked entry down whenever CODEMIE_SESSION_ANALYTICS_URL is set, on the assumption that a marked entry exists. Nothing checks that: a failed syncLauncherHookFile write is only a warning (copilot-cli.plugin.ts:103), and a Claude plugin that is missing, stale or disabled, or a claude-acp launch that loads none, leaves no entry sending.",
+      "impact": "Such a session-proxy launch produces no hook analytics at all, silently. Reachability unconfirmed: how the shipped Claude plugin is installed and whether ACP launches load it was not read.",
+      "recommendation": "Stand the connector entry down only when the launch confirms its marked entry is installed (for example an env marker set after syncLauncherHookFile succeeded and after the Claude plugin with the marked hooks is known to load); on a failed hook-file write, drop the session-analytics env so the connector entries send.",
+      "status": "resolved",
+      "check_notes": "hook.ts otlpHookStandsDown keys on CODEMIE_SESSION_ANALYTICS_HOOKS equal to the agent, set only after the Copilot hook file is written or for a claude launch with a plugin dir; otherwise the connector entry keeps sending. Tests added.",
+      "fix": {
+        "change": "The connector entry stands down only when the launch confirms its marked entry (CODEMIE_SESSION_ANALYTICS_HOOKS, set after the Copilot hook file is written or for a claude launch whose plugin dir is set); otherwise the connector entry sends and the marked one stands down.",
+        "test": "hook.analytics-wiring.test.ts: without the launch marker the connector entry sends and the marked entry stands down (CR-016); claude.plugin.otlp-preflight.test.ts and copilot-cli.plugin.session-hooks.test.ts marker cases (CR-016)"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/hook.ts",
+      "line": 1720,
+      "title": "Destination resolved before the tracked gate",
+      "problem": "hook.ts awaits collection.destination() before processOtlpEvent on every OTLP hook. On the background path that is backgroundDestination(): coldStartTarget, a config read and resolveHookCredentials({ recordedProfile: true }), which reads daemon state and the credential store (clearing expired logins) and verifies the owner. It runs before the tracked gate whose INVARIANT comment (OtlpAgentAdapter.ts:151) says an untracked project must not run the SSO check.",
+      "impact": "Every hook of every connector user, untracked and excluded projects included, now pays the lookup latency and touches stored credentials before the allowlist gate. That backendCollection().destination is backgroundDestination was taken from the lens, not read.",
+      "recommendation": "Resolve the background destination lazily, only after isTracked() has passed (pass a resolver instead of the value, or resolve it inside processWithPolicy after the gate); keep the eager value for the env-built session-proxy and none destinations, which read nothing.",
+      "status": "resolved",
+      "check_notes": "hook.ts passes the env-built destination as a value and the background one as resolveDestination; OtlpAgentAdapter.ts:174 calls it only after isTracked passed; wiring test asserts no call for an untracked project.",
+      "fix": {
+        "change": "codemie hook passes the background destination as a resolver; the adapter calls it once, only after isTracked passed. The env-built destinations stay eager.",
+        "test": "hook.analytics-wiring.test.ts: the background destination is resolved once after the tracked gate, and never for an untracked project (CR-017)"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 59,
+      "title": "Resend's segment walk is asserted nowhere",
+      "problem": "regression-gap: neither that `proxy analytics resend` passes the signed-in login's segment (signedInSegment, releaseHeldSessions(identity, { segment })) nor that the releaser visits it (hold-release.ts) is asserted. Per the lens the command test mocks the releaser and asserts only the segment-less call.",
+      "impact": "Consumer: the resend subcommand. Deleting the segment branch leaves a held session-proxy session held and prints 'Nothing to resend', and no test fails. Neither the command nor the tests were read in this round.",
+      "recommendation": "In work-consent-publication.test.ts seed a held session inside spoolSegment({ environmentUrl, owner }) and expect releaseHeldSessions(identity, { segment }) to release it next to the root one; in analytics-resend-command.test.ts expect releaseMock to be called with { segment: spoolSegment({ environmentUrl, owner }) }.",
+      "status": "resolved",
+      "check_notes": "Test gap; the command file is unchanged. analytics-resend-command.test.ts asserts releaseMock is called with the signed-in segment; work-consent-publication.test.ts releases a held session inside the segment next to the root one.",
+      "fix": {
+        "change": "Tests only: resend passes the signed-in login's segment and the releaser releases a session held inside it.",
+        "test": "analytics-resend-command.test.ts: walks the signed-in login's destination segment next to the spool root (CR-018); work-consent-publication.test.ts: a session held inside the signed-in login's destination segment is released next to the root one (CR-018)"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-analytics-notice.ts",
+      "line": 17,
+      "title": "Off-switch notice printed on stdout, not stderr",
+      "problem": "Behaviour 8 requires the off-switch notice to be one stderr line. printSessionAnalyticsNotice() uses console.log(chalk.dim(...)), and deprecation.test.ts asserts the stderr write spy is not called.",
+      "impact": "The notice lands in the stdout of proxy analytics disable, proxy analytics exclude and proxy connect --scope project, where scripts that read those released commands' output see a new line.",
+      "recommendation": "Write the notice with process.stderr.write (or console.error) and change deprecation.test.ts to assert the stderr write and an untouched stdout.",
+      "status": "resolved",
+      "check_notes": "session-analytics-notice.ts writes the notice with process.stderr.write; deprecation, analytics-command and connect-orchestrator tests assert one stderr line and an untouched stdout.",
+      "fix": {
+        "change": "printSessionAnalyticsNotice writes one line to stderr instead of console.log.",
+        "test": "deprecation.test.ts: the session-analytics notice adds no registry entry and no removal date; analytics-command.test.ts and connect-orchestrator.test.ts notice cases"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/shared/analytics-collection/destination.ts",
+      "line": 26,
+      "title": "Destination value carries the intake key",
+      "problem": "Behaviour 5 defines the destination as one value of project, environment address and login owner with no credentials. AnalyticsDestination also carries intake.key, the per-launch bearer key, and that value is passed through OtlpAdapterDeps, OtlpHookContext and every site that takes the destination. The file's own comment argues the key is not a credential.",
+      "impact": "The key travels to every consumer of the destination, which widens where it can be logged or serialized, against the spec's wording.",
+      "recommendation": "Decide whether the per-launch intake key counts as a credential under Behaviour 5. If it does, move intake (url and key) out of AnalyticsDestination into a separate value handed only to the sender; if it does not, amend the spec wording. Question for the owner: is the intake key allowed inside the destination value?",
+      "status": "decided",
+      "check_notes": "Decision recorded in fix_evidence: the intake key is a credential. destination.ts drops intake from AnalyticsDestination and adds AnalyticsIntake / intakeFromEnv; hook.ts binds the intake into the sender only; tests assert the key is absent from deps.",
+      "fix": {
+        "change": "intake (url and key) is removed from AnalyticsDestination; AnalyticsIntake/intakeFromEnv is a separate value that codemie hook binds into the sender only; local-proxy reads the proxy URL from the launch env.",
+        "test": "destination.test.ts: carries no credential (CR-020); otlp-forward.test.ts: the destination alone carries no intake (CR-020); hook.analytics-wiring.test.ts: hands a session-proxy launch its own destination"
+      },
+      "decision": {
+        "outcome": "Yes, the per-launch intake key is a credential: intake (url and key) moves out of AnalyticsDestination into a separate value handed only to the sender; the destination stays credential-free.",
+        "rationale": "User decision 2026-12-02. AnalyticsIntake and intakeFromEnv() are separate from the destination; codemie hook binds the intake into the forward function only, and the adapter, context and stamp never see the key."
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/destination.ts",
+      "line": 92,
+      "title": "Owner email embedded in the spool folder name",
+      "problem": "security-practices.md's attribution checklist forbids a new PII surface in filenames derived from the identifier. spoolSegment() builds the folder name from a readable form of the owner (the signed-in email, up to 40 characters) and the environment host, in addition to the hash.",
+      "impact": "The email becomes a directory name under the spool and is returned by listSpoolSegments(), so it can reach any path-printing log or diagnostic.",
+      "recommendation": "Name the segment by the hash alone (for example 'dest-<hash>'), or drop the owner part of the readable prefix; the destination record file already holds the readable values with mode 0600.",
+      "status": "resolved",
+      "check_notes": "destination.ts spoolSegment now returns 'dest-<hash>' with no readable owner or host part; test asserts the name shape.",
+      "fix": {
+        "change": "spoolSegment names the segment dest-<hash> with no part of the owner email or host.",
+        "test": "destination.test.ts: names the segment by the hash alone (CR-021)"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/destination.ts",
+      "line": 93,
+      "title": "Segment hash uses uncanonical environment and owner",
+      "problem": "spoolSegment hashes the raw strings JSON.stringify([environmentUrl, owner]). The session proxy takes the environment from CODEMIE_SYNC_API_URL or the login's apiUrl; the daemon from its own config.syncApiUrl or credentials.apiUrl (spool-walk.ts:25), each only trimmed. The same environment written differently (trailing slash, case, sync URL versus login apiUrl) or an owner in another case gives a different segment.",
+      "impact": "The daemon never walks what a stopped session proxy left spooled, so leftovers are not sent by the next matching proxy and are removed after 90 days. Reachability unconfirmed: whether two profiles of one environment produce differing strings in practice was not established.",
+      "recommendation": "Hash the canonical pair: apiIdentity(environmentUrl) and the trimmed, lower-cased owner, in spoolSegment itself so the session proxy and the daemon cannot differ; add a test with a trailing slash and a case difference. Mind sessions already spooled under the old name.",
+      "status": "resolved",
+      "check_notes": "spoolSegment hashes apiIdentity(environmentUrl) and the trimmed lower-cased owner; test covers trailing slash, host case, default port and owner case.",
+      "fix": {
+        "change": "spoolSegment hashes the canonical pair: apiIdentity(environmentUrl) and the trimmed lower-cased owner.",
+        "test": "destination.test.ts: hashes the canonical pair (CR-022)"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/core/default-agent-hooks.ts",
+      "line": 113,
+      "title": "User --settings flag drops the telemetry settings file",
+      "problem": "enrichArgs adds --settings <per-launch file> only when argv has no --settings. The per-launch file is now the only carrier of the session proxy's OTel endpoints and launch key, and claude.plugin.ts:678 has already skipped the connected-home refresh because sessionTelemetry is set. No test asserts the argv for this case.",
+      "impact": "With a user-supplied --settings on an SSO launch, Claude Code never gets the session proxy's OTel routing: the session is delivered hooks-only, and on a connected home OTel goes to a daemon endpoint that was not refreshed.",
+      "recommendation": "When the launch has session telemetry and the user passed --settings, merge the user's settings into the per-launch file and replace the flag value (or otherwise make sure the telemetry env is applied), and do not skip the connected-home refresh unless the per-launch file really reaches argv; add an enrichArgs test for this case.",
+      "status": "resolved",
+      "check_notes": "default-agent-hooks.ts merges a user --settings into the per-launch file and repoints the flag when that file carries an env block; tests added. User settings that cannot be read are left as they are, so that one case still drops the telemetry file.",
+      "fix": {
+        "change": "With a user --settings on a launch whose per-launch file carries telemetry env, enrichArgs merges the user's settings into the per-launch file and points the flag at it.",
+        "test": "providers-core.test.ts: a user --settings flag on a launch whose per-launch file carries telemetry env (CR-023)"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-intake.ts",
+      "line": 302,
+      "title": "After-write step runs outside the session's segment",
+      "problem": "inSessionSegment wraps only the appendSpool / recordStampLoss call. afterHooksWrite (hookLifecycle.afterBatchAccepted, which schedules the Copilot usage enrichment) runs at line 302 outside the segment scope, so follow-up work that resolves spool paths reads and appends at the spool root while the session's hooks sit in a segment.",
+      "impact": "The Copilot final usage summary of a session-proxy session (AC3, not yet run on a real session) may be written to the root or not found. Reachability unconfirmed: copilot-usage-enrichment.ts was not read and may resolve the segment itself.",
+      "recommendation": "Run afterHooksWrite inside the same inSessionSegment scope as the append (and make any work it schedules keep that segment), then add a session-proxy Copilot sessionEnd test asserting the usage rows land in the session's segment.",
+      "status": "resolved",
+      "check_notes": "otlp-intake.ts runs afterHooksWrite inside the same inSessionSegment scope as appendSpool; test asserts currentSpoolSegment() inside the after-write step. No Copilot sessionEnd usage-row test was added.",
+      "fix": {
+        "change": "afterHooksWrite runs inside the same inSessionSegment scope as the append.",
+        "test": "otlp-intake.test.ts: the after-write step runs inside the segment the batch was spooled in (CR-024)"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-intake.ts",
+      "line": 365,
+      "title": "Body-derived session id reaches the record path unchecked",
+      "problem": "handleOtlpJson passes lineSession values produced by sessionLines from the request body to inSessionSegment, which calls claimSessionDestination(sessionId, ...) and so builds destinationRecordFile(sessionId) and creates a file, before appendSpool. The hooks path checks isSafeSessionId (line 270); this path shows no check of its own.",
+      "impact": "A holder of the launch key (any child process) could make the proxy create a .destination.json at a path built from an unvalidated id. Reachability unconfirmed: recordSession and destinationRecordFile were not read and may validate.",
+      "recommendation": "Validate the id inside inSessionSegment (or claimSessionDestination / destinationRecordFile) with isSafeSessionId and reject or fall back to the request's first UUID otherwise; add a test posting an OTLP JSON record whose session id holds a path separator.",
+      "status": "resolved",
+      "check_notes": "inSessionSegment throws on an unsafe id (caught in handleOtlpJson at 430, record dropped) and claimSessionDestination / readSessionDestination build no path for one. The test calls claimSessionDestination directly, not an OTLP JSON post.",
+      "fix": {
+        "change": "inSessionSegment, readSessionDestination and claimSessionDestination refuse a session id that is not a safe file name.",
+        "test": "otlp-intake.test.ts: a session id that is not a safe file name never reaches the record path (CR-025)"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classification.ts",
+      "line": 161,
+      "title": "Single endpoint candidate holds segment sessions forever",
+      "problem": "For a recorded destination resolveAnalyticsEndpoint has one candidate, destination.environmentUrl, and requires its canonical identity to equal the credentials' api_identity; the daemon path has two candidates. The launch keeps the profile's CODEMIE_SYNC_API_URL as the environment even when it is not the stored login's API base (BaseAgentAdapter.ts:1360), while the owner always comes from the stored login, with no consistency check.",
+      "impact": "When the recorded environment differs in base path from the login's apiUrl, every session of that segment is held as an endpoint mismatch on every tick. Reachability unconfirmed: whether real profiles produce such a pair was not established (the AC2 real run passed).",
+      "recommendation": "For a recorded destination also accept the credentials' own apiUrl when it has the same origin as the recorded environment (as the daemon path has two candidates), or record the login's apiUrl as the environment at launch so the two always agree; add a test where CODEMIE_SYNC_API_URL and the login's apiUrl differ in base path.",
+      "status": "resolved",
+      "check_notes": "classification.ts adds the login's apiUrl as a second candidate when it shares the recorded environment's origin; spool-segments.test.ts covers the base-path difference and a foreign origin.",
+      "fix": {
+        "change": "For a recorded destination resolveAnalyticsEndpoint also accepts the credentials' own apiUrl when it has the same origin as the recorded environment.",
+        "test": "spool-segments.test.ts: recorded environment and login API base differ in base path (CR-026)"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-walk.ts",
+      "line": 5,
+      "title": "Deep relative import instead of the @/ alias",
+      "problem": "AGENTS.md Common Pitfalls requires the @/ alias instead of deep relative imports. This new file imports from '../../../../../core/types.js' (five levels) while line 20 of the same file uses the alias.",
+      "impact": "code-quality is a blocking standard and the line is introduced by this change in a new file; no automated gate was shown to enforce it.",
+      "recommendation": "Change the import to '@/providers/core/types.js'.",
+      "status": "resolved",
+      "check_notes": "spool-walk.ts:5 imports from '@/providers/core/types.js'.",
+      "fix": {
+        "change": "spool-walk.ts imports from '@/providers/core/types.js'; the dynamic daemon-manager import in classification.ts uses the alias too.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 92,
+      "title": "Interceptor wiring of the analytics key is untested",
+      "problem": "regression-gap: per the lens no test builds the OTLP interceptor from a proxy config carrying analyticsKey / analyticsDestination; the launch-key check and segment spooling are verified only on a hand-built createOtlpIntake({ sessionAnalytics }).",
+      "impact": "Consumer: OtlpInterceptor.handleRequest for /v1/analytics/hooks and the OTLP routes. Dropping the conditional spread at line 92 puts a session proxy's intake back on the gateway-key rule and the spool root with no destination record, and no test fails. Test absence was not re-checked in this round.",
+      "recommendation": "In otlp.plugin.hooks.test.ts build the interceptor from a config with analyticsKey and analyticsDestination and POST /v1/analytics/hooks through handleRequest: 401 without the bearer, 403 with an Origin, 202 with the key and the line present under spoolSegment(DEST).",
+      "status": "resolved",
+      "check_notes": "otlp.plugin.hooks.test.ts builds the interceptor from a config with analyticsKey and analyticsDestination and posts through handleRequest: 401, 403 with Origin, 202 with the append inside spoolSegment(DEST).",
+      "fix": {
+        "change": "Tests only: the interceptor built from a config with analyticsKey and analyticsDestination answers 401, 403 and 202 and spools under the destination segment.",
+        "test": "otlp.plugin.hooks.test.ts: a session proxy config wires the launch key and the destination into the intake (CR-028)"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 235,
+      "title": "Plugin's own segment walk is observed by no test",
+      "problem": "regression-gap: ownSegment (105-111), the tick's walkSpool(await this.ownSegment(creds), ...) and sweepSpool(this.segment) are not observed by a test. Per the lens the segment suite drives a local tickAs helper and the plugin suites mock the walk.",
+      "impact": "Consumer: OtlpInterceptor.tick / onProxyStop / the sweep timer, the only production callers of walkSpool with a segment. If tick walked no segment, nothing a session proxy spools would ever be delivered, and no test fails. Test absence was not re-checked in this round.",
+      "recommendation": "Add a plugin-level case with real spool files: seed a session under spoolSegment(DEST) with its .destination.json, start an interceptor whose config has analyticsDestination: DEST, run onProxyStop() (or one tick) and assert the POST to DEST.environmentUrl, and that a session in another segment is neither sent nor has its status rewritten.",
+      "status": "wont-fix",
+      "check_notes": "No test added: otlp.plugin.hooks.test.ts:35-36 still mocks walkSpool and ownSpoolSegment, spool-segments.test.ts:53 still drives the local tickAs helper, and the new replaySegment wiring in otlp.plugin.ts is likewise unobserved.",
+      "fix": {
+        "change": "Tests only: a plugin-level case with real spool files drives onProxyStop and observes the own-segment walk.",
+        "test": "otlp.plugin.segments.test.ts"
+      },
+      "disposition": {
+        "rationale": "The requested test exists and passes: src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.segments.test.ts (a stopping session proxy sends its own segment to the recorded environment and never touches another segment). The file was untracked, so the frozen check diff did not contain it and the verifier could not see it. Approved by the user on 2026-12-02.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1348,
+      "title": "Nested launch inherits the parent's analytics intake",
+      "problem": "setupProxy returns early for a launch that needs no proxy without clearing inherited CODEMIE_SESSION_ANALYTICS_URL/KEY/OWNER/ENV_URL, so a CodeMie launch started from inside an SSO session's shell keeps the parent's intake. Same root cause as CR-032.",
+      "impact": "The nested session's hooks post to the parent's intake under the always-tracked policy, or are lost once the parent exits. Narrow trigger: a non-proxy CodeMie launch started inside an SSO session. Spec Behaviour 4 does intend plain child processes to inherit the key.",
+      "recommendation": "Delete the session-analytics env keys before the shouldUseProxy early return and in the JWT branch.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1358,
+      "title": "Launch waits on the stored-login lookup, unbounded",
+      "problem": "sessionAnalyticsLogin adds an awaited credential-store read plus withVerifiedOwner to every non-JWT proxy launch with no timeout.",
+      "impact": "A slow owner verification would delay the launch. Reachability unconfirmed: withVerifiedOwner was not read and no trigger could be built.",
+      "recommendation": "Bound the lookup with the existing withTimeout helper and treat a timeout as no login.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1381,
+      "title": "SSO launch inherits a JWT session's off marker",
+      "problem": "The SSO branch exports URL and key but does not delete an inherited CODEMIE_SESSION_ANALYTICS_OFF=jwt, and destinationFromEnv lets the marker win (destination.ts:36). Same root cause as CR-030.",
+      "impact": "Every hook of an SSO launch started from a JWT session's shell resolves the do-not-send destination and its analytics are silently dropped. Narrow trigger: an SSO launch nested in a JWT session.",
+      "recommendation": "Delete env.CODEMIE_SESSION_ANALYTICS_OFF in the SSO branch before exporting the URL and key.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/OtlpAgentAdapter.ts",
+      "line": 149,
+      "title": "Destination records with no spool are never removed",
+      "problem": "The hook claims <sid>.destination.json at the spool root as soon as the payload parses. deleteSession removes the record only when run inside a segment, so a record of a session whose batches never reached an intake is never cleaned up.",
+      "impact": "Orphan record files accumulate at the spool root. Narrow trigger: a session-proxy session for which nothing was ever spooled (stopped, ignored, intake refused).",
+      "recommendation": "Claim only on the forward path (or not in the hook at all, see CR-005), or sweep root destination records that have no spool file in any segment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/__tests__/project-parity.test.ts",
+      "title": "Test state reset in the body, shared temp directory",
+      "problem": "The JWT parity test resets daemonState.throwOnRead at the end of the test body instead of afterEach; daemon-spawn.test.ts uses a fixed directory under tmpdir() that is never removed.",
+      "impact": "A failing assertion leaves readState throwing for later tests, and concurrent runs share a directory. No product behaviour consequence; reachability unconfirmed (the test bodies were not read).",
+      "recommendation": "Move the reset to afterEach and use a per-run mkdtemp directory removed after the test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/event-fields/local-proxy.ts",
+      "title": "Routing proof built from env without a liveness check",
+      "problem": "For a session-proxy destination resolveLocalProxy returns a LocalProxy built from CODEMIE_TARGET_API_URL and CODEMIE_PROFILE_NAME env values with no liveness check, where the retained doc-comment says only the live daemon can prove routing.",
+      "impact": "Routing evidence could rest on inherited env. Reachability unconfirmed: the file was not read and no trigger could be built.",
+      "recommendation": "Confirm the session proxy at the intake URL is live (or bind the proof to the launch key) before answering, or update the contract comment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 657,
+      "title": "Failed settings write leaves no telemetry route",
+      "problem": "If writing the per-launch settings file throws, the error is only logged, CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS stays unset (the model picker is lost too) and the pre-spawn refresh is still skipped because sessionTelemetry is truthy.",
+      "impact": "The launch has neither telemetry route. Narrow trigger: an unwritable temp directory or a name collision on the exclusive create.",
+      "recommendation": "Track whether the file was written and run the connected-home refresh when it was not.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/hooks/hooks.json",
+      "title": "CLI process spawned per hook event only to stand down",
+      "problem": "The shipped hooks.json adds a `codemie hook --agent claude-code-otlp --source plugin` command to 17 events including PreToolUse and PostToolUse; without a session proxy each run reads and parses stdin and then stands down. The command is resolved through PATH.",
+      "impact": "Every plugin user without a session proxy pays a process start per tool call for no effect. No behaviour consequence; the file was not read.",
+      "recommendation": "Check the stand-down before reading stdin, or keep the marked entries to the events that carry analytics.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/copilot-cli/copilot-cli.plugin.ts",
+      "line": 95,
+      "title": "Launcher hook file keeps stale absolute paths",
+      "problem": "The launcher's Copilot hook file is persistent and embeds absolute node and CLI paths. It is rewritten only on a later session-proxy launch; no heal or uninstall counterpart exists.",
+      "impact": "After the CLI moves or is uninstalled, native copilot runs a missing script on every hook event. Narrow trigger: an install path change after one SSO launch; the hook failure is expected to fail open.",
+      "recommendation": "Remove the file in the Copilot connector's disconnect/uninstall path, or heal it like the connector file.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/utils.ts",
+      "line": 63,
+      "title": "Failed session-proxy batch is neither retried nor held",
+      "problem": "For a session-proxy destination `undelivered` is never set, so a batch that fails (proxy gone, refused connection, 401, 3 s timeout) is dropped.",
+      "impact": "Hooks that fire after the launcher's proxy stopped are lost. Narrow trigger: an agent process that outlives its launcher; the spec lists a recovery sender as a non-goal.",
+      "recommendation": "Decide with CR-007 whether such batches get a hold; otherwise state the loss in the CHANGELOG.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-040",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/hook.ts",
+      "line": 1652,
+      "title": "Stand-down keys on the URL, destination on URL and key",
+      "problem": "otlpHookStandsDown checks CODEMIE_SESSION_ANALYTICS_URL alone while destinationFromEnv requires URL and key. With a URL and no key the connector entry stands down and the marked entry falls through to the background path.",
+      "impact": "Inconsistent routing for a half-set env. No trigger could be built: the launcher always sets both.",
+      "recommendation": "Use one predicate (URL and key) in both places.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-041",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-command.ts",
+      "title": "Off-switch notice printed regardless of the outcome",
+      "problem": "The notice is printed before the success check in disable, unconditionally in exclude, and before the confirmation in connect --scope project (also when the user cancels).",
+      "impact": "A user sees the notice for a command that did nothing. Cosmetic; reachability unconfirmed (the commands were not read).",
+      "recommendation": "Print the notice after the command succeeded.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-042",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 51,
+      "title": "Resend releases one segment only",
+      "problem": "signedInSegment walks only the signed-in owner's segment on one environment; sessions held in a segment of another environment for the same user are not released, and 'Nothing to resend' does not say segments were skipped.",
+      "impact": "A user with two environments must run resend per login. Reachability unconfirmed (the command was not read).",
+      "recommendation": "Say in the message which segment was checked, or walk every segment the stored logins match.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-043",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/resolve.ts",
+      "line": 65,
+      "title": "Any agent's hook takes the launch destination",
+      "problem": "resolveCollection swaps in the launch destination and SessionProxyPolicy for every `codemie hook --agent <x>` that sees the env, not only the two marked agents; only those two stand down.",
+      "impact": "A third adapter's hook (for example copilot-chat-otlp) running in a process that inherited the env sends to the launch's intake and bypasses its own filters. Narrow trigger: such a process started from the session's shell.",
+      "recommendation": "Apply the launch destination only for the agents in SESSION_PROXY_MARKED_AGENTS.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-044",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/resolve.ts",
+      "line": 69,
+      "title": "Local-mode policy replaced on a session-proxy launch",
+      "problem": "The session-proxy overrides are spread over whichever collection was resolved, the local-mode one included: LocalPolicy is replaced by a BackendPolicy subclass while the launcher stays local.",
+      "impact": "On a local-analytics machine a launch with the session env loses the local policy's rules. Narrow trigger: a local-mode machine that still runs an SSO or JWT launch.",
+      "recommendation": "Decide what a session-proxy launch means in local mode and guard the override accordingly.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-045",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classification.ts",
+      "line": 176,
+      "title": "Endpoint profile is undefined for segment sessions",
+      "problem": "For a recorded destination readState() is skipped, so AnalyticsEndpoint.profile is always undefined.",
+      "impact": "Whatever consumes endpoint.profile gets none for these sessions. Reachability unconfirmed: no consumer was traced and no trigger could be built.",
+      "recommendation": "Check the consumers of AnalyticsEndpoint.profile, and pass the proxy's own profile for a segment session if one needs it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-046",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.ts",
+      "line": 168,
+      "title": "Delivery summary reads the spool root only",
+      "problem": "summarizeSpoolDelivery lists session ids through listSessionIdsStrict, which per the lens now reads the root files only, so held or pending sessions inside destination segments are not counted.",
+      "impact": "proxy analytics status and doctor report nothing held while session-proxy sessions are stuck. No data consequence; the spec lists per-session status as a non-goal. Reachability unconfirmed (the listing was not read).",
+      "recommendation": "Summarise the root plus each segment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-047",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.ts",
+      "line": 47,
+      "title": "Unreadable or partial record splits the two sides",
+      "problem": "The record is written non-atomically with the wx flag; a concurrent reader on the EEXIST path can see a partial file and fall back to its own config, and for an unreadable record the intake uses its configured destination while the forwarder returns no endpoint and holds the session.",
+      "impact": "Two first posts can disagree on a session's destination, or a session is held as a mismatch. Narrow trigger: a read racing the first write, or a damaged record.",
+      "recommendation": "Write the record to a temp file and link it into place, and make both sides treat an unreadable record the same way.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-048",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/sweep.ts",
+      "line": 41,
+      "title": "Evidence records of other segments not protected",
+      "problem": "pendingSpoolSessionIds lists the spool root only, and sweepSpool collects pending ids from the root and its own segment only, so undelivered sessions in other segments do not pin their evidence records.",
+      "impact": "At the record cap such a record can be evicted and the session becomes undeliverable. Narrow trigger: the record cap is reached while another segment holds undelivered sessions.",
+      "recommendation": "Collect pending ids from every segment before sweepRecords and in pendingSpoolSessionIds.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-049",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/sweep.ts",
+      "line": 131,
+      "title": "Idle-segment removal deletes without the session lock",
+      "problem": "removeIdleSessions calls deleteSession, whose contract says it is called under the session lock, without taking it, and deletes by mtime alone with no log or loss record; emptied segment directories stay behind.",
+      "impact": "An unlocked delete can race the owning proxy. Narrow trigger: a session idle past 90 days that its owning proxy touches at that moment.",
+      "recommendation": "Wrap the delete in withSessionLock, log the removal, and remove an emptied segment directory.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-050",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.ts",
+      "title": "Hooks spool read for every session at stop",
+      "problem": "The comment says the hooks spool is read for an end event only for a hooks-only session, but per the lens the condition is true whenever hooks are present, so every session with hooks has its hooks spool parsed inside the 5 s stop budget.",
+      "impact": "Avoidable work inside a bounded shutdown; no behaviour consequence shown. The file was not read.",
+      "recommendation": "Narrow the condition to hooks-only sessions, or correct the comment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-051",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 106,
+      "title": "Daemon's own segment is computed once",
+      "problem": "ownSegment caches this.segment after the first successful computation; after a credential refresh to another login the daemon keeps walking the previous owner's segment, and the recorded owner is never compared with the sending credentials at send time.",
+      "impact": "The new login's segment is not walked until restart and the old one is processed under other credentials. Narrow trigger: re-login as a different user while the daemon runs.",
+      "recommendation": "Recompute the segment when the verified owner changes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-052",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 151,
+      "title": "Final-flush rule also applies to the background daemon",
+      "problem": "onProxyStop passes { final: true } for every proxy, the background daemon included, over the whole spool root, so an ended hooks-only session is sent without the wait on any proxy stop.",
+      "impact": "OTel that arrives after that becomes an OTEL-only session that is never sent. Narrow trigger: a daemon stop right after a session ended with OTel still pending.",
+      "recommendation": "Pass final only for a session proxy, or only for its own segment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-053",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 188,
+      "title": "Sweep before the first tick treats own segment as foreign",
+      "problem": "runSweep passes this.segment, which is set only by the tick's ownSegment(); a sweep that runs before the first successful tick applies the mtime-only removal rule to the proxy's own segment.",
+      "impact": "Only sessions idle past the 90-day limit are affected. Narrow trigger: a sweep before any successful tick.",
+      "recommendation": "Resolve the segment in runSweep the same way the tick does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-054",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 236,
+      "title": "beforeSessionTicks now runs twice per tick",
+      "problem": "walkSpool invokes the visit, and so hookLifecycle.beforeSessionTicks, once for the root and once for the segment; the hook's contract was one call with all session ids.",
+      "impact": "A lifecycle that keeps per-tick state sees two partial lists. Reachability unconfirmed: the lifecycle implementation was not read and no trigger could be built.",
+      "recommendation": "Collect the ids of both walks and call beforeSessionTicks once, or document the two-call contract.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Behaviour 1: step 0 run first; launcher uses the selected mechanism (settings file with all four values, 0600 + exclusive)",
+      "status": "pass",
+      "notes": "step0-precedence.local.md selects settings-file; claude.plugin.ts writes it via writeSecretConfigToTempFile."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: destination = launch profile's project and environment, fixed per session at first use; resumed session keeps first destination",
+      "status": "pass",
+      "notes": "buildProxyConfig/setupProxy build it; claimSessionDestination records it once; project-parity resume case."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: SSO launch sends Claude OTel and all hooks to the session proxy, Copilot hooks only; no user settings written; connector hooks stand down",
+      "status": "pass",
+      "notes": "Marked hooks.json entries, syncLauncherHookFile, otlpHookStandsDown; heal/refresh skipped for session telemetry."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: analytics routes need the per-launch key; destination written by the proxy from its launch config, never from the request body",
+      "status": "partial",
+      "notes": "Key and Origin refusal present, body ignored; but the hook process also creates the destination record from its env (CR-005)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5a: destination is one value (project, environment, owner; no credentials), resolved once per hook and once per proxy",
+      "status": "partial",
+      "notes": "Resolved once and consumed at all five sites; the value also carries intake.key (CR-020)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5b: session spooled in a segment named by environment and owner; only a matching proxy walks it",
+      "status": "pass",
+      "notes": "inSessionSegment + spoolSegment; walkSpool/ownSpoolSegment; spool-segments.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5c: own proxy delivers before exit; ended hooks-only session sent on stop without the wait; bounded wait for Copilot enrichment",
+      "status": "pass",
+      "notes": "finalFlush with SHUTDOWN_PENDING_WORK_WAIT_MS and tick({ final: true }); otlp.plugin.hooks.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5d: 24-hour hold counted only by a matching proxy; unmatched session kept until the 90-day idle limit",
+      "status": "pass",
+      "notes": "sweepSpool(segment) + removeIdleSessions; spool-segments.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 6: a missing login holds only that session",
+      "status": "partial",
+      "notes": "Proxy side holds per session; a session-proxy hook whose stamp fails is dropped, not held (CR-007)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 7: spool records without a destination stay in the root and are sent as today",
+      "status": "pass",
+      "notes": "walkSpool visits the root first; spool-segments.test.ts v0.17.5 record case."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 8: off-switches no longer apply to these sessions; the three commands print one stderr line; status shows the fact; CHANGELOG entry",
+      "status": "partial",
+      "notes": "Gate bypass, notice, status row and CHANGELOG present; the notice is printed on stdout (CR-019)."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 9: JWT launch is told once that detailed analytics are not sent; session sync keeps reporting",
+      "status": "pass",
+      "notes": "setupProxy sets the off marker and prints the notice; sync config unchanged."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 10: launches without a session proxy and apps keep the background path",
+      "status": "pass",
+      "notes": "Background/null destination keeps every daemon-state read; marked entry stands down without the env."
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 11: these sessions skip the seven daemon-state reads; launch-time daemon start removed for launches with a session proxy",
+      "status": "partial",
+      "notes": "All seven sites guarded; a JWT launch still runs the heal and ensureOtlpProxy (CR-014)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: step 0 run recorded with all four variables, both hook sources and the resume id",
+      "status": "pass",
+      "notes": "step0-precedence.local.md; launcher uses the per-launch --settings file."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: codemie-claude SSO launch delivers OTel and hooks to its project with the background proxy stopped or on another profile",
+      "status": "pass",
+      "notes": "Real runs in task-11-report.md; the other-profile daemon shared the same login and environment."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: codemie-copilot SSO launch delivers hooks on both homes, including the final usage summary under six minutes",
+      "status": "pending-stage-7",
+      "notes": "Code present; no real Copilot run (binary not installed)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: a launch leaves ~/.claude/settings.json byte-identical",
+      "status": "pass",
+      "notes": "Preflight test asserts no write; sha256 evidence in ac13-ac4.local.txt."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: analytics post without the launch key rejected, with it accepted; model request still served; settings file 0600",
+      "status": "pass",
+      "notes": "otlp-intake.test.ts, gateway-key.plugin.test.ts, preflight test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: two sessions with different destinations each go only to their own project; non-matching proxy leaves the other untouched",
+      "status": "pass",
+      "notes": "spool-segments.test.ts; v0.17.5 re-check limited to acknowledged sessions."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: a session with no valid login is held, others keep sending; after sign-in a matching proxy sends it",
+      "status": "partial",
+      "notes": "Hook events dropped not held (CR-007); empty owner segment never matched (CR-003); no test; real run not run."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: a session in an excluded folder, with --scope project elsewhere, or analytics disabled is still sent",
+      "status": "pass",
+      "notes": "SessionProxyPolicy.alwaysTracked in both gates; gate test and real run."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: the three commands exit as before, print the notice once, hooks and scheduled runs print nothing; status and CHANGELOG",
+      "status": "pass",
+      "notes": "Command and orchestrator tests; the stream deviation is recorded under Behaviour 8."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: a JWT launch prints the notice once, sends no hooks or OTel, session sync still reports",
+      "status": "partial",
+      "notes": "Notice and hooks off; nothing stops Claude's own OTel export on a connected home (CR-012)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: a destination-less record written by v0.17.5 is sent as before",
+      "status": "pass",
+      "notes": "spool-segments.test.ts root listing case."
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: every flag and command released up to v0.17.5 still parses and runs",
+      "status": "pass",
+      "notes": "No option removed or renamed; deprecation.test.ts parse checks."
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: AC2, AC3, AC7 and AC8 shown on real sessions with evidence; double-counting checked",
+      "status": "partial",
+      "notes": "AC2, AC8 and double-count shown; AC3 and AC7 not run, no evidence files (CR-001)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: a session-proxy hook with the daemon-state read stubbed to throw still stamps the launch project and delivers",
+      "status": "pass",
+      "notes": "project-parity.test.ts (Copilot adapter)."
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: a session resumed under another profile keeps the first destination, nothing discarded",
+      "status": "pass",
+      "notes": "project-parity.test.ts resume case; otlp-intake.test.ts recorded segment."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: no feature flag, old path removed; login, route and sender ship together",
+      "status": "pass",
+      "notes": "No flag or default-off switch in the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: the key guards only /v1/analytics/*, not the proxy-wide gateway key",
+      "status": "pass",
+      "notes": "analyticsKey kept apart from gatewayKey; gateway-key.plugin.test.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no stored background destination, no flag removal, no JWT hook/OTel login, no recovery sender, no spool rewrite, no extra docs/status",
+      "status": "pass",
+      "notes": "None of these appear in the diff."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 10 subjects match <type>(<scope>): <subject>; allowed types and scope; longest header 96 chars. Bodies and footers not read."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: spool-walk.ts:5 five-level relative import (CR-027); sweep.ts:137 .then(onOk, onErr) form. Not every changed file was read hunk by hunk."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "Unmet: env-derived attribution without sign-off (CR-010), owner in segment name (CR-021), key in plaintext temp file (CR-013), unsanitized warn (CR-015). Stamping and delivery hunks not read."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran with parseable output; 8 spec/AC rows are partial (Behaviours 4, 5a, 6, 8, 11, AC7, AC10, AC13) and code-quality and security standards are partial, giving 54 findings: 29 blocking (4 need a human decision: CR-007, CR-010, CR-013, CR-020) and 25 advisory. Reachability was confirmed for part of the set only: tick-processor, hold-release, the resend command, local-proxy, hooks.json and most test files were not opened, so those candidates are kept as uncertain, which with the open decisions makes confidence low. 0 deferred, 6 dismissed (see code-review-dismissed.local.md); AC3 stays pending-stage-7.",
+    "confidence": "low",
+    "risk_flags": [
+      "auth",
+      "breaking-change",
+      "public-api",
+      "high-blast-radius",
+      "security"
+    ]
+  }
+}

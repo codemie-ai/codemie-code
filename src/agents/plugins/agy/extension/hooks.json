@@ -1,0 +1,19 @@
+{
+  "codemie": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "codemie hook",
+        "timeout": 60
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "codemie hook",
+        "timeout": 60
+      }
+    ]
+  }
+}

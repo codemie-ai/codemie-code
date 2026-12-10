@@ -7,14 +7,9 @@ import { ProviderRegistry } from '../../../../providers/core/registry.js';
 import { getPlatformUrl } from '../../../../providers/core/codemie-auth-helpers.js';
 import { HealthCheck, HealthCheckResult, HealthCheckDetail, ProgressCallback } from '../types.js';
 import { renderHint } from '@/utils/hint.js';
-import { backendDoctorPlan } from '../../proxy/doctor/backend-plan.js';
-import type { DoctorPlan } from '../../proxy/doctor/plan.js';
 
 export class AIConfigCheck implements HealthCheck {
   name = 'Active Profile';
-
-  /** `plan` gives the row for no profile; with no plan, or one that did not resolve, the backend plan's. */
-  constructor(private readonly plan?: DoctorPlan | Error) {}
 
   async run(onProgress?: ProgressCallback): Promise<HealthCheckResult> {
     const details: HealthCheckDetail[] = [];
@@ -27,11 +22,14 @@ export class AIConfigCheck implements HealthCheck {
       const profiles = await ConfigLoader.listProfiles();
       const hasAnyProfiles = profiles.length > 0;
 
-      // If no profiles exist, show the collection mode's single row
+      // If no profiles exist, show single consolidated error
       if (!hasAnyProfiles) {
-        const row = (this.plan === undefined || this.plan instanceof Error ? backendDoctorPlan : this.plan).noProfileRow();
-        details.push(row);
-        success = row.status !== 'error';
+        details.push({
+          status: 'error',
+          message: 'No configuration found',
+          hint: renderHint({ reason: 'Not configured', command: 'codemie setup' })
+        });
+        success = false;
         return { name: this.name, success, details };
       }
 

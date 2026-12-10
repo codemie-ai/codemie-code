@@ -5,6 +5,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { PluginContext } from '../types.js';
 import { markCredentialsStale, clearCredentialsStale } from '../otlp-spool/auth-state.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -19,7 +20,7 @@ describe('OtlpInterceptor — healthStatus', () => {
 
   it('reports stale credentials after markCredentialsStale() and ok once cleared', () => {
     const interceptor = new OtlpPlugin().createInterceptor({
-      credentials: { cookies: {}, apiUrl: 'https://api' },
+      credentialRefresher: { get: () => toSSOAuth({ type: 'cookie', record: { cookies: {}, apiUrl: 'https://api' } }, 'https://api') },
       config: { targetApiUrl: 'https://api' },
     } as unknown as PluginContext);
 

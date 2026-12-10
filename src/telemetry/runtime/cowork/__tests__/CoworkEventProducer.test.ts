@@ -45,6 +45,7 @@ vi.mock('@/cli/commands/proxy/daemon-manager.js', async (importOriginal) => ({
 import { boundedText, TEXT_FIELD_LIMITS } from '@/agents/core/otlp-field-limits.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import { forwardSession } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.js';
 import { appendSpool } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.js';
 import { discoverClaudeDesktopSessions } from '@/telemetry/clients/claude-desktop/claude-desktop.discovery.js';
@@ -420,6 +421,45 @@ describe('CoworkEventProducer.run', () => {
     expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork.json`))).toBe(false);
     expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`))).toBe(false);
     expect(warnings()).toHaveLength(1);
+  });
+
+  describe('with a stored background destination (background-destination-consent)', () => {
+    const STORED = {
+      project: 'stored-project', environmentUrl: 'https://api.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://api.example.com',
+    };
+
+    it('stamps the session with the stored project, not the daemon profile\'s', async () => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      const written = events();
+      expect(written.length).toBeGreaterThan(0);
+      expect(new Set(written.map((event) => event['codemie_project_name']))).toEqual(new Set(['stored-project']));
+    });
+
+    it('appends nothing while the stored destination is unreadable: no fallback to the profile', async () => {
+      writeFileSync(join(codemieHome, 'background-destination.json'), '{broken');
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(events()).toEqual([]);
+      expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`))).toBe(false);
+    });
+
+    it.each([
+      ['enabled: false', () => JSON.stringify({ enabled: false })],
+      ['the working directory under excludedProjects', () => JSON.stringify({ excludedProjects: [home] })],
+    ])('still produces nothing with %s (AC14)', async (_case, preferences) => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+      writeFileSync(join(codemieHome, 'claude-analytics.json'), preferences());
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(existsSync(spoolPath())).toBe(false);
+    });
   });
 
   it('appends nothing and saves no cursor while the local config cannot be loaded, and appends the full set once after it is fixed', async () => {
@@ -1307,7 +1347,10 @@ describe('CoworkEventProducer and the pruning of served marks', () => {
 });
 
 describe('CoworkEventProducer and the forwarder\'s send', () => {
-  const credentials = { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 };
+  const credentials = toSSOAuth(
+    { type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api' } },
+    'https://api.example.com'
+  );
   const fetchMock = vi.fn();
 
   beforeEach(() => {
@@ -1331,7 +1374,7 @@ describe('CoworkEventProducer and the forwarder\'s send', () => {
   }
 
   async function forward(): Promise<void> {
-    await forwardSession(CLI, true, credentials as never);
+    await forwardSession(CLI, true, credentials);
   }
 
   it('sends the producer\'s events to event-hooks under the session\'s project', async () => {
@@ -1380,7 +1423,10 @@ describe('CoworkEventProducer and the forwarder\'s send', () => {
 });
 
 describe('CoworkEventProducer and the session\'s fixed project (EPMCDME-17385)', () => {
-  const credentials = { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 };
+  const credentials = toSSOAuth(
+    { type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api' } },
+    'https://api.example.com'
+  );
   const fetchMock = vi.fn();
   const FIRST = LAST_LINE_MS + 20_000;
   const END = LAST_LINE_MS + INACTIVITY_TIMEOUT_MS + 40_000;

@@ -22,7 +22,10 @@ vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
 });
 
 const { alignLegacyMetricsProject, freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
-const { connectFolder, consentStorePath, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { consentStorePath, disconnectAllFolders, disconnectFolder, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
+const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
 const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice, writeStop, markerState } = await import('@/agents/core/evidence/stop-marker.js');
 const { acceptedFileName, endedFileName, evidenceDir, projectTag, stopFileName } = await import('@/agents/core/evidence/record-store.js');
@@ -209,8 +212,10 @@ describe('legacy /v1/metrics gate', () => {
       expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
     });
 
-    it("a folder consent for the launcher's project covers the proxy profile's analytics project", async () => {
+    it("a folder consent does not cover the proxy profile's analytics project; an all-folders consent does", async () => {
       await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      expect((await launch('proxy-p', 'launch-y', true)).legacyMetricsConsent).toBeUndefined();
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       const s = await launch('proxy-p', 'launch-y', true);
       expect(s.legacyMetricsConsent).toBeDefined();
       expect(await legacyMetricsVerdict(s)).toEqual(UNCONFIRMED);
@@ -218,16 +223,16 @@ describe('legacy /v1/metrics gate', () => {
       expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
     });
 
-    it('a covering folder consent of another project disconnected after the freeze is consent-revoked', async () => {
-      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+    it('a covering all-folders consent disconnected after the freeze is consent-revoked', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       const s = await launch('proxy-p', 'launch-y', true);
       await accept(NATIVE_ID, 'proxy-p');
-      await disconnectFolder({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash }, folder);
+      await disconnectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       expect(await legacyMetricsVerdict(s)).toEqual({ publish: false, reason: 'consent-revoked' });
     });
 
     it('a store unreadable at start is looked up at send time with the proxy origin', async () => {
-      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       const { readFileSync } = await import('node:fs');
       const good = readFileSync(consentStorePath(), 'utf-8');
       writeFileSync(consentStorePath(), '{not json');
@@ -266,8 +271,33 @@ describe('legacy /v1/metrics gate', () => {
       } as never);
     const align = <T>(s: T): Promise<T> => alignLegacyMetricsProject(s as never) as Promise<T>;
 
+    it("a session opened under a folder consent for the proxy profile's project keeps its frozen reference and publishes; an unreadable store withholds without a stop", async () => {
+      // The session file and the evidence record as an older CLI wrote them, under a login the answers record accepts.
+      const id = { api_identity: apiIdentity('https://codemie.example.com/api'), owner_hash: ownerHash('user@example.com') };
+      const scope = { ...id, project: 'proxy-p' };
+      const key = recordKey(id.api_identity, id.owner_hash, NATIVE_ID);
+      await connectFolder(scope, folder);
+      const ref = (await resolveConsent(scope, folder))!;
+      await createOrRead(key, {
+        ...scope, session_id: NATIVE_ID, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven', project_source: 'profile', po: 'p',
+      } as never);
+      const s = await align({
+        provider: GATED, project: 'launch-y', analyticsProject: 'proxy-p', analyticsProjectOrigin: 'proxy' as const,
+        workingDirectory: folder, startTime: Date.now(), correlation: { agentSessionId: NATIVE_ID },
+        legacyMetricsConsent: { ref, apiIdentity: id.api_identity, ownerHash: id.owner_hash },
+      });
+      expect(s.legacyMetricsConsent.ref).toBe(ref);
+      await writeAccepted(key, NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+
+      await writeAnswer(scope, 'yes');
+      writeFileSync(consentStorePath(), 'garbage');
+      expect(await legacyMetricsVerdict(s)).toEqual(UNAVAILABLE);
+      expect(await markerState(key)).not.toBe('stop');
+    });
+
     it('a resume whose evidence record names an older project publishes to that project, not the proxy one frozen now', async () => {
-      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       await stamp('launch-y');
       // SessionStart of the resume froze the proxy profile's current project; the record kept the first one
       const s = await align(await launch('proxy-p', 'launch-y', true));
@@ -278,8 +308,8 @@ describe('legacy /v1/metrics gate', () => {
       expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
     });
 
-    it('a start that fell back after a failed lookup follows the proxy-origin record, and its folder consent covers it', async () => {
-      await connectFolder({ ...SCOPE, project: 'launch-y' }, folder);
+    it('a start that fell back after a failed lookup follows the proxy-origin record, and its all-folders consent covers it', async () => {
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       await stamp('proxy-p', true);
       const s = await align(await launch('launch-y'));
       expect(s).toMatchObject({ analyticsProject: 'proxy-p', analyticsProjectOrigin: 'proxy' });
@@ -288,7 +318,7 @@ describe('legacy /v1/metrics gate', () => {
     });
 
     it('a consent connected after the start never counts for the aligned project', async () => {
-      await connectFolder({ ...SCOPE, project: 'proxy-p' }, folder);
+      await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });
       const s0 = await launch('proxy-p', 'launch-y', true);
       await stamp('other-z');
       await new Promise((r) => setTimeout(r, 5));
