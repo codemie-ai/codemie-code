@@ -50,6 +50,13 @@ const SAMPLE_SPEC_KEY = 'sample_spec';
 const PRICED_MODES = new Set(['chat', 'completion', 'responses']);
 
 /**
+ * Image models that also bill prompt and output per token (Gemini's `-image` models, GPT Image
+ * 1.5). Such a row prices token usage only when it carries both token rates: one with an input rate
+ * alone bills its output per image, which a token count cannot price.
+ */
+const TOKEN_PRICED_IMAGE_MODE = 'image_generation';
+
+/**
  * CodeMie-specific ids the LiteLLM file will never carry, USD per token. Merged over the LiteLLM
  * rows by every rate card (the report's and the statusline's).
  *
@@ -151,7 +158,8 @@ function isValidRate(rate: unknown): rate is number {
 }
 
 /**
- * A row prices chat-style usage when its mode is absent or one of {@link PRICED_MODES}, its
+ * A row prices chat-style usage when its mode is absent or one of {@link PRICED_MODES} (or
+ * {@link TOKEN_PRICED_IMAGE_MODE} with a numeric `output_cost_per_token`), its
  * `input_cost_per_token` is a number, every rate the row carries (input, output, cache read, cache
  * write, 1 h cache write) is a finite, non-negative number, and at least one rate is non-zero. A row
  * with any malformed rate (negative, non-numeric, null, NaN, Infinity) is rejected whole: a single
@@ -163,7 +171,9 @@ function isValidRate(rate: unknown): rate is number {
  */
 export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmRow {
   if (row === null || typeof row !== 'object') return false;
-  if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) return false;
+  if (row.mode !== undefined && !PRICED_MODES.has(row.mode)) {
+    if (row.mode !== TOKEN_PRICED_IMAGE_MODE || typeof row.output_cost_per_token !== 'number') return false;
+  }
   if (typeof row.input_cost_per_token !== 'number') return false;
   const rates: unknown[] = [
     row.input_cost_per_token,
