@@ -35,6 +35,8 @@ const routes = JSON.parse(process.env.MSGRAPH_ROUTES);
 https.request = (options, onResponse) => {
   const req = new EventEmitter();
   req.write = () => {};
+  req.setTimeout = () => req;
+  req.destroy = () => {};
   req.end = () => {
     fs.appendFileSync(process.env.MSGRAPH_LOG, options.path + '\\n');
     const route = routes.find(r => options.path.includes(r.match));

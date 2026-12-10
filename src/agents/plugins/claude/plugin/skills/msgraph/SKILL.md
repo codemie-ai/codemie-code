@@ -13,7 +13,7 @@ description: >
   local Node.js CLI (msgraph.js) that handles authentication, token caching, and all API calls.
 metadata:
   author: codemie-team
-  version: "0.1.3"
+  version: "0.2.0"
 ---
 
 # Microsoft Graph API Skill
@@ -47,6 +47,19 @@ After successful sign-in, the token is cached at `~/.ms_graph_token_cache.json` 
 subsequent commands run silently.
 
 Use `--force` to re-authenticate even when already logged in:
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" login --force
+```
+
+### Sign-in after this update
+
+Email drafts need the `Mail.ReadWrite` scope. Users with an older token may be asked to sign in
+once, on the first call of any command after the token expires (not only draft commands):
+- A run without a browser (CI, SSH) waits the 5-minute login timeout, then fails.
+- The token cache is shared, so other skills that share it (such as a notify skill) may prompt once as well.
+- A pre-change token that has not expired yet can give a `403` on `emails --draft`. Fix it with
+  `login --force`:
+
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" login --force
 ```
@@ -97,13 +110,21 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --search "
 # Read a specific email by ID (copy ID from list output)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --read MESSAGE_ID
 
-# Send an email
+# Send an email (--send takes only --subject and --body; it ignores --to/--cc/--bcc/--attach/--html/--body-file)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --send recipient@example.com --subject "Hello" --body "Message text"
 
-# Create a draft (saved to Drafts, never sent) with optional attachments
-# --to/--cc/--bcc and --attach take comma-separated lists; use --html (or a .html --body-file) for an HTML body
-# Files under 3 MB are attached directly, larger ones (up to 150 MB) via an upload session
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --draft --to a@example.com,b@example.com --cc c@example.com --subject "Report" --body-file body.html --attach report.pdf,data.xlsx
+# Read every message of a conversation (conversationId is in the list --json; this view adds bodyPreview)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --conversation CONV_ID
+
+# Create a draft in Drafts, never sent. --to/--cc/--bcc take comma lists. Attachments need --draft.
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --draft --to a@example.com,b@example.com --cc c@example.com \
+  --subject "Report" --body "See attached" --attach ./report.pdf,./data.xlsx
+
+# Body from a file (HTML when --html is set or the file ends .html/.htm)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --draft --to a@example.com --subject "Update" --body-file ./update.html
+
+# Machine-readable draft result: {id, webLink, attachments}
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --draft --to a@example.com --subject "Hi" --body "Text" --json
 
 # Browse specific folder (inbox, sentitems, drafts, deleteditems, junkemail)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --folder sentitems --limit 5
@@ -111,6 +132,14 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --folder s
 # Machine-readable JSON output
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --json
 ```
+
+> **Drafts.** `--draft` creates a draft and never sends it; the user reviews and sends it from
+> Outlook. Attachments under 3,000,000 bytes go inline; larger files (up to 150 MiB) use an upload
+> session. Errors before any request: `--draft` with `--send` or `--read`, a flag without a value,
+> `--body` with `--body-file`, an attachment that is missing or not a file. Over 150 MiB fails and
+> creates no draft. If an upload fails after the draft exists, the error names the draft ID (the
+> draft is kept). An option value may start with `--` (`--body "--- forwarded ---"`); only `--` followed by a letter reads as a flag.
+> `--attach` splits on commas unless the whole value is one existing file (so `"Report, final.pdf"` works).
 
 ### Calendar
 
@@ -146,23 +175,22 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --site
 # Download a file
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --download ITEM_ID --output report.xlsx
 
-# Resolve a site you don't follow (note the colon before the path) to get its SITE_ID
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --resolve-site "contoso.sharepoint.com:/sites/TeamSite"
-
-# List ALL document libraries of a site (--site/--site-file only see the default one)
+# List document libraries of a site (use ID from --sites output)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drives SITE_ID
 
-# Browse any library by DRIVE_ID (from --drives): by path, or by folder item ID, optionally the whole tree
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --path "Folder/Sub"
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --item FOLDER_ITEM_ID --recursive --limit 300 [--json]
+# Browse a library (--path folder or --item folder ID, not both; a stderr note says when more items exist beyond the cap)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --path "Reports"
 
-# Download a file from any library, by path or item ID (item IDs are printed by --drive)
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --path "Folder/file.pptx" --output file.pptx
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --item ITEM_ID --output file.pptx
+# Walk subfolders; --recursive requires --limit (total cap on listed items)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive DRIVE_ID --recursive --limit 200
+
+# Download a file from any library by path or item ID (the general form of --site-file)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --path "Reports/q4.xlsx" --output q4.xlsx
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --drive-file DRIVE_ID --item ITEM_ID --output q4.xlsx
+
+# Download from a site's default library by path (--drive-file is the general form)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" sharepoint --site-file SITE_ID --path "Documents/q4.xlsx" --output q4.xlsx
 ```
-
-> `--drive` output truncates long names; use the printed item ID (or `--json`) rather than retyping a displayed name.
-> Downloads fail with an error on HTTP 4xx/5xx instead of writing the error body to the output file.
 
 ### Teams
 
@@ -173,10 +201,13 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --chats
 # Read messages from a chat (use chat ID from --chats output)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --messages CHAT_ID
 
+# Read up to N messages, following pages (without --max: one page; --max must be a positive number)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --messages CHAT_ID --max 100
+
 # Send a message to a chat
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --send "Hello team!" --chat-id CHAT_ID
 
-# List teams you're a member of
+# List teams you're a member of (falls back to /me/memberOf when Graph returns 403)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" teams --teams-list
 ```
 
@@ -289,12 +320,26 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-i
 # Read recent messages in a channel
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages
 
-# Read messages with their reply threads (needed to detect unanswered/clarification-only threads)
-node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages --expand-replies --json
+# Read messages with their reply threads printed under each (--json always carries the replies)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --messages --expand-replies
 
 # Post a message to a channel
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "Hello channel!"
+
+# Post with a bold subject line
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "Please review MR 42" --subject "Review request"
+
+# Post with @mentions: --send is HTML, so put <at id="N">Name</at> in the text and describe each
+# mention in --mentions-json (Graph chatMessageMention array; invalid JSON fails before any request)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --channel-id CHANNEL_ID \
+  --send '<at id="0">Ann Lee</at> please review' \
+  --mentions-json '[{"id":0,"mentionText":"Ann Lee","mentioned":{"user":{"id":"USER_ID","displayName":"Ann Lee","userIdentityType":"aadUser"}}}]'
+
+# Team members
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" channels --team-id TEAM_ID --members
 ```
+
+`channels --list --json` also returns `membershipType`.
 
 ### Transcripts
 
@@ -385,7 +430,13 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" people --contacts
 ### "Post a message to a Teams channel"
 1. Run `teams --teams-list` → get the team ID
 2. Run `channels --team-id TEAM_ID --list` → get the channel ID
-3. Run `channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "message"`
+3. Run `channels --team-id TEAM_ID --channel-id CHANNEL_ID --send "message"` (add `--subject` for a
+   bold title, `--mentions-json` for @mentions; user IDs come from `channels --team-id TEAM_ID --members`)
+
+### "Draft an email" / "Draft an email with attachments"
+1. Run `status` → check login (a `403` on `--draft` means `login --force`, see Sign-in)
+2. Run `emails --draft --to ... --subject ... --body ... [--attach F1,F2]`
+3. Tell the user it is a draft in Outlook, not sent, and give the web link. Never use `--send` for a draft request.
 
 ### "Who's my manager?" / "Who reports to me?"
 - Run `org --manager` or `org --reports`
