@@ -370,6 +370,32 @@ export async function findNearestConfigDir(startDir: string): Promise<string> {
 }
 
 /**
+ * Every directory holding a project config from `startDir` up to the git worktree root, nearest first. A nested
+ * `.codemie` (a monorepo package with its own profile) must not shadow the repository's own settings, so a setting
+ * that is "on if any layer is on" reads all of them. Returns `[startDir]` when none is found.
+ *
+ * Only for the prompt-reduction setting, which a config can turn on but never off: outside a git worktree (or when
+ * the boundary is unknown) the walk continues to the filesystem root, so an opted-in non-git project is seen from
+ * its subfolders. A config planted in a parent directory can only add reduction, never weaken it. Profile and
+ * identity lookups use `findNearestConfigDir`, which keeps the worktree boundary.
+ */
+export async function findAllConfigDirs(startDir: string): Promise<string[]> {
+  const root = await gitWorktreeRoot(startDir);
+  const dirs: string[] = [];
+  let dir = startDir;
+  for (;;) {
+    if (await ConfigLoader.hasLocalConfig(dir) && (dir === startDir || !isGlobalConfigFile(dir))) {
+      dirs.push(dir);
+    }
+    if (dir === root) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return dirs.length > 0 ? dirs : [startDir];
+}
+
+/**
  * Each identity source on its own, with no ranking and no `user.name` fallback for git,
  * so `git_email` is always a real email. Never throws.
  */

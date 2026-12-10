@@ -364,6 +364,8 @@ Export flags:
   --open                     Open the generated HTML report in the default browser
                               (implies --export html when --export is not given)
   --redact                   Omit prompt text and absolute paths from the exported report
+  --unreduced                Show full local data even when analytics prompt reduction is on
+                              (local report only; see "Prompt reduction" below)
 
 Filter flags:
   --last <duration>         Last N days/hours/minutes: 7d, 24h, 30m
@@ -381,6 +383,12 @@ Source flags:
 Other flags:
   -v, --verbose             Session-level breakdown in the terminal output
 ```
+
+### Prompt reduction
+
+When analytics prompt reduction is on for a session's project (or globally), the report **reduces that session by default**, in the terminal and in every export: the title becomes the command name plus ticket and MR numbers and a fixed phrase (or `Chatted with the agent`), the branch is cut to its ticket keys (`REDACTED:BRANCH` when it has none, except shared names such as `main` or `develop`), the project is shown as its folder name, and every free-text field is replaced by `REDACTED:<FIELD>`. Metrics, models, tools and costs are unchanged. The decision is made per session from that session's own project, so a report that spans projects reduces only the ones that opted in; the terminal summary is reduced when any project on the machine opted in.
+
+Pass `--unreduced` to see the full data for yourself. It applies to the local report only: `analytics sync` is always reduced. With reduction on, `--redact` is superseded by reduction. See [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
 
 The report-generation flags shown above are the complete set. Any other flag name is rejected as unknown, and an unsupported `--export` value is reported as an invalid-format error.
 
@@ -418,9 +426,10 @@ codemie analytics view --input <file> [options]
   --export <format>         summary (JSON, the default) or html
   -o, --output <path>       Write to this file instead of stdout (required for html)
   --redact                  As `codemie analytics --redact`: no titles, project folder names only
+  --unreduced               As `codemie analytics --unreduced`: full fields of sessions with prompt reduction on
 ```
 
-`view` computes from an existing export and never opens an agent log, so it answers at once for any range the file covers. `--open`, `--verbose` and `--include-external` mean nothing for an export file and are rejected.
+`view` computes from an existing export and never opens an agent log, so it answers at once for any range the file covers. Prompt reduction applies as in `codemie analytics`: a session whose project opted in is reduced in the summary, the session trace and the HTML report unless `--unreduced` is given. `--open`, `--verbose` and `--include-external` mean nothing for an export file and are rejected.
 
 **Output contract.** stdout carries only JSON, or nothing when `-o` is given (an HTML report is always written to the `-o` file). No prompts, no colours, no start-up notices. A problem (unreadable or non-export file, bad date or duration, reversed range, unknown session id, `-o` that is a directory, `--export html` without `-o`, an unsupported flag) is one `✗ ...` line on stderr, exit code 1 and nothing on stdout.
 
@@ -432,7 +441,7 @@ codemie analytics view --input <file> [options]
 |---|---|
 | `schema` | `"codemie.analytics.summary/1"` |
 | `range` | `{ from, to, bucket }`. `to` is `--to`, or now. `from` is `--from`, or the earlier of the export's `periodStart` and the earliest matching session, so `series` and `totals` count the same sessions. `bucket` is `"day"`, or `"week"` when the range is longer than 35 days |
-| `filter` | `{ agent, project, branch }`, each `null` when not given (`project` is `"<redacted>"` when `--project` is given with `--redact`) |
+| `filter` | `{ agent, project, branch }`, each `null` when not given (`project` is `"<redacted>"` when `--project` is given and a session is redacted or reduced) |
 | `coverage[]` | Per agent: `agentName`, `sessions`, `priced` (sessions with a `costSource`), `withLog` |
 | `totals` | `sessions`, `pricedSessions`, `costUSD`, `cacheReadCostUSD`, `durationMs`, `turns`, `linesAdded`, `linesRemoved`, `netLines`, `filesChanged`, `toolCalls`, `toolSuccessRate` (percent, one decimal), `tokens` `{ input, output, cacheRead, cacheCreation, total }` |
 | `previous` | The same `totals` for the range just before, of the same length. `null` without `--compare`, when the export does not reach back that far, or when the export observed less than 99% of the current range up to now, so an archived export never reads as a drop. An export observed up to the earlier of `meta.generatedAt` and `meta.periodEnd`; a `periodEnd` that is only its last session's end (an export made without `--to`) is not a limit. An input with neither (a store merged from many exports) is taken as current |
@@ -455,7 +464,7 @@ Printed by `--session <id>`:
 | Field | Meaning |
 |---|---|
 | `schema` | `"codemie.analytics.session/1"` |
-| `session` | The session's record exactly as in the export (redacted under `--redact`) |
+| `session` | The session's record exactly as in the export (reduced when its project opted in to prompt reduction, else redacted under `--redact`) |
 | `trace[]` | The step trace: `key`, `kind` (`agent`, `skill` or `command`), `name`, `label` (`name`, or `name #n` when the kind and name repeat), `level`, `parentKey` (`null` at the top), `childKeys`, `issue` (why the step could not be placed under a parent, or `null`) |
 
 ---

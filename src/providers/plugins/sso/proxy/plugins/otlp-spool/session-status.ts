@@ -81,8 +81,20 @@ export interface SessionStatus {
   projectConflict?: string[];
   /** Only with `projectConflict` and a bound `project`: the hooks prefix that is still provably that project's. */
   projectSeal?: ProjectSeal;
+  /**
+   * Reduction decision bound to the session (EPMCDME-17748): a hook of the session stamped `analytics_reduction: true`.
+   * Sticky, written beside `project` in the same critical section as the hook append. Absent = no hook asked for it.
+   */
+  reduction?: true;
   /** The on-disk hooks were scanned for a project (legacy recovery) or there was nothing to scan. */
   projectScanned?: true;
+  /**
+   * When an OTEL snapshot first found the reduction decision unbound (no hook scanned yet). Bounds that hold: past
+   * `heldRetentionMs()` the decision is settled without a hook (`reductionSettled`).
+   */
+  unboundSince?: number;
+  /** The reduction decision was settled without a hook after the unbound hold expired (see `reductionFieldLocked` in spool-io.ts). Sticky. */
+  reductionSettled?: true;
   /**
    * Named holds. `session` blocks every stream (provenance: stamp_pending, stamp_invalid, ...); a
    * stream hold tracks a head-of-line proof hold of that stream only. `since` survives restarts.
@@ -370,6 +382,9 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (typeof project === 'string' && isSendableProjectName(project)) {
     status.project = project;
   }
+  if (source['reduction'] === true) {
+    status.reduction = true;
+  }
   const conflict = source['projectConflict'];
   if (Array.isArray(conflict) && conflict.length > 0 && conflict.every((n) => typeof n === 'string')) {
     status.projectConflict = (conflict as string[]).slice(0, MAX_CONFLICT_NAMES);
@@ -380,6 +395,13 @@ function normalizeStatus(raw: unknown): SessionStatus {
   }
   if (source['projectScanned'] === true) {
     status.projectScanned = true;
+  }
+  const unboundSince = toOffset(source['unboundSince']);
+  if (unboundSince > 0) {
+    status.unboundSince = unboundSince;
+  }
+  if (source['reductionSettled'] === true) {
+    status.reductionSettled = true;
   }
   const holds = parseHolds(source['holds']);
   if (holds) status.holds = holds;

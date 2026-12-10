@@ -93,6 +93,13 @@ interface LayerMerge extends LayeredResolution {
 
 const modelResolutions = new WeakMap<CodeMieConfigOptions, ModelResolution>();
 
+/** True for a project file whose only keys are `version` and an `analytics` object: the flag writer's own output. */
+function isAnalyticsOnly(raw: Record<string, unknown>): boolean {
+  const { analytics, ...rest } = raw;
+  return typeof analytics === 'object' && analytics !== null && !Array.isArray(analytics) &&
+    Object.keys(rest).every((key) => key === 'version');
+}
+
 /** A version-2 local file without an active profile (e.g. workspace only) is `partial`. */
 type LocalConfigKind = 'empty' | 'complete' | 'partial' | 'unrecognised';
 
@@ -822,6 +829,24 @@ export class ConfigLoader {
   }
 
   /**
+   * The project config as a profile store, or `undefined` when there is none: no file, or a file that holds only the
+   * `analytics` setting (EPMCDME-17748), which `codemie setup` writes and which must never gain profile keys.
+   */
+  /**
+   * Whether the project config holds profiles: false for a missing file and for one that holds only the `analytics`
+   * setting (EPMCDME-17748). Use it, not `hasLocalConfig`, wherever the answer picks where profiles are read or written.
+   */
+  static async hasLocalProfileStore(workingDir: string = process.cwd()): Promise<boolean> {
+    return (await this.loadLocalProfileStore(workingDir)) !== undefined;
+  }
+
+  private static async loadLocalProfileStore(workingDir: string): Promise<Partial<CodeMieConfigOptions> | undefined> {
+    if (!(await this.hasLocalConfig(workingDir))) return undefined;
+    const config = await this.loadLocalJsonConfig(workingDir);
+    return isPlainObject(config) && isAnalyticsOnly(config) ? undefined : config;
+  }
+
+  /**
    * Save configuration to global config file
    * Supports both legacy and multi-provider formats
    */
@@ -849,17 +874,24 @@ export class ConfigLoader {
       return rawConfig;
     }
 
+    // The analytics setting (EPMCDME-17748) must survive a rewrite of the global file, so it is carried into every result.
+    const { analytics, ...legacyFields } = rawConfig as Record<string, unknown>;
+    const analyticsBlock = typeof analytics === 'object' && analytics !== null && !Array.isArray(analytics)
+      ? { analytics: analytics as MultiProviderConfig['analytics'] }
+      : {};
+
     // Legacy format - migrate in-memory only; caller decides whether to persist
     if (isLegacyConfig(rawConfig)) {
       const defaultProfile: ProviderProfile = {
         name: 'default',
-        ...rawConfig
+        ...(legacyFields as Partial<ProviderProfile>)
       };
 
       return {
         version: 2,
         activeProfile: 'default',
-        profiles: { default: defaultProfile }
+        profiles: { default: defaultProfile },
+        ...analyticsBlock
       };
     }
 
@@ -867,7 +899,8 @@ export class ConfigLoader {
     return {
       version: 2,
       activeProfile: 'default',
-      profiles: {}
+      profiles: {},
+      ...analyticsBlock
     };
   }
 
@@ -898,7 +931,9 @@ export class ConfigLoader {
     if (!isPlainObject(raw)) return 'unrecognised';
     if (Object.keys(raw).length === 0) return 'empty';
     if (isMultiProviderConfig(raw)) return 'complete';
-    return raw.version === 2 ? 'partial' : 'unrecognised';
+    if (raw.version === 2) return 'partial';
+    // A file written by `codemie setup` that holds only the analytics setting (EPMCDME-17748), with or without `version`.
+    return isAnalyticsOnly(raw) ? 'partial' : 'unrecognised';
   }
 
   /**
@@ -1105,31 +1140,27 @@ export class ConfigLoader {
    * Works with local config if it exists, otherwise global
    */
   static async deleteProfile(profileName: string, workingDir: string = process.cwd()): Promise<void> {
-    // Check if local config exists
-    const hasLocal = await this.hasLocalConfig(workingDir);
+    const localConfig = await this.loadLocalProfileStore(workingDir);
 
-    if (hasLocal) {
+    if (localConfig) {
       // Delete from local config
       const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadLocalJsonConfig(workingDir);
-
-      if (isMultiProviderConfig(config)) {
-        if (!config.profiles[profileName]) {
-          throw new Error(`Profile "${profileName}" not found in local config`);
-        }
-
-        delete config.profiles[profileName];
-
-        // If we deleted the active profile, switch to another one (if any exist)
-        if (config.activeProfile === profileName) {
-          const remainingProfiles = Object.keys(config.profiles);
-          config.activeProfile = remainingProfiles.length > 0 ? remainingProfiles[0] : '';
-        }
-
-        await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
-      } else {
+      if (!isMultiProviderConfig(localConfig)) {
         throw new Error('Local config is not in multi-provider format');
       }
+      if (!localConfig.profiles[profileName]) {
+        throw new Error(`Profile "${profileName}" not found in local config`);
+      }
+
+      delete localConfig.profiles[profileName];
+
+      // If we deleted the active profile, switch to another one (if any exist)
+      if (localConfig.activeProfile === profileName) {
+        const remainingProfiles = Object.keys(localConfig.profiles);
+        localConfig.activeProfile = remainingProfiles.length > 0 ? remainingProfiles[0] : '';
+      }
+
+      await fs.writeFile(localConfigPath, JSON.stringify(localConfig, null, 2), 'utf-8');
     } else {
       // Delete from global config
       const config = await this.loadMultiProviderConfig();
@@ -1167,23 +1198,25 @@ export class ConfigLoader {
       );
     }
 
-    // Check if local config exists
-    const hasLocal = await this.hasLocalConfig(workingDir);
+    const config = await this.loadLocalProfileStore(workingDir);
 
-    if (hasLocal) {
+    if (config) {
       // Update activeProfile in local config
       const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
         config.activeProfile = profileName;
         await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
       } else {
-        // Create proper multi-provider structure if needed
+        // Create proper multi-provider structure if needed, keeping the analytics setting of the old file
+        const previousAnalytics = (config as Record<string, unknown>)['analytics'];
         const newConfig: MultiProviderConfig = {
           version: 2,
           activeProfile: profileName,
-          profiles: {}
+          profiles: {},
+          ...(typeof previousAnalytics === 'object' && previousAnalytics !== null && !Array.isArray(previousAnalytics)
+            ? { analytics: previousAnalytics as MultiProviderConfig['analytics'] }
+            : {})
         };
         await fs.writeFile(localConfigPath, JSON.stringify(newConfig, null, 2), 'utf-8');
       }
@@ -1417,16 +1450,35 @@ export class ConfigLoader {
 
     const { profile, workspace } = this.splitProfileAndWorkspace(rawOverrides);
 
+    const configPath = path.join(configDir, 'codemie-cli.config.json');
+
+    // This rewrite builds the file from scratch, so carry over the analytics setting an earlier
+    // `codemie setup` saved here (EPMCDME-17748); a missing file has none to carry, an unreadable one stops the rewrite.
+    let analytics: MultiProviderConfig['analytics'];
+    try {
+      const existing = JSON.parse(await fs.readFile(configPath, 'utf-8')) as Record<string, unknown>;
+      const value = existing['analytics'];
+      if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+        analytics = value as MultiProviderConfig['analytics'];
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // Present but unreadable or not JSON: the setting cannot be told, and writing a guess would turn a parse
+        // error into a committed team-wide opt-in or opt-out. Leave the file as it is, like the flag writer does.
+        throw new ConfigurationError(`Config file at ${configPath} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
+      }
+    }
+
     const config: MultiProviderConfig = {
       version: 2,
       activeProfile: profileName,
       profiles: {
         [profileName]: profile as any
       },
-      ...(Object.keys(this.removeUndefined(workspace)).length > 0 ? { workspace } : {})
+      ...(Object.keys(this.removeUndefined(workspace)).length > 0 ? { workspace } : {}),
+      ...(analytics ? { analytics } : {})
     };
 
-    const configPath = path.join(configDir, 'codemie-cli.config.json');
     await fs.writeFile(
       configPath,
       JSON.stringify(config, null, 2),
