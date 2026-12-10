@@ -13,7 +13,7 @@ import { priceTableKey, resolvePriceKey } from '@/utils/price-resolution.js';
 // One cost formula in the CLI: the statusline prices a turn with the analytics report's own
 // calculator, and picks/converts the LiteLLM price file with the same pure helpers the report's
 // loader uses (litellm-rows.ts is logger-free, so it bundles).
-import { costBreakdown } from '@/cli/commands/analytics/cost/cost-calculator.js';
+import { costBreakdown } from '@/utils/cost-calculator.js';
 import {
   CODEMIE_PRICES,
   foldPriceKeys,

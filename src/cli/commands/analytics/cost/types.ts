@@ -5,15 +5,10 @@
  * (see cost-enricher.ts) and applying the pricing table (pricing.ts).
  */
 
-/** Token usage normalized across agents. All counts default to 0 when unknown. */
-export interface TokenUsage {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheCreation: number;    // aggregate (5m + 1h) — for display and total
-  cacheCreation1h: number;  // 1h-TTL subset; 0 when absent in transcript
-  total: number;
-}
+import type { TokenUsage } from '@/utils/cost-calculator.js';
+
+/** Token usage normalized across agents (defined with the cost formula in utils). */
+export type { TokenUsage };
 
 /** Per-model cost line for one session. */
 export interface ModelCost {
