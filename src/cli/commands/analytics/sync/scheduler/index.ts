@@ -328,7 +328,8 @@ async function unregisterDarwin(deps: SchedulerDeps, name: string): Promise<bool
   if (bootedOut) return true;
   if (!plistRemoved) return false;
   // A job launchd refused to boot out is not removed: with its plist gone it still runs until logout.
-  // A bootout still in progress answers as a failure too, so a job that is still there is asked for once more.
+  // launchctl can answer a bootout it has started with "36: Operation now in progress", so a job that is still
+  // there is asked for once more.
   const loaded = (): Promise<boolean> => succeeded(deps, 'launchctl', ['print', target]);
   if (!(await loaded())) return true;
   await deps.sleep(BOOTSTRAP_RETRY_DELAY_MS);

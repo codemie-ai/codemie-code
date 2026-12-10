@@ -364,18 +364,24 @@ describe('unregister', () => {
   });
 
   it('darwin: removes a plist that is not loaded and still reports it removed', async () => {
-    const { exec } = fakeExec([FAIL, FAIL]);
+    const { exec, calls } = fakeExec([FAIL, FAIL]);
     const fs = fakeFs([PLIST_PATH]);
-    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+    const sleeps: number[] = [];
+    const sleep = async (ms: number): Promise<void> => void sleeps.push(ms);
+    const scheduler = createScheduler({ ...baseDeps('darwin', exec, fs), sleep }, LAUNCHD_LABEL);
 
     await expect(scheduler.unregister()).resolves.toBe(true);
+    expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'print']);
+    expect(sleeps).toEqual([]);
     expect(fs.removed).toContain(PLIST_PATH);
   });
 
   it('darwin: a job launchd refuses to boot out is not reported removed, its plist is', async () => {
     const { exec, calls } = fakeExec([FAIL, OK]);
     const fs = fakeFs([PLIST_PATH]);
-    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+    const sleeps: { ms: number; afterCalls: number }[] = [];
+    const sleep = async (ms: number): Promise<void> => void sleeps.push({ ms, afterCalls: calls.length });
+    const scheduler = createScheduler({ ...baseDeps('darwin', exec, fs), sleep }, LAUNCHD_LABEL);
 
     await expect(scheduler.unregister()).resolves.toBe(false);
     expect(calls).toEqual([
@@ -383,14 +389,19 @@ describe('unregister', () => {
       { command: 'launchctl', args: ['print', `gui/501/${LAUNCHD_LABEL}`] },
       { command: 'launchctl', args: ['print', `gui/501/${LAUNCHD_LABEL}`] }
     ]);
+    expect(sleeps).toEqual([{ ms: 1000, afterCalls: 2 }]);
     expect(fs.removed).toContain(PLIST_PATH);
   });
 
   it('darwin: a bootout that answers as failed and finishes a moment later is reported removed', async () => {
-    const { exec } = fakeExec([FAIL, OK, FAIL]);
-    const scheduler = createScheduler(baseDeps('darwin', exec, fakeFs([PLIST_PATH])), LAUNCHD_LABEL);
+    const { exec, calls } = fakeExec([FAIL, OK, FAIL]);
+    const sleeps: { ms: number; afterCalls: number }[] = [];
+    const sleep = async (ms: number): Promise<void> => void sleeps.push({ ms, afterCalls: calls.length });
+    const scheduler = createScheduler({ ...baseDeps('darwin', exec, fakeFs([PLIST_PATH])), sleep }, LAUNCHD_LABEL);
 
     await expect(scheduler.unregister()).resolves.toBe(true);
+    expect(calls).toHaveLength(3);
+    expect(sleeps).toEqual([{ ms: 1000, afterCalls: 2 }]);
   });
 
   it('darwin: returns false and tolerates absence when nothing was registered', async () => {
