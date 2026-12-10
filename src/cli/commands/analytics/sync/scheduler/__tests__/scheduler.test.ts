@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
-import type { ExecResult, exec as realExec } from '@/utils/exec.js';
+import type { ExecOptions, ExecResult, exec as realExec } from '@/utils/exec.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
 import { createScheduler, findSyncJobs, manualRemoveCommand, type SchedulerDeps, type SchedulerFs } from '../index.js';
@@ -32,17 +32,24 @@ interface FakeCall {
   args: string[];
 }
 
-function fakeExec(responses: Array<ExecResult | Error>): { exec: typeof realExec; calls: FakeCall[] } {
+function fakeExec(responses: Array<ExecResult | Error>): {
+  exec: typeof realExec;
+  calls: FakeCall[];
+  /** The options of each call, in call order. */
+  options: Array<ExecOptions | undefined>;
+} {
   const calls: FakeCall[] = [];
-  const exec = (async (command: string, args: string[] = []) => {
+  const options: Array<ExecOptions | undefined> = [];
+  const exec = (async (command: string, args: string[] = [], callOptions?: ExecOptions) => {
     calls.push({ command, args });
+    options.push(callOptions);
     const response = responses[calls.length - 1] ?? { code: 0, stdout: '', stderr: '' };
     if (response instanceof Error) {
       throw response;
     }
     return response;
   }) as unknown as typeof realExec;
-  return { exec, calls };
+  return { exec, calls, options };
 }
 
 type FakeFs = SchedulerFs & {
@@ -848,7 +855,7 @@ describe('saveDefinition and restoreDefinition', () => {
       createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), name).saveDefinition();
 
     it('exports the task through PowerShell and keeps it as UTF-16 LE with a BOM, non-ASCII intact', async () => {
-      const { exec, calls } = fakeExec([exported()]);
+      const { exec, calls, options } = fakeExec([exported()]);
       const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task');
 
       const saved = await scheduler.saveDefinition();
@@ -858,7 +865,8 @@ describe('saveDefinition and restoreDefinition', () => {
       expect(calls).toHaveLength(1);
       expect(calls[0].command).toBe('powershell');
       expect(calls[0].args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
-      expect(calls[0].args[3]).toContain("Export-ScheduledTask -TaskName 'My Task' -TaskPath '\\'");
+      expect(calls[0].args[3]).toContain("Export-ScheduledTask -TaskName $env:CODEMIE_TASK_NAME -TaskPath '\\'");
+      expect(options[0]?.env).toEqual({ CODEMIE_TASK_NAME: 'My Task' });
     });
 
     it('never reads the task to restore from schtasks, whose piped output loses characters', async () => {
@@ -869,12 +877,15 @@ describe('saveDefinition and restoreDefinition', () => {
       expect(calls.some((call) => call.command === 'schtasks')).toBe(false);
     });
 
-    it('passes a name with a single quote as one PowerShell literal', async () => {
-      const { exec, calls } = fakeExec([exported()]);
+    it('never puts the name into the script, so no quote in it can end a literal', async () => {
+      for (const name of ["Dev's task; rm $HOME", 'Sviat\u2019s sync\u2018; rm $HOME', 'a\u201A\u201Bb']) {
+        const { exec, calls, options } = fakeExec([exported()]);
 
-      await createScheduler(baseDeps('win32', exec, fakeFs()), "Dev's task; rm $HOME").saveDefinition();
+        await createScheduler(baseDeps('win32', exec, fakeFs()), name).saveDefinition();
 
-      expect(calls[0].args[3]).toContain("-TaskName 'Dev''s task; rm $HOME' -TaskPath");
+        expect(calls[0].args[3]).not.toContain(name);
+        expect(options[0]?.env).toEqual({ CODEMIE_TASK_NAME: name });
+      }
     });
 
     it('does not export a name PowerShell could read as a wildcard pattern', async () => {

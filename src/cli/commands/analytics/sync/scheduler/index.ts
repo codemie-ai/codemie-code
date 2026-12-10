@@ -433,10 +433,9 @@ const UTF16LE_BOM = Buffer.from([0xff, 0xfe]);
 /** Characters PowerShell's task cmdlets may read as a wildcard pattern in `-TaskName`. */
 const POWERSHELL_WILDCARD = /[*?[\]`]/;
 
-/** `value` as a PowerShell single-quoted literal: nothing inside is expanded. */
-function powershellLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
+/** The variable that carries the task name into the export script, so the name never becomes
+ * script text: PowerShell ends a quoted literal at a curly quote (U+2018-U+201B) as well. */
+const POWERSHELL_TASK_NAME_VAR = 'CODEMIE_TASK_NAME';
 
 /** How long the PowerShell export may take before the task counts as not saveable. */
 const POWERSHELL_EXPORT_TIMEOUT_MS = 30_000;
@@ -461,10 +460,11 @@ async function saveWindowsDefinition(deps: SchedulerDeps, name: string): Promise
   const script =
     "$ErrorActionPreference = 'Stop'; " +
     '[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(' +
-    `[string](Export-ScheduledTask -TaskName ${powershellLiteral(name)} -TaskPath '\\')))`;
+    `[string](Export-ScheduledTask -TaskName $env:${POWERSHELL_TASK_NAME_VAR} -TaskPath '\\')))`;
   try {
     const result = await deps.exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      timeout: POWERSHELL_EXPORT_TIMEOUT_MS
+      timeout: POWERSHELL_EXPORT_TIMEOUT_MS,
+      env: { [POWERSHELL_TASK_NAME_VAR]: name }
     });
     const base64 = result.stdout.trim();
     if (result.code !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
