@@ -5,15 +5,10 @@
  * (see cost-enricher.ts) and applying the pricing table (pricing.ts).
  */
 
-/** Token usage normalized across agents. All counts default to 0 when unknown. */
-export interface TokenUsage {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheCreation: number;    // aggregate (5m + 1h) — for display and total
-  cacheCreation1h: number;  // 1h-TTL subset; 0 when absent in transcript
-  total: number;
-}
+import type { TokenUsage } from '@/utils/cost-calculator.js';
+
+/** Token usage normalized across agents (defined with the cost formula in utils). */
+export type { TokenUsage };
 
 /** Per-model cost line for one session. */
 export interface ModelCost {
@@ -21,7 +16,10 @@ export interface ModelCost {
   tokens: TokenUsage;
   costUSD: number; // 0 when unpriced
   unpriced: boolean; // true when no pricing entry matched
-  /** True when the matched pricing row is flagged as an estimate, not a confirmed published price. */
+  /**
+   * True when the cost is an estimate: the matched pricing row is flagged as one (not a confirmed
+   * published price), or a fallback rate priced tokens that are present (see `partial`).
+   */
   estimated?: boolean;
   /** True when the model runs locally (e.g. a non-cloud Ollama model) — priced at $0, not unpriced. */
   local?: boolean;
@@ -225,6 +223,6 @@ export interface CostSummary {
   pricedSessions: number;
   totalSessions: number;
   unpricedModels: string[]; // distinct models seen without a pricing entry
-  estimatedModels: string[]; // distinct models priced from a tier-estimate row (ModelPrice.estimated)
+  estimatedModels: string[]; // distinct models priced from a tier-estimate row (ModelPrice.estimated) or with a fallback rate (partial)
   localModels: string[]; // distinct locally-served models (e.g. non-cloud Ollama) priced at $0
 }

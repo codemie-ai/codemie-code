@@ -207,7 +207,7 @@ npm run prices:check
 git add src/utils/litellm/model_prices.json src/utils/litellm/model_prices.source.json
 git commit -m "chore(analytics): update bundled LiteLLM prices"
 ```
-`scripts/release.sh` skips this when the bundled prices are at most a day old (a resumed release); a price commit merged after the last tag does not count. Before the tag it also runs `prices:check --max-age-days 14`, the rule `npm publish` applies. If the update refuses
+`scripts/release.sh` skips this when the bundled prices are at most a day old (a resumed release); a price commit merged after the last tag does not count. Before the tag it also runs `prices:check --max-age-days 14`, the rule `npm publish` applies. On a resumed release whose tag already exists it checks the price files the tag itself holds (`prices:check --ref v<VERSION>`), because the publish workflow builds from the tag: prices refreshed on main afterwards do not help it, and a stale tag stops the release with instructions to delete it and release again. If the update refuses
 because of price jumps, look at the list it prints; only if the change is real, rerun with
 `node scripts/update-litellm-prices.mjs --accept-jumps`. Publishing (`prepublishOnly`) fails when
 the bundled prices are older than 14 days.

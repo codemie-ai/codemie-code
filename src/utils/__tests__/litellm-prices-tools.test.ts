@@ -10,6 +10,7 @@ import {
   ageInDays,
   checkBundledPrices,
   findPriceJumps,
+  readBundledAtRef,
   isUsableFile,
   summarizeUpdate,
 } from '../../../scripts/litellm-prices-tools.mjs';
@@ -106,5 +107,46 @@ describe('checkBundledPrices', () => {
     const { source_date } = JSON.parse(readFileSync(join(dir, 'model_prices.source.json'), 'utf-8'));
 
     expect(checkBundledPrices({ rows, sourceDate: source_date, today: source_date })).toEqual([]);
+  });
+});
+
+describe('readBundledAtRef', () => {
+  const files = (rows: unknown, sidecar: unknown) => (args: string[]): string => {
+    const path = args[1];
+    if (path.endsWith('model_prices.json')) return JSON.stringify(rows);
+    if (path.endsWith('model_prices.source.json')) return JSON.stringify(sidecar);
+    throw new Error(`unexpected ${path}`);
+  };
+
+  it('reads the rows and the source date from git, at the given revision', () => {
+    const seen: string[][] = [];
+    const run = (args: string[]): string => {
+      seen.push(args);
+      return files(usableRows(), { source_date: '2026-12-01' })(args);
+    };
+
+    const { rows, sourceDate } = readBundledAtRef('v1.2.3', run);
+
+    expect(sourceDate).toBe('2026-12-01');
+    expect(Object.keys(rows as object)).toContain('claude-x');
+    expect(seen.map((a) => a.join(' '))).toEqual([
+      'show v1.2.3:src/utils/litellm/model_prices.json',
+      'show v1.2.3:src/utils/litellm/model_prices.source.json',
+    ]);
+  });
+
+  it('names git as the failing step when a tag has no price files, first line only', () => {
+    expect(() =>
+      readBundledAtRef('v0.1.0', () => {
+        throw new Error('fatal: path does not exist in v0.1.0\nmore');
+      })
+    ).toThrow('git cannot show the price files: fatal: path does not exist in v0.1.0');
+  });
+
+  it('feeds checkBundledPrices, so a stale tag fails the age rule while the checkout may pass', () => {
+    const tag = readBundledAtRef('v1.0.0', files(usableRows(), { source_date: '2026-11-01' }));
+    expect(checkBundledPrices({ ...tag, today: '2026-12-09', maxAgeDays: 14 })).toHaveLength(1);
+    const main = readBundledAtRef('main', files(usableRows(), { source_date: '2026-12-08' }));
+    expect(checkBundledPrices({ ...main, today: '2026-12-09', maxAgeDays: 14 })).toEqual([]);
   });
 });

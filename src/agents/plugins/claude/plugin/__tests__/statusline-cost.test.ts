@@ -110,3 +110,57 @@ describe('computeSessionCost cost cache', () => {
     expect(await computeSessionCost(TRANSCRIPT, deps({ [MODEL]: { input: 2 } }, 'b', cache))).toEqual({ cost: 2, exact: true });
   });
 });
+
+describe('computeSessionCost estimate marker', () => {
+  const PATH = '/p/est.jsonl';
+  const lines = (usage: Record<string, number>): string =>
+    JSON.stringify({ message: { id: 'm1', model: MODEL, usage } });
+
+  function deps(prices: Record<string, unknown>, transcript: string, cache: { body?: string } = {}) {
+    return {
+      readPrices: async () => prices,
+      priceSignature: () => 'sig',
+      readDir: async () => {
+        throw new Error('ENOENT');
+      },
+      readFile: async (p: string) => {
+        if (p === PATH) return transcript;
+        if (cache.body !== undefined) return cache.body;
+        throw new Error('ENOENT');
+      },
+      writeFile: async (_p: string, body: string) => {
+        cache.body = body;
+      },
+      stat: async (p: string) => {
+        if (p === PATH) return { size: transcript.length, mtimeMs: 1 };
+        throw new Error('ENOENT');
+      },
+    };
+  }
+
+  it('is not exact when a fallback rate priced tokens that are present (no cache-read rate, cache reads used)', async () => {
+    const transcript = lines({ input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 1_000_000 });
+    // The row has an input rate only: cache reads are charged at the input rate (partial).
+    expect(await computeSessionCost(PATH, deps({ [MODEL]: { input: 1 } }, transcript))).toEqual({ cost: 2, exact: false });
+  });
+
+  it('stays exact when every used token kind has its own rate', async () => {
+    const transcript = lines({ input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 1_000_000 });
+    expect(await computeSessionCost(PATH, deps({ [MODEL]: { input: 1, cacheRead: 0.1 } }, transcript))).toEqual({ cost: 1.1, exact: true });
+  });
+
+  it('stays exact when the rate card lacks a rate for a token kind the turn did not use', async () => {
+    const transcript = lines({ input_tokens: 1_000_000, output_tokens: 0 });
+    expect(await computeSessionCost(PATH, deps({ [MODEL]: { input: 1 } }, transcript))).toEqual({ cost: 1, exact: true });
+  });
+
+  it('does not reuse a cost cached by the previous cache schema (it carried exact: true for such a turn)', async () => {
+    const transcript = lines({ input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 1_000_000 });
+    const cache: { body?: string } = {};
+    await computeSessionCost(PATH, deps({ [MODEL]: { input: 1 } }, transcript, cache));
+    const written = JSON.parse(cache.body as string) as { schema: number };
+    cache.body = JSON.stringify({ ...written, schema: written.schema - 1, cost: 2, exact: true });
+
+    expect(await computeSessionCost(PATH, deps({ [MODEL]: { input: 1 } }, transcript, cache))).toEqual({ cost: 2, exact: false });
+  });
+});

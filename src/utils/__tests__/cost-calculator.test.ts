@@ -130,7 +130,7 @@ interface CostVector {
   status: 'priced' | 'partial' | 'unpriced';
 }
 
-const VECTORS_FILE = fileURLToPath(new URL('../../../../../utils/__tests__/fixtures/cost-vectors.json', import.meta.url));
+const VECTORS_FILE = fileURLToPath(new URL('./fixtures/cost-vectors.json', import.meta.url));
 const COST_VECTORS = JSON.parse(readFileSync(VECTORS_FILE, 'utf-8')) as { vectors_version: number; vectors: CostVector[] };
 
 /** Fixture rates are USD per token; the CLI calculator takes per-1,000,000 rates. */
@@ -168,5 +168,24 @@ describe('shared cost vectors (fixtures/cost-vectors.json)', () => {
       expect(cost).not.toBeNull();
       expect(Math.abs((cost as number) - vector.cost_usd)).toBeLessThan(1e-12);
     }
+  });
+});
+
+describe('layering', () => {
+  it('the Claude statusline prices through utils, never through the CLI command layer', () => {
+    // Architecture guide: CLI -> Registry -> Plugin -> Core -> Utils, never reversed. The standalone
+    // statusline bundle must not depend on a CLI analytics module.
+    const source = readFileSync(
+      fileURLToPath(new URL('../../agents/plugins/claude/plugin/statusline-cost.ts', import.meta.url)),
+      'utf-8'
+    );
+    expect(source).not.toMatch(/from\s+['"]@\/cli\//);
+    expect(source).toMatch(/from\s+'@\/utils\/cost-calculator\.js'/);
+  });
+
+  it('the report keeps its import path through the re-export, with the same functions', async () => {
+    const reexport = await import('../../cli/commands/analytics/cost/cost-calculator.js');
+    expect(reexport.costBreakdown).toBe(costBreakdown);
+    expect(reexport.emptyUsage).toBe(emptyUsage);
   });
 });

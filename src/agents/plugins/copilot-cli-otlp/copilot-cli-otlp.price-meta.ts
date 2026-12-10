@@ -3,8 +3,11 @@
  *
  * The meta is keyed by the row's `model` (the billable id, dotted Claude versions dashed) and
  * resolved by its `model_raw` first, which is the id the local Copilot cost report prices by.
- * The daemon's final pass (`copilot-usage-enrichment.ts`) attaches no meta: the stop pass and its
- * summaries already cover every model, and a second producer would alternate with them.
+ * The daemon's final pass (`copilot-usage-enrichment.ts`) attaches no meta while the stop pass has
+ * covered every model: a second producer would only alternate with the stop pass's summaries. It
+ * attaches one only for a model the stop pass never saw ({@link attachFinalPassPriceMeta}): a client
+ * that writes no per-request usage records has its last message held back by the stop hook, so a
+ * model first used there appears only in the daemon's final slice.
  */
 
 import { logger } from '@/utils/logger.js';
@@ -61,4 +64,28 @@ export function attachPassPriceMeta(
     logger.debug('[copilot-cli-otlp] summary price_meta skipped: price file unavailable', err);
   }
   return { covered: next.covered, summaryMeta };
+}
+
+/**
+ * The final summary's meta for the daemon's final pass, and the placement of the rows' meta; null (and
+ * nothing attached) unless the final slice has a model the stop pass never covered. `covered` is the
+ * session state's `priceMetaModels`. The result lists every covered model plus the slice's, so it is
+ * a superset of the stop pass's latest meta (CodeMie keeps the latest valid meta of a session).
+ */
+export function attachFinalPassPriceMeta(
+  rows: Record<string, unknown>[],
+  covered: readonly string[],
+  summaryModels: Iterable<string>
+): PriceMeta | null {
+  const known = new Set(covered);
+  // The final slice rebuilds every row of the session, most already sent (CodeMie keeps the first stored
+  // version of a resent row), so the meta must ride on a row of an uncovered model: that row is new.
+  // The covered models' rows stay out of the pass; their rates resolve by the sent name, as in the
+  // stop pass.
+  const fresh = rows.filter(
+    (row) => row['type'] === USAGE_REQUEST_EVENT_TYPE
+      && typeof row['model'] === 'string' && row['model'].trim() !== '' && !known.has(row['model'])
+  );
+  if (fresh.length === 0) return null;
+  return attachPassPriceMeta(fresh, covered, summaryModels).summaryMeta;
 }

@@ -13,7 +13,7 @@ import { priceTableKey, resolvePriceKey } from '@/utils/price-resolution.js';
 // One cost formula in the CLI: the statusline prices a turn with the analytics report's own
 // calculator, and picks/converts the LiteLLM price file with the same pure helpers the report's
 // loader uses (litellm-rows.ts is logger-free, so it bundles).
-import { costBreakdown } from '@/cli/commands/analytics/cost/cost-calculator.js';
+import { costBreakdown } from '@/utils/cost-calculator.js';
 import {
   CODEMIE_PRICES,
   foldPriceKeys,
@@ -58,7 +58,7 @@ const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
 // 3: the shared Formula (no 1.6x 1h fallback; missing cache rates charged at input).
 // 4: the rate card holds every priced model, not only Claude's; a non-Claude turn cached as unpriced
 //    (an estimate) must be priced again.
-const COST_CACHE_SCHEMA = 4;
+const COST_CACHE_SCHEMA = 5;
 
 /** The card inlined into the bundle: the bundled LiteLLM file's date and its packed priced rows. */
 export interface FallbackPrices {
@@ -188,9 +188,10 @@ export function lookupRate(table, modelId) {
 /**
  * USD for one assistant turn through the shared cost calculator (cost-calculator.ts), so the
  * statusline and the analytics report apply one formula. Null when the rate prices nothing
- * (no input rate, or every rate 0).
+ * (no input rate, or every rate 0). `partial` is true when a fallback rate priced tokens that are
+ * present (a missing cache rate charged at a neighbouring rate): the figure is then an estimate.
  */
-function messageCost(rate, usage): number | null {
+function messageCost(rate, usage): { total: number; partial: boolean } | null {
   const split = usage.cache_creation;
   const write5m = split?.ephemeral_5m_input_tokens ?? 0;
   const write1h = split?.ephemeral_1h_input_tokens ?? 0;
@@ -213,12 +214,13 @@ function messageCost(rate, usage): number | null {
     cacheCreation: rate.cacheCreation ?? rate.cacheWrite,
     cacheWrite1h: rate.cacheWrite1h,
   });
-  return breakdown.status === 'unpriced' ? null : breakdown.total;
+  return breakdown.status === 'unpriced' ? null : { total: breakdown.total, partial: breakdown.status === 'partial' };
 }
 
 /**
  * Sums the real spend for a session from its transcript. Returns `{ cost, exact }` — `exact` is
- * false when at least one message named a model the rate card has no entry for, so the caller can
+ * false when at least one message named a model the rate card has no entry for, or was priced
+ * through a fallback rate (a used token kind the rate card has no rate for), so the caller can
  * mark the figure an estimate rather than presenting a silent undercount. Returns null when there
  * is nothing to price or the rate card is unavailable, leaving the caller on Claude Code's number.
  * Never throws: the statusline must keep rendering even mid-write.
@@ -347,9 +349,11 @@ export async function computeSessionCost(transcriptPath, {
     // even when the generation model has no rate card entry.
     cost += classifierCost;
     const rate = lookupRate(table, model);
-    const turnCost = rate ? messageCost(rate, usage) : null;
-    if (turnCost === null) { exact = false; continue; }
-    cost += turnCost;
+    const turn = rate ? messageCost(rate, usage) : null;
+    if (turn === null) { exact = false; continue; }
+    cost += turn.total;
+    // A fallback rate priced real tokens: the sum is an estimate and is shown with the marker.
+    if (turn.partial) exact = false;
     pricedTurns++;
   }
 

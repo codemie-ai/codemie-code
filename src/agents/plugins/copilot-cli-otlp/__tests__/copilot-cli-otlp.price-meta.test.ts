@@ -146,6 +146,54 @@ describe('buildSessionSummaryEvent price_meta', () => {
 });
 
 describe('daemon final pass', () => {
+  describe('final pass with the stop pass coverage', () => {
+    const events = [
+      ev('session.start', { startTime: '2026-01-01T00:00:00.000Z' }, '2026-01-01T00:00:00.000Z'),
+      record('claude-sonnet-4.5', 'a1', '2026-01-01T00:00:01.000Z'),
+      record('gpt-5.2', 'a2', '2026-01-01T00:00:02.000Z'),
+      ev('session.shutdown', { modelMetrics: {} }, '2026-01-01T00:00:05.000Z'),
+    ];
+
+    it('puts a model the stop pass never covered, with the covered ones, on its own row and on the final summary', () => {
+      const wire = buildDeferredUsageEvents({ session_id: SID }, events as never, '', { coveredModels: ['claude-sonnet-4-5'] });
+      const rows = usageRows(wire);
+      expect(rows[0]).not.toHaveProperty('price_meta'); // an already sent row: a resend would not keep its meta
+      expect(modelsOf(rows[1].price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+      const summary = wire.at(-1)!;
+      expect(modelsOf(summary.price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+      expect(summary.event_id).toBe(stableEventId(
+        SUMMARY, SID, `final:2026-01-01T00:00:05.000Z:${priceMetaDiscriminator(summary.price_meta as PriceMeta)}`
+      ));
+    });
+
+    it('attaches nothing, and keeps the legacy final id, when every model is covered or no coverage is given', () => {
+      for (const options of [{ coveredModels: ['claude-sonnet-4-5', 'gpt-5.2'] }, {}]) {
+        const wire = buildDeferredUsageEvents({ session_id: SID }, events as never, '', options);
+        expect(wire.some((e) => 'price_meta' in e)).toBe(false);
+        expect(wire.at(-1)?.event_id).toBe(stableEventId(SUMMARY, SID, 'final:2026-01-01T00:00:05.000Z'));
+      }
+    });
+
+    it('still puts the rates on the new model row when the summary is withheld (no shutdown yet)', () => {
+      const wire = buildDeferredUsageEvents({ session_id: SID }, events.slice(0, 3) as never, '', {
+        coveredModels: ['claude-sonnet-4-5'], withoutSummary: true,
+      });
+      expect(wire.map((e) => e.type)).toEqual(['agent.usage.request', 'agent.usage.request']);
+      expect(modelsOf(usageRows(wire)[1].price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+    });
+
+    it('does not fail the pass when the price file is unusable: rows and summary go out without meta', () => {
+      priceMetaFault.throw = true;
+      try {
+        const wire = buildDeferredUsageEvents({ session_id: SID }, events as never, '', { coveredModels: ['claude-sonnet-4-5'] });
+        expect(wire.map((e) => e.type)).toEqual(['agent.usage.request', 'agent.usage.request', SUMMARY]);
+        expect(wire.some((e) => 'price_meta' in e)).toBe(false);
+      } finally {
+        priceMetaFault.throw = false;
+      }
+    });
+  });
+
   it('attaches no price_meta to usage rows or the final summary', () => {
     const events = [
       ev('session.start', { startTime: '2026-01-01T00:00:00.000Z' }, '2026-01-01T00:00:00.000Z'),
