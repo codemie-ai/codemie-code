@@ -280,7 +280,7 @@ describe('composeProxyDoctor', () => {
       ]);
     });
 
-    it('a stored destination by value, whatever the profile, and a login not usable for it as held with the connect --profile hint', async () => {
+    it('a stored destination by value, whatever the profile, and a login not usable for it as held with the sign-in hint', async () => {
       coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
       analyticsProjectOf.mockResolvedValue('P');
       readStoredDestination.mockResolvedValue({
@@ -290,7 +290,7 @@ describe('composeProxyDoctor', () => {
       resolveHookCredentials.mockResolvedValue(null);
       const sections = await projectSections();
       expect(sections[0]).toEqual({ id: 'analytics-project', status: 'ok', message: 'Analytics project: S (environment https://e)' });
-      expect(sections[1]).toMatchObject({ status: 'warn', message: expect.stringMatching(/^Background sessions are held/), hint: expect.stringContaining('codemie proxy connect --profile default') });
+      expect(sections[1]).toMatchObject({ status: 'warn', message: expect.stringMatching(/^Background sessions are held/), hint: expect.stringContaining('codemie profile login --url https://e') });
     });
 
     it('with neither a record nor a stored destination: says to run connect', async () => {

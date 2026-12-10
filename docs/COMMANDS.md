@@ -314,13 +314,14 @@ The earlier deep-check option of `proxy status` is deprecated (removal on 2026-1
 | State | When | Command |
 | --- | --- | --- |
 | `Waiting for login` | a batch held for a login: of the background destination | `codemie profile login --url <its login address>` |
-| `Waiting for login` | a batch held with no background destination saved, or for another destination | `codemie proxy connect` |
+| `Waiting for login` | a batch held with no background destination saved, or for a login whose owner is not resolved yet | `codemie proxy connect` |
+| `Not sent yet` | a batch held for an earlier account or destination | — cannot be sent from the current destination; deleted after `OTLP_HELD_RETENTION_MINUTES` (default 24h) unless that destination is restored |
 | `Waiting for consent` | held for lack of consent for a personal subscription | `codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands` |
 | `Rejected by backend` | CodeMie refused the session: its stop code (`contract_unsupported`, `consent_invalid`, `requires_session`, `response_unverified`), its reason text, or the HTTP code of a rejected delivery | — |
 | `Not sent yet` | held for any other reason, a delivery failure that is retried, or unsent data | — |
 | `no state` | nothing unsent | — |
 
-`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason` and `command`.
+`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason`, `command` and `action` (the prose remedy of a line no single command fixes, such as a batch held for an earlier account or destination).
 
 #### `codemie proxy clients`
 

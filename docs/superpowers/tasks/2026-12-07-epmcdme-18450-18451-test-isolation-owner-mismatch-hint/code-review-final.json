@@ -1,0 +1,144 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 fixed, user checked fix-up diff; CR-002..004 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now; CR-002..004 fix-later"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 fixed, user checked fix-up diff; CR-002..004 fix-later"
+    }
+  ],
+  "reviewed_head": "fcc3f314e99efe2152ce6c14d76e38d17ce63843",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Only the edge-case lens ran (compact profile; acceptance n/a because there is no spec, standards not expected), so confidence is low as a no-spec round. 1 blocking finding: an owner-pending line held for an earlier destination that has no session-destination record still shows the current destination's environment URL. 3 advisory findings (test-snapshot flakiness, CLI-env versus daemon-env retention window, sub-minute retention printed as 0m); 0 deferred, 0 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 125,
+      "title": "Earlier-destination line shows current environment URL",
+      "problem": "In lineOf, when there is no session-destination record and a stored destination exists, every pending entry gets environment = stored.environmentUrl (the `pending ||` branch), whatever its binding. This change adds the 'earlier_destination' binding, and the line's action now says the session is held for an earlier account or destination that the current destination cannot send. If that earlier destination used a different environment, the line still shows the current destination's URL, which contradicts its own label. Another segment without a record correctly shows null (session-lines.test.ts:217). The new earlier-destination test (session-lines.test.ts:163) reuses STORED.environmentUrl, so it cannot catch this.",
+      "impact": "In status and doctor, the earlier-destination line tells the user that the earlier account's held data belongs to the current environment. That is the confusion EPMCDME-18451 set out to remove: whose data it is and what to do. This is reachable whenever the user has switched environments (not only owners) while owner-pending entries are held and no session-destination record was written. Whether such sessions lack a record in practice was not confirmed.",
+      "recommendation": "In lineOf, only fall back to stored.environmentUrl for a pending entry whose binding is not 'earlier_destination', e.g. `} else if ((pending && bindingOf(pending, storedSegment) !== 'earlier_destination') || (spool?.segment !== undefined && spool.segment === storedSegment)) {`, so an earlier-destination line with no session-destination record reports environment null, the same as another segment without a record. Add a session-lines test where the earlier segment's environmentUrl differs from the stored one.",
+      "status": "fixed",
+      "fix": {
+        "change": "lineOf computes the pending binding once and no longer falls back to the stored environment URL for an earlier_destination entry without a session-destination record (environment null, like another segment)",
+        "test": "session-lines.test.ts: 'an earlier-destination pending entry without a record names no environment, not the current one'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/connect-orchestrator.bedrock-gate.test.ts",
+      "line": 313,
+      "title": "Real-home mtime snapshot can flake",
+      "problem": "The non-Claude-target test compares a snapshot of the real ~/.copilot/hooks, VS Code settings.json and ~/.codex/config.toml (exists, mtimeMs, size) before and after connectTargets. A running VS Code or Codex that rewrites one of these files during the test changes mtimeMs, even though connect wrote nothing.",
+      "impact": "The trigger is narrow: another process writes a guarded file within the few milliseconds of one test. The workaround is a re-run. HOME, XDG, COPILOT_HOME and CODEX_HOME are already stubbed to a temporary clientHome, so the isolation fix itself holds.",
+      "recommendation": "Make the guard more robust, e.g. also assert that the mocked writers or the files created under clientHome received paths under clientHome, or tolerate an mtime change when size and content hash are unchanged.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 139,
+      "title": "Retention window read from CLI env, not daemon",
+      "problem": "The earlier-destination action text takes its deletion window from heldRetentionMs(), i.e. OTLP_HELD_RETENTION_MINUTES in the CLI process. The daemon that actually deletes held entries (delivery-state.ts, owner-pending-replay.ts) reads the same variable from its own environment.",
+      "impact": "This only matters when the variable is overridden and differs between the daemon's environment and the shell that runs status or doctor. Then the text names a window the daemon does not apply. With the default 24h both agree.",
+      "recommendation": "Either expose the daemon's effective held retention in its status and prefer it here, or word the text as the default window when the value cannot be read from the daemon.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 72,
+      "title": "Sub-minute retention printed as 0m",
+      "problem": "retentionText prints whole hours, else Math.round(ms / 60000) minutes. envMinutesMs accepts any positive fractional OTLP_HELD_RETENTION_MINUTES, so 0.4 yields '0m', and non-whole values are rounded.",
+      "impact": "The trigger is only a fractional retention override, typically in tests or debugging. The user-facing text then says 'deleted 0m after it was held'.",
+      "recommendation": "Fall back to seconds when the window is not a whole number of minutes (e.g. `${Math.round(ms / 1000)}s`), or clamp the displayed value to at least 1m.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "standards audit not part of the compact profile"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "standards audit not part of the compact profile"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "standards audit not part of the compact profile"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Only the edge-case lens ran (compact profile; acceptance n/a because there is no spec, standards not expected), so confidence is low as a no-spec round. 1 blocking finding: an owner-pending line held for an earlier destination that has no session-destination record still shows the current destination's environment URL. 3 advisory findings (test-snapshot flakiness, CLI-env versus daemon-env retention window, sub-minute retention printed as 0m); 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

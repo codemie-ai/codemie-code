@@ -5,9 +5,42 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// The developer's real home and the client files a connect could write there, worked out before any stub.
+const REAL_HOME = homedir();
+function realVsCodeUserDir(): string {
+  if (process.platform === 'darwin') return join(REAL_HOME, 'Library', 'Application Support', 'Code', 'User');
+  if (process.platform === 'win32') return join(process.env.APPDATA ?? join(REAL_HOME, 'AppData', 'Roaming'), 'Code', 'User');
+  return join(process.env.XDG_CONFIG_HOME ?? join(REAL_HOME, '.config'), 'Code', 'User');
+}
+const GUARDED_PATHS = [
+  join(REAL_HOME, '.copilot', 'hooks'),
+  join(realVsCodeUserDir(), 'settings.json'),
+  join(REAL_HOME, '.codex', 'config.toml'),
+];
+
+interface PathSnapshot {
+  path: string;
+  exists: boolean;
+  mtimeMs?: number;
+  size?: number;
+}
+
+/** What the real home's guarded client files look like now: a test compares it before and after a connect. */
+function snapshot(): PathSnapshot[] {
+  return GUARDED_PATHS.map((path) => {
+    try {
+      const stat = statSync(path);
+      return { path, exists: true, mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch {
+      return { path, exists: false };
+    }
+  });
+}
 
 vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
@@ -64,6 +97,23 @@ vi.mock('../connectors/vscode.js', async (importOriginal) => ({
   writeVsCodeLanguageModelsConfig: vi.fn(),
 }));
 vi.mock('../connectors/omp.js', () => ({ writeOmpExtension: vi.fn() }));
+// The Copilot and Codex writers never run for real: each returns a fixed result under a mock path.
+vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
+  writeCopilotChatOtlpConfig: vi.fn().mockResolvedValue({
+    settingsPath: '/mock/vscode/settings.json', hookFilePath: '/mock/vscode/hooks.json', hookEvents: 8, allowlist: [],
+  }),
+}));
+vi.mock('../connectors/copilot-cli-otlp.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/copilot-cli-otlp.js')>()),
+  writeCopilotCliOtlpConfig: vi.fn().mockResolvedValue({ hookFilePath: '/mock/copilot/hooks.json', hookEvents: 8, allowlist: [] }),
+}));
+vi.mock('../connectors/codex-desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/codex-desktop.js')>()),
+  writeCodexDesktopConfig: vi.fn().mockResolvedValue({
+    configPath: '/mock/codex/config.toml', backupPath: null, model: 'gpt-5', writtenAt: '2026-01-01T00:00:00.000Z',
+  }),
+}));
 vi.mock('../connectors/vscode-claude-code.js', () => ({
   writeVsCodeClaudeCodeConfig: vi.fn(),
   getVsCodeClaudeCodeSettingsPath: vi.fn((insiders?: boolean) =>
@@ -203,6 +253,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
   let console_: ReturnType<typeof spyConsole>;
 
   let home: string;
+  let clientHome: string;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -212,6 +263,13 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     // The background destination a connect saves stays in this test's own home.
     home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
     vi.stubEnv('CODEMIE_HOME', home);
+    // Every client config a connect reads or writes lives under a home of the test's own, never the real one.
+    clientHome = await mkdtemp(join(tmpdir(), 'bedrock-gate-client-home-'));
+    for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
+      vi.stubEnv(name, clientHome);
+    }
+    vi.stubEnv('COPILOT_HOME', join(clientHome, '.copilot'));
+    vi.stubEnv('CODEX_HOME', join(clientHome, '.codex'));
   });
 
   afterEach(async () => {
@@ -221,6 +279,7 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     // The logger's file under the temporary CODEMIE_HOME is still open: Windows cannot remove the folder until it closes.
     await (await import('../../../../utils/logger.js')).logger.close();
     await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(clientHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('warns only for Claude Code analytics alone: no prompt, no paths, flow connect-otlp-only', async () => {
@@ -241,15 +300,17 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     ['omp', { omp: true }],
     ['vscode (BYOK)', { vscode: true }],
     ['codexDesktop', { codexDesktop: true }],
-  ])('leaves the non-Claude target %s alone: the gate is not consulted', async (_name, targets) => {
+  ])('leaves the non-Claude target %s alone: the gate is not consulted and nothing is written under the real home', async (_name, targets) => {
     await setupHappyMocks();
     const { detectAndAsk, applyConsented } = await import('@/agents/plugins/claude/cloud-provider-conflict/gate.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
+    const before = snapshot();
 
     await connectTargets({ targets, yes: true });
 
     expect(detectAndAsk).not.toHaveBeenCalled();
     expect(applyConsented).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
   });
 
   it('passes canPrompt false under --yes even when the terminal could prompt', async () => {
