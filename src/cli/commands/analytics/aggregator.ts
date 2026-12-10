@@ -18,6 +18,9 @@ import type { MetricDelta } from '../../../agents/core/metrics/types.js';
 import type { RawSessionData } from './data-loader.js';
 import { normalizeModelName } from '@/utils/model-normalizer.js';
 
+/** Label used when a session has no project or branch. */
+export const UNKNOWN_LABEL = 'Unknown';
+
 /**
  * Aggregates raw session data into hierarchical analytics
  */
@@ -77,19 +80,19 @@ export class AnalyticsAggregator {
     // Collect all deltas grouped by project and branch
     for (const raw of activeSessions) {
       if (!raw.startEvent) continue;
-      const projectPath = raw.startEvent.data.workingDirectory || 'Unknown';
+      const projectPath = raw.startEvent.data.workingDirectory || UNKNOWN_LABEL;
 
       // A kept-but-deltaless session (zero metrics, real cost) still needs a home so it is
       // counted and its cost surfaces. It has no branch, so it sits under Unknown.
       if (raw.deltas.length === 0) {
-        ensureBranch(projectPath, 'Unknown');
-        projectBranchSessions.get(projectPath)!.get('Unknown')!.add(raw.sessionId);
+        ensureBranch(projectPath, UNKNOWN_LABEL);
+        projectBranchSessions.get(projectPath)!.get(UNKNOWN_LABEL)!.add(raw.sessionId);
         continue;
       }
 
       // Group deltas from this session by branch
       for (const delta of raw.deltas) {
-        const branchName = delta.gitBranch || 'Unknown';
+        const branchName = delta.gitBranch || UNKNOWN_LABEL;
         ensureBranch(projectPath, branchName);
         projectBranchDeltas.get(projectPath)!.get(branchName)!.push(delta);
         projectBranchSessions.get(projectPath)!.get(branchName)!.add(raw.sessionId);
@@ -214,10 +217,10 @@ export class AnalyticsAggregator {
     // label on the flat report record so multi-branch sessions are attributed to the
     // branch they actually worked on (not whichever one iterates first downstream).
     const branchCounts = new Map<string, number>();
-    let primaryBranch = 'Unknown';
+    let primaryBranch = UNKNOWN_LABEL;
     let primaryBranchN = 0;
     for (const delta of deltas) {
-      const b = delta.gitBranch || 'Unknown';
+      const b = delta.gitBranch || UNKNOWN_LABEL;
       const n = (branchCounts.get(b) ?? 0) + 1;
       branchCounts.set(b, n);
       if (n > primaryBranchN) {
