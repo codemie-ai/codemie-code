@@ -158,7 +158,8 @@ export function isPricedRow(row: LiteLlmRow | null | undefined): row is LiteLlmR
  * Converts LiteLLM rows to raw rows: keeps the rows {@link isPricedRow} accepts, each under its
  * own key; adds {@link LOCAL_FALLBACK_PRICES} for the keys no row has; then adds an alias under the
  * part after the last `/` when no row already has that bare key. When the provider rows of that bare
- * name disagree on the price, the first in sorted key order is used but flagged `estimated`: a bare
+ * name disagree on the price, the one carrying the most rates is used (the first in sorted key order on
+ * a tie) but flagged `estimated`: a bare
  * model name does not say which provider served it, so the figure must not read as an exact match
  * (leaving the name unpriced would drop most models LiteLLM lists only under a provider).
  */
@@ -186,9 +187,26 @@ export function rawPricesFromLiteLlm(rows: Record<string, LiteLlmRow>): Record<s
   for (const [alias, keys] of byAlias) {
     const first = out[keys[0]];
     const agree = keys.every((key) => rawPricesEqual(out[key], first));
-    out[alias] = agree ? first : { ...first, estimated: true };
+    out[alias] = agree ? first : { ...out[mostCompleteKey(keys, out)], estimated: true };
   }
   return out;
+}
+
+/** How many of the five rates a raw row carries. */
+function rateCount(price: RawPrice): number {
+  return RAW_PRICE_FIELDS.filter((field) => price[field] !== undefined).length;
+}
+
+/**
+ * Of provider rows that disagree, the one carrying the most rates (the first in sorted key order on
+ * a tie): a row without cache rates would charge cache reads and writes at the input rate.
+ */
+function mostCompleteKey(sortedKeys: readonly string[], rows: Record<string, RawPrice>): string {
+  let best = sortedKeys[0];
+  for (const key of sortedKeys) {
+    if (rateCount(rows[key]) > rateCount(rows[best])) best = key;
+  }
+  return best;
 }
 
 /** Two raw keys that fold to the same table key with different prices. */
