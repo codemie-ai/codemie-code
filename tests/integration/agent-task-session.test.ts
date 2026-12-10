@@ -47,6 +47,13 @@ const CLI_TIMEOUT_MS = parseInt(process.env.DEFAULT_TIMEOUT ?? '60', 10) * 1000;
 // Setup hooks (installs) can take much longer than individual commands
 const SETUP_TIMEOUT_MS = CLI_TIMEOUT_MS * 5;
 
+// After the live task finishes, BaseAgentAdapter.run() still has to reap orphans, wait out its
+// proxy grace period, and flush session/analytics state over the network before the wrapper
+// process actually exits — real wall-clock time on top of the task itself. Give spawnSync enough
+// budget to cover that exit-time chain so a slow-but-successful run doesn't get ETIMEDOUT-killed
+// and misreported as a plain nonzero exit.
+const TASK_SPAWN_TIMEOUT_MS = CLI_TIMEOUT_MS + 30_000;
+
 // Repo root is 2 levels up from tests/integration/
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -119,7 +126,7 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent task execution and 
             '--permission-mode', 'acceptEdits',
           ],
           { env: ssoCleanEnv(), cwd: tempTestDir, input: 'Y\n',
-            encoding: 'utf-8', timeout: CLI_TIMEOUT_MS },
+            encoding: 'utf-8', timeout: TASK_SPAWN_TIMEOUT_MS },
         )
       : spawnSync(
           process.execPath,
@@ -133,13 +140,14 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent task execution and 
           // --permission-mode acceptEdits required: this task creates files
           // (existing JWT tests omit it because they use text-only tasks)
           { cwd: jwtHome, env: { ...jwtCleanEnv(), CODEMIE_HOME: jwtHome },
-            encoding: 'utf-8', timeout: CLI_TIMEOUT_MS },
+            encoding: 'utf-8', timeout: TASK_SPAWN_TIMEOUT_MS },
         );
 
     // Assert command completed successfully
     expect(
       result.status,
-      `Command failed with stderr: ${result.stderr}\nstdout: ${result.stdout}`,
+      `Command failed (status=${result.status}, signal=${result.signal}, spawn error=${result.error?.code ?? result.error ?? 'none'})\n` +
+        `stderr: ${result.stderr}\nstdout: ${result.stdout}`,
     ).toBe(0);
 
     // Find Java files created in the temporary directory
@@ -202,12 +210,10 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent task execution and 
     expect(session.provider, 'provider must not be empty').toBeTruthy();
     expect(session.workingDirectory, 'workingDirectory must not be empty').toBeTruthy();
 
-    // SSO-only: conversation sync must have run and produced a conversationId
+    // SSO-only: conversation sync state must have been recorded for the session
     if (CI_IS_LOCAL_RUN) {
       const syncConv = session.sync?.conversations as Record<string, unknown> | undefined;
-      expect(syncConv?.totalSyncAttempts, 'SSO sync must have attempted at least once').toBeGreaterThan(0);
-      expect(syncConv?.conversationId, 'SSO sync must have produced a conversationId').toBeTruthy();
-      expect(syncConv?.lastSyncAt, 'SSO sync must have recorded a lastSyncAt timestamp').toBeGreaterThan(0);
+      expect(syncConv?.lastSyncedMessageUuid, 'SSO sync must have recorded the last synced message').toBeTruthy();
     }
 
     // ── completed_*_metrics.jsonl ─────────────────────────────────────────────
@@ -249,6 +255,18 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false')('agent task execution and 
 
     expect(userMsg.message, 'history[0].message must contain the test UUID').toContain(testUuid);
     expect(assistantMsg.message, 'history[1].message must not be empty').toBeTruthy();
+
+    // SSO-only: the sync processor marks a payload 'success' only after the backend accepted it,
+    // so this fails if conversation sync stops reaching the backend. The session file's
+    // backend counters are not checked: they can be absent on a completed session.
+    if (CI_IS_LOCAL_RUN) {
+      const convStatuses = convLines
+        .map(line => { try { return (JSON.parse(line) as { status?: unknown }).status; } catch { return undefined; } });
+      expect(
+        convStatuses,
+        `SSO sync must have sent at least one conversation payload to the backend (statuses: ${convStatuses.join(', ')})`,
+      ).toContain('success');
+    }
 
   }, CLI_TIMEOUT_MS + 60_000);
 });

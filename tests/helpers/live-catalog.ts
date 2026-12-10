@@ -28,7 +28,7 @@ export function isImageOnlyModel(model: Pick<LlmModel, 'deployment_name'>): bool
  * The `agent` vitest project pins `CODEMIE_HOME` to a fixed per-worker temp dir (see
  * vitest.config.ts) for every test file in it. `CredentialStore`'s `CREDENTIALS_DIR` (in
  * src/utils/security.ts) is computed once, at module-load time, from that same env var — so
- * importing `CodeMieSSO`/`CredentialStore` in-process would look for credentials under the
+ * importing the SSO auth resolver / `CredentialStore` in-process would look for credentials under the
  * project's fake test home, not the real `~/.codemie`. Spawning a bare node process with
  * `CODEMIE_*` stripped gives that process a fresh, correct module load against the real home
  * instead.
@@ -38,19 +38,19 @@ export function isImageOnlyModel(model: Pick<LlmModel, 'deployment_name'>): bool
  */
 export function fetchLiveCatalog(codeMieUrl: string, scriptName: string): LlmModel[] {
   // ESM imports need file:// URLs: a raw `C:\...` path is read as a `c:` scheme on Windows.
-  const distSsoAuth = pathToFileURL(join(REPO_ROOT, 'dist', 'providers', 'plugins', 'sso', 'sso.auth.js')).href;
+  const distSsoAuth = pathToFileURL(join(REPO_ROOT, 'dist', 'providers', 'plugins', 'sso', 'auth', 'index.js')).href;
   const distHttpClient = pathToFileURL(join(REPO_ROOT, 'dist', 'providers', 'plugins', 'sso', 'sso.http-client.js')).href;
   const scriptPath = join(tmpdir(), `codemie-${scriptName}-${process.pid}.mjs`);
   const script = `
-import { CodeMieSSO } from ${JSON.stringify(distSsoAuth)};
+import { resolveSSOAuthForUrl, authMaterial } from ${JSON.stringify(distSsoAuth)};
 import { fetchCodeMieLlmModels } from ${JSON.stringify(distHttpClient)};
 const url = ${JSON.stringify(codeMieUrl)};
-const creds = await new CodeMieSSO().getStoredCredentials(url);
-if (!creds) {
+const auth = await resolveSSOAuthForUrl(url);
+if (!auth) {
   console.error('NO_CREDENTIALS');
   process.exit(2);
 }
-const models = await fetchCodeMieLlmModels(creds.apiUrl, creds.cookies);
+const models = await fetchCodeMieLlmModels(auth.apiUrl, authMaterial(auth));
 process.stdout.write(JSON.stringify(models));
 `;
   writeFileSync(scriptPath, script, 'utf-8');
