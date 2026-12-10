@@ -8,6 +8,7 @@ import { reconcileLockPath } from '@/agents/core/session/stale-session-reconcili
 import { isSharedTranscriptStore } from '@/agents/core/session/session-origin-audit.js';
 import { transcriptExists } from '@/agents/core/session/no-transcript-correlation.js';
 import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SessionEndOptions } from './session-end-options.js';
 import { isOtherGeneration } from './own-generation.js';
 
@@ -66,6 +67,67 @@ export async function recordLocatedTranscript(record: Session, transcriptPath: s
   }
   record.correlation = { ...record.correlation, status: 'matched', agentSessionFile: transcriptPath };
   await (await sessionStore()).saveSession(record);
+}
+
+/**
+ * Record the transcript on a Claude record whose correlation is still pending: SessionStart found no
+ * file yet (Claude writes it at the first prompt), so a later Stop or prompt matches it once it exists.
+ * The existence stat runs before any lock; the lock is try-only (a held lock means the next hook
+ * retries, never a wait); the record is re-read under it so a concurrent SessionEnd, start-id or
+ * reconcile write is kept. Never throws: a failure must not break Stop or a prompt.
+ */
+export async function recordPendingTranscript(
+  sessionId: string,
+  transcriptPath: string | undefined,
+  options: SessionEndOptions,
+  eventSessionId?: string
+): Promise<void> {
+  try {
+    if (!transcriptPath || isSharedTranscriptStore(transcriptPath)) return;
+    let present = false;
+    try {
+      present = transcriptExists(transcriptPath);
+    } catch {
+      present = false;
+    }
+    if (!present) return;
+
+    let release: (() => Promise<void>) | undefined;
+    if (!options.holdsReconcileLock) {
+      const { acquirePidLock } = await import('@/utils/pid-lock.js');
+      const lock = await acquirePidLock(reconcileLockPath(sessionId), {
+        mode: 'try',
+        pidOnlyLiveness: options.hookProcess === true,
+        signal: options.abortSignal,
+      });
+      if (!lock) {
+        logger.debug(`[hook] transcript of ${sessionId} not recorded: record locked; the next hook retries`);
+        return;
+      }
+      release = () => lock.release();
+    }
+    try {
+      const record = await loadSessionRecord(sessionId);
+      if (
+        !record ||
+        record.agentName !== 'claude' ||
+        record.status !== 'active' ||
+        record.correlation?.status !== 'pending' ||
+        record.correlation.agentSessionFile ||
+        isOtherGeneration(record, eventSessionId)
+      ) {
+        return;
+      }
+      await recordLocatedTranscript(record, transcriptPath);
+      logger.debug(`[hook] Session ${sessionId} matched to its transcript`, ...sanitizeLogArgs({ transcriptPath }));
+    } finally {
+      await release?.().catch((error: unknown) => {
+        logger.warn(`[hook] lock of ${sessionId} not released: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+  } catch (error) {
+    logger.warn(`[hook] transcript not recorded for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /**

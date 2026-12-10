@@ -221,4 +221,118 @@ describe('hook.ts SessionStart transcript correlation', () => {
     expect(lockHeldDuringWait).toBe(false);
     cleanup(sessionId, transcriptPath);
   });
+
+  describe('mid-session correlation of a pending record', () => {
+    function eventNamed(name: string, claudeSessionId: string, transcriptPath?: string): BaseHookEvent {
+      return {
+        session_id: claudeSessionId,
+        hook_event_name: name,
+        ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
+        permission_mode: 'default',
+        cwd: process.cwd(),
+      } as unknown as BaseHookEvent;
+    }
+
+    function writePending(sessionId: string, claudeSessionId: string, agentName = 'claude'): void {
+      writeFileSync(
+        getSessionPath(sessionId),
+        JSON.stringify({
+          sessionId,
+          agentName,
+          provider: 'ai-run-sso',
+          startTime: Date.now() - 1000,
+          workingDirectory: process.cwd(),
+          status: 'active',
+          activeDurationMs: 5,
+          correlation: { status: 'pending', agentSessionId: claudeSessionId, retryCount: 0 },
+        })
+      );
+    }
+
+    const readSaved = (sessionId: string) => JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
+
+    it('SessionStart leaves the record pending, then Stop correlates it once the transcript is written', async () => {
+      const sessionId = 'test-corr-stop-later';
+      const transcriptPath = join(TMP, 'claude-stop-later.jsonl');
+      cleanup(sessionId, transcriptPath);
+      mockWait.mockResolvedValue(false);
+
+      const { processEvent } = await import('../hook.js');
+      await processEvent(startEvent('claude-stop-later', transcriptPath), { ...baseConfig, sessionId });
+      expect(readSaved(sessionId).correlation.status).toBe('pending');
+
+      writeFileSync(transcriptPath, '{"type":"user"}\n');
+      await processEvent(eventNamed('Stop', 'claude-stop-later', transcriptPath), { ...baseConfig, sessionId });
+
+      const saved = readSaved(sessionId);
+      expect(saved.correlation.status).toBe('matched');
+      expect(saved.correlation.agentSessionFile).toBe(transcriptPath);
+      cleanup(sessionId, transcriptPath);
+    });
+
+    it('Stop keeps a pending record pending while the transcript is still absent', async () => {
+      const sessionId = 'test-corr-stop-absent';
+      const transcriptPath = join(TMP, 'claude-stop-absent.jsonl');
+      cleanup(sessionId, transcriptPath);
+      writePending(sessionId, 'claude-stop-absent');
+
+      const { processEvent } = await import('../hook.js');
+      await processEvent(eventNamed('Stop', 'claude-stop-absent', transcriptPath), { ...baseConfig, sessionId });
+
+      const saved = readSaved(sessionId);
+      expect(saved.correlation.status).toBe('pending');
+      expect(saved.correlation.agentSessionFile).toBeUndefined();
+      cleanup(sessionId, transcriptPath);
+    });
+
+    it('SessionEnd afterwards keeps the file Stop recorded', async () => {
+      const sessionId = 'test-corr-stop-then-end';
+      const transcriptPath = join(TMP, 'claude-stop-then-end.jsonl');
+      cleanup(sessionId, transcriptPath);
+      writePending(sessionId, 'claude-stop-then-end');
+      writeFileSync(transcriptPath, '{"type":"user"}\n');
+
+      const { processEvent } = await import('../hook.js');
+      await processEvent(eventNamed('Stop', 'claude-stop-then-end', transcriptPath), { ...baseConfig, sessionId });
+      await processEvent(eventNamed('SessionEnd', 'claude-stop-then-end', join(TMP, 'other.jsonl')), { ...baseConfig, sessionId });
+
+      expect(readSaved(sessionId).correlation.agentSessionFile).toBe(transcriptPath);
+      cleanup(sessionId, transcriptPath);
+    });
+
+    it('UserPromptSubmit correlates a pending record when transcript_path exists, and does nothing while it is absent', async () => {
+      const sessionId = 'test-corr-prompt';
+      const transcriptPath = join(TMP, 'claude-prompt.jsonl');
+      cleanup(sessionId, transcriptPath);
+      writePending(sessionId, 'claude-prompt');
+      writeFileSync(transcriptPath, '{"type":"user"}\n');
+
+      const promptConfig = (id: string): HookProcessingConfig => ({ agentName: 'claude', provider: 'litellm', sessionId: id } as HookProcessingConfig);
+      const { processEvent } = await import('../hook.js');
+      await processEvent(eventNamed('UserPromptSubmit', 'claude-prompt', join(TMP, 'not-yet.jsonl')), promptConfig(sessionId));
+      expect(readSaved(sessionId).correlation.status).toBe('pending');
+
+      await processEvent(eventNamed('UserPromptSubmit', 'claude-prompt', transcriptPath), promptConfig(sessionId));
+      const saved = readSaved(sessionId);
+      expect(saved.correlation.status).toBe('matched');
+      expect(saved.correlation.agentSessionFile).toBe(transcriptPath);
+      cleanup(sessionId, transcriptPath);
+    });
+
+    it("Stop leaves a non-claude agent's record untouched", async () => {
+      const sessionId = 'test-corr-stop-codex';
+      const transcriptPath = join(TMP, 'codex-stop.jsonl');
+      cleanup(sessionId, transcriptPath);
+      writePending(sessionId, 'codex-stop', 'codex');
+      writeFileSync(transcriptPath, '{"type":"user"}\n');
+
+      const { processEvent } = await import('../hook.js');
+      await processEvent(eventNamed('Stop', 'codex-stop', transcriptPath), { ...baseConfig, agentName: 'codex', sessionId });
+
+      const saved = readSaved(sessionId);
+      expect(saved.correlation.status).toBe('pending');
+      expect(saved.correlation.agentSessionFile).toBeUndefined();
+      cleanup(sessionId, transcriptPath);
+    });
+  });
 });

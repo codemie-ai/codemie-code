@@ -29,7 +29,7 @@ import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, mo
 import { ensureOwnGeneration, generationStartEvent, isOtherGeneration } from './hook/own-generation.js';
 import { getSessionPath } from '@/agents/core/session/session-config.js';
 import { existsSync } from 'fs';
-import { isCompletedRecord, loadSessionRecord, recordLocatedTranscript, recordStartMetricSessionId } from './hook/session-record-updates.js';
+import { isCompletedRecord, loadSessionRecord, recordLocatedTranscript, recordPendingTranscript, recordStartMetricSessionId } from './hook/session-record-updates.js';
 import { isSharedTranscriptStore } from '@/agents/core/session/session-origin-audit.js';
 
 /**
@@ -640,7 +640,7 @@ async function accumulateActiveDuration(sessionId: string, upTo?: number): Promi
  * Handle UserPromptSubmit event
  * Starts activity tracking to measure active session time
  */
-async function handleUserPromptSubmit(event: BaseHookEvent, sessionId: string, config?: HookProcessingConfig): Promise<void> {
+async function handleUserPromptSubmit(event: BaseHookEvent, sessionId: string, config?: HookProcessingConfig, options: SessionEndOptions = {}): Promise<void> {
   logger.info(`[hook:UserPromptSubmit] ${JSON.stringify(event)}`);
   await enforceAnalyticsAuthGate(config);
   // A prompt never waits on the reconcile lock: the next Stop establishes this generation's record
@@ -653,6 +653,8 @@ async function handleUserPromptSubmit(event: BaseHookEvent, sessionId: string, c
     }
     return;
   }
+  // Try-only lock, and the transcript stat runs before it: a prompt never waits
+  await recordPendingTranscript(sessionId, event.transcript_path, options, event.session_id);
   await startActivityTracking(sessionId);
 }
 
@@ -739,6 +741,7 @@ async function handleStop(event: BaseHookEvent, sessionId: string, config: HookP
   if (generation === 'deferred' || generation === 'closed' || (await isCompletedRecord(sessionId, 'Stop'))) {
     return;
   }
+  await recordPendingTranscript(sessionId, event.transcript_path, options, event.session_id);
   // Accumulate active duration FIRST (marks end of active period)
   await accumulateActiveDuration(sessionId);
   // Then sync metrics/conversations
@@ -755,6 +758,7 @@ async function handleSubagentStop(event: SubagentStopEvent, sessionId: string, c
   if (generation === 'deferred' || generation === 'closed') {
     return;
   }
+  await recordPendingTranscript(sessionId, event.transcript_path, options, event.session_id);
   await performIncrementalSync(event, 'SubagentStop', sessionId, config, options);
 }
 
@@ -851,7 +855,7 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
         break;
       case 'UserPromptSubmit':
         logger.info(`[hook:router] Calling handleUserPromptSubmit`);
-        await handleUserPromptSubmit(event, sessionId, config);
+        await handleUserPromptSubmit(event, sessionId, config, sessionEndOptions(config, abortSignal, hookProcess));
         break;
       case 'SubagentStop':
         logger.info(`[hook:router] Calling handleSubagentStop`);
