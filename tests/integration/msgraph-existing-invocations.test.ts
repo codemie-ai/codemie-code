@@ -68,4 +68,12 @@ describe('msgraph.js existing invocations', () => {
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)[0].bodyPreview).toBe('First lines');
   }, TIMEOUT);
+
+  it.each(['', ' , '])('emails --draft --to %j fails before creating a draft', async (value) => {
+    const result = await msgraph.run({ tz: 'UTC', args: ['emails', '--draft', '--subject', 'S', '--to', value], graphResponse: { id: 'd1' } });
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('--to needs a value');
+    expect(result.stdout).not.toContain('Draft created');
+  }, TIMEOUT);
 });

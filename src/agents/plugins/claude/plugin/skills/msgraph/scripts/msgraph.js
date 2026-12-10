@@ -624,6 +624,10 @@ function validateDraftArgs(args) {
   for (const k of ['to', 'cc', 'bcc', 'subject', 'body', 'bodyFile', 'attach']) {
     if (args[k] === true) throw new Error(`--${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())} needs a value`);
   }
+  // A recipient or attachment list given as "" (or only commas and spaces) is a flag without a value too.
+  for (const k of ['to', 'cc', 'bcc', 'attach']) {
+    if (typeof args[k] === 'string' && !splitList(args[k]).length) throw new Error(`--${k} needs a value`);
+  }
   if (args.body !== undefined && args.bodyFile !== undefined) throw new Error('Use either --body or --body-file, not both');
 
   let content = args.body || '';
@@ -1153,8 +1157,7 @@ async function cmdTeams(args) {
     // which the default scope set already includes).
     let teams;
     try {
-      const data = await graphGet('/me/joinedTeams', token, { $select: 'id,displayName,description' });
-      teams = data.value || [];
+      teams = await graphGetAll('/me/joinedTeams', token, { params: { $select: 'id,displayName,description' } });
     } catch (e) {
       if (e.statusCode !== 403) throw e;
       teams = await listMemberTeams(token);
@@ -1242,9 +1245,10 @@ async function cmdChannels(args) {
   }
 
   if (args.replies) {
-    // Reads a full page so that dropping deleted replies still leaves --limit of them (default 20).
-    const data = await graphGet(`/teams/${args.teamId}/channels/${args.channelId}/messages/${args.replies}/replies`, token, { $top: 50 });
-    const msgs = (data.value || []).filter(m => m.messageType !== 'unknownFutureValue' && !m.deletedDateTime).slice(0, limit);
+    // Pages on until --limit live replies are found (deleted ones and placeholders do not count) or the thread ends.
+    const msgs = await graphGetAll(`/teams/${args.teamId}/channels/${args.channelId}/messages/${args.replies}/replies`, token, {
+      max: limit, params: { $top: 50 }, filter: m => m.messageType !== 'unknownFutureValue' && !m.deletedDateTime,
+    });
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
     console.log(`\nReplies to message ${args.replies.slice(0, 20)}...:`);
     console.log('─'.repeat(60));

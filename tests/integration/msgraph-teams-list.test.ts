@@ -263,4 +263,19 @@ describe('msgraph.js teams --teams-list', () => {
       expect(memberOfPaths(result.paths).length).toBeLessThanOrEqual(2);
     }, RUN_TIMEOUT_MS + 5_000);
   });
+
+  it('follows @odata.nextLink on /me/joinedTeams and never falls back', async () => {
+    const result = await runTeamsList([
+      { match: 'skiptoken=J2', status: 200, body: { value: [{ id: 't2', displayName: 'Second', description: '' }] } },
+      {
+        match: '/me/joinedTeams',
+        status: 200,
+        body: { value: [{ id: 't1', displayName: 'First', description: '' }], '@odata.nextLink': `${GRAPH}/me/joinedTeams?$skiptoken=J2` },
+      },
+    ], ['--json']);
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).map((t: { id: string }) => t.id)).toEqual(['t1', 't2']);
+    expect(memberOfPaths(result.paths)).toHaveLength(0);
+  }, RUN_TIMEOUT_MS + 5_000);
 });
