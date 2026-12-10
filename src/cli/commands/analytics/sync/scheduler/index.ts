@@ -126,8 +126,8 @@ export interface SavedJobDefinition {
   files: Array<{ path: string; content: Buffer }>;
   /** Whether the job was enabled when saved. On win32 the task XML carries its own state. */
   enabled: boolean;
-  /** win32 only: the task XML exactly as `schtasks /Query /XML` returned it (UTF-16 LE with a
-   * BOM), kept as raw bytes so importing it back is lossless. */
+  /** win32 only: the task XML as `Export-ScheduledTask` returned it, encoded as UTF-16 LE with a
+   * BOM — the encoding `schtasks /Create /XML` imports without loss. */
   windowsTaskXml?: Buffer;
 }
 
@@ -499,14 +499,53 @@ async function readJobArgs(deps: SchedulerDeps, name: string): Promise<string[] 
   }
 }
 
-/** The task's XML as raw bytes, or `null` when the query fails or returns nothing. */
+const UTF16LE_BOM = Buffer.from([0xff, 0xfe]);
+
+/** Characters PowerShell's task cmdlets may read as a wildcard pattern in `-TaskName`. */
+const POWERSHELL_WILDCARD = /[*?[\]`]/;
+
+/** `value` as a PowerShell single-quoted literal: nothing inside is expanded. */
+function powershellLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** How long the PowerShell export may take before the task counts as not saveable. */
+const POWERSHELL_EXPORT_TIMEOUT_MS = 30_000;
+
+/**
+ * The root-folder task's XML as UTF-16 LE with a BOM, or `null` when it cannot be exported.
+ *
+ * Exported through PowerShell (`Export-ScheduledTask`) and carried over the pipe as base64 of
+ * its UTF-16 text, not read from `schtasks /Query /XML`: schtasks writes to a pipe in the
+ * console's OEM code page, so a character outside that code page is lost, and
+ * `schtasks /Create /XML` reads those bytes back in a different code page. Measured on English
+ * Windows with code page 437: "é" was written as 0x82 and imported as U+201A. The base64 text is
+ * ASCII, so no code page touches it.
+ *
+ * A name PowerShell could read as a wildcard pattern is not exported: it might match another
+ * task, and restoring that task's XML under this name would be worse than restoring nothing.
+ */
 async function saveWindowsDefinition(deps: SchedulerDeps, name: string): Promise<SavedJobDefinition | null> {
+  if (POWERSHELL_WILDCARD.test(name)) {
+    return null;
+  }
+  const script =
+    "$ErrorActionPreference = 'Stop'; " +
+    '[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(' +
+    `[string](Export-ScheduledTask -TaskName ${powershellLiteral(name)} -TaskPath '\\')))`;
   try {
-    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], { rawStdout: true });
-    if (result.code !== 0 || !result.stdoutBytes || result.stdoutBytes.length === 0) {
+    const result = await deps.exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: POWERSHELL_EXPORT_TIMEOUT_MS
+    });
+    const base64 = result.stdout.trim();
+    if (result.code !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
       return null;
     }
-    return { files: [], enabled: true, windowsTaskXml: result.stdoutBytes };
+    const xml = Buffer.from(base64, 'base64');
+    if (!xml.toString('utf16le').includes('<Task')) {
+      return null;
+    }
+    return { files: [], enabled: true, windowsTaskXml: Buffer.concat([UTF16LE_BOM, xml]) };
   } catch {
     return null;
   }

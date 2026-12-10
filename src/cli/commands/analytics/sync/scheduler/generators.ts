@@ -398,7 +398,13 @@ export function runsScheduledSync(args: readonly string[]): boolean {
   return args.length >= n && SCHEDULED_RUN_ARGS.every((token, i) => args[args.length - n + i] === token);
 }
 
-/** Decode `schtasks /Query /XML` style output: UTF-16LE (BOM or NULs at odd offsets) or UTF-8. */
+/**
+ * Decode `schtasks /Query /XML` output for reading what a task runs. Through a pipe schtasks
+ * writes single-byte text in the console's OEM code page, under a header that claims UTF-16
+ * (see the `schtasks-query-xml` test fixture). It is decoded as UTF-8: ASCII is exact and any
+ * other character becomes U+FFFD, which is enough to match the ASCII scheduled-run tokens but
+ * not to copy the task. UTF-16LE (a BOM, or NULs at odd offsets) is recognized too.
+ */
 export function decodeSchedulerOutput(bytes: Buffer): string {
   const hasBom = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
   let utf16 = hasBom;

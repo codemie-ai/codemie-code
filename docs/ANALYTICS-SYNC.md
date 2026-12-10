@@ -226,8 +226,11 @@ leaves everything as it was.
 
 Before it asks, install tries to save the foreign task, so that it can put the task back if the
 install fails after you confirmed overwriting it. On macOS and Linux it keeps a byte-for-byte
-copy of the task's definition (the plist, or the systemd service and timer); on Windows it keeps
-the task's XML (`schtasks /Query /XML`) and imports it again. When the task cannot be saved,
+copy of the task's definition (the plist, or the systemd service and timer); on Windows it
+exports the task's XML through PowerShell (`Export-ScheduledTask`) and imports it again with
+`schtasks /Create /XML`. It does not copy the task from `schtasks /Query /XML`, whose output
+loses characters outside the console's code page. When the task cannot be saved (for example PowerShell
+is not available, or the name holds `[`, `]` or a backtick, which PowerShell reads as a pattern),
 install prints `The task "<name>" cannot be restored if the install fails.` together with the
 overwrite warning, before the `y/N` question or the `--force` overwrite. If the install fails
 before it starts replacing the task, the task is left as it was and install prints

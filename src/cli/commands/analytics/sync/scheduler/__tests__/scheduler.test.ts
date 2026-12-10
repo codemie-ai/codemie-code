@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
@@ -108,6 +109,14 @@ function baseDeps(
     fs
   };
 }
+
+/**
+ * `schtasks /Query /TN <name> /XML` exactly as Node read it from a pipe on English Windows with
+ * console code page 437, for a task created with `/TR "cmd.exe /c echo café"`. Only the author
+ * and the user SID were replaced. It is single-byte text (the "é" is 0x82) under a header that
+ * claims UTF-16, with CR CR LF line ends.
+ */
+const REAL_SCHTASKS_XML = readFileSync(join(__dirname, 'fixtures', 'schtasks-query-xml.en-US.cp437.bin'));
 
 const OK: ExecResult = { code: 0, stdout: '', stderr: '' };
 const FAIL: ExecResult = { code: 1, stdout: '', stderr: 'boom' };
@@ -645,6 +654,42 @@ describe('readJobArgs', () => {
     expect(seen[0].options?.rawStdout).toBe(true);
   });
 
+  describe('win32, real schtasks output', () => {
+    const read = (stdoutBytes: Buffer): Promise<string[] | null> =>
+      createScheduler(
+        baseDeps('win32', fakeExec([{ code: 0, stdout: 'unused', stderr: '', stdoutBytes }]).exec, fakeFs()),
+        'codemie-fixture-test'
+      ).readJobArgs();
+
+    it('is single-byte text without a BOM, not UTF-16', () => {
+      expect(REAL_SCHTASKS_XML.subarray(0, 5).toString('latin1')).toBe('<?xml');
+      expect(REAL_SCHTASKS_XML.includes(0x00)).toBe(false);
+      expect(REAL_SCHTASKS_XML.includes(Buffer.from([0x63, 0x61, 0x66, 0x82]))).toBe(true);
+    });
+
+    it('reads the command and its ASCII arguments, and classifies the task as not the CLI', async () => {
+      const args = await read(REAL_SCHTASKS_XML);
+
+      expect(args?.slice(0, 3)).toEqual(['cmd.exe', '/c', 'echo']);
+      expect(args).toHaveLength(4);
+      // The OEM byte for "é" does not decode: the token is kept, the character is not.
+      expect(args?.[3]).toBe('caf\ufffd');
+      expect(runsScheduledSync(args ?? [])).toBe(false);
+    });
+
+    it('still matches the scheduled sync when a path before it holds a non-ASCII byte', async () => {
+      // The real capture with only its command and arguments swapped for a CLI job's.
+      const text = REAL_SCHTASKS_XML.toString('latin1')
+        .replace('<Command>cmd.exe</Command>', '<Command>C:\\Program Files\\nodejs\\node.exe</Command>')
+        .replace(/<Arguments>[^<]*<\/Arguments>/, '<Arguments>"C:\\Users\\Ren\x82\\codemie.js" analytics sync run --scheduled</Arguments>');
+
+      const args = await read(Buffer.from(text, 'latin1'));
+
+      expect(args?.[0]).toBe('C:\\Program Files\\nodejs\\node.exe');
+      expect(runsScheduledSync(args ?? [])).toBe(true);
+    });
+  });
+
   it('returns null when the file read throws', async () => {
     const { exec } = fakeExec([]);
     await expect(createScheduler(baseDeps('darwin', exec, fakeFs()), LAUNCHD_LABEL).readJobArgs()).resolves.toBeNull();
@@ -770,31 +815,64 @@ describe('saveDefinition and restoreDefinition', () => {
   });
 
   describe('win32', () => {
-    // UTF-16 LE with a BOM, plus a byte that would not survive a decode and re-encode.
-    const XML_BYTES = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<Task>caf\u00e9</Task>', 'utf16le'), Buffer.from([0x00, 0xd8])]);
-    const queried = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, stdout: 'ignored', stderr: '', stdoutBytes: XML_BYTES, ...over });
+    const XML_TEXT = '<?xml version="1.0" encoding="UTF-16"?>\r\n<Task><Arguments>/c echo caf\u00e9 \u043f\u0440\u0438\u0432\u0456\u0442</Arguments></Task>';
+    // What a restore imports: UTF-16 LE with a BOM.
+    const XML_BYTES = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(XML_TEXT, 'utf16le')]);
+    /** What the PowerShell export prints: base64 of the XML's UTF-16 LE text, no BOM. */
+    const exported = (over: Partial<ExecResult> = {}): ExecResult => ({
+      code: 0,
+      stdout: Buffer.from(XML_TEXT, 'utf16le').toString('base64'),
+      stderr: '',
+      ...over
+    });
+    const save = (r: ExecResult | Error, name = WINDOWS_TASK_NAME): Promise<unknown> =>
+      createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), name).saveDefinition();
 
-    it('saves the exact bytes of the task XML', async () => {
-      const calls: Array<{ command: string; args: string[]; options?: { rawStdout?: boolean } }> = [];
-      const exec = (async (command: string, args: string[] = [], options?: { rawStdout?: boolean }) => {
-        calls.push({ command, args, options });
-        return queried();
-      }) as unknown as typeof realExec;
+    it('exports the task through PowerShell and keeps it as UTF-16 LE with a BOM, non-ASCII intact', async () => {
+      const { exec, calls } = fakeExec([exported()]);
       const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task');
 
       const saved = await scheduler.saveDefinition();
 
       expect(saved?.windowsTaskXml?.equals(XML_BYTES)).toBe(true);
-      expect(calls).toEqual([{ command: 'schtasks', args: ['/Query', '/TN', 'My Task', '/XML'], options: { rawStdout: true } }]);
+      expect(saved?.windowsTaskXml?.toString('utf16le')).toContain('caf\u00e9 \u043f\u0440\u0438\u0432\u0456\u0442');
+      expect(calls).toHaveLength(1);
+      expect(calls[0].command).toBe('powershell');
+      expect(calls[0].args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
+      expect(calls[0].args[3]).toContain("Export-ScheduledTask -TaskName 'My Task' -TaskPath '\\'");
     });
 
-    it('returns null when the query fails, exits non-zero or returns no bytes', async () => {
-      const save = (r: ExecResult | Error) =>
-        createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), WINDOWS_TASK_NAME).saveDefinition();
-      await expect(save(new Error('spawn'))).resolves.toBeNull();
-      await expect(save(queried({ code: 1 }))).resolves.toBeNull();
-      await expect(save(queried({ stdoutBytes: undefined }))).resolves.toBeNull();
-      await expect(save(queried({ stdoutBytes: Buffer.alloc(0) }))).resolves.toBeNull();
+    it('never reads the task to restore from schtasks, whose piped output loses characters', async () => {
+      const { exec, calls } = fakeExec([exported()]);
+
+      await createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task').saveDefinition();
+
+      expect(calls.some((call) => call.command === 'schtasks')).toBe(false);
+    });
+
+    it('passes a name with a single quote as one PowerShell literal', async () => {
+      const { exec, calls } = fakeExec([exported()]);
+
+      await createScheduler(baseDeps('win32', exec, fakeFs()), "Dev's task; rm $HOME").saveDefinition();
+
+      expect(calls[0].args[3]).toContain("-TaskName 'Dev''s task; rm $HOME' -TaskPath");
+    });
+
+    it('does not export a name PowerShell could read as a wildcard pattern', async () => {
+      for (const name of ['job[1]', 'job*', 'job?', 'job`n']) {
+        const { exec, calls } = fakeExec([exported()]);
+
+        await expect(createScheduler(baseDeps('win32', exec, fakeFs()), name).saveDefinition()).resolves.toBeNull();
+        expect(calls).toHaveLength(0);
+      }
+    });
+
+    it('returns null when the export fails, exits non-zero or does not print a task', async () => {
+      await expect(save(new Error('spawn powershell ENOENT'))).resolves.toBeNull();
+      await expect(save(exported({ code: 1 }))).resolves.toBeNull();
+      await expect(save(exported({ stdout: '' }))).resolves.toBeNull();
+      await expect(save(exported({ stdout: 'Export-ScheduledTask : No MSFT_ScheduledTask objects found' }))).resolves.toBeNull();
+      await expect(save(exported({ stdout: Buffer.from('not a task', 'utf16le').toString('base64') }))).resolves.toBeNull();
     });
 
     it('restores by writing the identical bytes to its own temp file and importing them', async () => {
