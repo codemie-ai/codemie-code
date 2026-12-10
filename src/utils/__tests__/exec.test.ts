@@ -178,17 +178,3 @@ describe('exec unsetEnv', () => {
     }
   });
 });
-
-describe('exec rawStdout', () => {
-  const script = 'process.stdout.write(Buffer.from([0xff,0xfe,0x41,0x00]))';
-
-  it('returns the raw stdout bytes when rawStdout is set', async () => {
-    const result = await exec(process.execPath, ['-e', script], { rawStdout: true });
-    expect(result.stdoutBytes).toEqual(Buffer.from([0xff, 0xfe, 0x41, 0x00]));
-  });
-
-  it('leaves stdoutBytes undefined without the option', async () => {
-    const result = await exec(process.execPath, ['-e', script]);
-    expect(result.stdoutBytes).toBeUndefined();
-  });
-});

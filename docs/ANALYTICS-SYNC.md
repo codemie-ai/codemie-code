@@ -386,6 +386,12 @@ itself fails for the chosen name, install says it could not tell whether the tas
 treats it as a foreign job. The checks run before any existing job is removed, so a refusal
 leaves everything as it was.
 
+A job runs the CodeMie CLI when its entry script is `codemie.js` and its arguments are a
+scheduled `analytics sync run`. Install and uninstall use this same rule. On Windows the task
+is read through `schtasks /Query /XML`, which writes only characters of the console code page.
+A task whose command holds any other character, such as a profile folder like `C:\Users\René`,
+cannot be read, and it counts as CodeMie's only when the settings file names it.
+
 Before it asks, install tries to save the foreign task, so that it can put the task back if the
 install fails after you confirmed overwriting it. On macOS and Linux it keeps a byte-for-byte
 copy of the task's definition (the plist, or the systemd service and timer); on Windows it

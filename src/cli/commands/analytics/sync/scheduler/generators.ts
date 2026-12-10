@@ -82,7 +82,7 @@ export function assertNameSupportedOnPlatform(name: string, platform: NodeJS.Pla
 
 /**
  * The argv tail every installed scheduler job runs. Installed jobs are matched against it
- * (`runsScheduledSync`), so changing it orphans jobs installed by older versions.
+ * (`isSyncJobCommand`), so changing it orphans jobs installed by older versions.
  */
 export const SCHEDULED_RUN_ARGS = ['analytics', 'sync', 'run', '--scheduled'] as const;
 
@@ -457,85 +457,4 @@ export function parseTaskSchedulerXml(text: string): JobCommand | null {
   if (words.length < 2 || words[0] === '') return null;
   const [node, entry, ...args] = words;
   return { node, entry, args, env };
-}
-
-/** Read the `ProgramArguments` strings of a launchd plist; `null` when there are none. */
-export function parsePlistProgramArguments(xml: string): string[] | null {
-  const match = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(xml);
-  if (!match) return null;
-  const values = [...match[1].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => xmlUnescape(m[1]));
-  return values.length > 0 ? values : null;
-}
-
-/** Split an `ExecStart=` value by systemd rules (double quotes, `\\`, `\"`, `%%`, `$$`); inverts `systemdQuote`. */
-export function parseSystemdExecStart(unitText: string): string[] | null {
-  const match = /^ExecStart=(.*)$/m.exec(unitText);
-  if (!match) return null;
-  const line = match[1];
-  const tokens: string[] = [];
-  let current = '';
-  let inToken = false;
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    const next = line[i + 1];
-    if (inQuotes && ch === '\\' && next !== undefined) {
-      current += next;
-      i++;
-    } else if (ch === '"') {
-      inQuotes = !inQuotes;
-      inToken = true;
-    } else if ((ch === '%' && next === '%') || (ch === '$' && next === '$')) {
-      current += ch;
-      i++;
-      inToken = true;
-    } else if (!inQuotes && /\s/.test(ch)) {
-      if (inToken) tokens.push(current);
-      current = '';
-      inToken = false;
-    } else {
-      current += ch;
-      inToken = true;
-    }
-  }
-  if (inQuotes) return null;
-  if (inToken) tokens.push(current);
-  return tokens.length > 0 ? tokens : null;
-}
-
-/** `<Command>` plus the split `<Arguments>` of a Task Scheduler definition; `null` without a command. */
-export function parseTaskXmlArguments(xml: string): string[] | null {
-  const command = /<Command>([\s\S]*?)<\/Command>/.exec(xml);
-  if (!command) return null;
-  const args = /<Arguments>([\s\S]*?)<\/Arguments>/.exec(xml);
-  return [xmlUnescape(command[1]), ...(args ? windowsSplit(xmlUnescape(args[1])) : [])];
-}
-
-/** True when the argv ends with the scheduled-run args. Never compares node or entry. */
-export function runsScheduledSync(args: readonly string[]): boolean {
-  const n = SCHEDULED_RUN_ARGS.length;
-  return args.length >= n && SCHEDULED_RUN_ARGS.every((token, i) => args[args.length - n + i] === token);
-}
-
-/**
- * Decode `schtasks /Query /XML` output for reading what a task runs. Through a pipe schtasks
- * writes single-byte text in the console's OEM code page, under a header that claims UTF-16
- * (see the `schtasks-query-xml` test fixture). It is decoded as UTF-8: ASCII is exact and any
- * other character becomes U+FFFD, which is enough to match the ASCII scheduled-run tokens but
- * not to copy the task. UTF-16LE (a BOM, or NULs at odd offsets) is recognized too.
- */
-export function decodeSchedulerOutput(bytes: Buffer): string {
-  const hasBom = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
-  let utf16 = hasBom;
-  if (!utf16) {
-    const limit = Math.min(bytes.length, 64);
-    for (let i = 1; i < limit; i += 2) {
-      if (bytes[i] === 0) {
-        utf16 = true;
-        break;
-      }
-    }
-  }
-  const text = utf16 ? bytes.toString('utf16le') : bytes.toString('utf8');
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }

@@ -96,8 +96,8 @@ async function lostSettingsJobs(deps: UninstallDeps, findSyncJobs: () => Promise
  */
 async function namedJob(deps: UninstallDeps, scheduler: Scheduler, name: string, hasRecord: boolean): Promise<'remove' | 'kept' | 'untold'> {
   const presence = await scheduler.exists().catch(() => 'unknown' as const);
-  const args = presence === 'absent' ? null : await scheduler.readJobArgs().catch(() => null);
-  const jobClass = classifyJob(presence, args, hasRecord);
+  const command = presence === 'absent' ? null : await scheduler.command().catch(() => null);
+  const jobClass = classifyJob(presence, command, hasRecord);
   if (jobClass === 'foreign-readable') {
     deps.print(`Kept existing task "${name}": it is not a CodeMie CLI job.`);
     return 'kept';

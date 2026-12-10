@@ -12,7 +12,6 @@ function schedulerReturning(present: boolean): Scheduler {
     unregister: async () => present,
     query: async () => 'disabled',
     exists: async () => 'absent',
-    readJobArgs: vi.fn(async () => null),
     saveDefinition: async () => null,
     restoreDefinition: async () => undefined,
     command: async () => null,
@@ -40,7 +39,6 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       unregister: (...args: []) => unregister(...args),
       query: async () => 'disabled',
       exists: async () => 'absent',
-      readJobArgs: async () => null,
       saveDefinition: async () => null,
       restoreDefinition: async () => undefined,
       command: async () => null,
@@ -61,6 +59,11 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
   return { deps, printed, unregister, deleteSettings, removeWorkingCopy };
 }
 
+/** The command of a job whose argv is `[node, entry, ...args]`; `null` stays unreadable. */
+function asCommand(argv: string[] | null): JobCommand | null {
+  return argv === null ? null : { node: argv[0], entry: argv[1], args: argv.slice(2), env: {} };
+}
+
 const CLI_ARGS = ['/usr/bin/node', '/home/dev/.codemie/bin/codemie.js', 'analytics', 'sync', 'run', '--scheduled'];
 const FOREIGN_ARGS = ['/usr/bin/node', 'other.exe'];
 const SETTINGS: SyncSettings = { webhookUrl: 'https://hooks.example.invalid/abc', at: '03:00' } as SyncSettings;
@@ -74,7 +77,7 @@ function jobRunning(args: string[] | null): { scheduler: Scheduler; unregister: 
     unregister,
     query: async () => 'enabled',
     exists: async () => 'present',
-    readJobArgs: async () => args,
+    command: async () => asCommand(args),
     saveDefinition: async () => null,
     restoreDefinition: async () => undefined,
   };
@@ -575,7 +578,7 @@ describe('runUninstall — the summary names what was removed', () => {
         ...schedulerReturning(false),
         unregister: async () => registered.delete(name),
         exists: async () => (registered.has(name) ? 'present' : 'absent'),
-        readJobArgs: async () => CLI_ARGS,
+        command: async () => asCommand(CLI_ARGS),
       }),
       findSyncJobs: async () => [...registered].filter((name) => name === 'mine').map(foundJob),
       deleteSettings: vi.fn(async () => {

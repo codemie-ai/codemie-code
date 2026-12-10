@@ -15,7 +15,7 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { runInstall } from '../install.js';
 import type { InstallDeps } from '../install.js';
 import { defaultSchedulerName, manualRemoveCommand } from '../scheduler/index.js';
-import type { RegisterResult, SavedJobDefinition, Scheduler } from '../scheduler/index.js';
+import type { JobCommand, RegisterResult, SavedJobDefinition, Scheduler } from '../scheduler/index.js';
 import { gitHint } from '../targets/git-client.js';
 import type { InstallOptions } from '../types.js';
 
@@ -29,12 +29,16 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
     unregister: vi.fn(async () => false),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
-    readJobArgs: vi.fn(async () => null),
     saveDefinition: vi.fn(async () => null),
     restoreDefinition: vi.fn(async () => {}),
     command: vi.fn(async () => null),
     ...overrides,
   };
+}
+
+/** The command of a job whose argv is `[node, entry, ...args]`; `null` stays unreadable. */
+function asCommand(argv: string[] | null): JobCommand | null {
+  return argv === null ? null : { node: argv[0], entry: argv[1], args: argv.slice(2), env: {} };
 }
 
 const CLI_ARGS = ['/usr/bin/node', '/home/dev/.codemie/bin/codemie.js', 'analytics', 'sync', 'run', '--scheduled'];
@@ -44,13 +48,13 @@ const COLLECTOR_ARGS = ['/usr/bin/node', 'collect.js'];
 /** A scheduler job that exists, is enabled and runs the CLI's scheduled sync. */
 const CLI_JOB: Partial<Scheduler> = {
   exists: vi.fn(async () => 'present' as const),
-  readJobArgs: vi.fn(async () => CLI_ARGS),
+  command: vi.fn(async () => asCommand(CLI_ARGS)),
   query: vi.fn(async () => 'enabled' as const),
 };
 
 /** A scheduler job that exists and runs something else. */
 function foreignJob(args: string[] | null = FOREIGN_ARGS, extra: Partial<Scheduler> = {}): Partial<Scheduler> {
-  return { exists: vi.fn(async () => 'present' as const), readJobArgs: vi.fn(async () => args), query: vi.fn(async () => 'enabled' as const), ...extra };
+  return { exists: vi.fn(async () => 'present' as const), command: vi.fn(async () => asCommand(args)), query: vi.fn(async () => 'enabled' as const), ...extra };
 }
 
 interface Harness {
@@ -979,7 +983,7 @@ describe('runInstall — the classification is rechecked before replacing', () =
     let probes = 0;
     return {
       exists: vi.fn(async () => (probes++ === 0 ? ('absent' as const) : ('present' as const))),
-      readJobArgs: vi.fn(async () => FOREIGN_ARGS),
+      command: vi.fn(async () => asCommand(FOREIGN_ARGS)),
       query: vi.fn(async () => 'enabled' as const),
     };
   }
@@ -1034,7 +1038,7 @@ describe('runInstall — restoring an overwritten foreign task', () => {
     if (replaced === undefined) return { register };
     return {
       exists: vi.fn(async () => (removed ? ('absent' as const) : ('present' as const))),
-      readJobArgs: vi.fn(async () => (removed ? null : replaced)),
+      command: vi.fn(async () => asCommand(removed ? null : replaced)),
       register,
     };
   };

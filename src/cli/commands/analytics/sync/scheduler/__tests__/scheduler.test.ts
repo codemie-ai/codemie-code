@@ -10,10 +10,9 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { createScheduler, findSyncJobs, manualRemoveCommand, type SchedulerDeps, type SchedulerFs } from '../index.js';
 import {
   LAUNCHD_LABEL,
-  SCHEDULED_RUN_ARGS,
-  runsScheduledSync,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
+  isSyncJobCommand,
   launchdPlist,
   systemdUnits,
   taskSchedulerXml,
@@ -634,106 +633,47 @@ describe('exists', () => {
   });
 });
 
-describe('readJobArgs', () => {
-  const EXPECTED = [CMD.node, CMD.entry, ...SCHEDULED_RUN_ARGS];
-
-  it('reads the plist on darwin', async () => {
-    const plist = launchdPlist(CMD, '09:00', '/tmp/log', LAUNCHD_LABEL);
-    const { exec } = fakeExec([]);
-    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: plist });
-    const args = await createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL).readJobArgs();
-    expect(args).toEqual(EXPECTED);
-    expect(runsScheduledSync(args ?? [])).toBe(true);
-  });
-
-  it('reads the service file on linux', async () => {
-    const { service } = systemdUnits(CMD, '09:00');
-    const { exec } = fakeExec([]);
-    const fs = fakeFs([SERVICE_PATH], { [SERVICE_PATH]: service });
-    const args = await createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME).readJobArgs();
-    expect(args).toEqual(EXPECTED);
-    expect(runsScheduledSync(args ?? [])).toBe(true);
-  });
-
-  it('queries the XML as raw UTF-16LE bytes on win32', async () => {
-    const xml = taskSchedulerXml(CMD, '09:00');
-    const stdoutBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
-    const seen: Array<{ command: string; args: string[]; options?: { rawStdout?: boolean } }> = [];
-    const exec = (async (command: string, args: string[] = [], options?: { rawStdout?: boolean }) => {
-      seen.push({ command, args, options });
-      return { code: 0, stdout: 'garbled', stderr: '', stdoutBytes };
-    }) as unknown as typeof realExec;
-    const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
-    const args = await scheduler.readJobArgs();
-    expect(args).toEqual(EXPECTED);
-    expect(runsScheduledSync(args ?? [])).toBe(true);
-    expect(seen).toHaveLength(1);
-    expect(seen[0].command).toBe('schtasks');
-    expect(seen[0].args).toEqual(['/Query', '/TN', WINDOWS_TASK_NAME, '/XML']);
-    expect(seen[0].options?.rawStdout).toBe(true);
-  });
-
-  describe('win32, real schtasks output', () => {
-    const read = (stdoutBytes: Buffer): Promise<string[] | null> =>
-      createScheduler(
-        baseDeps('win32', fakeExec([{ code: 0, stdout: 'unused', stderr: '', stdoutBytes }]).exec, fakeFs()),
-        'codemie-fixture-test'
-      ).readJobArgs();
-
-    it('is single-byte text without a BOM, not UTF-16', () => {
-      expect(REAL_SCHTASKS_XML.subarray(0, 5).toString('latin1')).toBe('<?xml');
-      expect(REAL_SCHTASKS_XML.includes(0x00)).toBe(false);
-      expect(REAL_SCHTASKS_XML.includes(Buffer.from([0x63, 0x61, 0x66, 0x82]))).toBe(true);
-    });
-
-    it('reads the command and its ASCII arguments, and classifies the task as not the CLI', async () => {
-      const args = await read(REAL_SCHTASKS_XML);
-
-      expect(args?.slice(0, 3)).toEqual(['cmd.exe', '/c', 'echo']);
-      expect(args).toHaveLength(4);
-      // The OEM byte for "é" does not decode: the token is kept, the character is not.
-      expect(args?.[3]).toBe('caf\ufffd');
-      expect(runsScheduledSync(args ?? [])).toBe(false);
-    });
-
-    it('has already lost the characters the console code page does not hold', async () => {
-      const args = await read(REAL_SCHTASKS_XML_CYRILLIC);
-
-      // The task holds a Cyrillic word; this output cannot be used to copy it.
-      expect(args).toEqual(['cmd.exe', '/c', 'echo', '??????', 'caf\ufffd']);
-    });
-
-    it('still matches the scheduled sync when a path before it holds a non-ASCII byte', async () => {
-      // The real capture with only its command and arguments swapped for a CLI job's.
-      const text = REAL_SCHTASKS_XML.toString('latin1')
+describe('command, real schtasks output', () => {
+  /** What `command()` reads when schtasks prints `bytes`: the real `exec` decodes stdout as UTF-8. */
+  const read = (bytes: Buffer): Promise<JobCommand | null> =>
+    createScheduler(
+      baseDeps('win32', fakeExec([{ code: 0, stdout: bytes.toString('utf8'), stderr: '' }]).exec, fakeFs()),
+      'codemie-fixture-test'
+    ).command();
+  /** The real capture with only its command and arguments swapped for a CLI job's. */
+  const asCliJob = (entry: string): Buffer =>
+    Buffer.from(
+      REAL_SCHTASKS_XML.toString('latin1')
         .replace('<Command>cmd.exe</Command>', '<Command>C:\\Program Files\\nodejs\\node.exe</Command>')
-        .replace(/<Arguments>[^<]*<\/Arguments>/, '<Arguments>"C:\\Users\\Ren\x82\\codemie.js" analytics sync run --scheduled</Arguments>');
+        .replace(/<Arguments>[^<]*<\/Arguments>/, `<Arguments>"${entry}" analytics sync run --scheduled</Arguments>`),
+      'latin1'
+    );
 
-      const args = await read(Buffer.from(text, 'latin1'));
+  it('is single-byte text without a BOM, not UTF-16', () => {
+    expect(REAL_SCHTASKS_XML.subarray(0, 5).toString('latin1')).toBe('<?xml');
+    expect(REAL_SCHTASKS_XML.includes(0x00)).toBe(false);
+    expect(REAL_SCHTASKS_XML.includes(Buffer.from([0x63, 0x61, 0x66, 0x82]))).toBe(true);
+  });
 
-      expect(args?.[0]).toBe('C:\\Program Files\\nodejs\\node.exe');
-      expect(runsScheduledSync(args ?? [])).toBe(true);
+  it('reads a CLI job from the real output shape and recognizes it', async () => {
+    const command = await read(asCliJob('C:\\Users\\dev\\codemie.js'));
+
+    expect(command).toEqual({
+      node: 'C:\\Program Files\\nodejs\\node.exe',
+      entry: 'C:\\Users\\dev\\codemie.js',
+      args: ['analytics', 'sync', 'run', '--scheduled'],
+      env: {}
     });
+    expect(isSyncJobCommand(command!)).toBe(true);
   });
 
-  it('returns null when the file read throws', async () => {
-    const { exec } = fakeExec([]);
-    await expect(createScheduler(baseDeps('darwin', exec, fakeFs()), LAUNCHD_LABEL).readJobArgs()).resolves.toBeNull();
-    await expect(createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME).readJobArgs()).resolves.toBeNull();
-  });
-
-  it('returns null when the content does not parse', async () => {
-    const { exec } = fakeExec([]);
-    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: 'not a plist' });
-    await expect(createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL).readJobArgs()).resolves.toBeNull();
-  });
-
-  it('returns null on win32 when schtasks exits non-zero, throws, or prints garbage', async () => {
-    const mk = (r: ExecResult | Error): Promise<string[] | null> =>
-      createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), WINDOWS_TASK_NAME).readJobArgs();
-    await expect(mk(FAIL)).resolves.toBeNull();
-    await expect(mk(new Error('spawn'))).resolves.toBeNull();
-    await expect(mk({ code: 0, stdout: '', stderr: '', stdoutBytes: Buffer.from('nope') })).resolves.toBeNull();
+  it('reads no command from output that lost a character, so a path is never misread', async () => {
+    // "é" in the task (en-US) and a Cyrillic word (six "?") do not survive the console code page.
+    await expect(read(REAL_SCHTASKS_XML)).resolves.toBeNull();
+    await expect(read(REAL_SCHTASKS_XML_CYRILLIC)).resolves.toBeNull();
+    // A CLI job under a non-ASCII profile path is unreadable too: install and uninstall then count
+    // it as the CLI's only when the settings record names it.
+    await expect(read(asCliJob('C:\\Users\\Ren\x82\\codemie.js'))).resolves.toBeNull();
   });
 });
 

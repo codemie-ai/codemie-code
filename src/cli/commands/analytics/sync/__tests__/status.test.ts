@@ -34,7 +34,6 @@ function schedulerStub(state: JobState): Scheduler {
     unregister: async () => false,
     query: async () => state,
     exists: async () => 'present',
-    readJobArgs: async () => null,
     saveDefinition: async () => null,
     restoreDefinition: async () => undefined,
   };

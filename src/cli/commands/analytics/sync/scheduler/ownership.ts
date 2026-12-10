@@ -3,8 +3,8 @@
  * Shared by `install` (which jobs it may replace) and `uninstall` (which job it may remove).
  */
 
-import { validateSchedulerName } from './generators.js';
-import { defaultSchedulerName, runsScheduledSync } from './index.js';
+import { isSyncJobCommand, validateSchedulerName, type JobCommand } from './generators.js';
+import { defaultSchedulerName } from './index.js';
 import type { Scheduler } from './index.js';
 
 /** What a candidate job is, decided from what it runs (never from its name alone). */
@@ -34,11 +34,11 @@ export function recordedCliName(settingsRaw: string | null, platform: NodeJS.Pla
  * whatever the settings record says; an unreadable one is the CLI only when the record names it. */
 export function classifyJob(
   presence: 'present' | 'absent' | 'unknown',
-  args: string[] | null,
+  command: JobCommand | null,
   hasRecord: boolean
 ): JobClass {
   if (presence === 'absent') return 'absent';
-  if (args !== null) return runsScheduledSync(args) ? 'cli' : 'foreign-readable';
+  if (command !== null) return isSyncJobCommand(command) ? 'cli' : 'foreign-readable';
   return hasRecord ? 'cli' : 'foreign-unreadable';
 }
 
@@ -46,6 +46,6 @@ export function classifyJob(
  * unknown/unreadable. */
 export async function classifyScheduler(scheduler: Scheduler, hasRecord: boolean): Promise<JobClass> {
   const presence = await scheduler.exists().catch(() => 'unknown' as const);
-  const args = presence === 'absent' ? null : await scheduler.readJobArgs().catch(() => null);
-  return classifyJob(presence, args, hasRecord);
+  const command = presence === 'absent' ? null : await scheduler.command().catch(() => null);
+  return classifyJob(presence, command, hasRecord);
 }

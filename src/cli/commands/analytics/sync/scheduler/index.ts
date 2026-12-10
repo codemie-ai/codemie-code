@@ -21,11 +21,7 @@ import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
-  decodeSchedulerOutput,
   launchdPlist,
-  parsePlistProgramArguments,
-  parseSystemdExecStart,
-  parseTaskXmlArguments,
   systemdUnits,
   type JobCommand
 } from './generators.js';
@@ -41,12 +37,7 @@ import { commandOf, darwinPlistPath, linuxServicePath, linuxUnitDir } from './se
 export {
   SCHEDULED_RUN_ARGS,
   assertNameSupportedOnPlatform,
-  decodeSchedulerOutput,
-  parsePlistProgramArguments,
-  parseSystemdExecStart,
-  parseTaskXmlArguments,
   resolveJobCommand,
-  runsScheduledSync,
   validateSchedulerName
 } from './generators.js';
 export { findSyncJobs, type FoundSyncJob } from './search.js';
@@ -154,9 +145,6 @@ export interface Scheduler {
   /** The command the registered job of this name runs; `null` when there is none, it cannot be read
    * or does not parse. Never throws. */
   command(): Promise<JobCommand | null>;
-  /** The argv (`[node, entry, ...args]`) the registered job runs, or `null` when it cannot be
-   * read or parsed. Never throws. */
-  readJobArgs(): Promise<string[] | null>;
   /** A copy of the job's definition (darwin plist, linux service and timer, win32 task XML), or
    * `null` when it cannot be read. Never throws. */
   saveDefinition(): Promise<SavedJobDefinition | null>;
@@ -406,28 +394,6 @@ async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
   }
 }
 
-async function readJobArgs(deps: SchedulerDeps, name: string): Promise<string[] | null> {
-  try {
-    switch (deps.platform) {
-      case 'darwin':
-        return parsePlistProgramArguments(await deps.fs.readFile(darwinPlistPath(deps, name)));
-      case 'linux':
-        return parseSystemdExecStart(await deps.fs.readFile(linuxServicePath(deps, name)));
-      case 'win32': {
-        const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], { rawStdout: true });
-        if (result.code !== 0 || !result.stdoutBytes) {
-          return null;
-        }
-        return parseTaskXmlArguments(decodeSchedulerOutput(result.stdoutBytes));
-      }
-      default:
-        return null;
-    }
-  } catch {
-    return null;
-  }
-}
-
 const UTF16LE_BOM = Buffer.from([0xff, 0xfe]);
 
 /** Characters PowerShell's task cmdlets may read as a wildcard pattern in `-TaskName`. */
@@ -575,7 +541,6 @@ export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
     preflight: () => preflight(deps),
     register: (cmd: JobCommand, at: string) => register(deps, name, cmd, at),
     unregister: () => unregister(deps, name),
-    readJobArgs: () => readJobArgs(deps, name),
     query: () => query(deps, name),
     exists: () => exists(deps, name),
     command: () => commandOf(deps, name),
