@@ -139,19 +139,19 @@ actually runs, because it can be stale.
 ## Assumptions
 
 - `schtasks /Query /TN <name> /XML` returns the definition with `<Exec><Arguments>` on Windows 10 and
-  11. Checked on 2026-12-10 on English Windows with console code page 437: through a pipe the output
-  is single-byte text in the console's OEM code page, with no BOM, under a header that claims UTF-16.
-  The capture is kept as a test fixture
+  11. Checked on 2026-12-10 on English Windows (UI and system locale en-US) with console code page
+  437: through a pipe the output is single-byte text in the console's OEM code page, with no BOM,
+  under a header that claims UTF-16. The capture is kept as a test fixture
   (`scheduler/__tests__/fixtures/schtasks-query-xml.en-US.cp437.bin`, author and SID replaced). The
   command runner decodes it as UTF-8, which is exact for the ASCII arguments the classification
   matches.
 - That output is not used to copy a task. On the same machine a task holding "é" was written as 0x82
-  and `schtasks /Create /XML` imported it as U+201A, so a restore from it changes the task. The copy
-  for a restore is exported through PowerShell's `Export-ScheduledTask` as UTF-16 text instead.
-  Checked by hand on that machine with the same commands install runs: the export, written as
-  UTF-16 LE with a BOM and imported with `schtasks /Create /XML`, brought the task back with "é"
-  intact. The install code path itself has run only against fakes.
-- Not captured: output from a second UI language, which this spec first asked for before merge. What
-  still depends on it is small: the task XML's element names come from a fixed schema, the
-  classification matches ASCII tokens only, and the restore no longer reads this output.
+  and `schtasks /Create /XML` imported it as U+201A, so a restore from it changes the task. A
+  Cyrillic word in the task's command, which code page 437 does not hold, was written as question
+  marks (second fixture, `schtasks-query-xml.en-US.cp437.cyrillic.bin`), so that output cannot carry
+  such text at all. The copy for a restore is exported through PowerShell's `Export-ScheduledTask`
+  as UTF-16 text instead. Checked by hand on that machine with the same commands install runs: the
+  export, written as UTF-16 LE with a BOM and imported with `schtasks /Create /XML`, brought the
+  task back with both the Cyrillic word and "é" intact. In the tests the install code path runs
+  against fakes.
 - The macOS plist at `darwinPlistPath` describes the job loaded under that label (unverified).

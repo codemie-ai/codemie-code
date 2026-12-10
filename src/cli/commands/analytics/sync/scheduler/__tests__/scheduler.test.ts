@@ -118,6 +118,10 @@ function baseDeps(
  */
 const REAL_SCHTASKS_XML = readFileSync(join(__dirname, 'fixtures', 'schtasks-query-xml.en-US.cp437.bin'));
 
+/** The same capture on the same machine for `/TR "cmd.exe /c echo привіт café"`: code page 437
+ * has no Cyrillic, so schtasks wrote the word as six question marks. */
+const REAL_SCHTASKS_XML_CYRILLIC = readFileSync(join(__dirname, 'fixtures', 'schtasks-query-xml.en-US.cp437.cyrillic.bin'));
+
 const OK: ExecResult = { code: 0, stdout: '', stderr: '' };
 const FAIL: ExecResult = { code: 1, stdout: '', stderr: 'boom' };
 
@@ -675,6 +679,13 @@ describe('readJobArgs', () => {
       // The OEM byte for "é" does not decode: the token is kept, the character is not.
       expect(args?.[3]).toBe('caf\ufffd');
       expect(runsScheduledSync(args ?? [])).toBe(false);
+    });
+
+    it('has already lost the characters the console code page does not hold', async () => {
+      const args = await read(REAL_SCHTASKS_XML_CYRILLIC);
+
+      // The task holds a Cyrillic word; this output cannot be used to copy it.
+      expect(args).toEqual(['cmd.exe', '/c', 'echo', '??????', 'caf\ufffd']);
     });
 
     it('still matches the scheduled sync when a path before it holds a non-ASCII byte', async () => {
