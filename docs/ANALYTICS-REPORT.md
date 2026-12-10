@@ -182,7 +182,9 @@ Key elements:
 
 ### Model pricing resolution
 
-Every observed model id is canonicalized before it is looked up in `src/utils/pricing.json`:
+Prices come from the LiteLLM price file bundled with the package (`src/utils/litellm/model_prices.json`, trimmed to priced rows; its date is in `model_prices.source.json`), the same source Control Plane uses. The CLI never downloads prices at run time: the file is refreshed by `npm run prices:update` when a release is prepared, so a new price list reaches users with a new release. Rates are LiteLLM's USD per token; a rate the row does not list is missing, not 0. Two small in-code tables in `src/utils/litellm-rows.ts` sit next to it: `CODEMIE_PRICES` (CodeMie's own `claude-smart-router` alias, merged over the LiteLLM rows) and `LOCAL_FALLBACK_PRICES` (hand-kept rows for a few models LiteLLM has no direct row for, used only when no LiteLLM row has the key, always flagged estimated). A LiteLLM model listed only under a provider prefix (`provider/model`) is also reachable by its bare name; when the provider rows disagree on the price, the bare name is flagged estimated.
+
+The raw id is tried first, only lowercased with dots turned into dashes, so a Bedrock or Vertex id such as `us.anthropic.…` hits LiteLLM's own regional row. Then the raw id without a trailing Bedrock version suffix (`:0`), then the part after the last `/` (with and without that suffix), so `bedrock/converse/eu.anthropic.…` keeps its regional rate. Only when none of these match is the id canonicalized:
 
 1. Strip a Bedrock `bedrock/`/`converse/` prefix (including the stacked `bedrock/converse/` form), the `<region>.anthropic.` prefix, and a trailing `-v<N>:<N>` suffix.
 2. Strip vendor path prefixes: `kimi-code/`, `openai.`, `openai/`, `azure/`, `vertex_ai/`, `anthropic/`, and the dot-form `moonshotai.` and `qwen.` (e.g. `moonshotai.kimi-k2.5`, `qwen.qwen3-coder-480b-a35b-v1`).
@@ -196,9 +198,21 @@ The canonical id is then looked up in order:
 3. A version-first Claude id (`claude-<ver>-<family>`, e.g. `claude-4-5-sonnet`) reordered to the table's family-first form (`claude-<family>-<ver>`, e.g. `claude-sonnet-4-5`) and tried the same way — exact, then snapshot-stripped — only once steps 1-2 have failed on the id as observed. Reported as `match: 'reordered'`.
 4. Otherwise the model is **unpriced**.
 
-There is no family or tier fallback: `gpt-5.5` does not fall back to `gpt-5`'s price, and there is no assumption that a Claude tier's price stays flat across dated releases. The `reordered` step above is not a fallback in that sense — it maps an id onto an existing published row under its other, family-first spelling, never onto a different model. A model without its own row, or without a row reachable through the three lookup steps above, always shows as unpriced rather than being silently priced from a nearby model. `CODEMIE_PRICES` still overrides the vendored table, and the Bedrock regional premium still applies on top of the resolved price. A price-table build collision (two raw keys normalizing to the same table key with different prices) throws a `ConfigurationError`.
+There is no family or tier fallback: `gpt-5.5` does not fall back to `gpt-5`'s price, and there is no assumption that a Claude tier's price stays flat across dated releases. The `reordered` step above is not a fallback in that sense — it maps an id onto an existing published row under its other, family-first spelling, never onto a different model. A model without its own row, or without a row reachable through the three lookup steps above, always shows as unpriced rather than being silently priced from a nearby model. Regional Bedrock rates come from LiteLLM's own regional rows, not from a multiplier. When two raw keys normalize to the same table key with different prices, the key already in normalized form is kept (else the lexicographically first one).
 
-**`unpricedModels`** (report meta and terminal summary) lists every distinct model that could not be resolved by the rules above. **`estimatedModels`** lists distinct models that *were* priced, but from a `pricing.json` row marked `"estimated": true` — a tier estimate rather than a confirmed published price (cited in the row's own source note) — surfaced so you can see which numbers are estimates without treating them as errors. **`localModels`** lists distinct models served locally: a session launched with the `ollama` provider whose model tag is not an Ollama cloud tag (one ending in `-cloud` or `:cloud`, e.g. `gpt-oss:120b-cloud`) runs on your own hardware, so its usage is priced at $0, the session counts as priced, and its per-model cost line carries `local: true`. Ollama cloud tags stay unpriced, and the `:tag` check is applied only for the `ollama` provider — never by the general resolver above. A model appears in at most one of the three lists. OTEL-sourced reports carry no launch provider, so their `localModels` is always empty.
+**Cost formula.** One formula (`src/utils/cost-calculator.ts`) prices the report and the Claude statusline; its test vectors (`src/utils/__tests__/fixtures/cost-vectors.json`) are the copy other repositories check their own formula against. A model is unpriced when its row has no input rate or every rate is 0. Otherwise, with `t1h = min(cache-write 1h tokens, cache-write tokens)` and `t5m` the rest of the cache writes:
+
+```
+cost = input·input_rate
+     + output·(output_rate ?? 0)
+     + cache_read·(cache_read_rate ?? input_rate)
+     + t5m·(cache_write_rate ?? input_rate)
+     + t1h·(cache_write_1h_rate ?? cache_write_rate ?? input_rate)
+```
+
+A fallback rate that prices tokens actually present makes the row **partial**: the per-model cost line carries `partial: true` and the model is listed under `estimatedModels`. A row that matches but still cannot be priced (no input rate, all rates 0) counts as unpriced.
+
+**`unpricedModels`** (report meta and terminal summary) lists every distinct model that could not be resolved by the rules above. **`estimatedModels`** lists distinct models that *were* priced, but from a row flagged estimated (a `LOCAL_FALLBACK_PRICES` row, or a bare-name alias whose provider rows disagree) or with a fallback rate (partial) — surfaced so you can see which numbers are estimates without treating them as errors. **`localModels`** lists distinct models served locally: a session launched with the `ollama` provider whose model tag is not an Ollama cloud tag (one ending in `-cloud` or `:cloud`, e.g. `gpt-oss:120b-cloud`) runs on your own hardware, so its usage is priced at $0, the session counts as priced, and its per-model cost line carries `local: true`. Ollama cloud tags stay unpriced, and the `:tag` check is applied only for the `ollama` provider — never by the general resolver above. A model appears in at most one of the three lists. OTEL-sourced reports carry no launch provider, so their `localModels` is always empty.
 
 ---
 

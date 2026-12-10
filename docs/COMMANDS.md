@@ -848,7 +848,7 @@ in the bottom-left and persists your choice (defaults to dark).
 
 **Cost estimation** is computed at report time: for each session the native agent log
 (Claude, Claude Desktop, Gemini, Antigravity CLI, …) is re-parsed for token usage and priced against
-`src/utils/pricing.json`. Claude Desktop (the native Anthropic
+the LiteLLM price file bundled with the package (`src/utils/litellm/model_prices.json`). Claude Desktop (the native Anthropic
 subscription app, local-agent mode) is included — its `audit.jsonl` carries an
 authoritative per-model usage rollup that is matched against the pricing table. The
 Cost view shows a **Coverage by agent** table (sessions priced / native-log found per
@@ -875,17 +875,22 @@ growth of the session's cumulative per-model counters over that run's shutdown; 
 don't pay per token, so the figure is labeled **"Est. cost (API-equivalent)"** — the metered
 API value of your usage, not dollars billed.
 
-> **Refreshing prices:** `src/utils/pricing.json` is a vendored table (`{ "<model>":
-> { input, output, cacheRead, cacheWrite } }`, USD per 1M tokens). When new models ship,
-> add or update entries there — unpriced models are surfaced in the Cost view's banner
-> and the terminal's `Unpriced models:` line. A model resolves only through an exact
-> match, an exact match after stripping one trailing snapshot suffix
+> **Refreshing prices:** `src/utils/litellm/model_prices.json` is a trimmed copy of
+> LiteLLM's `model_prices_and_context_window.json` (USD per token), dated in
+> `model_prices.source.json`. The CLI never downloads prices at run time: `npm run
+> prices:update` refreshes the file when a release is prepared (`scripts/release.sh` runs
+> it; it refuses when more than 5 models' input rate moved by more than ×10 unless
+> `--accept-jumps`), `npm run prices:check` runs in `npm run ci`, and publishing fails when
+> the prices are older than 14 days. Unpriced models are surfaced in the Cost view's banner
+> and the terminal's `Unpriced models:` line. A model resolves only through its raw id
+> (regional Bedrock/Vertex rows), an exact match, an exact match after stripping one trailing snapshot suffix
 > (`-YYYYMMDD`/`-YYYY-MM-DD`/`-latest`/`-preview`), or — for a version-first Claude id —
 > the same two steps tried again after reordering it to the table's family-first form
 > (e.g. `claude-4-5-sonnet` → `claude-sonnet-4-5`) — there is no other family/tier
 > fallback, so an unlisted model always shows as unpriced rather than being guessed from
-> a nearby one. Rows marked `"estimated": true` (a tier estimate, not a confirmed
-> published price) are priced but also listed separately under `Estimated models:` /
+> a nearby one. Rows flagged estimated (a hand-kept fallback row, not a confirmed
+> published price) and rows priced with a fallback rate (e.g. cache reads at the input
+> rate) are priced but also listed separately under `Estimated models:` /
 > `meta.estimatedModels`. See
 > [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#model-pricing-resolution) for the full
 > canonicalization and lookup order.
