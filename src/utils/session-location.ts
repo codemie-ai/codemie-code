@@ -3,13 +3,10 @@
  * session's own git repo, never exporting the literal "HEAD".
  */
 
-import { exec as childProcessExec } from 'node:child_process';
-import { promisify } from 'node:util';
-import { UNKNOWN_LABEL } from '@/cli/commands/analytics/aggregator.js';
+import { UNKNOWN_LABEL } from './unknown-label.js';
+import { exec } from './exec.js';
 import { detectGitBranch } from './processes.js';
 import { logger } from './logger.js';
-
-const execAsync = promisify(childProcessExec);
 
 const DEFAULT_CONCURRENCY = 6;
 
@@ -28,14 +25,17 @@ function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T>
   const waiters: Array<() => void> = [];
   return async <T>(task: () => Promise<T>): Promise<T> => {
     if (active >= limit) {
+      // The finishing task hands its slot over directly, so `active` never dips below the cap.
       await new Promise<void>((resolve) => waiters.push(resolve));
+    } else {
+      active++;
     }
-    active++;
     try {
       return await task();
     } finally {
-      active--;
-      waiters.shift()?.();
+      const next = waiters.shift();
+      if (next) next();
+      else active--;
     }
   };
 }
@@ -57,12 +57,11 @@ function mostFrequent(values: string[]): string | undefined {
 
 async function isInsideWorkTree(cwd: string): Promise<boolean> {
   try {
-    const { stdout } = await execAsync('git rev-parse --is-inside-work-tree', {
+    const result = await exec('git', ['rev-parse', '--is-inside-work-tree'], {
       cwd,
       timeout: 5000,
-      windowsHide: true,
     });
-    return stdout.trim() === 'true';
+    return result.code === 0 && result.stdout.trim() === 'true';
   } catch (error) {
     logger.debug(`[SessionLocation] ${cwd} is not inside a git work tree:`, error);
     return false;

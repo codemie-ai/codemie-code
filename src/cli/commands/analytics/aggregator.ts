@@ -18,8 +18,10 @@ import type { MetricDelta } from '../../../agents/core/metrics/types.js';
 import type { RawSessionData } from './data-loader.js';
 import { normalizeModelName } from '@/utils/model-normalizer.js';
 
+import { UNKNOWN_LABEL } from '@/utils/unknown-label.js';
+
 /** Label used when a session has no project or branch. */
-export const UNKNOWN_LABEL = 'Unknown';
+export { UNKNOWN_LABEL };
 
 /**
  * Aggregates raw session data into hierarchical analytics
