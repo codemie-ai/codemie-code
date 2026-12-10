@@ -64,12 +64,13 @@ const NOT_STOPPED_TEXT = `not stopped yet: run \`${REVOKE_COMMAND}\` again befor
 /**
  * The state of a live daemon that cannot enforce a stored "no": its consent protocol is missing or below this CLI's
  * (`lacksConsentProtocol`), whatever its version. It may still send. Null with no daemon alive, one that enforces the
- * answer (an earlier version at the current protocol included: it is not interrupted), or a state that cannot be read.
+ * answer (an earlier version at the current protocol included: it is not interrupted), a local daemon (it holds no
+ * consent protocol and sends nothing), or a state that cannot be read.
  */
 async function olderDaemonState(): Promise<DaemonState | null> {
   try {
     const state = await readState();
-    return state !== null && (await isDaemonAlive(state)) && lacksConsentProtocol(state) ? state : null;
+    return state !== null && state.mode !== 'local' && (await isDaemonAlive(state)) && lacksConsentProtocol(state) ? state : null;
   } catch {
     return null;
   }

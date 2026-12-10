@@ -76,6 +76,14 @@ export class AnalyticsSourceError extends CodeMieError {
   }
 }
 
+/** A session of the analytics folder a sync run leaves out and names without keeping the marker for it; the message is the reason. */
+export class AnalyticsSessionLeftOutError extends CodeMieError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AnalyticsSessionLeftOutError';
+  }
+}
+
 export class SyncConfigError extends ConfigurationError {
   constructor(message: string) {
     super(message);

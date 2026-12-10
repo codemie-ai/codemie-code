@@ -29,8 +29,9 @@ vi.mock('../../../../utils/config.js', () => {
     load,
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
-    loadLocalConfigProfile: vi.fn(),
-    loadGlobalConfigProfile: vi.fn(),
+    // No config holds a profile unless a test says otherwise: the profile a connect loads is recorded with no folder.
+    loadLocalConfigProfile: vi.fn(async () => ({})),
+    loadGlobalConfigProfile: vi.fn(async () => ({})),
     resolveProfileIdentity: vi.fn(),
     // The profile's global analytics project: unless a test says otherwise, the project of the config `load` answers
     // for that name (read from the mock's implementation, so no `load` call is recorded for it).
@@ -43,6 +44,11 @@ vi.mock('../../../../utils/config.js', () => {
 });
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: { getProvider: vi.fn() },
+}));
+// The account's projects the project access check fetches (the network boundary): an answer with no project lists.
+vi.mock('../../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/core/codemie-auth-helpers.js')>()),
+  fetchCodeMieUserInfo: vi.fn(async () => ({})),
 }));
 vi.mock('../daemon-manager.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../daemon-manager.js')>();
@@ -1415,7 +1421,64 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(writeConnectionRecord).toHaveBeenCalledTimes(1);
-      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, profileDir: null });
+    });
+
+    it.each([
+      ['the working folder\'s config', 'local', process.cwd()],
+      ['the global config', 'global', null],
+    ] as const)('a connect with a profile of %s records the profileDir of a %s profile', async (_label, scope, profileDir) => {
+      await setupHappyMocks();
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const found = { name: 'p' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>;
+      if (scope === 'local') vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async (dir) => (dir === process.cwd() ? found : {}));
+      else vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue(found);
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      try {
+        await connectTargets({ targets: { claudeDesktop: true } });
+      } finally {
+        // The mocks keep their implementations across this file's tests: back to no config holding a profile.
+        vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async () => ({}));
+        vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockImplementation(async () => ({}));
+      }
+
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, profileDir });
+    });
+
+    it.each([
+      ['no profileDir, the working folder\'s config holds it: the record gets the working folder', undefined, process.cwd(), { profileDir: process.cwd() }],
+      ['the profileDir of another folder that holds it, the working folder does not: the record keeps its folder', join(tmpdir(), 'repo-p'), join(tmpdir(), 'repo-p'), {}],
+    ] as const)('a plain connect on the record\'s profile with %s', async (_label, recordedDir, holder, option) => {
+      await setupHappyMocks();
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus, readConnectionRecord, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', ...(recordedDir ? { profileDir: recordedDir } : {}) });
+      vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async (dir) => (dir === holder ? { name: 'p' } : {}));
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      try {
+        await connectTargets({ targets: { claudeDesktop: true } });
+      } finally {
+        vi.mocked(readConnectionRecord).mockReset();
+        vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async () => ({}));
+      }
+
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, ...option });
+      if (!('profileDir' in option)) expect(vi.mocked(writeConnectionRecord).mock.calls[0][2]).not.toHaveProperty('profileDir');
     });
 
     it('a connect that wired something prints the destination it saved, whatever the profile says (AC1)', async () => {
@@ -1454,7 +1517,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(writeConnectionRecord).toHaveBeenCalledWith(
         expect.objectContaining({ gatewayKey: 'gk' }),
         'p',
-        { port: 4001 }
+        { port: 4001, profileDir: null }
       );
     });
 
@@ -1471,7 +1534,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(process.exitCode).toBe(1);
       expect(writeConnectionRecord).toHaveBeenCalledTimes(1);
-      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001, profileDir: null });
     });
 
     it('all targets fail (daemon started this run, rolled back) writes no record', async () => {
@@ -2055,6 +2118,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalledWith({
         overwrite: false,
         keepProjectList: true,
+        promptStatus: 'Checking CodeMie sign-in. If a browser sign-in opened, finish it and your prompt will continue automatically',
       });
       expect(process.exitCode).toBe(0);
     });
@@ -2515,7 +2579,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(1);
       expect(w.writeDesktopConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
-      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001, profileDir: null });
     });
 
     it('no terminal and no --yes with Claude Code found: refused before the daemon, naming --claude-otlp', async () => {
@@ -4771,6 +4835,10 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
     );
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
     vi.mocked(daemon.writeConnectionRecord).mockResolvedValue(true);
+    vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({});
+    vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({});
     const { connectTargets } = await import('../connect-orchestrator.js');
     return { daemon, spawner, connectTargets };
   }
@@ -4785,7 +4853,7 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
 
       expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'p', { port: 4001 });
+      expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'p', { port: 4001, profileDir: null });
     }
   );
 
@@ -4814,7 +4882,7 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
 
     expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(spawnedState, 'p', { port: 62000 });
+    expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(spawnedState, 'p', { port: 62000, profileDir: null });
   });
 });
 
@@ -5205,6 +5273,67 @@ describe('connectTargets — the stored background destination (background-desti
     expect(writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
     expect(writeConnectionRecord).not.toHaveBeenCalled();
     expect(await readFile(destinationFile(), 'utf-8')).toBe(before);
+  });
+
+  describe('on a home whose record is the local folder, an application alone (--codex-desktop)', () => {
+    const codexConfig = (): string => join(clientHome, '.codex', 'config.toml');
+    /** The record's bytes when the Codex connect lists its models: after the replacement, before the saver. */
+    let recordAtTarget: string | null;
+
+    async function arrange(answer: boolean): Promise<{ question: ReturnType<typeof vi.fn> }> {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      await setupHappyMocks();
+      const question = vi.fn(async () => ({ answer }));
+      vi.doMock('inquirer', () => ({ default: { prompt: question } }));
+      const { checkStatus, readState } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const spawned = daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>;
+      vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+      vi.mocked(spawnDaemon).mockResolvedValue(spawned);
+      vi.mocked(readState).mockResolvedValue(spawned);
+      recordAtTarget = null;
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        recordAtTarget = await readFile(destinationFile(), 'utf-8');
+        return new Response(JSON.stringify([{ deployment_name: 'gpt-5.4', base_name: 'gpt-5.4', label: 'GPT 5.4', enabled: true }]));
+      }));
+      return { question };
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('the replacement question; yes → the project record written and the daemon started inside the replacement, the saver writes nothing more', async () => {
+      const { question } = await arrange(true);
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      // The ChatGPT app is not installed here: `--overwrite` writes the Codex config anyway.
+      await connectTargets({ targets: { codexDesktop: true }, overwrite: true });
+
+      expect(question).toHaveBeenCalledWith([expect.objectContaining({ message: 'Replace the local folder with this project?' })]);
+      expect(spawnDaemon).toHaveBeenCalled();
+      expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+      expect(recordAtTarget).not.toBeNull();
+      expect(await readFile(destinationFile(), 'utf-8')).toBe(recordAtTarget);
+      expect(existsSync(codexConfig())).toBe(true);
+    });
+
+    it('the replacement question; no → nothing changes', async () => {
+      await arrange(false);
+      const before = await readFile(destinationFile(), 'utf-8');
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      // The ChatGPT app is not installed here: `--overwrite` writes the Codex config anyway.
+      await connectTargets({ targets: { codexDesktop: true }, overwrite: true });
+
+      expect(console_.log().mock.calls.map(([m]) => stripAnsi(String(m)))).toContain('The local folder was not replaced. Nothing was changed.');
+      expect(spawnDaemon).not.toHaveBeenCalled();
+      expect(await readFile(destinationFile(), 'utf-8')).toBe(before);
+      expect(existsSync(codexConfig())).toBe(false);
+    });
   });
 
   it('an unreadable stored record: refuses naming the file before the daemon or any setting is touched', async () => {

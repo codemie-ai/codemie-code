@@ -10,6 +10,7 @@ import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js'
 import { printNext } from '../../related-commands.js';
 import { startProxy, type ProxyStartOptions } from './start.js';
 import { restartProxy } from './restart.js';
+import { backgroundCollection } from '../shared/analytics-collection/resolve.js';
 import { disconnectTargets } from './disconnect-orchestrator.js';
 import { disconnectAll } from './disconnect-all.js';
 import { resetMcpAuth, RESET_NEXT_STEPS } from './reset-mcp-auth-orchestrator.js';
@@ -17,6 +18,7 @@ import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
+import { printLocalFindings, printLocalSections } from './doctor/destination-sections.js';
 import { analyticsProjectSections, printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
 import {
@@ -237,9 +239,12 @@ export function createProxyCommand(): Command {
     .description('Start the background proxy daemon')
     .option('--port <port>', `Fixed port to listen on (default: the port the clients were connected with, else ${DEFAULT_DAEMON_PORT})`)
     .option('--profile <name>', 'Profile whose credentials to use')
+    .option('--yes', 'Replace the local folder with the profile\'s project without asking')
     .action(async (opts: ProxyStartOptions) => {
       try {
-        await startProxy(opts);
+        const { daemon } = await backgroundCollection();
+        if (daemon && opts.profile === undefined) await daemon.start(opts);
+        else await startProxy(opts);
         printNext('proxy start');
       } catch (error) {
         printProxyError(error, 'Failed to start proxy');
@@ -269,9 +274,12 @@ export function createProxyCommand(): Command {
     .command('restart')
     .description('Restart the background proxy daemon, preserving its identity')
     .option('--profile <name>', 'Profile whose credentials to use (default: the running daemon\'s)')
-    .action(async (opts: { profile?: string }) => {
+    .option('--yes', 'Replace the local folder with the profile\'s project without asking')
+    .action(async (opts: { profile?: string; yes?: boolean }) => {
       try {
-        await restartProxy(opts);
+        const { daemon } = await backgroundCollection();
+        if (daemon && opts.profile === undefined) await daemon.restart();
+        else await restartProxy(opts);
         printNext('proxy restart');
       } catch (error) {
         printProxyError(error, 'Failed to restart proxy');
@@ -295,7 +303,9 @@ export function createProxyCommand(): Command {
           console.log(JSON.stringify({ status: 'stopped' }, null, 2));
         } else {
           console.log('Status: stopped');
-          printAnalyticsProjectSections(await analyticsProjectSections(), '  ');
+          if (!(await printLocalFindings('  '))) {
+            printAnalyticsProjectSections(await analyticsProjectSections(), '  ');
+          }
         }
         printNext('proxy status', 'stopped', { json: opts.json });
         return;
@@ -334,12 +344,15 @@ export function createProxyCommand(): Command {
       console.log(`  Port:    ${state.port}`);
       console.log(`  API Key: ${key}`);
       console.log(`  Client keys: ${key}.<client> — written by codemie proxy connect`);
-      console.log(`  Profile: ${state.profile}`);
-      if (state.project) {
-        console.log(`  Project: ${state.project}`);
+      // The composition above already ran the findings: printed, not computed again. On a machine of the local folder
+      // its rows stand in place of the profile and project, which a local daemon has none of.
+      if (!(await printLocalSections(report.sections, '  '))) {
+        console.log(`  Profile: ${state.profile}`);
+        if (state.project) {
+          console.log(`  Project: ${state.project}`);
+        }
+        printAnalyticsProjectSections(report.sections, '  ');
       }
-      // The composition above already ran the analytics-project findings: printed, not computed again
-      printAnalyticsProjectSections(report.sections, '  ');
       console.log(`  Version: ${state.version ?? 'older CLI'}`);
       console.log(`  Uptime:  ${formatUptime(uptimeSec)}`);
       if (issues) {
@@ -373,7 +386,7 @@ export function createProxyCommand(): Command {
     )
     .option(
       '--yes',
-      `Skip the confirmation prompts (required when non-interactive; applies to ${AGGREGATE_FLAGS.join(' / ')})`,
+      `Skip the confirmation prompts (required when non-interactive; applies to ${AGGREGATE_FLAGS.join(' / ')}); replaces the local folder with the project without asking`,
     )
     .addOption(deprecatedOption(CONNECT_SILENT_DEPRECATION, '--silent', 'Same as --yes'))
     .option(

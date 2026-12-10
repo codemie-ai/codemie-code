@@ -247,20 +247,30 @@ describe('fetchCodeMieUserInfo', () => {
     ).rejects.toThrow('Failed to fetch user info: 500 Internal Server Error');
   });
 
-  it('throws ConfigurationError when response is missing applications arrays', async () => {
-    mockGetRaw.mockResolvedValue({
-      statusCode: 200,
-      statusMessage: 'OK',
-      data: JSON.stringify({ userId: '1', name: 'Test', username: 'test' }),
-    });
+  it.each(['null', '"x"', '[]', '7'].flatMap((data) => [[data, false], [data, true]] as const))(
+    'a 2xx answer %s is no user record (emailOnly %s): a CodeMieUserInfoError with no status',
+    async (data, emailOnly) => {
+      mockGetRaw.mockResolvedValue({ statusCode: 200, statusMessage: 'OK', data });
 
-    await expect(
-      fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' })
-    ).rejects.toThrow(ConfigurationError);
+      const error = await fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' }, { emailOnly }).catch((e: unknown) => e);
 
-    await expect(
-      fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' })
-    ).rejects.toThrow('Invalid user info response: missing applications arrays');
+      expect(error).toBeInstanceOf(CodeMieUserInfoError);
+      expect((error as CodeMieUserInfoError).statusCode).toBeUndefined();
+      expect((error as Error).message).toBe('Invalid user info response: not a user record');
+    }
+  );
+
+  it.each([
+    JSON.stringify({ userId: '1', name: 'Test', username: 'test' }),
+    '{}',
+  ])('throws ConfigurationError, not a CodeMieUserInfoError, when the record %s is missing applications arrays', async (data) => {
+    mockGetRaw.mockResolvedValue({ statusCode: 200, statusMessage: 'OK', data });
+
+    const error = await fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConfigurationError);
+    expect(error).not.toBeInstanceOf(CodeMieUserInfoError);
+    expect((error as Error).message).toBe('Invalid user info response: missing applications arrays');
   });
 
   it('normalizes applicationsAdmin to applications_admin', async () => {

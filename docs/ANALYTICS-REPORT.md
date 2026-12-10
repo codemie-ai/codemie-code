@@ -560,8 +560,13 @@ on this machine to trust it, then retry. Credentials come from the developer's o
 (SSH key, credential helper, …); no token is ever requested or stored, and a `--git-repo` URL
 embedding `user:token@`/`user:pass@` credentials is rejected at install time.
 
-Each report is pushed to `<git-path>/<lowercased email slug>/codemie-analytics-<slug>-<UTC
-date>.report.json` in the configured repository (repo root when `--git-path` is unset) —
+Each report is pushed to `<git-path>/<lowercased email slug>/codemie-analytics-<slug>-<8
+hex>-<UTC date>.report.json` in the configured repository (repo root when `--git-path` is
+unset); the eight hex digits are a hash of the email and the machine's installation id, so
+two machines of one developer do not write one file over the other. On a machine with the
+[local folder](ANALYTICS-SYNC.md#the-local-folder) the run's OTLP files
+(`….otlp.jsonl.gz`, or `….part-<k>-of-<n>.otlp.jsonl.gz`) go into the same folder in the same
+commit —
 each developer writes only inside their own slug folder, so concurrent pushes from different
 developers never conflict on content. `codemie analytics sync install`'s test push proves
 access to that same folder with a small placeholder file before anything is registered.
@@ -587,7 +592,10 @@ fails, the job is still registered and the failure is only a warning in the inst
 
 The job always invokes `<node> <realpath of the CLI entry script> analytics sync run
 --scheduled` — the absolute `process.execPath` and the realpath of the running entry
-script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows).
+script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows). An install
+that makes the local folder the destination records, in place of `process.execPath`, the
+`node` that `PATH` names when it is the binary the CLI runs on and the folder holding it is
+not a link.
 `--scheduled` is hidden from `--help`; a manual `codemie analytics sync run` never passes
 it. When the CLI starts with it, `bin/codemie.js` skips the update check/prompt and the
 "what's new" notice and runs pending migrations silently, since the job has no terminal and
@@ -597,10 +605,12 @@ no user to notify.
 
 Exports the window since the last successful send (never narrower than the lookback) as
 the priced JSON report and POSTs it to the webhook in the collector's message shape, with
-the attachment name `codemie-analytics-<lowercased email slug>-<UTC date>.report.json`
-(the email slug is lowercased for sync only — the interactive `--export` naming is
-unchanged). Existing downstream Power Automate flows and harvesting keep working
-unchanged. The marker moves to the run's start time only after the webhook returns a 2xx.
+the attachment name `codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date>.report.json`
+(the email slug is lowercased and the machine hash added for sync only — the interactive
+`--export` naming is unchanged). A run on a machine with the
+[local folder](ANALYTICS-SYNC.md#the-local-folder) also sends its OTLP files, one request per
+file, before the report. The message shape is unchanged; a flow or a harvester that matches the
+attachment by its name must accept the machine-hash segment `-<8 hex>-`. The marker moves to the run's start time only after the webhook returns a 2xx.
 No sessions in the window sends nothing and leaves the marker untouched. The export has the
 same 70 MB ceiling as `--export json`; an export larger than that, a failed/unreachable
 webhook, or missing settings/identity are all logged and failed without moving the marker,
@@ -618,7 +628,8 @@ redacted:
 ```
 
 `setup` covers missing/invalid settings and identity errors; `export` covers a report-build
-failure or the 70 MB ceiling (the detail carries the size); `send` covers any other webhook
+failure or the 70 MB ceiling (the detail carries the size) — when the other part of the run
+was delivered, the detail carries `(sent …)`; `send` covers any other webhook
 delivery failure. `run` exits non-zero on `fail`, zero on `ok`/`skip`, and never throws.
 
 ### `status`

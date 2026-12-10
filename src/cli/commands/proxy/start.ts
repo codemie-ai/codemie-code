@@ -6,6 +6,7 @@ import {
   isOlderDaemon,
   readDaemonStatus,
   seedConnectionRecord,
+  stopDaemon,
   writeConnectionPort,
   writeConnectionRecord,
   type DaemonState,
@@ -23,14 +24,18 @@ import {
 } from './connect-orchestrator.js';
 import { isRestartableState, startFromState } from './otlp-cold-start.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { profileDirToRecord } from './profile-scope.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
 
 export interface ProxyStartOptions {
   port?: string;
   profile?: string;
+  /** Answers yes to the replacement of the local folder by the profile's project. */
+  yes?: boolean;
 }
 
-function parsePortOption(value: string | undefined, fallback: number): number {
+export function parsePortOption(value: string | undefined, fallback: number): number {
   if (!value) {
     return fallback;
   }
@@ -52,8 +57,14 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   const config = await ConfigLoader.load(process.cwd(), profileName ? { name: profileName } : undefined);
   const profile = config.name ?? 'default';
   const projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
-  // The sync URLs are the stored destination's; the request project stays this profile's.
-  const analytics = await daemonAnalyticsOf(config);
+  // Over the local folder `--profile` replaces it with the profile's project, asked before anything changes.
+  let replacing: Awaited<ReturnType<typeof projectReplacingLocalFolder>> = null;
+  if (opts.profile !== undefined && (await isLocalFolderMachine())) {
+    replacing = await projectReplacingLocalFolder(config, Boolean(opts.yes), `codemie proxy start --profile ${opts.profile}`);
+    if (replacing === null) return;
+  }
+  // The sync URLs are the stored destination's (the one replacing the local folder); the request project stays this profile's.
+  const analytics = await daemonAnalyticsOf(config, replacing ?? undefined);
   const requestedDaemon: RequestedDaemonConfig = {
     profile,
     port: requestedPort,
@@ -68,7 +79,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   /** `--profile` records the running daemon with its profile; without it an absent record is seeded. */
   const recordConnection = async (state: DaemonState): Promise<void> => {
     if (opts.profile) {
-      await writeConnectionRecord(state, state.profile);
+      await writeConnectionRecord(state, state.profile, { profileDir: await profileDirToRecord(state.profile) });
     } else {
       await seedConnectionRecord(state);
     }
@@ -79,7 +90,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
     console.log(chalk.green(`✓ Proxy already running at ${state.url}  (profile: ${state.profile})`));
   };
   const first = await readDaemonStatus();
-  if (first.running && first.state && daemonMatchesRequest(first.state, requestedDaemon) && !(await isOlderDaemon(first.state))) {
+  if (!replacing && first.running && first.state && daemonMatchesRequest(first.state, requestedDaemon) && !(await isOlderDaemon(first.state))) {
     await alreadyRunning(first.state);
     await moveClientsToNamedKeys(first.state, new Map());
     await printAnalyticsProject({ profile: first.state.profile });
@@ -87,9 +98,11 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   }
 
   const prepared = await prepareDaemonLaunch(config, profile);
-  const runningState = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async (): Promise<DaemonState> => {
+  const start = async (): Promise<DaemonState> => {
     const { running, state } = await checkStatus();
-    if (running && state) {
+    // A live local daemon is replaced by this profile's, as an older daemon is: not a daemon conflict.
+    if (running && state?.mode === 'local') await stopDaemon();
+    else if (running && state) {
       if (!daemonMatchesRequest(state, requestedDaemon)) {
         throw new ConfigurationError(formatDaemonConflict(state));
       }
@@ -107,16 +120,21 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
       return replaced;
     }
 
+    const writeRecord = await shouldWriteConnectionRecord(opts.profile);
     const daemonState = await spawnForProfile(prepared, profile, {
       ...analytics,
       port: requestedPort,
       projectBinding,
-      writeRecord: await shouldWriteConnectionRecord(opts.profile),
+      writeRecord,
+      profileDir: writeRecord ? await profileDirToRecord(profile) : undefined,
     });
     await recordExplicitPort(daemonState);
     console.log(chalk.green(`✓ Proxy running at ${daemonState.url}  (profile: ${daemonState.profile})`));
     return daemonState;
-  });
+  };
+  const target = replacing;
+  const runningState = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, () =>
+    target ? replaceLocalFolder(target, start) : start());
   await moveClientsToNamedKeys(runningState, new Map());
   await printAnalyticsProject({ profile: runningState.profile });
 }

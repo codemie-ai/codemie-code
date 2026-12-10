@@ -22,12 +22,23 @@ export function useSpoolRoot(dir: string): void {
 /** The destination segment the current async call chain reads and writes, set by `withSpoolSegment`. */
 const segmentScope = new AsyncLocalStorage<string>();
 
+/** The spool root the current async call chain reads and writes, set by `withSpoolRoot`. */
+const rootScope = new AsyncLocalStorage<string>();
+
 /**
- * The spool root itself, never a segment of it: the one an analytics plugin named, else the proxy's (a CLI process
- * that starts no plugin reads the proxy's spool).
+ * The spool root itself, never a segment of it: the one `withSpoolRoot` set for this async call chain, else the one an
+ * analytics plugin named, else the proxy's (a CLI process that starts no plugin reads the proxy's spool).
  */
 export function spoolBaseRoot(): string {
-  return namedRoot ?? proxySpoolRoot();
+  return rootScope.getStore() ?? namedRoot ?? proxySpoolRoot();
+}
+
+/**
+ * Runs `fn` with the spool root `dir`: for a CLI process that works on a spool other than the proxy's (the local
+ * spool) without renaming the process's own root.
+ */
+export function withSpoolRoot<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  return rootScope.run(dir, fn);
 }
 
 /**

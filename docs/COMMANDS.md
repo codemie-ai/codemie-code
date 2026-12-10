@@ -298,6 +298,8 @@ Prints facts only: `Status` (`running, healthy`, `running but UNHEALTHY` or `sto
 
 After `Project` (the daemon's own project, which labels model requests and is unchanged), the text output reports the **background destination** saved by `proxy connect`: its project and environment, whether its sessions are held, and the consent answer; the lines are listed in [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#the-background-destination).
 
+On a machine whose background destination is the local folder (`codemie analytics sync install`, [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#the-local-folder)) the text output prints the local side in place of `Profile` and `Project`: the stored sessions, the scheduled job, a hook or a job whose recorded Node or script is gone, the last delivery per target and one line per session; the keys of `--json` stay. There `codemie proxy start` and `codemie proxy restart` start and restart the local proxy; with `--profile`, and for every `codemie proxy connect`, the command shows that the project replaces the local folder and asks first (`--yes` answers yes; without a terminal and without `--yes` nothing changes and the command exits 1).
+
 `--json` prints `status` (`healthy` or `unhealthy`), `apiKey` (masked unless `--show-key`), `url`, `port`, `profile`, `project` (when set), `version` (`null` for a daemon of an older CLI) and `uptimeSec`; a stopped daemon prints `{"status":"stopped"}`. It never prints the `Issues found` line.
 
 The earlier deep-check option of `proxy status` is deprecated (removal on 2026-12-31): it still runs the authenticated upstream check and prints a notice to stderr; use `codemie proxy doctor`. The `inspect desktop` subcommand is deprecated the same way; use `codemie proxy doctor --verbose`, which shows Claude Desktop's storage directories, its recent sessions and whether each was ingested. See the Deprecated section of the CHANGELOG.
@@ -1048,6 +1050,21 @@ carry, and a hint to verify with `sync run`/`sync status`. Running `install` aga
 replaces the existing job and settings rather than duplicating them, and keeps the
 last-sent marker.
 
+**The local folder.** When `install` can set up at least one of Claude Code, Copilot CLI and
+Copilot Chat, it also makes the local folder the destination of the machine's background
+proxy: it starts a local proxy with no login, writes CodeMie's hooks and telemetry address
+into each client's settings, and prints `Mode: local — …` with the clients it set up, skipped
+and did not find. From then on `run` delivers the stored sessions as OTLP files
+(`codemie-analytics-<email slug>-<8 hex>-<UTC date>.otlp.jsonl.gz`, in parts of at most 50 MB)
+beside the JSON report, whose delivered name carries the same machine hash. On a machine
+whose background proxy already sends to a CodeMie project, `install` asks in a terminal
+before it replaces the project (default No) and, without a terminal, leaves the project and
+registers the job for the JSON report alone. `status` prints the mode and the sync email;
+`uninstall` also stops the local proxy, removes the local-folder record and CodeMie's entries
+from the clients' settings, and keeps the stored sessions. No flag is added for any of this:
+the lead's line is the same. Details and limitations:
+[ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#the-local-folder).
+
 **Job name.** `--task-name <name>` sets the full name of the scheduler task and is used
 as-is on every platform (launchd label and plist file name, systemd unit base name, Windows
 `schtasks /TN`); the defaults are `com.epam.codemie.analytics-sync`, `codemie-analytics-sync`
@@ -1743,7 +1760,7 @@ Dates are UTC calendar days and must be real calendar dates (`2026-02-30` is rej
 **Output Options:**
 - `-v, --verbose` - Show detailed session-level breakdown
 - `--export [format]` - Write a report: `html` (default when bare), `json`, or `both`; any other value is an invalid-format error
-- `-o, --output <path>` - Output file or directory (default: `./codemie-analytics-YYYY-MM-DD.{ext}`); a directory target writes each requested format under its default name inside it; given alone (no `--export`/`--open`) it also implies an export, with the format inferred from the path (`.json` → `json`, otherwise → `html`)
+- `-o, --output <path>` - Output file or directory (default: `./codemie-analytics-YYYY-MM-DD.{ext}`; the files `analytics sync run` delivers are named differently, with the email slug and a machine hash); a directory target writes each requested format under its default name inside it; given alone (no `--export`/`--open`) it also implies an export, with the format inferred from the path (`.json` → `json`, otherwise → `html`)
 - `--open` - Open the generated HTML report in the default browser (implies `--export html` when `--export` is not given)
 
 **Metrics Displayed:**
@@ -2020,7 +2037,7 @@ Sessions billed to a personal Claude subscription are sent only with consent: on
 
 **Confirmation.** Before the proxy starts or `~/.claude/settings.json` is changed, `connect --claude-otlp` asks once for the Claude Code settings. The prompt shows the profile and the CodeMie URL when configured and, for `--scope project`, a `Repository:` line with the current repository's analytics name (`owner/repo` from the git remote, or `parent/folder` without the drive letter), and then offers **Confirm** or **Decline** in the same list style as `codemie setup`. **Decline** or Ctrl+C stop the command: the proxy is not started, `settings.json` is not written, and the existing allowlist is left untouched (a cancelled prompt is never treated as Global). An already running proxy keeps running. Under `--claude-otlp` the clients the prompt says will be routed are not routed either; a client named by its own flag (`--claude-desktop`, `--vscode-claude-code`) or another target in the same run is still connected.
 
-**`--yes` and non-interactive use.** `--yes` (a flag of `proxy connect` that applies to `--claude-otlp` and `--copilot-otlp`) skips the prompt and prints its `CodeMie URL:` line and, for project scope, its `Repository:` line right after `Using profile:`. Without `--scope` it keeps existing project entries (Global when there are none); `--scope project --yes` adds the current project and keeps the existing entries. When no interactive terminal is available (for example CI or piped input), `connect --claude-otlp` without `--yes` fails with an error before the proxy starts, SSO is checked, or `settings.json` is touched; add `--yes` for unattended runs. An invalid allowlist still stops `connect` unless `--overwrite` is passed, with or without `--yes`.
+**`--yes` and non-interactive use.** `--yes` (a flag of `proxy connect` that applies to `--claude-otlp` and `--copilot-otlp`; on a machine with the local folder it also answers, for every target, the question of replacing the local folder with the project) skips the prompt and prints its `CodeMie URL:` line and, for project scope, its `Repository:` line right after `Using profile:`. Without `--scope` it keeps existing project entries (Global when there are none); `--scope project --yes` adds the current project and keeps the existing entries. When no interactive terminal is available (for example CI or piped input), `connect --claude-otlp` without `--yes` fails with an error before the proxy starts, SSO is checked, or `settings.json` is touched; add `--yes` for unattended runs. An invalid allowlist still stops `connect` unless `--overwrite` is passed, with or without `--yes`.
 
 A `cwd` inside any listed path is tracked (nested directories included). An invalid value stops `connect` before anything is written; fix it manually or rerun with `--overwrite` to discard it. `--overwrite` never edits a valid list.
 

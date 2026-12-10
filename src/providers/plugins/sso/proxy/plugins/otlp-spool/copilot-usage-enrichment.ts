@@ -115,8 +115,8 @@ async function readEvents(sessionId: string, previous?: TranscriptSnapshot): Pro
 }
 
 /** True if the hooks spool already holds the final summary for this shutdown (survives a daemon restart). */
-async function alreadyEnriched(sessionId: string, endedAt: string): Promise<boolean> {
-  const records = await listHookRecords(sessionId);
+async function alreadyEnriched(sessionId: string, endedAt: string, moreRecords: MoreRecords = noMoreRecords): Promise<boolean> {
+  const records = [...(await listHookRecords(sessionId)), ...(await moreRecords())];
   return records.some((r) => r['type'] === SUMMARY_TYPE && r['is_final'] === true && r['ended_at'] === endedAt);
 }
 
@@ -135,14 +135,20 @@ async function flushDeferredUsage(
     .join('\n') + '\n');
 }
 
+/** The session's hook records kept outside the spool (none by default). */
+type MoreRecords = () => Promise<Record<string, unknown>[]>;
+const noMoreRecords: MoreRecords = async () => [];
+
 /**
  * One enrichment attempt: polls until `session.shutdown` (written after `notBeforeMs`) appears or
- * the bound passes, then appends every usage row and the final summary. Never throws.
+ * the bound passes, then appends every usage row and the final summary. The records it checks for an earlier
+ * enrichment and a resume are the spool's followed by `moreRecords()`. Never throws.
  */
 export async function enrichSessionUsage(
   template: Record<string, unknown>,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  moreRecords: MoreRecords = noMoreRecords
 ): Promise<'enriched' | 'timeout' | 'duplicate' | 'error'> {
   const sessionId = String(template['session_id'] ?? '');
   const notBeforeMs = Date.parse(String(template['timestamp'] ?? ''));
@@ -165,11 +171,11 @@ export async function enrichSessionUsage(
       const shutdown = events[shutdownIndex];
       if (shutdown?.timestamp) {
         const endedAt = shutdown.timestamp as string;
-        if (await alreadyEnriched(sessionId, endedAt)) {
+        if (await alreadyEnriched(sessionId, endedAt, moreRecords)) {
           return 'duplicate';
         }
         await flushDeferredUsage(sessionId, template, events.slice(0, shutdownIndex + 1), { truncated });
-        const records = await listHookRecords(sessionId);
+        const records = [...(await listHookRecords(sessionId)), ...(await moreRecords())];
         const resumed = records.some((record) => record['type'] === START_TYPE && timeOf(record) > Date.parse(endedAt))
           || events.slice(shutdownIndex + 1).some((event) => event.type === 'session.start' || event.type === 'session.resume');
         if (!resumed) {
@@ -249,18 +255,20 @@ function runEndedOrSuperseded(records: Record<string, unknown>[], startMs: numbe
 
 /**
  * For the hook-ingest append: a batch made only of `agent.session.end` events that a recovered end already
- * covers is skipped (decided under the session lock, so it cannot race the recovery's own append).
+ * covers is skipped (decided under the session lock, so it cannot race the recovery's own append). The records
+ * looked at are the spool's followed by `moreRecords()` (the session's records kept elsewhere, none by default).
  * `undefined` = nothing to check, append as usual.
  */
 export function lateSessionEndSkip(
   agentName: string,
   sessionId: string,
-  events: Record<string, unknown>[]
+  events: Record<string, unknown>[],
+  moreRecords: MoreRecords = noMoreRecords
 ): (() => Promise<boolean>) | undefined {
   if (agentName !== COPILOT_CLI_OTLP_AGENT || events.length === 0) return undefined;
   if (!events.every((e) => typeof e === 'object' && e !== null && e['type'] === SESSION_END_TYPE)) return undefined;
   return async () => {
-    const records = await readHookRecordsLocked(sessionId);
+    const records = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
     if (!records.some((record) => record['type'] === SESSION_END_TYPE &&
       record['event_id'] === recoveredEndId(sessionId, String(record['timestamp'])))) return false;
     const windows = Number.isFinite(runStartAt(records, Infinity))
@@ -300,15 +308,20 @@ interface RecoveryContext {
   windows: HookRecord[];
   lastStart: number;
   hasHookStart: boolean;
+  /** The session's ends and final summaries kept elsewhere: what the recovery's own checks read. */
+  moreRecords: MoreRecords;
+  /** Every record of the session kept elsewhere: what the usage pass of `enrichSessionUsage` the recovery schedules reads. */
+  allMoreRecords: MoreRecords;
 }
 
 async function recoverRun(
-  { sessionId, records, newestFirst, template, events, truncated, windows, lastStart, hasHookStart }: RecoveryContext,
+  { sessionId, records, newestFirst, template, events, truncated, windows, lastStart, hasHookStart, moreRecords, allMoreRecords }: RecoveryContext,
   startMs: number,
   shutdown: Shutdown
 ): Promise<void> {
-  const existing = records.find((r) => r['type'] === SESSION_END_TYPE && runStartAt(windows, timeOf(r)) === startMs);
-  if (existing && records.some((r) => r['type'] === SUMMARY_TYPE && r['is_final'] === true && r['ended_at'] === shutdown.timestamp)) return;
+  const held = [...records, ...(await moreRecords())];
+  const existing = held.find((r) => r['type'] === SESSION_END_TYPE && runStartAt(windows, timeOf(r)) === startMs);
+  if (existing && held.some((r) => r['type'] === SUMMARY_TYPE && r['is_final'] === true && r['ended_at'] === shutdown.timestamp)) return;
 
   const endedMs = Date.parse(shutdown.timestamp);
   const runTemplate = newestFirst.find((r) => timeOf(r) >= startMs && timeOf(r) <= endedMs) ?? template;
@@ -327,7 +340,7 @@ async function recoverRun(
     }) + '\n';
     const written = await appendSpool(sessionId, 'hooks', line, undefined, {
       skipIf: async () => {
-        const current = await readHookRecordsLocked(sessionId);
+        const current = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
         return runEndedOrSuperseded(hasHookStart ? current : [...current, ...windows], startMs, endedMs);
       },
     });
@@ -338,11 +351,11 @@ async function recoverRun(
   }
 
   if (hasHookStart && startMs === lastStart) {
-    scheduleCopilotUsageEnrichment(COPILOT_CLI_OTLP_AGENT, [end]);
+    scheduleCopilotUsageEnrichment(COPILOT_CLI_OTLP_AGENT, [end], allMoreRecords);
   } else {
     // Keep the transcript root for late-end matching when a recreated spool has no start.
     scheduleEnrichment(sessionId, end, async () => {
-      if (await alreadyEnriched(sessionId, shutdown.timestamp)) return 'duplicate';
+      if (await alreadyEnriched(sessionId, shutdown.timestamp, moreRecords)) return 'duplicate';
       await flushDeferredUsage(sessionId, end, events.slice(0, shutdown.index + 1), { truncated });
       return 'enriched';
     });
@@ -351,11 +364,15 @@ async function recoverRun(
 
 /**
  * Recover each settled shutdown in the spool's run windows. A resumed transcript is cumulative:
- * a historical shutdown uses only its prefix and must leave the active run's state intact.
+ * a historical shutdown uses only its prefix and must leave the active run's state intact. An end or a final summary
+ * found in the spool or in `moreRecordsOf(sessionId)` (the session's records kept elsewhere, none by default) counts
+ * as written; of those kept elsewhere the recovery's own checks read only the ends and the final summaries, the
+ * `enrichSessionUsage` pass it schedules every record.
  */
 export async function recoverMissingSessionEnds(
   sessionIds: readonly string[],
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  moreRecordsOf: (sessionId: string) => Promise<Record<string, unknown>[]> = noMoreRecords
 ): Promise<void> {
   for (const sessionId of sessionIds) {
     try {
@@ -373,7 +390,13 @@ export async function recoverMissingSessionEnds(
 
       const { events, truncated } = await readEvents(sessionId);
       const { windows, lastStart, hasHookStart, shutdowns } = findRunShutdowns(records, events);
-      const context = { sessionId, records, newestFirst, template, events, truncated, windows, lastStart, hasHookStart };
+      // A start kept elsewhere is never a run's window: its hook stamps it just after the transcript's own start.
+      const moreRecords = async () => (await moreRecordsOf(sessionId)).filter((r) =>
+        r['type'] === SESSION_END_TYPE || (r['type'] === SUMMARY_TYPE && r['is_final'] === true));
+      const allMoreRecords = () => moreRecordsOf(sessionId);
+      const context = {
+        sessionId, records, newestFirst, template, events, truncated, windows, lastStart, hasHookStart, moreRecords, allMoreRecords,
+      };
       inspected.set(sessionId, signature);
       for (const [startMs, shutdown] of shutdowns) {
         await recoverRun(context, startMs, shutdown);
@@ -385,15 +408,22 @@ export async function recoverMissingSessionEnds(
   }
 }
 
-/** Fire-and-forget scheduling for the events of one accepted hook batch. */
-export function scheduleCopilotUsageEnrichment(agentName: string, events: Record<string, unknown>[]): void {
+/**
+ * Fire-and-forget scheduling for the events of one accepted hook batch; `moreRecords` reads the session's records kept
+ * outside the spool (none by default).
+ */
+export function scheduleCopilotUsageEnrichment(
+  agentName: string,
+  events: Record<string, unknown>[],
+  moreRecords: MoreRecords = noMoreRecords
+): void {
   if (agentName !== COPILOT_CLI_OTLP_AGENT) return;
   for (const event of events) {
     if (typeof event !== 'object' || event === null) continue;
     if (event['type'] !== SESSION_END_TYPE) continue;
     const sessionId = String(event['session_id'] ?? '');
     if (!isSafeSessionId(sessionId)) continue;
-    scheduleEnrichment(sessionId, event, () => enrichSessionUsage(event));
+    scheduleEnrichment(sessionId, event, () => enrichSessionUsage(event, undefined, undefined, moreRecords));
   }
 }
 

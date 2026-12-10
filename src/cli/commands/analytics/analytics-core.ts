@@ -10,11 +10,14 @@ import { AnalyticsAggregator } from './aggregator.js';
 import type { AnalyticsFilter, RootAnalytics } from './types.js';
 import type { AnalyticsSource } from './sources/types.js';
 import type { SessionCostIndex, CostSummary } from './cost/types.js';
+import type { LeftOutRecord } from './data-loader.js';
 
-export type LoadAnalyticsResult =
+/** Each kind carries the source's `leftOut` when the source left records out. */
+export type LoadAnalyticsResult = (
   | { kind: 'ok'; analytics: RootAnalytics; costResult: { index: SessionCostIndex; summary: CostSummary } }
   | { kind: 'empty-raw' }
-  | { kind: 'empty-aggregate' };
+  | { kind: 'empty-aggregate' }
+) & { leftOut?: LeftOutRecord[] };
 
 /**
  * Loads raw sessions from `source`, enriches cost (authoritative from the source when present,
@@ -31,10 +34,11 @@ export async function loadAnalytics(
   includeExternal: boolean | undefined,
   normalize: boolean
 ): Promise<LoadAnalyticsResult> {
-  const { rawSessions, cost } = await source.load({ filter, includeExternal });
+  const { rawSessions, cost, leftOut } = await source.load({ filter, includeExternal });
+  const withLeftOut = leftOut === undefined ? {} : { leftOut };
 
   if (rawSessions.length === 0) {
-    return { kind: 'empty-raw' };
+    return { kind: 'empty-raw', ...withLeftOut };
   }
 
   // Cost computed BEFORE aggregation so zero-delta sessions that still carry real usage are
@@ -55,8 +59,8 @@ export async function loadAnalytics(
   const analytics = AnalyticsAggregator.aggregate(rawSessions, normalize, keepSessionIds);
 
   if (analytics.totalSessions === 0) {
-    return { kind: 'empty-aggregate' };
+    return { kind: 'empty-aggregate', ...withLeftOut };
   }
 
-  return { kind: 'ok', analytics, costResult };
+  return { kind: 'ok', analytics, costResult, ...withLeftOut };
 }

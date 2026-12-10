@@ -2,9 +2,11 @@
  * Install runner for `codemie analytics sync install`.
  *
  * Fixed order (spec §Install): validate options -> platform preflight -> resolve the task name
- * and check it does not overwrite a foreign task -> resolve email -> detect the standalone collector -> test-push the git target (if configured) -> unregister
- * any existing job (collector's or a previous CLI install's — same job identities, see
- * `./scheduler/generators.ts`) -> write settings -> register the job -> print the summary.
+ * and check it does not overwrite a foreign task -> resolve email -> detect the standalone collector -> test-push the git target (if configured) -> resolve
+ * the job command (with `CODEMIE_HOME` when set) -> the local folder (`installLocalFolder`: its plan, or why the
+ * JSON report alone is delivered) -> unregister any existing job (collector's or a previous CLI install's — same job
+ * identities, see `./scheduler/generators.ts`) -> write settings -> register the job (a failure undoes the local
+ * plan) -> print the summary.
  * Every side effect is injected via {@link InstallDeps} so tests run without touching the
  * real scheduler, filesystem or a terminal.
  *
@@ -35,9 +37,8 @@ import {
   validateInstallOptions,
   writeSyncSettings
 } from './config-store.js';
-import { lookbackText, webhookHost } from './format.js';
 import { EMAIL_REGEX, realIdentityDeps, resolveSyncIdentity } from './identity.js';
-import { errorMessage, redactSecrets } from './redact.js';
+import { errorMessage } from './redact.js';
 import {
   createRealSchedulerDeps,
   createScheduler,
@@ -50,7 +51,14 @@ import {
   validateSchedulerName
 } from './scheduler/index.js';
 import type { JobCommand, RegisterResult, Scheduler } from './scheduler/index.js';
+import {
+  installLocalFolder,
+  realLocalFolderDeps,
+  type LocalFolderOutcome
+} from '../../shared/analytics-collection/local-install.js';
 import { createGitRunner, gitHint } from './targets/git-client.js';
+import { jobCommandAndLocalFolder } from './install-job-command.js';
+import { printSummary } from './install-summary.js';
 import { GitTarget, gitWorkingCopyPath } from './targets/git-target.js';
 import type { GitSettings, InstallOptions, SyncSettings } from './types.js';
 
@@ -89,49 +97,8 @@ export interface InstallDeps {
    * never lingers. Real deps: `rm(gitWorkingCopyPath(), { recursive: true, force: true })`. */
   removeWorkingCopy(): Promise<void>;
   print(line: string): void;
-}
-
-function printSummary(
-  deps: InstallDeps,
-  settings: SyncSettings,
-  email: string,
-  collectorPresent: boolean,
-  registerResult: RegisterResult
-): void {
-  deps.print('Analytics sync installed.');
-  deps.print(`  Run time:         ${settings.at} local`);
-  deps.print(`  Lookback window:  ${lookbackText(settings)}`);
-  deps.print(`  Include external: ${settings.includeExternal}`);
-  if (settings.webhookUrl !== undefined) {
-    deps.print(`  Webhook:          ${webhookHost(settings.webhookUrl)}`);
-  }
-  if (settings.git !== undefined) {
-    deps.print(`  Repository:       ${redactSecrets(settings.git.repoUrl)}`);
-    if (settings.git.branch !== undefined) {
-      deps.print(`  Branch:           ${settings.git.branch}`);
-    }
-    if (settings.git.path !== undefined) {
-      deps.print(`  Path:             ${settings.git.path}`);
-    }
-  }
-  deps.print(`  Email:            ${email}`);
-  deps.print('');
-  deps.print('Try it now:   codemie analytics sync run');
-  deps.print('Check status: codemie analytics sync status');
-
-  if (collectorPresent) {
-    deps.print('');
-    deps.print(
-      'The standalone collector\'s job was taken over by this install; its last-sent marker ' +
-        'was kept. Its folder can be deleted:'
-    );
-    deps.print(`  ${getCodemiePath('codemie-onboarding')}`);
-  }
-
-  if (registerResult.lingerWarning) {
-    deps.print('');
-    deps.print(`Warning: ${redactSecrets(registerResult.lingerWarning)}`);
-  }
+  /** The local folder of this install: its plan run, or the lines of a JSON-report install. */
+  localFolder(): Promise<LocalFolderOutcome>;
 }
 
 /**
@@ -330,16 +297,7 @@ async function restorePreviousInstall(
  * install never silently stops a delivery that used to work. Only names from `ownedNames` are
  * ever queried or touched.
  */
-async function replaceJob(deps: InstallDeps, settings: SyncSettings): Promise<RegisterResult | null> {
-  let cmd: JobCommand;
-  try {
-    cmd = await deps.resolveJobCommand();
-  } catch (err) {
-    printFailure(deps, err);
-    deps.print('Nothing was changed.');
-    return null;
-  }
-
+async function replaceJob(deps: InstallDeps, settings: SyncSettings, cmd: JobCommand): Promise<RegisterResult | null> {
   const newName = resolveSchedulerName(settings, process.platform);
   const previous = await snapshotPreviousInstall(deps);
   try {
@@ -474,13 +432,21 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  const registerResult = await replaceJob(deps, settings);
+  const prepared = await jobCommandAndLocalFolder(deps, printFailure);
+  if (prepared === null) {
+    return 1;
+  }
+  const { cmd, local } = prepared;
+
+  const registerResult = await replaceJob(deps, settings, cmd);
   if (registerResult === null) {
+    if (local.kind === 'local') await local.undo().catch((err: unknown) => printFailure(deps, err));
+    if (local.givenBack) deps.print(local.givenBack);
     return 1;
   }
 
-  printSummary(deps, settings, email, collectorPresent, registerResult);
-  return 0;
+  printSummary(deps, settings, email, collectorPresent, registerResult, local.summary);
+  return local.kind === 'json' && local.exitCode === 1 ? 1 : 0;
 }
 
 /** Real dependencies for `runInstall`: the real scheduler, settings store, identity
@@ -546,6 +512,7 @@ export function createRealInstallDeps(): InstallDeps {
     removeWorkingCopy: () => rm(gitWorkingCopyPath(), { recursive: true, force: true }),
     print: (line: string): void => {
       console.log(line);
-    }
+    },
+    localFolder: () => installLocalFolder(realLocalFolderDeps((line) => console.log(line)))
   };
 }
