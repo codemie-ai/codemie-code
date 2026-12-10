@@ -318,11 +318,14 @@ async function restorePreviousInstall(
   previous: PreviousInstall,
   cmd: JobCommand,
   newName: string,
-  overwritten: SavedJobDefinition | null
+  overwritten: SavedJobDefinition | null,
+  foreignConfirmed: boolean
 ): Promise<void> {
   await deps.schedulerFor(newName).unregister().catch(() => undefined);
 
-  if (overwritten !== null) {
+  if (foreignConfirmed && overwritten === null) {
+    deps.print(`The task "${newName}" you chose to overwrite was removed and could not be restored.`);
+  } else if (overwritten !== null) {
     try {
       await deps.schedulerFor(newName).restoreDefinition(overwritten);
       deps.print(`The task "${newName}" you chose to overwrite was restored.`);
@@ -344,11 +347,12 @@ async function restorePreviousInstall(
   }
 
   if (previous.jobs.length === 0) {
-    deps.print(
-      previous.settingsRaw === null
-        ? 'Nothing was installed.'
-        : 'Your previous settings were restored. No daily job was enabled before this install, so none is now.'
-    );
+    // After a confirmed overwrite the task line above already says what happened.
+    if (previous.settingsRaw !== null) {
+      deps.print('Your previous settings were restored. No daily job was enabled before this install, so none is now.');
+    } else if (!foreignConfirmed) {
+      deps.print('Nothing was installed.');
+    }
     return;
   }
 
@@ -386,9 +390,10 @@ async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<Sav
 /**
  * Replaces the OS job and settings with `settings`: unregisters every CLI job in `previous`,
  * writes the settings, registers the resolved name. On any failure after an old job was removed,
- * restores the previous settings and jobs ({@link restorePreviousInstall}), so a failed
- * install never silently stops a delivery that used to work. Only `previous.remove` is ever
- * unregistered.
+ * restores the previous settings and jobs ({@link restorePreviousInstall}). CodeMie's own jobs
+ * are registered again; a foreign job the user confirmed overwriting is restored when its
+ * definition could be saved, otherwise it is lost (the user was warned beforehand). Only
+ * `previous.remove` is ever unregistered.
  */
 async function replaceJob(
   deps: InstallDeps,
@@ -424,7 +429,7 @@ async function replaceJob(
     return await deps.schedulerFor(newName).register(cmd, settings.at);
   } catch (err) {
     printFailure(deps, err);
-    await restorePreviousInstall(deps, previous, cmd, newName, overwritten);
+    await restorePreviousInstall(deps, previous, cmd, newName, overwritten, foreignConfirmed);
     return null;
   }
 }

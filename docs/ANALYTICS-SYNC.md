@@ -224,13 +224,14 @@ itself fails for the chosen name, install says it could not tell whether the tas
 treats it as a foreign job. The checks run before any existing job is removed, so a refusal
 leaves everything as it was.
 
-If the install fails after you confirmed overwriting a foreign task, what happens depends on
-whether CodeMie could save that task first. On macOS and Linux, install keeps a copy of the
-task's definition (the plist, or the systemd service and timer) and puts it back, then says so.
-On Windows, or when the definition cannot be read, install prints
-`The task "<name>" cannot be restored if the install fails.` before overwriting it, and a
-failure leaves that task gone. In short: a refusal changes nothing; a confirmed overwrite of a
-task CodeMie cannot save is not undone on failure.
+If the install fails after you confirmed overwriting a foreign task, install first tries to
+save that task and puts it back on failure, then says so. On macOS and Linux it keeps a copy of
+the task's definition (the plist, or the systemd service and timer); on Windows it keeps the
+task's XML (`schtasks /Query /XML`) and imports it again. When the task cannot be read, install
+prints `The task "<name>" cannot be restored if the install fails.` before overwriting it. A task
+that cannot be saved, or that Windows will not import again (for example one tied to a stored
+account or password), is lost on failure, and install prints that it was removed and could not
+be restored. A refusal changes nothing.
 
 Reinstalling under a new name replaces the CLI's old job (and its default-name job), so one CLI
 job remains; a kept foreign job stays where it is. `sync uninstall` removes the job under the saved

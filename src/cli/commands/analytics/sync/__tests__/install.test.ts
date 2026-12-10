@@ -1018,6 +1018,57 @@ describe('runInstall — restoring an overwritten foreign task', () => {
     expect(harness.printed.join('\n')).toMatch(/could not be restored: schtasks \/Create failed: needs a password/);
   });
 
+  it('says the task is back once and not "Nothing was installed" after a restored overwrite with no previous settings', async () => {
+    const extra = { ...failingRegister(), saveDefinition: vi.fn(async () => SAVED) };
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({ schedulerFor });
+
+    await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    const output = harness.printed.join('\n');
+    expect(output.match(/was restored/g)).toHaveLength(1);
+    expect(output).not.toMatch(/Nothing was installed/);
+  });
+
+  it('says the confirmed task was removed and could not be restored, not "Nothing was installed"', async () => {
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, failingRegister()) });
+    const harness = makeDeps({ schedulerFor });
+
+    await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    const output = harness.printed.join('\n');
+    expect(output).toContain(`The task "${DEFAULT_NAME}" you chose to overwrite was removed and could not be restored.`);
+    expect(output).not.toMatch(/Nothing was installed/);
+  });
+
+  it('does not say "Nothing was installed" when the restore itself failed', async () => {
+    const extra = {
+      ...failingRegister(),
+      saveDefinition: vi.fn(async () => SAVED),
+      restoreDefinition: vi.fn(async () => {
+        throw new Error('nope');
+      }),
+    };
+    const { schedulerFor } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
+    const harness = makeDeps({ schedulerFor });
+
+    await runInstall({ ...VALID_OPTS, force: true }, harness.deps);
+
+    expect(harness.printed.join('\n')).not.toMatch(/Nothing was installed/);
+  });
+
+  it('still says "Nothing was installed" when no foreign task was overwritten', async () => {
+    const harness = makeDeps({
+      writeSettings: vi.fn(async () => {
+        throw new Error('disk full');
+      }),
+    });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+
+    expect(harness.printed.join('\n')).toContain('Nothing was installed.');
+  });
+
   it('puts the foreign task back when writing the settings fails', async () => {
     const extra = { saveDefinition: vi.fn(async () => SAVED) };
     const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, extra) });
