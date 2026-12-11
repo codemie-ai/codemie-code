@@ -378,15 +378,7 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
     });
 
     if (sessionProxy) {
-      // Behaviour 8: the same choke point as the background path below, but SessionProxyPolicy's
-      // alwaysTracked() short-circuits it before cwd is ever touched — so no cwd wait here, exactly
-      // like the main usage write this same session proxy already makes unconditionally.
-      const decision = await evaluateClaudeAnalyticsGate(await resolveSessionCwd(sessionId, sessionProxy.destination), new SessionProxyPolicy());
-      if (!decision.tracked) {
-        return;
-      }
-      const destination: AnalyticsDestination = { ...sessionProxy.destination, source: 'session-proxy' };
-      await forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME, { destination, intake: sessionProxy.intake });
+      await this.deliverThroughSessionProxy(event, sessionProxy);
       return;
     }
 
@@ -402,5 +394,21 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
     }
 
     await forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME);
+  }
+
+  /**
+   * Behaviour 8: delivers a built classifier-usage event through a session-proxy launch's own
+   * intake. SessionProxyPolicy's `alwaysTracked()` answers the same choke point the background
+   * path below calls, without ever reading its `cwd` argument — so `cwd` is passed as `undefined`
+   * here, not resolved and left unused: this session-proxy path never needs cwd for the gate,
+   * exactly like the main usage write this same session proxy already makes unconditionally.
+   */
+  private async deliverThroughSessionProxy(event: Record<string, unknown>, sessionProxy: ClassifierSessionProxy): Promise<void> {
+    const decision = await evaluateClaudeAnalyticsGate(undefined, new SessionProxyPolicy());
+    if (!decision.tracked) {
+      return;
+    }
+    const destination: AnalyticsDestination = { ...sessionProxy.destination, source: 'session-proxy' };
+    await forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME, { destination, intake: sessionProxy.intake });
   }
 }
