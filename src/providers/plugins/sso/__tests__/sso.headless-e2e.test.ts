@@ -23,6 +23,12 @@ vi.mock('@/utils/security.js', () => ({
 vi.mock('open', () => ({ default: vi.fn() }));
 vi.mock('@/utils/analytics-auth-status.js', () => ({ clearAnalyticsAuthStatus: vi.fn() }));
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn() }));
+// The account confirmation is an inquirer prompt, which the fake-TTY stdin cannot drive; it has its own tests.
+const { confirmPastedLogin } = vi.hoisted(() => ({ confirmPastedLogin: vi.fn() }));
+vi.mock('../sso.owner-confirm.js', () => ({
+  confirmPastedLogin,
+  NOT_CONFIRMED_MESSAGE: 'Login not confirmed. No credentials were stored.',
+}));
 
 import { CodeMieSSO } from '../sso.auth.js';
 
@@ -38,6 +44,7 @@ describe('headless login end to end (real paste prompt)', () => {
 
   beforeEach(() => {
     storeSSOCredentials.mockReset();
+    confirmPastedLogin.mockReset().mockResolvedValue(true);
     setTTY(true, true);
     Object.defineProperty(process.stdin, 'setRawMode', { value: vi.fn(), configurable: true });
     vi.spyOn(process.stdout, 'write').mockReturnValue(true);
@@ -77,6 +84,19 @@ describe('headless login end to end (real paste prompt)', () => {
 
     await expect(login).resolves.toMatchObject({ success: true });
     expect(storeSSOCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores nothing when the user does not confirm the account', async () => {
+    confirmPastedLogin.mockResolvedValue(false);
+    const login = new CodeMieSSO().authenticate({ codeMieUrl: BASE, headless: true, timeout: 5000 });
+    await new Promise(resolve => setImmediate(resolve));
+    process.stdin.emit('data', `${token}`);
+
+    const result = await login;
+
+    expect(result).toMatchObject({ success: false, error: 'Login not confirmed. No credentials were stored.' });
+    expect(confirmPastedLogin).toHaveBeenCalledTimes(1);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
   });
 
   it('stores nothing when the typed input is not a valid token', async () => {

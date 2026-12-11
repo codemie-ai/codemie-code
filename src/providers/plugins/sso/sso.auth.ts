@@ -19,6 +19,8 @@ import { deriveExpiresAt } from './auth/strategies/cookie.strategy.js';
 import { storeSSOAuth, clearSSOAuth } from './auth/index.js';
 import type { SSOLoginResult } from './auth/index.js';
 import { parseSSOToken } from './sso.token-parser.js';
+import type { ParsedSSOToken } from './sso.token-parser.js';
+import { confirmPastedLogin, NOT_CONFIRMED_MESSAGE } from './sso.owner-confirm.js';
 import { promptForPastedToken, ABORT_MESSAGE } from './sso.paste-prompt.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { callbackResultPage, callbackErrorPage } from './sso.callback-pages.js';
@@ -187,14 +189,9 @@ export class CodeMieSSO {
         return { success: false, error: 'Authentication timeout - no response received' };
       }
       const pasted = await promptForPastedToken({ deadlineMs: remaining, signal });
+      let parsed: ParsedSSOToken;
       try {
-        const parsed = await parseSSOToken(pasted, { codeMieUrl: this.codeMieUrl, signal, requireLocalRedirect: true });
-        return {
-          success: true,
-          apiUrl: parsed.apiUrl,
-          ...(parsed.cookies ? { cookies: parsed.cookies } : {}),
-          ...(parsed.jwt ? { jwt: parsed.jwt } : {}),
-        };
+        parsed = await parseSSOToken(pasted, { codeMieUrl: this.codeMieUrl, signal, requireLocalRedirect: true });
       } catch (error) {
         // A cancel during the parse (config.js fetch) ends the login now, not one loop turn later
         if (signal.aborted) throw new ConfigurationError(ABORT_MESSAGE);
@@ -202,7 +199,19 @@ export class CodeMieSSO {
         if (attempt < HEADLESS_MAX_ATTEMPTS) {
           console.log(chalk.yellow(`${lastError} (attempt ${attempt}/${HEADLESS_MAX_ATTEMPTS})`));
         }
+        continue;
       }
+
+      // The token is not bound to this attempt: show whose account it is before anything is stored
+      if (!(await confirmPastedLogin(parsed, this.codeMieUrl, signal))) {
+        return { success: false, error: NOT_CONFIRMED_MESSAGE };
+      }
+      return {
+        success: true,
+        apiUrl: parsed.apiUrl,
+        ...(parsed.cookies ? { cookies: parsed.cookies } : {}),
+        ...(parsed.jwt ? { jwt: parsed.jwt } : {}),
+      };
     }
     return { success: false, error: lastError };
   }

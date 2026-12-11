@@ -48,6 +48,11 @@ const { promptForPastedToken, openMock } = vi.hoisted(() => ({
   promptForPastedToken: vi.fn(),
   openMock: vi.fn(),
 }));
+const { confirmPastedLogin } = vi.hoisted(() => ({ confirmPastedLogin: vi.fn() }));
+vi.mock('../sso.owner-confirm.js', () => ({
+  confirmPastedLogin,
+  NOT_CONFIRMED_MESSAGE: 'Login not confirmed. No credentials were stored.',
+}));
 vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken, ABORT_MESSAGE: 'Authentication cancelled by user' }));
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
@@ -301,6 +306,7 @@ describe('CodeMieSSO.authenticate headless', () => {
   beforeEach(() => {
     storeSSOCredentials.mockReset();
     promptForPastedToken.mockReset();
+    confirmPastedLogin.mockReset().mockResolvedValue(true);
     openMock.mockReset();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -317,6 +323,20 @@ describe('CodeMieSSO.authenticate headless', () => {
     expect(server).not.toHaveBeenCalled();
     expect(openMock).not.toHaveBeenCalled();
     expect(storeSSOCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for confirmation before storing and stores nothing when it is declined', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    confirmPastedLogin.mockResolvedValue(false);
+
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(confirmPastedLogin).toHaveBeenCalledTimes(1);
+    expect(confirmPastedLogin.mock.calls[0][0]).toMatchObject({ cookies: { _oauth2_proxy: 'x' } });
+    expect(confirmPastedLogin.mock.calls[0][1]).toBe('https://codemie.example.com');
+    expect(result).toMatchObject({ success: false, error: 'Login not confirmed. No credentials were stored.' });
+    expect(promptForPastedToken).toHaveBeenCalledTimes(1);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
   });
 
   it('does not print the login URL under quiet: headless is rejected before any output', async () => {
@@ -418,6 +438,7 @@ describe('CodeMieSSO headless hardening', () => {
   beforeEach(() => {
     storeSSOCredentials.mockReset();
     promptForPastedToken.mockReset();
+    confirmPastedLogin.mockReset().mockResolvedValue(true);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
   afterEach(() => {
