@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "task": "Fix ConfigLoader so a global config file that is also the computed local path (cwd=$HOME) is not read as a local override, across all local-vs-global lookups, and reconcile the identity-fields start-dir exemption.",
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Base M: one decision point in ConfigLoader (src/utils/config.ts) plus the identity-fields guard and the existing paths.ts isSamePath helpers, all in one repo. Bumped to L because ConfigLoader is a core shared module whose local-vs-global lookups (about 25 functions) feed about 15 raw process.cwd() callers and three migrations that must all get the same decision."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest pattern is isGlobalConfigFile (ancestor-only, no realpath, sync) and isSamePath/isSamePathResolved in paths.ts (async, alias-aware). Neither is wired into ConfigLoader, and the sync/async choice and alias semantics (symlink, case, 8.3, trailing separator, custom CODEMIE_HOME) are open. The change also decides which project identity is sent to the auth-gated endpoint, and the local write paths (non-atomic writeFile/unlink) would hit the global file at the collision. An existing test pins the old start-dir behavior. The AC lists specific alias variants, and paths.test.ts covers the helpers but not their use in ConfigLoader, so the edge-case bump applies. Rollback is easy and there is no new technology, so L and not XL."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: touches core shared utility (ConfigLoader) used by about 15 call sites and three migrations",
+    "Technical Risk bumped from M to L: identity/project resolution that decides authorization outcome, destructive local-scope writes at the collision, and enumerated alias edge cases with no existing ConfigLoader-level test template"
+  ],
+  "split_recommendation": null
+}

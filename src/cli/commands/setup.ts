@@ -61,6 +61,22 @@ export function createSetupCommand(): Command {
   return command;
 }
 
+function storageChoices(localScopeAvailable: boolean): { name: string; value: 'global' | 'local' }[] {
+  const choices: { name: string; value: 'global' | 'local' }[] = [
+    {
+      name: `${chalk.cyan('Global')} ${chalk.dim('(~/.codemie/) - Available across all repositories')}`,
+      value: 'global'
+    }
+  ];
+  if (localScopeAvailable) {
+    choices.push({
+      name: `${chalk.yellow('Local')} ${chalk.dim('(.codemie/) - Only for this repository')}`,
+      value: 'local'
+    });
+  }
+  return choices;
+}
+
 async function runSetupWizard(force?: boolean): Promise<void> {
   // Show ecosystem introduction
   FirstTimeExperience.showEcosystemIntro();
@@ -68,6 +84,11 @@ async function runSetupWizard(force?: boolean): Promise<void> {
   // Check if config already exists (both global and local)
   const hasGlobalConfig = await ConfigLoader.hasGlobalConfig();
   const hasLocalConfig = await ConfigLoader.hasLocalConfig();
+  // At the global config's own location (e.g. launched at home) there is no local scope to store into.
+  const localScopeAvailable = await ConfigLoader.hasLocalScope();
+  if (!localScopeAvailable) {
+    console.log(chalk.dim('Local and global config are the same file here; the profile will be stored globally.\n'));
+  }
   let profileName: string | null = null;
   let isUpdate = false;
   let storageLocation: 'global' | 'local' = 'global';
@@ -131,16 +152,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
             type: 'list',
             name: 'storage',
             message: 'Where would you like to store this configuration?',
-            choices: [
-              {
-                name: `${chalk.cyan('Global')} ${chalk.dim('(~/.codemie/) - Available across all repositories')}`,
-                value: 'global'
-              },
-              {
-                name: `${chalk.yellow('Local')} ${chalk.dim('(.codemie/) - Only for this repository')}`,
-                value: 'local'
-              }
-            ],
+            choices: storageChoices(localScopeAvailable),
             default: 'global'
           }
         ]);
@@ -161,16 +173,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
           type: 'list',
           name: 'storage',
           message: 'Where would you like to store this configuration?',
-          choices: [
-            {
-              name: `${chalk.cyan('Global')} ${chalk.dim('(~/.codemie/) - Available across all repositories')}`,
-              value: 'global'
-            },
-            {
-              name: `${chalk.yellow('Local')} ${chalk.dim('(.codemie/) - Only for this repository')}`,
-              value: 'local'
-            }
-          ],
+          choices: storageChoices(localScopeAvailable),
           default: 'global'
         }
       ]);
@@ -185,16 +188,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
         type: 'list',
         name: 'storage',
         message: 'Where would you like to store this configuration?',
-        choices: [
-          {
-            name: `${chalk.cyan('Global')} ${chalk.dim('(~/.codemie/) - Available across all repositories')}`,
-            value: 'global'
-          },
-          {
-            name: `${chalk.yellow('Local')} ${chalk.dim('(.codemie/) - Only for this repository')}`,
-            value: 'local'
-          }
-        ],
+        choices: storageChoices(localScopeAvailable),
         default: 'global'
       }
     ]);
@@ -205,6 +199,8 @@ async function runSetupWizard(force?: boolean): Promise<void> {
       console.log(chalk.dim('Missing fields will fallback to your global config.\n'));
     }
   }
+
+  if (!localScopeAvailable) storageLocation = 'global';
 
   // Step 1: Get all registered providers from ProviderRegistry
   const registeredProviders = ProviderRegistry.getAllProviders();
