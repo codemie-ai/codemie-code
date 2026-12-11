@@ -45,6 +45,7 @@ const resolveProjectOriginMock = vi.fn();
 vi.mock('@/utils/processes.js', async () => ({
   ...(await vi.importActual<typeof import('@/utils/processes.js')>('@/utils/processes.js')),
   detectGitBranch: detectGitBranchMock,
+  resolveSessionGitContext: vi.fn(() => Promise.resolve(null)),
   detectGitRemoteRepo: detectGitRemoteRepoMock,
   getRawGitOrigin: getRawGitOriginMock,
 }));

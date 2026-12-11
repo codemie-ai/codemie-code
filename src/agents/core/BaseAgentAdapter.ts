@@ -8,6 +8,7 @@ import {
   exec,
   detectGitBranch,
   detectGitRemoteRepo,
+  resolveSessionGitContext,
   processStartedAt,
   WRAPPER_PID_ENV,
   WRAPPER_STARTED_AT_ENV,
@@ -720,13 +721,24 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       ? `${repoParts[repoParts.length - 2]}/${repoParts[repoParts.length - 1]}`
       : repoParts[repoParts.length - 1] || 'unknown';
 
-    const [sessionBranch, remoteRepository] = await Promise.all([
-      detectGitBranch(workingDir),
-      detectGitRemoteRepo(workingDir),
-    ]);
-
-    // Use canonical owner/repo from git remote as primary; fall back to filesystem path
-    const sessionRepository = remoteRepository ?? filesystemRepository;
+    // The launch folder may sit in or above a repo: prefer the resolved repo's owner/repo and
+    // branch. With no resolvable repo (including a repo rooted at the home directory) the
+    // launch-folder detection runs unchanged, so the env contract does not move.
+    const gitContext = await resolveSessionGitContext(workingDir);
+    let sessionBranch: string | undefined;
+    let sessionRepository: string;
+    if (gitContext) {
+      sessionBranch = gitContext.branch;
+      sessionRepository = gitContext.repository;
+    } else {
+      const [branch, remoteRepository] = await Promise.all([
+        detectGitBranch(workingDir),
+        detectGitRemoteRepo(workingDir),
+      ]);
+      sessionBranch = branch;
+      // Use canonical owner/repo from git remote as primary; fall back to filesystem path
+      sessionRepository = remoteRepository ?? filesystemRepository;
+    }
 
     // Merge environment variables
     let env: NodeJS.ProcessEnv = {
