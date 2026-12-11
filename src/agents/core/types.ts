@@ -791,6 +791,11 @@ export interface CollectionPolicy {
    * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
    */
   alwaysTracked?(): boolean;
+  /**
+   * The project of every event of this collection, the working folder's config and the session pin not asked. Absent:
+   * the event's project is resolved as for any hook.
+   */
+  eventProject?(): string;
 }
 
 export interface OtlpAdapterDeps {

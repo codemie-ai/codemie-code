@@ -30,7 +30,7 @@ export const DEFAULT_AT = '03:00';
 const DEFAULT_INCLUDE_EXTERNAL: IncludeExternalPolicy = 'never';
 
 const MIN_LOOKBACK_DAYS = 1;
-const MAX_LOOKBACK_DAYS = 30;
+export const MAX_LOOKBACK_DAYS = 30;
 
 const INCLUDE_EXTERNAL_VALUES: readonly IncludeExternalPolicy[] = ['windows', 'always', 'never'];
 const INTEGER_PATTERN = /^\d+$/;

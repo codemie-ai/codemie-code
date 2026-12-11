@@ -238,7 +238,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
  *
  * Uses ProviderSetupSteps from ProviderRegistry for clean, extensible setup
  */
-async function handlePluginSetup(
+export async function handlePluginSetup(
   providerName: string,
   setupSteps: any,
   profileName: string | null,

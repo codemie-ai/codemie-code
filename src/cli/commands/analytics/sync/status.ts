@@ -32,6 +32,7 @@ import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from '
 import type { JobState, Scheduler } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
+import { realIdentityDeps, resolveSyncIdentity } from './identity.js';
 
 /** Every side effect `runStatus` needs, injected so tests run without a real scheduler, fs
  * or clock. `createRealStatusDeps()` below wires the real ones. */
@@ -47,6 +48,8 @@ export interface StatusDeps {
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
   now(): Date;
   print(line: string): void;
+  /** The lines of the machine's collection, printed after the first line of an installed status; none when absent. */
+  collectionLines?(context: { job: Scheduler }): Promise<string[]>;
 }
 
 /** One parsed outcome line from the run log. */
@@ -144,7 +147,7 @@ function describeOutcome(outcome: string): string {
   return outcome;
 }
 
-function lastRunText(lastRun: LastRun | null): string {
+export function lastRunText(lastRun: LastRun | null): string {
   return lastRun === null ? 'never' : `${lastRun.at} — ${describeOutcome(lastRun.outcome)}`;
 }
 
@@ -187,6 +190,9 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   const log = await deps.readLog();
 
   deps.print(`Analytics sync: ${enabled}`);
+  for (const line of (await deps.collectionLines?.({ job: deps.schedulerFor(jobName) })) ?? []) {
+    deps.print(line);
+  }
   deps.print(`  OS job name:           ${jobName}`);
   if (enabled === 'disabled') {
     deps.print('  The OS job is missing or disabled outside the CLI. Run install again (the command your team lead shared):');
@@ -227,9 +233,14 @@ async function readSyncLog(): Promise<string | null> {
 }
 
 /** Real dependencies for `runStatus`: the real settings store, scheduler query, run log read
- * and marker read, and `console.log`. */
+ * and marker read, `console.log`, and the status lines of the machine's collection. */
 export function createRealStatusDeps(): StatusDeps {
   return {
+    collectionLines: async ({ job }) => {
+      const { backgroundCollection } = await import('../../shared/analytics-collection/resolve.js');
+      const { statusLines } = await backgroundCollection();
+      return statusLines ? statusLines({ job, resolveIdentity: () => resolveSyncIdentity(realIdentityDeps) }) : [];
+    },
     loadSettings: () => loadSyncSettings(),
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
     readLog: readSyncLog,

@@ -210,4 +210,18 @@ describe('ProxyWatcher', () => {
 
     expect(mockedHealth).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['deep: false', { deep: false }, false],
+    ['no deep option', {}, true],
+  ] as const)('a tick checks the proxy with the deep check the watcher was built with (%s)', async (_case, extra, deep) => {
+    mockedHealth.mockResolvedValue(HEALTHY);
+    const watcher = new ProxyWatcher({ port: 4001, gatewayKey: 'k', intervalMs: 1000, ...extra }, makeCallbacks());
+
+    watcher.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    watcher.stop();
+
+    expect(mockedHealth).toHaveBeenCalledWith({ port: 4001, gatewayKey: 'k', deep });
+  });
 });

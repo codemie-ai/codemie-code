@@ -342,6 +342,27 @@ describe('client-target table', () => {
     expect(out).toContain('codemie proxy disconnect --vscode-claude-code');
   });
 
+  it('on a home whose record is the local folder: the hints name the lead\'s install line, none codemie proxy connect', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'clients-local-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+
+      const out = stripVTControlCharacters(await runClients([]));
+
+      expect(out).toMatch(/Copilot Chat\s+not connected — run the `codemie analytics sync install` line your team lead shared\n/);
+      expect(out).toMatch(/Copilot CLI\s+not found — run the `codemie analytics sync install` line your team lead shared\n/);
+      expect(out).not.toContain('codemie proxy connect');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('prints the hint on the not connected rows of the text output', async () => {
     const out = stripVTControlCharacters(await runClients([]));
     expect(out).toMatch(/Copilot Chat\s+not connected — run: codemie proxy connect --copilot-otlp/);

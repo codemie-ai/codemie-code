@@ -54,6 +54,19 @@ describe('coldStartTarget', () => {
     expect(await coldStartTarget()).toEqual({ kind: 'record', profile: 'record-profile' });
   });
 
+  it('a live local daemon\'s state beside a connection record: the record\'s profile is the target', async () => {
+    mocks.readState.mockResolvedValue({ ...baseState, profile: '', mode: 'local' });
+    mocks.isDaemonAlive.mockResolvedValue(true);
+    expect(await coldStartTarget()).toEqual({ kind: 'record', profile: 'record-profile' });
+  });
+
+  it('a live local daemon\'s state with no connection record: no target', async () => {
+    mocks.readState.mockResolvedValue({ ...baseState, profile: '', mode: 'local' });
+    mocks.isDaemonAlive.mockResolvedValue(true);
+    mocks.readConnectionRecord.mockResolvedValue(null);
+    expect(await coldStartTarget()).toBeUndefined();
+  });
+
   it('with no state and no record, there is no target: the working directory profile is never a fallback', async () => {
     mocks.readState.mockResolvedValue(null);
     mocks.readConnectionRecord.mockResolvedValue(null);

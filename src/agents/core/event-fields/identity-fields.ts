@@ -45,17 +45,20 @@ export interface IdentityCandidateFields {
  * daemon will use (see `resolveHookCredentials`); without them identity falls through to
  * the git, codemie_cli and os tiers. Each of the three is resolved independently, so a failed
  * lookup yields that field's empty value only, never a dropped event and never a wider blank-out.
+ * A given `eventProject` is the project as it is: nothing is looked up and no pin is read or written.
  */
 export async function resolveIdentityFields(
   { cwd, sessionId, destination }: OtlpHookContext,
   record?: EvidenceRecord,
   policy: ProjectPolicy = {},
   /** The login the session was stamped with: used as is, so the events and the record name the same owner. */
-  stampedCredentials?: SSOAuth
+  stampedCredentials?: SSOAuth,
+  /** The collection's own project of every event (`CollectionPolicy.eventProject`). */
+  eventProject?: string
 ): Promise<IdentityFields> {
   const [identityResult, projectName, version] = await Promise.all([
     resolveIdentityTier(cwd, stampedCredentials, destination),
-    resolveProjectName(cwd, sessionId, record, policy, destination),
+    eventProject ?? resolveProjectName(cwd, sessionId, record, policy, destination),
     getCurrentCliVersion().catch(() => null),
   ]);
   return {

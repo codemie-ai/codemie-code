@@ -110,8 +110,10 @@ import {
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { profileDirToRecord } from './profile-scope.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import { confirmLocalReplacement, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   PROFILE_SOURCE_LABELS,
@@ -1232,9 +1234,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
   let otlpDisplay: ClaudeCodeOtlpDisplay | undefined;
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
+  /** The `profileDir` the connection record gets (`writeConnectionRecord`); absent keeps the record's. */
+  let recordedDir: string | null | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
   /** The destination this connect saves (its owner owns the consent answer); none without a background connector. */
   let connectDestination: ConnectDestination | null | undefined;
+  /** The background record is the local folder: this connect replaces it with the project. */
+  let localFolder = false;
   /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
   let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
@@ -1256,7 +1262,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
 
     // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
     const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
-    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets), destinationOptions);
+    // Over the local folder every connect replaces it with the project: the one daemon has one destination.
+    localFolder = await isLocalFolderMachine();
+    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets) || localFolder, destinationOptions);
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1267,7 +1275,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     }
 
     profile = config.name ?? 'default';
-    projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
+    const recordProfileDir = 'profileDir' in resolved ? resolved.profileDir : undefined;
+    const foundIn = 'foundIn' in resolved ? resolved.foundIn : undefined;
+    projectBinding = await reportDaemonProfileIdentity(config, 'proxy', recordProfileDir);
+    // A profile loaded from the working folder records it; one found through the record's folder, or built from the
+    // record, keeps the record's folder.
+    const fromWorkingFolder = resolved.profileSource !== 'record' || foundIn === 'local' || foundIn === 'global';
+    recordedDir = fromWorkingFolder ? await profileDirToRecord(profile) : undefined;
     // Resolved here because the confirmation header needs the profile and the effective URL.
     otlpDisplay = activeTargets.claudeCodeOtlp
       ? {
@@ -1306,6 +1320,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
     connectDestination = 'stored' in resolved ? await confirmConnectDestination(resolved, destinationOptions) : undefined;
     if (connectDestination === null) return failBeforeDispatch();
+    if (localFolder && connectDestination && !(await confirmLocalReplacement(connectDestination.destination, Boolean(opts.yes), commandExample))) {
+      return failBeforeDispatch();
+    }
 
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
@@ -1363,7 +1380,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
 
     // The record is written after wiring succeeds (below), not at spawn time; the lock is
     // released before the targets are written.
-    const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
+    const ensure = async () => ensureDaemon(
       buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
       config,
       // A replaced destination restarts the daemon: the match does not compare the environment or login it reports to.
@@ -1374,7 +1391,12 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       connectDestination?.destination,
       // A "no" answered now or already stored: an older daemon must not run its shutdown flush under the old rules.
       agreement?.answer === 'no' || agreement?.storedNo === true
-    ));
+    );
+    const replacing = localFolder ? connectDestination : undefined;
+    const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () =>
+      replacing ? replaceLocalFolder(replacing.destination, ensure) : ensure());
+    // The replacement wrote the project record: the saver finds nothing left to save.
+    if (replacing) connectDestination = { ...replacing, changed: false };
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
   } catch (error) {
@@ -1391,7 +1413,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     return NOTHING_WIRED;
   }
 
-  // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
+  // The stored destination is saved once a target is wired, before any consent is recorded; over the local folder the
+  // replacement above has written it already.
   const savedDestination = connectDestination;
   const saveDestination = destinationSaver(savedDestination, results);
 
@@ -1473,25 +1496,27 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     await runClient('omp', '--omp', runOmp(Boolean(opts.overwrite)));
   }
 
-  const wired = await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  const wired = await finishConnect({ results, state, profile, profileDir: recordedDir, targetOk, saveDestination, settingsSwitch, startedInThisRun });
   return { wired, targets: wiredTargets };
 }
 
 /**
- * The end of a connect run, once every requested target ran: the destination is saved and the connection recorded only
- * when something was wired, the failed targets are listed with the exit code, and a daemon this run started is rolled
- * back when nothing was. Answers whether something was wired.
+ * The end of a connect run, once every requested target ran: the destination is saved (unless the replacement of the
+ * local folder wrote it before any target ran) and the connection recorded only when something was wired, the failed
+ * targets are listed with the exit code, and a daemon this run started is rolled back when nothing was. Answers
+ * whether something was wired.
  */
 async function finishConnect(run: {
   results: TargetResult[];
   state: DaemonState;
   profile: string;
+  profileDir: string | null | undefined;
   targetOk: ReadonlyMap<string, boolean>;
   saveDestination: () => Promise<void>;
   settingsSwitch: ProviderSettingsSwitch | null;
   startedInThisRun: boolean;
 }): Promise<boolean> {
-  const { results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
+  const { results, state, profile, profileDir, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
   const anyFailed = results.some((r) => !r.ok && !r.skipped);
   const allFailed = results.every((r) => !r.ok);
   const wired = results.some((r) => r.ok);
@@ -1501,7 +1526,7 @@ async function finishConnect(run: {
   // Only such a connect moves the other clients off the shared key, as `proxy start` and `proxy restart` do.
   if (wired) {
     await saveDestination();
-    await writeConnectionRecord(state, profile, { port: state.port });
+    await writeConnectionRecord(state, profile, { port: state.port, ...(profileDir !== undefined ? { profileDir } : {}) });
     await moveClientsToNamedKeys(state, targetOk);
     await printAnalyticsProject({ profile: state.profile });
   }

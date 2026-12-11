@@ -50,8 +50,9 @@ export const cookieStrategy: SSOAuthStrategy<'cookie'> = {
   /**
    * A reverse proxy can deliver cookies in the callback yet strip them from API requests (the
    * backend then redirects to the IdP login page), so check them once against `/v1/user`. A
-   * rejection (non-2xx, a redirect, or a non-JSON page) means they do not work; a network failure
-   * keeps them, as before this check existed.
+   * rejection (non-2xx, a redirect, a non-JSON page, or a JSON value that is no object — `null`,
+   * a string, a number, an array) means they do not work; a network failure keeps them, as before this
+   * check existed.
    */
   async isAccepted(record: SSOCredentials): Promise<boolean> {
     try {

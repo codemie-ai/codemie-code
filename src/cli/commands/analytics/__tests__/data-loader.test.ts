@@ -3,13 +3,19 @@
  * the bug where `--session <id>` silently matched every session.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { MetricsDataLoader, type RawSessionData } from '../data-loader.js';
 import { AnalyticsAggregator } from '../aggregator.js';
 import { parseDateOnly } from '../../../../utils/date-filter.js';
+
+// The file system as it is, unless a test makes one of its checks fail.
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+});
 
 function rawSession(sessionId: string): RawSessionData {
   return {
@@ -335,6 +341,112 @@ describe('MetricsDataLoader.loadSessions — marker sidecars and malformed recor
       'claude-1',
     ]);
     expect(new MetricsDataLoader(dir).loadSessions()).toHaveLength(2);
+  });
+});
+
+describe('MetricsDataLoader.loadSessions — broken session records', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'data-loader-broken-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function writeRecord(id: string, content: string): void {
+    writeFileSync(join(dir, `${id}.json`), content);
+  }
+  const record = (agentName: unknown) =>
+    JSON.stringify({ startTime: 1000, agentName, provider: 'ai-run-sso', workingDirectory: '/tmp/p' });
+
+  it.each([
+    ['123', record(123)],
+    ['{}', record({})],
+    ['true', record(true)],
+  ])('an agentName of %s is left out and reported as agent-name', (_label, content) => {
+    writeRecord('bad', content);
+    writeRecord('good', record('claude'));
+
+    const sessions = new MetricsDataLoader(dir).loadSessions();
+
+    expect(sessions.map((s) => s.sessionId)).toEqual(['good']);
+    expect(sessions.leftOut).toEqual([
+      { path: join(dir, 'bad.json'), reason: 'agent-name', message: 'its agentName is not text' },
+    ]);
+  });
+
+  it.each([['7'], ['"x"'], ['[]'], ['{not json'], ['null']])(
+    'a file holding %s is left out and reported as unparsable',
+    (content) => {
+      writeRecord('bad', content);
+      writeRecord('good', record('claude'));
+
+      const sessions = new MetricsDataLoader(dir).loadSessions();
+
+      expect(sessions.map((s) => s.sessionId)).toEqual(['good']);
+      expect(sessions.leftOut).toEqual([
+        { path: join(dir, 'bad.json'), reason: 'unparsable', message: 'not a JSON object' },
+      ]);
+    }
+  );
+
+  it('an agentName of null or a missing one is kept', () => {
+    writeRecord('null-agent', record(null));
+    writeRecord('no-agent', JSON.stringify({ startTime: 1000, provider: 'ai-run-sso', workingDirectory: '/tmp/p' }));
+
+    const sessions = new MetricsDataLoader(dir).loadSessions();
+
+    expect(sessions.map((s) => s.sessionId).sort()).toEqual(['no-agent', 'null-agent']);
+    expect(sessions.leftOut).toBeUndefined();
+  });
+
+  it('a folder with broken records alone → no session, its records in leftOut', () => {
+    writeRecord('a', '7');
+    writeRecord('b', record(123));
+
+    const sessions = new MetricsDataLoader(dir).loadSessions();
+
+    expect(sessions).toHaveLength(0);
+    expect(sessions.leftOut?.map((r) => [r.path, r.reason]).sort()).toEqual([
+      [join(dir, 'a.json'), 'unparsable'],
+      [join(dir, 'b.json'), 'agent-name'],
+    ]);
+  });
+
+  it('a record whose file cannot be opened is left out and not reported', () => {
+    // A directory where the record belongs: a read that fails on every platform, as for a file removed after the listing.
+    mkdirSync(join(dir, 'gone.json'));
+    writeRecord('good', record('claude'));
+
+    const sessions = new MetricsDataLoader(dir).loadSessions();
+
+    expect(sessions.map((s) => s.sessionId)).toEqual(['good']);
+    expect(sessions.leftOut).toBeUndefined();
+  });
+
+  it('a session whose build throws is left out, not reported; the other session and leftOut are kept', async () => {
+    const actual = await vi.importActual<typeof import('fs')>('fs');
+    const failing = join(dir, 'transcript-on-a-failing-disk.jsonl');
+    vi.mocked(existsSync).mockImplementation((path) => {
+      if (path === failing) throw new Error('EIO: i/o error');
+      return actual.existsSync(path);
+    });
+    try {
+      writeRecord('bad', '7');
+      writeRecord('boom', JSON.stringify({ startTime: 1000, agentName: 'claude', correlation: { agentSessionFile: failing } }));
+      writeRecord('good', record('claude'));
+
+      const sessions = new MetricsDataLoader(dir).loadSessions();
+
+      expect(sessions.map((s) => s.sessionId)).toEqual(['good']);
+      expect(sessions.leftOut).toEqual([
+        { path: join(dir, 'bad.json'), reason: 'unparsable', message: 'not a JSON object' },
+      ]);
+    } finally {
+      vi.mocked(existsSync).mockImplementation(actual.existsSync);
+    }
   });
 });
 

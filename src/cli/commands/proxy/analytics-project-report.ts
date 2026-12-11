@@ -234,12 +234,17 @@ export async function analyticsProjectSections(): Promise<Sections> {
 }
 
 /**
- * Prints the `analytics-project` sections of a doctor composition (or of {@link analyticsProjectSections}) the
- * way {@link printAnalyticsProject} prints its findings: warnings in yellow, a fix hint on the line below.
+ * Prints the `analytics-project` sections (or those of `id`) of a doctor composition (or of
+ * {@link analyticsProjectSections}) the way {@link printAnalyticsProject} prints its findings: warnings in yellow, a
+ * fix hint on the line below.
  */
-export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSection[], indent = ''): void {
+export function printAnalyticsProjectSections(
+  sections: readonly ProxyDoctorSection[],
+  indent = '',
+  id: ProxyDoctorSection['id'] = 'analytics-project'
+): void {
   for (const section of sections) {
-    if (section.id !== 'analytics-project') continue;
+    if (section.id !== id) continue;
     const line = `${indent}${section.message}`;
     console.log(section.status === 'ok' ? line : chalk.yellow(line));
     if (section.hint) console.log(chalk.dim(`${indent}  ${section.hint}`));

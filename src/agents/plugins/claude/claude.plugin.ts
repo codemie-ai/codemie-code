@@ -729,7 +729,7 @@ export const ClaudePluginMetadata: AgentMetadata = {
 
         const timeoutMessage = `pre-spawn OTLP endpoint refresh timed out after ${PRE_SPAWN_OTLP_REFRESH_TIMEOUT_MS}ms`;
         try {
-          // The resolved collection's launcher: the backend mode starts the daemon, a local machine never does.
+          // The resolved collection's launcher: the backend one starts the profile's daemon, the local one the local daemon.
           const { resolveCollection } = await import('@/cli/commands/shared/analytics-collection/resolve.js');
           await withTimeout(
             (async () => (await resolveCollection()).launcher(this.metadata.name))(),

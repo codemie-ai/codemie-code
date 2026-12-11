@@ -182,7 +182,9 @@ Key elements:
 
 ### Model pricing resolution
 
-Every observed model id is canonicalized before it is looked up in `src/utils/pricing.json`:
+Prices come from the LiteLLM price file bundled with the package (`src/utils/litellm/model_prices.json`, trimmed to priced rows; its date is in `model_prices.source.json`), the same source Control Plane uses. The CLI never downloads prices at run time: the file is refreshed by `npm run prices:update` when a release is prepared, so a new price list reaches users with a new release. Rates are LiteLLM's USD per token; a rate the row does not list is missing, not 0. There is one exception. An Anthropic Bedrock geography row that lists a 5-minute cache-write rate but no 1-hour one (LiteLLM's `apac.anthropic.claude-haiku-4-5-20251001-v1:0`) takes the 1-hour rate from a sibling geography row of the same model whose input, output, cache-read and cache-write rates are all the same as its own. Without it, 1-hour writes would be priced at the 5-minute rate. Two small in-code tables in `src/utils/litellm-rows.ts` sit next to it: `CODEMIE_PRICES` (CodeMie's own `claude-smart-router` alias, merged over the LiteLLM rows) and `LOCAL_FALLBACK_PRICES` (hand-kept rows for a few models LiteLLM has no direct row for, used only when no LiteLLM row has the key, always flagged estimated). A LiteLLM model listed only under a provider prefix (`provider/model`) is also reachable by its bare name; provider rows are grouped by table key (`gemini-3.1-pro` and `gemini-3-1-pro` compete as one name). When the model vendor's own row is among them (`moonshot/` for Kimi, `xai/` for Grok, `gemini/` then `vertex_ai/` for Gemini, `zai/` for GLM, `minimax/`, `deepseek/`, `mistral/`, `dashscope/` for Qwen), the bare name takes it as an exact price, sent in `price_meta`; otherwise, when they disagree on the price, the bare name takes the input/output price most of them share (the lower input rate on a tie), then, among the rows at that price, the one with the most non-zero rates (so cache tokens keep their own rates where a reseller lists them), and is flagged estimated. Estimated rows are never sent to CodeMie in `price_meta`.
+
+The raw id is tried first, only lowercased with dots turned into dashes, so a Bedrock or Vertex id such as `us.anthropic.…` hits LiteLLM's own regional row. Then the raw id without a trailing Bedrock version suffix (`:0`), then, for an Anthropic Bedrock id, the raw id without its whole revision (`-v1:0`), so `us.anthropic.claude-opus-4-7-v1:0` (the form the Bedrock provider emits) hits the regional row `us.anthropic.claude-opus-4-7`. Then, for an Anthropic Bedrock id behind a literal AWS region (`bedrock/us-east-1.anthropic.…` or `bedrock/eu-west-1/anthropic.…`), LiteLLM's own row for that region in its route form `bedrock/<region>/anthropic.…` (so the dot form `bedrock/us-gov-west-1.anthropic.…` reaches the GovCloud rows too), then the geography rows of the region: `jp` for Tokyo and Osaka, `au` for Sydney and Melbourne, `in` for the India regions, then `apac` for every Asia Pacific region, and `us`, `us-gov`, `eu` or `ca` for those areas. Every commercial region then falls back to the `us.` row, so a region or a model with no row of its own (South America, Middle East, Africa, Israel, Mexico, or a model `ca.` does not list) still gets the regional rate. GovCloud has no fallback, because its rows carry a higher rate of their own. In the same way, a commercial geography id (`apac.`, `jp.`, `au.`, `in.`, `ca.`, `eu.`) whose geography has no row for the model falls back to the `us.` row, so `apac.anthropic.claude-opus-4-6-v1:0` and `bedrock/ap-southeast-1.anthropic.claude-opus-4-6-v1:0` cost the same. `global.` ids keep the global rate. Then the part after the last `/` (with and without those suffixes), so `bedrock/converse/eu.anthropic.…` keeps its regional rate. Only when none of these match is the id canonicalized:
 
 1. Strip a Bedrock `bedrock/`/`converse/` prefix (including the stacked `bedrock/converse/` form), the `<region>.anthropic.` prefix, and a trailing `-v<N>:<N>` suffix.
 2. Strip vendor path prefixes: `kimi-code/`, `openai.`, `openai/`, `azure/`, `vertex_ai/`, `anthropic/`, and the dot-form `moonshotai.` and `qwen.` (e.g. `moonshotai.kimi-k2.5`, `qwen.qwen3-coder-480b-a35b-v1`).
@@ -196,9 +198,21 @@ The canonical id is then looked up in order:
 3. A version-first Claude id (`claude-<ver>-<family>`, e.g. `claude-4-5-sonnet`) reordered to the table's family-first form (`claude-<family>-<ver>`, e.g. `claude-sonnet-4-5`) and tried the same way — exact, then snapshot-stripped — only once steps 1-2 have failed on the id as observed. Reported as `match: 'reordered'`.
 4. Otherwise the model is **unpriced**.
 
-There is no family or tier fallback: `gpt-5.5` does not fall back to `gpt-5`'s price, and there is no assumption that a Claude tier's price stays flat across dated releases. The `reordered` step above is not a fallback in that sense — it maps an id onto an existing published row under its other, family-first spelling, never onto a different model. A model without its own row, or without a row reachable through the three lookup steps above, always shows as unpriced rather than being silently priced from a nearby model. `CODEMIE_PRICES` still overrides the vendored table, and the Bedrock regional premium still applies on top of the resolved price. A price-table build collision (two raw keys normalizing to the same table key with different prices) throws a `ConfigurationError`.
+There is no family or tier fallback: `gpt-5.5` does not fall back to `gpt-5`'s price, and there is no assumption that a Claude tier's price stays flat across dated releases. The `reordered` step above is not a fallback in that sense — it maps an id onto an existing published row under its other, family-first spelling, never onto a different model. A model without its own row, or without a row reachable through the three lookup steps above, always shows as unpriced rather than being silently priced from a nearby model. Regional Bedrock rates come from LiteLLM's own regional rows, not from a multiplier. When two raw keys normalize to the same table key with different prices, the key already in normalized form is kept (else the lexicographically first one).
 
-**`unpricedModels`** (report meta and terminal summary) lists every distinct model that could not be resolved by the rules above. **`estimatedModels`** lists distinct models that *were* priced, but from a `pricing.json` row marked `"estimated": true` — a tier estimate rather than a confirmed published price (cited in the row's own source note) — surfaced so you can see which numbers are estimates without treating them as errors. **`localModels`** lists distinct models served locally: a session launched with the `ollama` provider whose model tag is not an Ollama cloud tag (one ending in `-cloud` or `:cloud`, e.g. `gpt-oss:120b-cloud`) runs on your own hardware, so its usage is priced at $0, the session counts as priced, and its per-model cost line carries `local: true`. Ollama cloud tags stay unpriced, and the `:tag` check is applied only for the `ollama` provider — never by the general resolver above. A model appears in at most one of the three lists. OTEL-sourced reports carry no launch provider, so their `localModels` is always empty.
+**Cost formula.** One formula (`src/utils/cost-calculator.ts`) prices the report and the Claude statusline; its test vectors (`src/utils/__tests__/fixtures/cost-vectors.json`) are the copy other repositories check their own formula against. A model is unpriced when its row has no input rate or every rate is 0. Otherwise, with `t1h = min(cache-write 1h tokens, cache-write tokens)` and `t5m` the rest of the cache writes:
+
+```
+cost = input·input_rate
+     + output·(output_rate ?? 0)
+     + cache_read·(cache_read_rate ?? input_rate)
+     + t5m·(cache_write_rate ?? input_rate)
+     + t1h·(cache_write_1h_rate ?? cache_write_rate ?? input_rate)
+```
+
+A fallback rate that prices tokens actually present makes the row **partial**: the per-model cost line carries `partial: true` and the model is listed under `estimatedModels`. A row that matches but still cannot be priced (no input rate, all rates 0) counts as unpriced.
+
+**`unpricedModels`** (report meta and terminal summary) lists every distinct model that could not be resolved by the rules above. **`estimatedModels`** lists distinct models that *were* priced, but from a row flagged estimated (a `LOCAL_FALLBACK_PRICES` row, or a bare-name alias whose provider rows disagree) or with a fallback rate (partial) — surfaced so you can see which numbers are estimates without treating them as errors. **`localModels`** lists distinct models served locally: a session launched with the `ollama` provider whose model tag is not an Ollama cloud tag (one ending in `-cloud` or `:cloud`, e.g. `gpt-oss:120b-cloud`) runs on your own hardware, so its usage is priced at $0, the session counts as priced, and its per-model cost line carries `local: true`. Ollama cloud tags stay unpriced, and the `:tag` check is applied only for the `ollama` provider — never by the general resolver above. A model appears in at most one of the three lists. OTEL-sourced reports carry no launch provider, so their `localModels` is always empty.
 
 ---
 
@@ -560,8 +574,13 @@ on this machine to trust it, then retry. Credentials come from the developer's o
 (SSH key, credential helper, …); no token is ever requested or stored, and a `--git-repo` URL
 embedding `user:token@`/`user:pass@` credentials is rejected at install time.
 
-Each report is pushed to `<git-path>/<lowercased email slug>/codemie-analytics-<slug>-<UTC
-date>.report.json` in the configured repository (repo root when `--git-path` is unset) —
+Each report is pushed to `<git-path>/<lowercased email slug>/codemie-analytics-<slug>-<8
+hex>-<UTC date>.report.json` in the configured repository (repo root when `--git-path` is
+unset); the eight hex digits are a hash of the email and the machine's installation id, so
+two machines of one developer do not write one file over the other. On a machine with the
+[local folder](ANALYTICS-SYNC.md#the-local-folder) the run's OTLP files
+(`….otlp.jsonl.gz`, or `….part-<k>-of-<n>.otlp.jsonl.gz`) go into the same folder in the same
+commit —
 each developer writes only inside their own slug folder, so concurrent pushes from different
 developers never conflict on content. `codemie analytics sync install`'s test push proves
 access to that same folder with a small placeholder file before anything is registered.
@@ -587,7 +606,10 @@ fails, the job is still registered and the failure is only a warning in the inst
 
 The job always invokes `<node> <realpath of the CLI entry script> analytics sync run
 --scheduled` — the absolute `process.execPath` and the realpath of the running entry
-script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows).
+script, so an npm bin shim resolves to the real script (no `.cmd` shim on Windows). An install
+that makes the local folder the destination records, in place of `process.execPath`, the
+`node` that `PATH` names when it is the binary the CLI runs on and the folder holding it is
+not a link.
 `--scheduled` is hidden from `--help`; a manual `codemie analytics sync run` never passes
 it. When the CLI starts with it, `bin/codemie.js` skips the update check/prompt and the
 "what's new" notice and runs pending migrations silently, since the job has no terminal and
@@ -597,10 +619,12 @@ no user to notify.
 
 Exports the window since the last successful send (never narrower than the lookback) as
 the priced JSON report and POSTs it to the webhook in the collector's message shape, with
-the attachment name `codemie-analytics-<lowercased email slug>-<UTC date>.report.json`
-(the email slug is lowercased for sync only — the interactive `--export` naming is
-unchanged). Existing downstream Power Automate flows and harvesting keep working
-unchanged. The marker moves to the run's start time only after the webhook returns a 2xx.
+the attachment name `codemie-analytics-<lowercased email slug>-<8 hex>-<UTC date>.report.json`
+(the email slug is lowercased and the machine hash added for sync only — the interactive
+`--export` naming is unchanged). A run on a machine with the
+[local folder](ANALYTICS-SYNC.md#the-local-folder) also sends its OTLP files, one request per
+file, before the report. The message shape is unchanged; a flow or a harvester that matches the
+attachment by its name must accept the machine-hash segment `-<8 hex>-`. The marker moves to the run's start time only after the webhook returns a 2xx.
 No sessions in the window sends nothing and leaves the marker untouched. The export has the
 same 70 MB ceiling as `--export json`; an export larger than that, a failed/unreachable
 webhook, or missing settings/identity are all logged and failed without moving the marker,
@@ -618,7 +642,8 @@ redacted:
 ```
 
 `setup` covers missing/invalid settings and identity errors; `export` covers a report-build
-failure or the 70 MB ceiling (the detail carries the size); `send` covers any other webhook
+failure or the 70 MB ceiling (the detail carries the size) — when the other part of the run
+was delivered, the detail carries `(sent …)`; `send` covers any other webhook
 delivery failure. `run` exits non-zero on `fail`, zero on `ok`/`skip`, and never throws.
 
 ### `status`

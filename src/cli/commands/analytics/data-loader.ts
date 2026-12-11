@@ -8,9 +8,21 @@ import { join } from 'path';
 import type { MetricDelta } from '../../../agents/core/metrics/types.js';
 import type { AnalyticsFilter } from './types.js';
 import { getCodemiePath } from '../../../utils/paths.js';
+import { logger } from '@/utils/logger.js';
+import { getErrorMessage } from '@/utils/errors.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { agentMatchesAnalyticsFilter } from './cost/codex-agent.js';
 import { SESSION_ORIGIN } from '../../../agents/core/session/types.js';
 import type { ParsedSession } from '../../../agents/core/session/BaseSessionAdapter.js';
+import type {
+  LeftOutRecord,
+  MetricsRecord,
+  SessionEndEvent,
+  SessionMetadata,
+  SessionStartEvent,
+} from './session-records.js';
+
+export type { LeftOutRecord, SessionEndEvent, SessionStartEvent } from './session-records.js';
 
 /**
  * Private hand-off between native discovery and report-time enrichment.
@@ -23,96 +35,6 @@ export interface InternalParsedFamilyCapture {
   parsed: ParsedSession;
   capturedAt: number;
 }
-
-/**
- * Session start event (special record type)
- * Not part of MetricDelta, but stored in same JSONL file
- */
-export interface SessionStartEvent {
-  recordId: string;
-  type: 'session_start';
-  timestamp: number;
-  codeMieSessionId: string;
-  agentName: string;
-  syncStatus: string;
-  data: {
-    provider: string;
-    workingDirectory: string;
-    startTime: number;
-  };
-}
-
-/**
- * Session end event (special record type)
- */
-export interface SessionEndEvent {
-  recordId: string;
-  type: 'session_end';
-  timestamp: number;
-  codeMieSessionId: string;
-  agentName: string;
-  syncStatus: string;
-  data: {
-    endTime: number;
-    duration: number;
-    totalTurns: number;
-  };
-}
-
-/**
- * Turn event (intermediate record type for backward compatibility)
- */
-interface TurnEvent {
-  recordId: string;
-  type: 'turn';
-  timestamp: number | string;
-  codeMieSessionId: string;
-  agentSessionId: string;
-  agentName: string;
-  syncStatus: string;
-  data: {
-    turnNumber: number;
-    model: string;
-  };
-}
-
-/**
- * Tool call event (intermediate record type)
- */
-interface ToolCallEvent {
-  recordId: string;
-  type: 'tool_call';
-  timestamp: number | string;
-  codeMieSessionId: string;
-  agentSessionId?: string;
-  agentName: string;
-  syncStatus: string;
-  data: {
-    toolCall: {
-      id: string;
-      name: string;
-      timestamp: number;
-      status: 'success' | 'error';
-      input: Record<string, unknown>;
-      output?: unknown;
-      error?: string;
-      fileOperation?: {
-        type: 'read' | 'write' | 'edit' | 'delete';
-        path: string;
-        language?: string;
-        format?: string;
-        linesAdded?: number;
-        linesRemoved?: number;
-        linesModified?: number;
-      };
-    };
-  };
-}
-
-/**
- * Union type for all JSONL record types
- */
-type MetricsRecord = MetricDelta | SessionStartEvent | SessionEndEvent | TurnEvent | ToolCallEvent | { type: string };
 
 /**
  * Raw session data loaded from JSONL files
@@ -162,6 +84,110 @@ export function matchesSessionIdFilter(sessionId: string, filterId: string): boo
 const MARKER_FILE_SUFFIX = '-codemie-marker.json';
 
 /**
+ * A session's metadata, or `null` when it is left out: a file that could not be opened (not named — a healthy record
+ * may be held by another process for a moment), a content that is not a JSON object or whose `agentName` is present
+ * and not text (added to `leftOut`), or a confirmed external-resume session.
+ */
+function readSessionMetadata(path: string, leftOut: LeftOutRecord[]): SessionMetadata | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf-8');
+  } catch {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    leftOut.push({ path, reason: 'unparsable', message: 'not a JSON object' });
+    return null;
+  }
+  const metadata = parsed as SessionMetadata;
+  // A confirmed external-resume session must never surface in analytics. Its own
+  // metrics upload is already skipped (hook.ts / SessionSyncer), but cost-enrichment
+  // independently re-derives token usage from the correlated transcript for reports —
+  // without this check that would resurrect the session via the aggregator's
+  // zero-delta/real-cost keepSessionIds exception. See EPMCDME-12992.
+  if (metadata.origin === SESSION_ORIGIN.EXTERNAL_RESUME) {
+    return null;
+  }
+  const agentName: unknown = metadata.agentName;
+  if (agentName !== null && agentName !== undefined && typeof agentName !== 'string') {
+    leftOut.push({ path, reason: 'agent-name', message: 'its agentName is not text' });
+    return null;
+  }
+  return metadata;
+}
+
+/** The synthetic start event of a session's metadata (gitBranch is stored per-delta, not per-session). */
+function startEventOf(sessionId: string, metadata: SessionMetadata): SessionStartEvent {
+  return {
+    recordId: sessionId,
+    type: 'session_start',
+    timestamp: metadata.startTime,
+    codeMieSessionId: sessionId,
+    agentName: metadata.agentName,
+    syncStatus: 'synced',
+    data: {
+      provider: metadata.provider,
+      workingDirectory: metadata.workingDirectory,
+      startTime: metadata.startTime
+    }
+  };
+}
+
+/** The synthetic end event of a completed session's metadata; none for a session not completed. */
+function endEventOf(sessionId: string, metadata: SessionMetadata): SessionEndEvent | undefined {
+  if (metadata.status !== 'completed' || !metadata.endTime) {
+    return undefined;
+  }
+  return {
+    recordId: `${sessionId}-end`,
+    type: 'session_end',
+    timestamp: metadata.endTime,
+    codeMieSessionId: sessionId,
+    agentName: metadata.agentName,
+    syncStatus: 'synced',
+    data: {
+      endTime: metadata.endTime,
+      duration: metadata.endTime - metadata.startTime,
+      totalTurns: 0 // Will be calculated from deltas
+    }
+  };
+}
+
+/** The MetricDelta records of a session's metrics JSONL file; none when the file does not exist or can't be read. */
+function readDeltas(metricsFile: string): MetricDelta[] {
+  const deltas: MetricDelta[] = [];
+  let content: string;
+  try {
+    content = readFileSync(metricsFile, 'utf-8');
+  } catch {
+    // Session might have no metrics yet
+    return deltas;
+  }
+  const lines = content.trim().split('\n').filter(line => line.trim());
+  for (const line of lines) {
+    try {
+      const record = JSON.parse(line) as MetricsRecord;
+
+      // The _metrics.jsonl files contain direct MetricDelta records
+      // Check if it has the MetricDelta structure (recordId, sessionId, syncStatus)
+      if ('recordId' in record && 'sessionId' in record && 'syncStatus' in record && !('type' in record)) {
+        deltas.push(record as MetricDelta);
+      }
+    } catch {
+      // Skip malformed lines
+      continue;
+    }
+  }
+  return deltas;
+}
+
+/**
  * Load all metric files from ~/.codemie/sessions/
  */
 export class MetricsDataLoader {
@@ -185,10 +211,12 @@ export class MetricsDataLoader {
   }
 
   /**
-   * Load all sessions with optional filtering
+   * Load all sessions with optional filtering. A session record whose content is broken is left out and named in
+   * the answer's `leftOut`; one whose file could not be opened, or whose build throws, is left out and not named.
    */
-  loadSessions(filter?: AnalyticsFilter): RawSessionData[] {
-    const sessions: RawSessionData[] = [];
+  loadSessions(filter?: AnalyticsFilter): RawSessionData[] & { leftOut?: LeftOutRecord[] } {
+    const sessions: RawSessionData[] & { leftOut?: LeftOutRecord[] } = [];
+    const leftOut: LeftOutRecord[] = [];
 
     try {
       const files = readdirSync(this.sessionsDir);
@@ -201,125 +229,76 @@ export class MetricsDataLoader {
       const seenSessionIds = new Set<string>();
 
       for (const sessionFile of sessionFiles) {
-        // Extract session ID from filename. `hook.ts` renames `<id>.json` to
-        // `completed_<id>.json` on SessionEnd — strip that prefix so filtering
-        // and the returned sessionId always use the bare UUID (matches the
-        // fallback pattern in src/cli/commands/log/reader.ts).
-        const sessionId = sessionFile.replace('.json', '').replace(/^completed_/, '');
-
-        // Skip if filtering by session ID (a UUID also selects its `/clear` generations `<uuid>-<gen>`, and the
-        // generations re-keyed under a fresh id to stay in the delivery queue, which name it as `originSessionId`)
-        const rekeyed = !!filter?.sessionId && !matchesSessionIdFilter(sessionId, filter.sessionId) && this.isRekeyedFrom(sessionFile, filter.sessionId);
-        if (filter?.sessionId && !rekeyed && !matchesSessionIdFilter(sessionId, filter.sessionId)) {
-          continue;
-        }
-
-        // Guard against a stale/active filename pair for the same id (e.g. an
-        // interrupted, non-atomic hook.ts rename leaving both on disk at once) —
-        // resolveSessionPath() would resolve both filenames to the same file, so
-        // without this the session would be loaded and counted twice.
-        if (seenSessionIds.has(sessionId)) {
-          continue;
-        }
-        seenSessionIds.add(sessionId);
-
-        const sessionData = this.loadSession(sessionId);
-        if (!sessionData || !this.matchesFilter(sessionData, rekeyed ? { ...filter, sessionId: undefined } : filter)) {
-          continue;
-        }
-        sessions.push(sessionData);
+        const sessionData = this.sessionOfFile(sessionFile, filter, seenSessionIds, leftOut);
+        if (sessionData) sessions.push(sessionData);
       }
     } catch {
       // Sessions directory doesn't exist or can't be read
       return [];
     }
 
+    if (leftOut.length > 0) sessions.leftOut = leftOut;
     return sessions;
   }
 
-  /**
-   * Load a single session's records
-   */
-  private loadSession(sessionId: string): RawSessionData | null {
-    const sessionFile = this.resolveSessionPath(sessionId, '.json');
-    const metricsFile = this.resolveSessionPath(sessionId, '_metrics.jsonl');
+  /** The session of one metadata file, or `null` when the filter or a duplicate id skips it or it is left out. */
+  private sessionOfFile(
+    sessionFile: string,
+    filter: AnalyticsFilter | undefined,
+    seenSessionIds: Set<string>,
+    leftOut: LeftOutRecord[]
+  ): RawSessionData | null {
+    // Extract session ID from filename. `hook.ts` renames `<id>.json` to
+    // `completed_<id>.json` on SessionEnd — strip that prefix so filtering
+    // and the returned sessionId always use the bare UUID (matches the
+    // fallback pattern in src/cli/commands/log/reader.ts).
+    const sessionId = sessionFile.replace('.json', '').replace(/^completed_/, '');
 
-    try {
-      // Read session metadata
-      const sessionMetadata = JSON.parse(readFileSync(sessionFile, 'utf-8'));
-
-      // A confirmed external-resume session must never surface in analytics. Its own
-      // metrics upload is already skipped (hook.ts / SessionSyncer), but cost-enrichment
-      // independently re-derives token usage from the correlated transcript for reports —
-      // without this check that would resurrect the session via the aggregator's
-      // zero-delta/real-cost keepSessionIds exception. See EPMCDME-12992.
-      if (sessionMetadata.origin === SESSION_ORIGIN.EXTERNAL_RESUME) {
-        return null;
-      }
-
-      // Create synthetic start event from session metadata
-      // Note: gitBranch is stored per-delta, not per-session
-      const startEvent: SessionStartEvent = {
-        recordId: sessionId,
-        type: 'session_start',
-        timestamp: sessionMetadata.startTime,
-        codeMieSessionId: sessionId,
-        agentName: sessionMetadata.agentName,
-        syncStatus: 'synced',
-        data: {
-          provider: sessionMetadata.provider,
-          workingDirectory: sessionMetadata.workingDirectory,
-          startTime: sessionMetadata.startTime
-        }
-      };
-
-      // Create synthetic end event if session is completed
-      let endEvent: SessionEndEvent | undefined;
-      if (sessionMetadata.status === 'completed' && sessionMetadata.endTime) {
-        endEvent = {
-          recordId: `${sessionId}-end`,
-          type: 'session_end',
-          timestamp: sessionMetadata.endTime,
-          codeMieSessionId: sessionId,
-          agentName: sessionMetadata.agentName,
-          syncStatus: 'synced',
-          data: {
-            endTime: sessionMetadata.endTime,
-            duration: sessionMetadata.endTime - sessionMetadata.startTime,
-            totalTurns: 0 // Will be calculated from deltas
-          }
-        };
-      }
-
-      const deltas: MetricDelta[] = [];
-
-      // Read metrics JSONL file if it exists
-      try {
-        const content = readFileSync(metricsFile, 'utf-8');
-        const lines = content.trim().split('\n').filter(line => line.trim());
-
-        for (const line of lines) {
-          try {
-            const record = JSON.parse(line) as MetricsRecord;
-
-            // The _metrics.jsonl files contain direct MetricDelta records
-            // Check if it has the MetricDelta structure (recordId, sessionId, syncStatus)
-            if ('recordId' in record && 'sessionId' in record && 'syncStatus' in record && !('type' in record)) {
-              deltas.push(record as MetricDelta);
-            }
-          } catch {
-            // Skip malformed lines
-            continue;
-          }
-        }
-      } catch {
-        // Metrics file doesn't exist or can't be read - that's okay, session might have no metrics yet
-      }
-
-      return { sessionId, startEvent, endEvent, deltas, agentSessionFile: recordTranscriptPath(sessionMetadata) };
-    } catch {
+    // Skip if filtering by session ID (a UUID also selects its `/clear` generations `<uuid>-<gen>`, and the
+    // generations re-keyed under a fresh id to stay in the delivery queue, which name it as `originSessionId`)
+    const rekeyed = !!filter?.sessionId && !matchesSessionIdFilter(sessionId, filter.sessionId) && this.isRekeyedFrom(sessionFile, filter.sessionId);
+    if (filter?.sessionId && !rekeyed && !matchesSessionIdFilter(sessionId, filter.sessionId)) {
       return null;
     }
+
+    // Guard against a stale/active filename pair for the same id (e.g. an
+    // interrupted, non-atomic hook.ts rename leaving both on disk at once) —
+    // resolveSessionPath() would resolve both filenames to the same file, so
+    // without this the session would be loaded and counted twice.
+    if (seenSessionIds.has(sessionId)) {
+      return null;
+    }
+    seenSessionIds.add(sessionId);
+
+    let sessionData: RawSessionData | null;
+    try {
+      sessionData = this.loadSession(sessionId, leftOut);
+    } catch (error) {
+      // One session whose build throws is left out, not reported; the others and `leftOut` are kept.
+      logger.debug(`[analytics] session ${sessionId} left out: its build failed`, ...sanitizeLogArgs({ err: getErrorMessage(error) }));
+      return null;
+    }
+    if (!sessionData || !this.matchesFilter(sessionData, rekeyed ? { ...filter, sessionId: undefined } : filter)) {
+      return null;
+    }
+    return sessionData;
+  }
+
+  /**
+   * Load a single session's records; `null` for a session left out (a broken one is added to `leftOut`).
+   */
+  private loadSession(sessionId: string, leftOut: LeftOutRecord[]): RawSessionData | null {
+    const metadata = readSessionMetadata(this.resolveSessionPath(sessionId, '.json'), leftOut);
+    if (metadata === null) {
+      return null;
+    }
+    return {
+      sessionId,
+      startEvent: startEventOf(sessionId, metadata),
+      endEvent: endEventOf(sessionId, metadata),
+      deltas: readDeltas(this.resolveSessionPath(sessionId, '_metrics.jsonl')),
+      agentSessionFile: recordTranscriptPath(metadata),
+    };
   }
 
   /**

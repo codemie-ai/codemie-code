@@ -621,9 +621,11 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   }
 
   private async resolveCommonFields(context: OtlpHookContext, record?: EvidenceRecord, stampedCredentials?: SSOAuth): Promise<CommonFields> {
+    // A collection that names every event's project answers here, before any lookup of the chain.
+    const eventProject = this.activePolicy?.eventProject?.();
     const [repoFields, identityFields] = await Promise.all([
       resolveRepoFields(context),
-      resolveIdentityFields(context, record, this.projectPolicy, stampedCredentials),
+      resolveIdentityFields(context, record, this.projectPolicy, stampedCredentials, eventProject),
     ]);
     return { ...repoFields, ...identityFields };
   }
