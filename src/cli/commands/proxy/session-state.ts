@@ -5,8 +5,11 @@
 import type { StopReason } from '@/agents/core/evidence/stop-marker.js';
 import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 
-/** The states a queued session can be in; a session with nothing unsent has none. */
-export type SessionStateId = 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent';
+/**
+ * The states a queued session can be in; a session with nothing unsent has none. `rejected`: CodeMie refused it.
+ * `stopped`: the proxy stopped its publication for good on its own side (an unverified answer, a changed scope, …).
+ */
+export type SessionStateId = 'waiting_login' | 'waiting_consent' | 'rejected' | 'stopped' | 'not_sent';
 
 /** What is known about one queued session, the input of {@link sessionState}. */
 export interface SessionFacts {
@@ -36,7 +39,7 @@ export interface SessionLine {
   environment: string | null;
   environmentIsCurrent?: true; // root session: the stored destination's
   lastDeliveryAt: string | null; // ISO time
-  state: 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent' | null;
+  state: SessionStateId | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string;
 }
@@ -56,8 +59,12 @@ const CONSENT_COMMAND = 'codemie proxy analytics consent grant';
 const RESEND_COMMAND = 'codemie proxy analytics resend';
 const RESTART_COMMAND = 'codemie proxy restart';
 
-/** Stop codes the backend (or its response) caused; any other code, or an unreadable marker, is a local stop. */
-const BACKEND_STOP_CODES: readonly StopReason[] = ['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'];
+/**
+ * Stop codes of a backend refusal (`rejected`); any other code, or an unreadable marker, is a local stop (`stopped`).
+ * `response_unverified` is local: the proxy could not verify an answer (a 200 without the publication echo, or a send
+ * whose answer a restart lost) and the backend may well have stored the data, so it never reads as "Rejected by backend".
+ */
+const BACKEND_STOP_CODES: readonly StopReason[] = ['contract_unsupported', 'consent_invalid', 'requires_session'];
 
 /** A time (epoch ms) as an ISO string; `undefined` for a value outside the date range, as a damaged file may carry. */
 export function isoTime(ms: number): string | undefined {
@@ -81,7 +88,7 @@ const HOLD_ROWS: Record<HoldReason, HoldRow> = {
   publication_stopped: ({ stopCode }) =>
     stopCode !== undefined && BACKEND_STOP_CODES.includes(stopCode)
       ? { state: 'rejected', reason: stopCode }
-      : notSent(stopCode ?? 'publication_stopped'),
+      : { state: 'stopped', reason: stopCode ?? 'publication_stopped' },
   analytics_endpoint_mismatch: () => notSent('analytics_endpoint_mismatch', RESTART_COMMAND),
   stamp_pending: plainHold('stamp_pending'),
   stamp_invalid: plainHold('stamp_invalid'),

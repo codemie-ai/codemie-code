@@ -821,6 +821,35 @@ describe('composeProxyDoctor', () => {
     });
   });
 
+  // EPMCDME-18825: data of stopped sessions is never sent; doctor hid it in an `On hold` total under a healthy verdict.
+  describe('data held in stopped sessions', () => {
+    const stoppedHealth = { status: 'healthy', pendingBytes: 15618110, heldBytes: 15598670, heldByReason: { publication_stopped: 15598670 } };
+    const delivery = async () => (await compose()).sections.filter((s) => s.id === 'delivery');
+
+    it('is a line of its own with its size and why; info, since nothing the user runs clears it', async () => {
+      collectDeliveryHealth.mockResolvedValue(stoppedHealth);
+      const sections = await delivery();
+      expect(sections[0]).toMatchObject({ status: 'ok', message: 'Analytics delivery: healthy' });
+      const stopped = sections.find((s) => s.message.startsWith('Stopped sessions'));
+      expect(stopped).toMatchObject({ status: 'info', message: 'Stopped sessions: 14.88 MB will not be sent' });
+      expect(stopped?.hint).toContain('stopped for good');
+      expect(stopped?.hint).toContain('deleted at the retention limit');
+    });
+
+    it('is not listed again as an On hold row under Unsent data', async () => {
+      collectDeliveryHealth.mockResolvedValue(stoppedHealth);
+      const unsent = (await delivery()).find((s) => s.message.startsWith('Unsent data'));
+      expect(unsent?.message).toBe('Unsent data: 14.89 MB (all sessions on this machine), 14.88 MB of it on hold');
+    });
+
+    it('prints no such line when no session is stopped, or the spool could not be read whole', async () => {
+      collectDeliveryHealth.mockResolvedValue({ status: 'healthy', pendingBytes: 16650 });
+      expect((await delivery()).some((s) => s.message.startsWith('Stopped sessions'))).toBe(false);
+      collectDeliveryHealth.mockResolvedValue({ ...stoppedHealth, incomplete: true });
+      expect((await delivery()).some((s) => s.message.startsWith('Stopped sessions'))).toBe(false);
+    });
+  });
+
   it('delivery explains a project-conflict discard as the last drop, with no command to run', async () => {
     collectDeliveryHealth.mockResolvedValue({
       status: 'healthy',
