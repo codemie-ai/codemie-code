@@ -106,6 +106,11 @@ describe('Claude Skill Generator', () => {
 				expect.stringContaining('description: A test assistant for unit testing'),
 				'utf-8'
 			);
+			expect(fs.writeFile).toHaveBeenCalledWith(
+				expect.any(String),
+				expect.stringContaining('--message-file'),
+				'utf-8'
+			);
 		});
 
 		it('should include correct command with assistant ID and conversation id flag', async () => {

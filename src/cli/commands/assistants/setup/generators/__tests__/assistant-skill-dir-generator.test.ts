@@ -89,6 +89,7 @@ describe('assistant-skill-dir-generator', () => {
       const content = writtenContent();
       expect(content).toMatch(/^---\nname: release-helper\ndescription: Prepares release notes\n---\n/);
       expect(content).toContain('codemie assistants chat "asst-123" --conversation-id "$workflow_id" "message"');
+      expect(content).toContain('--message-file');
     });
 
     it('names the agent session in the conversation-id guidance', async () => {

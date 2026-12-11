@@ -53,8 +53,10 @@ export function createClaudeSubagentContent(assistant: Assistant): string {
        - From a shell: \`workflow_id="${assistant.slug}-$(date +%Y%m%d-%H%M%S)-$$"\`
        - From an LLM caller: include the related ticket key (e.g. \`${assistant.slug}-EPMCDME-12345\`) or a fresh UUID.
     2. **Pass it as \`--conversation-id\` on every call** so the assistant has a clean, per-task server-side context. Do not rely on the implicit \`CODEMIE_SESSION_ID\` env-var fallback — that id is shared across every assistant invocation in your Claude session and causes cross-topic context bleed.
-    3. **For state-changing operations (create / update / delete) put the full final payload in one message.** Do not split the work into a "draft" turn followed by a "confirm and apply" turn — if server-side context is lost between turns, the confirmation message itself can be persisted as the resource content.
+    3. **For state-changing operations (create / update / delete) put the full final payload in a single call (no draft-then-confirm turns); use \`--message-file\` (first choice, write the file with a file tool) or stdin (\`-\`, for output piped from another program) for any message longer than about 800 characters, and always for multi-line or generated text such as ticket bodies; use \`--file\` for attachments.** Do not split the work into a "draft" turn followed by a "confirm and apply" turn — if server-side context is lost between turns, the confirmation message itself can be persisted as the resource content.
     4. **After any write, re-fetch the resource and verify the written content matches what you sent.** If it does not match, the call was lost — resend in single-shot form with the full payload.
+
+    **Long messages:** a silent exit 137 or an empty reply to a message over about 800 characters means the message was too long for argv; use \`--message-file\`.
 
     **File attachments are automatically detected** - any images or documents uploaded in recent messages are automatically included with the request.
 
@@ -63,6 +65,7 @@ export function createClaudeSubagentContent(assistant: Assistant): string {
     **Command format:**
     \`\`\`bash
     codemie assistants chat "${assistant.id}" --conversation-id "<workflow-id>" "message"
+    codemie assistants chat "${assistant.id}" --conversation-id "<workflow-id>" --message-file "<path>"
     \`\`\`
 
     ## Examples
