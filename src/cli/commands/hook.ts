@@ -32,6 +32,7 @@ import { getSessionPath } from '@/agents/core/session/session-config.js';
 import { existsSync } from 'fs';
 import { isCompletedRecord, loadSessionRecord, recordLocatedTranscript, recordStartMetricSessionId } from './hook/session-record-updates.js';
 import { isSharedTranscriptStore } from '@/agents/core/session/session-origin-audit.js';
+import type { SessionGitContext } from '../../utils/processes.js';
 
 /**
  * Hook event handlers for agent lifecycle events
@@ -944,18 +945,26 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       return;
     }
 
-    // Determine working directory
-    const workingDirectory = event.cwd || process.cwd();
-
-    // Detect git branch and remote repository in parallel
+    // Resolve the repository the session works in: the reported cwd may be a subfolder of it, or a
+    // non-git parent holding it, so the record stores the real root, its owner/repo and its branch.
+    let workingDirectory = event.cwd || process.cwd();
     let gitBranch: string | undefined;
     let remoteRepository: string | undefined;
+    let gitContext: SessionGitContext | undefined;
     try {
-      const { detectGitBranch, detectGitRemoteRepo } = await import('../../utils/processes.js');
-      [gitBranch, remoteRepository] = await Promise.all([
-        detectGitBranch(workingDirectory),
-        detectGitRemoteRepo(workingDirectory),
-      ]);
+      const processes = await import('../../utils/processes.js');
+      gitContext = await processes.resolveSessionGitContext(workingDirectory);
+      if (gitContext) {
+        workingDirectory = gitContext.root;
+        remoteRepository = gitContext.repository;
+        gitBranch = gitContext.branch;
+      } else {
+        [gitBranch, remoteRepository] = await Promise.all([
+          processes.detectGitBranch(workingDirectory),
+          processes.detectGitRemoteRepo(workingDirectory),
+        ]);
+        gitBranch = processes.normalizeBranch(gitBranch);
+      }
     } catch (error) {
       logger.debug('[hook:SessionStart] Could not detect git info:', error);
     }
@@ -989,11 +998,13 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
       } = await import('../../agents/core/session/session-origin-audit.js');
 
       existing.status = 'active';
-      if (gitBranch) {
-        existing.gitBranch = gitBranch;
-      }
-      if (remoteRepository) {
-        existing.repository = remoteRepository;
+      // Same rule as the transcript cwd update: a record that already resolves to a repository
+      // keeps its project, repository and branch; otherwise all three move together.
+      if (gitContext) {
+        const { applyGitContext, recordResolvesToRepo } = await import('../../agents/core/session/apply-session-git-context.js');
+        if (!(await recordResolvesToRepo(existing))) {
+          applyGitContext(existing, gitContext);
+        }
       }
       existing.correlation = {
         ...existing.correlation,
@@ -1258,8 +1269,10 @@ async function sendSessionStartMetrics(event: SessionStartEvent, sessionId: stri
     // metric falls back to parent/current path inside sendSessionStart.
     let remoteRepository: string | undefined;
     try {
-      const { detectGitRemoteRepo } = await import('../../utils/processes.js');
-      remoteRepository = await detectGitRemoteRepo(workingDirectory);
+      const { detectGitRemoteRepo, resolveSessionGitContext } = await import('../../utils/processes.js');
+      remoteRepository = session?.repository
+        ?? (await resolveSessionGitContext(workingDirectory))?.repository
+        ?? (await detectGitRemoteRepo(workingDirectory));
     } catch (error) {
       logger.debug('[hook:SessionStart] Could not detect git remote repository:', error);
     }
