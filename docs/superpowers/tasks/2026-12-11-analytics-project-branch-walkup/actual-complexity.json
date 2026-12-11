@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 14,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Session git-context resolution touches core agent adapter and session helpers, claude and claude-code-otlp plugin processors, the hook CLI command and a shared process utility." },
+    { "dimension": "file_change_estimate", "reason": "14 files per diffstat (9 source, 5 test mocks), which maps to XL by count. Small diff (252 insertions, 50 deletions) and mostly mechanical mock updates." }
+  ],
+  "red_flags_applied": [
+    "Touches core shared utilities (src/utils/processes.ts, BaseAgentAdapter): considered for Component Scope, which is already L"
+  ],
+  "split_recommendation": null
+}

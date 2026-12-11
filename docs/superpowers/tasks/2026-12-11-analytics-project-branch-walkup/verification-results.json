@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "head": "598415cc41da8da614abfea4a1665be5935cb606",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC8",
+      "reason": "launch-folder-in-repo total equality needs a live proxy/usage total; not observable from the CLI without an app"
+    }
+  ],
+  "results": [
+    {
+      "id": "analytics-project-branch-walkup_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "record wd=clone root, repository acme/inner-repo, branch feature/x",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "record wd=repo root, branch feature/x",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "no gitBranch, repository acme/det",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "wd=launch folder, no branch",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "wd=repo root, branch feature/x with env HEAD",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "wd=launch folder, no gitBranch with env HEAD",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "wd=HOME/work, not HOME",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "export project=clone root, branch feature/x; detached session branch Unknown (delta branch fixture supplied)",
+      "evidence": [
+        "evidence.local/run.log",
+        "evidence.local/export.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "HEAD, empty, padded HEAD, undefined -> undefined; feature/x kept",
+      "evidence": [
+        "evidence.local/run.log"
+      ],
+      "screenshot": null
+    }
+  ]
+}
