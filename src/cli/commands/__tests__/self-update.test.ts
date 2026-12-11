@@ -2,12 +2,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const CONNECT_MESSAGE =
   'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.';
+const SEPARATE_INSTALL_NOTE = 'The global npm package is a separate install';
 
 vi.mock('../../../utils/cli-updater.js', () => ({
   isCodemieConnectInstall: vi.fn().mockResolvedValue(true),
   checkForCliUpdate: vi.fn(),
   updateCli: vi.fn(),
-  isAutoUpdateEnabled: vi.fn()
+  isAutoUpdateEnabled: vi.fn(),
+  // Hoisted above the CONNECT_MESSAGE const: the factory must carry its own copy.
+  CODEMIE_CONNECT_UPDATE_MESSAGE:
+    'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.'
 }));
 
 vi.mock('ora', () => ({
@@ -43,6 +47,8 @@ describe('self-update command in CodeMie Connect', () => {
     await createSelfUpdateCommand().parseAsync(argv);
 
     expect(logSpy).toHaveBeenCalledWith(CONNECT_MESSAGE);
+    // The npm package is a separate install; the message must not send Connect users to it.
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining(SEPARATE_INSTALL_NOTE));
     expect(checkForCliUpdate).not.toHaveBeenCalled();
     expect(updateCli).not.toHaveBeenCalled();
     expect(ora).not.toHaveBeenCalled();
