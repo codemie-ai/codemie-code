@@ -1,0 +1,3 @@
+{"ts":"2026-12-01T13:13:42Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved plan","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-01T13:41:17Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"request-changes","rationale":"Fix CR-002, CR-003; CR-001 deferred as out of scope","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-01T14:02:52Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved after fix-up; CR-001 deferred as out of scope","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}

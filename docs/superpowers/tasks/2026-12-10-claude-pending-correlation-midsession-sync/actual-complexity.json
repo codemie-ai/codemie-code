@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 7,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "New recordPendingTranscript helper touches the session record under a try-only reconcile lock, with last-writer-wins whole-record saves racing SessionEnd reconcile and start-id writes. Behaviour is time-dependent (Claude writes the transcript at the first prompt, after SessionStart). Not reproduced live: it was derived from the QA report and the code, and delivery to the backend and the real launcher were not verified. The closest existing pattern, recordStartMetricSessionId, uses a waiting lock, so the try-only variant has no exact precedent. The fix also needed a stat-before-lock step and a re-read under the lock." },
+    { "dimension": "file_change_estimate", "reason": "7 files changed (2 source: hook.ts and session-record-updates.ts; 5 test files across hook, helper, SessionSyncer, uploads detector and delivery budget). 383 insertions, 7 deletions, mostly tests." }
+  ],
+  "red_flags_applied": [
+    "Reproduction effort weighed per standing guidance: not reproduced live, time-dependent and concurrency-sensitive, unknown UserPromptSubmit payload shape established from code, implementation blocked ~10 minutes by stale node_modules; reflected in Technical Risk L and Requirements Clarity M"
+  ],
+  "split_recommendation": null
+}
