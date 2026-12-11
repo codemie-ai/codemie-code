@@ -8,6 +8,7 @@
 import { exec as childProcessExec, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
+import path from 'node:path';
 import { logger } from './logger.js';
 import { exec, type ExecOptions, type ExecResult } from './exec.js';
 import { extractRepository } from './paths.js';
@@ -844,6 +845,67 @@ export async function detectGitBranch(cwd: string): Promise<string | undefined> 
     }
     return undefined;
   }
+}
+
+/**
+ * Top-level directory of the git repository containing `cwd`.
+ * Returns undefined when `cwd` is not inside a repository.
+ */
+export async function detectGitRoot(cwd: string): Promise<string | undefined> {
+  try {
+    const result = await exec('git', ['rev-parse', '--show-toplevel'], { cwd, timeout: 5000 });
+    const root = result.stdout.trim();
+    if (result.code !== 0 || !root) {
+      logger.debug(`[GitUtils] No git root detected in ${cwd}`);
+      return undefined;
+    }
+    return root;
+  } catch (error) {
+    logger.debug('[GitUtils] Failed to detect git root:', error);
+    return undefined;
+  }
+}
+
+/**
+ * Normalize a recorded branch: empty values and the literal "HEAD" (what some tools write for a
+ * detached HEAD) mean no branch.
+ */
+export function normalizeBranch(value?: string): string | undefined {
+  const branch = value?.trim();
+  if (!branch || branch === 'HEAD') return undefined;
+  return branch;
+}
+
+/** Git facts of the repository a session actually works in. */
+export interface SessionGitContext {
+  root: string;
+  repository: string;
+  branch?: string;
+}
+
+let lastSessionGitContext: { dir: string; result: SessionGitContext | undefined } | undefined;
+
+/** Clears the memoized `resolveSessionGitContext` result (tests). */
+export function resetSessionGitContextCache(): void {
+  lastSessionGitContext = undefined;
+}
+
+/**
+ * Resolve the repository root, `owner/repo` and branch for a directory, walking up from it.
+ * Returns undefined when the directory is in no repository, or only in a stray `~/.git`.
+ * The last `dir -> result` pair is memoized because the hook path calls this per event.
+ */
+export async function resolveSessionGitContext(dir: string): Promise<SessionGitContext | undefined> {
+  if (lastSessionGitContext?.dir === dir) return lastSessionGitContext.result;
+
+  let result: SessionGitContext | undefined;
+  const root = await detectGitRoot(dir);
+  if (root && path.resolve(root) !== path.resolve(os.homedir())) {
+    const [repository, branch] = await Promise.all([resolveRepositoryName(root), detectGitBranch(root)]);
+    result = { root, repository, ...(branch ? { branch } : {}) };
+  }
+  lastSessionGitContext = { dir, result };
+  return result;
 }
 
 /**

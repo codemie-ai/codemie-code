@@ -62,6 +62,7 @@ vi.mock('../../../utils/logger.js', () => ({
 
 vi.mock('../../../utils/processes.js', () => ({
   detectGitBranch: vi.fn(() => Promise.resolve(null)),
+  resolveSessionGitContext: vi.fn(() => Promise.resolve(null)),
   detectGitRemoteRepo: vi.fn(() => Promise.resolve(null)),
   exec: vi.fn(),
   installGlobal: vi.fn(),

@@ -1,6 +1,7 @@
 import type { MetricDelta } from '../../../../core/metrics/types.js';
 import { extractNamedInvocations, type NamedInvocationCounts, type ToolOutcome } from '../claude-named-invocations.js';
 import type { ClaudeMessage } from '../../claude-message-types.js';
+import { normalizeBranch } from '../../../../../utils/processes.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
 
 /** Suffix of the record id that marks the lines a final-pass prompts-only delta covered. */
@@ -26,8 +27,10 @@ export function collectRunPromptsAndInvocations(
   // any[]: the final-pass delta reads `gitBranch`, which is not on ClaudeMessage.
   messages: any[],
   messagesByUuid: Map<string, ClaudeMessage>,
-  { sessionId, processedIds, attachedUserPrompts, lastProcessedMsgIndex, lastEmittedIndex, emittedDeltas, cutoffMs, finalPass, namedOnly, toolOutcomes, emittedGroupLines }: {
+  { sessionId, processedIds, attachedUserPrompts, lastProcessedMsgIndex, lastEmittedIndex, emittedDeltas, cutoffMs, finalPass, namedOnly, toolOutcomes, emittedGroupLines, sessionBranch }: {
     sessionId: string;
+    /** The session record's branch, used when the transcript line carries none or "HEAD". */
+    sessionBranch?: string;
     processedIds: Set<string>;
     attachedUserPrompts: Set<string>;
     lastProcessedMsgIndex: number;
@@ -77,7 +80,7 @@ export function collectRunPromptsAndInvocations(
   }
 
   if (finalPass && !namedOnly) {
-    promptsDelta = markFinalPass(messages, trailingStart, { sessionId, processedIds, emittedDeltas, prompts });
+    promptsDelta = markFinalPass(messages, trailingStart, { sessionId, processedIds, emittedDeltas, prompts, sessionBranch });
   }
 
   return { prompts, named, promptsDelta };
@@ -89,8 +92,9 @@ export function collectRunPromptsAndInvocations(
 function markFinalPass(
   messages: any[],
   trailingStart: number,
-  { sessionId, processedIds, emittedDeltas, prompts }: {
+  { sessionId, processedIds, emittedDeltas, prompts, sessionBranch }: {
     sessionId: string;
+    sessionBranch?: string;
     processedIds: Set<string>;
     emittedDeltas: boolean;
     prompts: Array<{ count: number; text: string }>;
@@ -107,7 +111,7 @@ function markFinalPass(
         sessionId,
         agentSessionId: lastCovered.sessionId || '',
         timestamp: lastStamped?.timestamp || new Date().toISOString(),
-        gitBranch: lastCovered.gitBranch
+        gitBranch: normalizeBranch(lastCovered.gitBranch) ?? sessionBranch
       };
     }
   }
