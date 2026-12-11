@@ -1005,6 +1005,9 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
         if (!(await recordResolvesToRepo(existing))) {
           applyGitContext(existing, gitContext);
         }
+      } else {
+        if (gitBranch) existing.gitBranch = gitBranch;
+        if (remoteRepository) existing.repository = remoteRepository;
       }
       existing.correlation = {
         ...existing.correlation,

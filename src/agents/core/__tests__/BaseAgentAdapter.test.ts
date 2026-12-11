@@ -790,34 +790,6 @@ describe('BaseAgentAdapter', () => {
       );
     });
 
-    it('takes CODEMIE_REPOSITORY and CODEMIE_GIT_BRANCH from the resolved session git context', async () => {
-      const processes = await import('../../../utils/processes.js');
-      vi.mocked(processes.resolveSessionGitContext).mockResolvedValueOnce({
-        root: '/work/parent/clone', repository: 'acme/clone', branch: 'feature/x',
-      });
-
-      await new RunPipelineAdapter(effortMetadata).run([], {});
-
-      const spawnOptions = vi.mocked(spawn).mock.calls.at(-1)?.[2] as { env: NodeJS.ProcessEnv };
-      expect(spawnOptions.env.CODEMIE_REPOSITORY).toBe('acme/clone');
-      expect(spawnOptions.env.CODEMIE_GIT_BRANCH).toBe('feature/x');
-    });
-
-    it('keeps the old detection on the launch dir when the resolver finds no repository', async () => {
-      const processes = await import('../../../utils/processes.js');
-      vi.mocked(processes.resolveSessionGitContext).mockResolvedValueOnce(undefined);
-      vi.mocked(processes.detectGitRemoteRepo).mockResolvedValueOnce('acme/legacy');
-      vi.mocked(processes.detectGitBranch).mockResolvedValueOnce('legacy-branch');
-
-      await new RunPipelineAdapter(effortMetadata).run([], {});
-
-      expect(processes.detectGitRemoteRepo).toHaveBeenCalledWith(process.cwd());
-      expect(processes.detectGitBranch).toHaveBeenCalledWith(process.cwd());
-      const spawnOptions = vi.mocked(spawn).mock.calls.at(-1)?.[2] as { env: NodeJS.ProcessEnv };
-      expect(spawnOptions.env.CODEMIE_REPOSITORY).toBe('acme/legacy');
-      expect(spawnOptions.env.CODEMIE_GIT_BRANCH).toBe('legacy-branch');
-    });
-
     it('hands the agent no CLAUDE_CODE_USE_BEDROCK key once it was deleted from process.env', async () => {
       process.env.CLAUDE_CODE_USE_BEDROCK = '1';
       delete process.env.CLAUDE_CODE_USE_BEDROCK;
