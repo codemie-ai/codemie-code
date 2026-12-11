@@ -22,6 +22,8 @@ import type { ClaudeMessage } from '../../claude-message-types.js';
 import { resolveRunWindow } from '../../../../core/session/run-window.js';
 import { collectRunPromptsAndInvocations, PROMPTS_RECORD_SUFFIX } from './run-prompts.js';
 import { collectToolOutcomes } from '../claude-named-invocations.js';
+import { normalizeBranch } from '../../../../../utils/processes.js';
+import { applyFirstResolvingCwd } from '../../../../core/session/apply-session-git-context.js';
 
 interface RunOptions {
   /** Lines stamped before it give the run no prompt or named invocation. */
@@ -30,6 +32,8 @@ interface RunOptions {
   finalPass?: boolean;
   /** A subagent file: its trailing lines on the final pass give named invocations only, no prompt. */
   namedOnly?: boolean;
+  /** The session record's branch: stands in for a transcript line that says "HEAD" or nothing. */
+  sessionBranch?: string;
 }
 
 export class MetricsProcessor implements SessionProcessor {
@@ -82,10 +86,19 @@ export class MetricsProcessor implements SessionProcessor {
 
       logger.info(`[${this.name}] Transforming ${session.messages.length} messages to deltas`);
 
+      // SessionStart's cwd may be a non-git parent: the first message cwd that resolves to a repo
+      // gives the record its root, repository and branch, once.
+      const cwds = [...new Set(
+        (session.messages as Array<{ cwd?: string }>).map(m => m.cwd).filter((cwd): cwd is string => Boolean(cwd))
+      )];
+      await applyFirstResolvingCwd(sessionStore, session.sessionId, cwds);
+      const sessionBranch = (await sessionStore.loadSession(session.sessionId))?.gitBranch;
+
       // Pass existing processed IDs instead of creating empty Set
       const deltas = this.transformMessagesToDeltas(session, existingProcessedIds, {
         cutoffMs: sessionMetadata.sync?.metrics?.baselineCutoffMs,
-        finalPass: context.finalPass === true
+        finalPass: context.finalPass === true,
+        sessionBranch
       });
 
       if (deltas.length === 0) {
@@ -181,7 +194,7 @@ export class MetricsProcessor implements SessionProcessor {
           session.agentName,
           processedIds,
           attachedUserPrompts,
-          { cutoffMs: options.cutoffMs, finalPass: options.finalPass, namedOnly: true }
+          { cutoffMs: options.cutoffMs, finalPass: options.finalPass, namedOnly: true, sessionBranch: options.sessionBranch }
         );
         deltas.push(...subDeltas);
       }
@@ -199,7 +212,7 @@ export class MetricsProcessor implements SessionProcessor {
     agentName: string,
     processedIds: Set<string>,
     attachedUserPrompts: Set<string>,
-    { cutoffMs, finalPass = false, namedOnly = false }: RunOptions = {}
+    { cutoffMs, finalPass = false, namedOnly = false, sessionBranch }: RunOptions = {}
   ): Array<Omit<MetricDelta, 'syncStatus' | 'syncAttempts'>> {
     const messages = stripClear(rawMessages) as any[];
 
@@ -349,7 +362,7 @@ export class MetricsProcessor implements SessionProcessor {
         sessionId,
         agentSessionId: completedMsg.sessionId || '',
         timestamp: completedMsg.timestamp || new Date().toISOString(),
-        gitBranch: completedMsg.gitBranch,
+        gitBranch: normalizeBranch(completedMsg.gitBranch) ?? sessionBranch,
         ...(Object.keys(tools).length > 0 && { tools }),
         ...(Object.keys(toolStatus).length > 0 && { toolStatus }),
         ...(completedMsg.message?.model && { models: [completedMsg.message.model] }),
@@ -377,7 +390,7 @@ export class MetricsProcessor implements SessionProcessor {
 
     const { prompts, named, promptsDelta } = collectRunPromptsAndInvocations(messages, messagesByUuid, {
       sessionId, processedIds, attachedUserPrompts, lastProcessedMsgIndex, lastEmittedIndex,
-      emittedDeltas: deltas.length > 0, cutoffMs, finalPass, namedOnly,
+      emittedDeltas: deltas.length > 0, cutoffMs, finalPass, namedOnly, sessionBranch,
       toolOutcomes: collectToolOutcomes(messages), emittedGroupLines
     });
     if (promptsDelta) deltas.push(promptsDelta);
