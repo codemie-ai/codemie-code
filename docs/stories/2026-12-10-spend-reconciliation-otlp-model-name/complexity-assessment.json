@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Fix OTLP model name fallback in codemie-code with suffix-stripping normalization so date-tagged Anthropic model ids resolve to canonical priceable names; add regression tests.",
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 11,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    {
+      "dimension": "technical_risk",
+      "reason": "An existing fallback pattern in parseBackendModelName (bedrock-pricing.mjs) is being extended with suffix-stripping normalization. The closest existing pattern does not cover the suffix-stripping case and the acceptance criteria enumerate three specific edge/variant cases (suffix-stripped path, header-present non-regression, future-dated-release robustness) with no existing test template for them — auto-bump from S(2) to M(3) applied. Calibrated against bundle example epmcdme-10102-add-validation-to-form-field (S, total 11): that example holds Technical Risk at S(2) because the additive change is fully covered by existing validation patterns; here the test coverage gap for the new normalization branch drives the extra point."
+    },
+    {
+      "dimension": "component_scope",
+      "reason": "Change is confined to 1–2 utility functions within the same OTLP pipeline subsystem: bedrock-pricing.mjs::parseBackendModelName and optionally usage-request.ts (the caller). No architectural layer boundary is crossed. Maps to S: one self-contained component."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
