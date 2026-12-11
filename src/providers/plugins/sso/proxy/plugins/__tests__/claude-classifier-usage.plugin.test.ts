@@ -37,13 +37,15 @@ import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js'
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { AUTO_MODE_SERVER_UNSUPPORTED_PROVIDERS } from '@/agents/plugins/claude/claude-auto-mode-providers.js';
+import { SessionProxyPolicy } from '@/agents/core/collection-policy.js';
 import { ClaudeClassifierUsagePlugin } from '../claude-classifier-usage.plugin.js';
 
-function createPluginContext(provider = 'ai-run-sso'): PluginContext {
+function createPluginContext(provider = 'ai-run-sso', configOverrides: Partial<PluginContext['config']> = {}): PluginContext {
   return {
     config: {
       targetApiUrl: 'https://api.example.com',
       provider,
+      ...configOverrides,
     },
     logger,
   };
@@ -474,5 +476,128 @@ describe('ClaudeClassifierUsagePlugin', () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(resolvePendingClassifierUsageForSession).toHaveBeenCalledWith('s1');
+  });
+
+  describe('session-proxy fix-up (EPMCDME-18309, #956)', () => {
+    const destination = { project: 'p1', environmentUrl: 'https://env.example.com', owner: 'owner@x.com' };
+
+    it('(l) a session-proxy launch (analyticsDestination + analyticsKey) forwards immediately through its own intake, never waiting on cwd', async () => {
+      vi.mocked(resolveSessionCwd).mockResolvedValue(undefined);
+      const plugin = new ClaudeClassifierUsagePlugin();
+      const interceptor: ProxyInterceptor = await plugin.createInterceptor(
+        createPluginContext('ai-run-sso', { analyticsDestination: destination, analyticsKey: 'launch-key', host: '127.0.0.1', port: 54321 })
+      );
+      vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+      const requestBody = Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8');
+      const context = createProxyContext(
+        { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+        requestBody,
+        'req-l'
+      );
+      await interceptor.onRequest!(context);
+      const upstream = makeResponse({ 'content-type': 'application/json' });
+      const tools = createTools(Buffer.from(JSON.stringify({ usage: { input_tokens: 1 }, stop_reason: 'end_turn' }), 'utf-8'));
+      await interceptor.onUpstreamResponse!(context, upstream, tools);
+
+      await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
+        context
+      );
+
+      // Never held pending: a session proxy's main usage write never waits on cwd either.
+      expect(holdPendingClassifierUsage).not.toHaveBeenCalled();
+      expect(evaluateClaudeAnalyticsGate).toHaveBeenCalledWith(undefined, expect.any(SessionProxyPolicy));
+      expect(resolveSessionHookFields).toHaveBeenCalledWith('s1', destination);
+      expect(isClassifierUsageRecorded).toHaveBeenCalledWith('s1', 'req-l', destination);
+
+      const builtEvent = vi.mocked(buildClassifierUsageEvent).mock.results[0].value;
+      expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
+      expect(forwardOtlpEventsToSpool).toHaveBeenCalledWith([builtEvent], CLAUDE_CODE_OTLP_AGENT_NAME, {
+        destination: { ...destination, source: 'session-proxy' },
+        intake: { url: 'http://127.0.0.1:54321', key: 'launch-key' },
+      });
+    });
+
+    it('(m) a session-proxy launch still drops the call when SessionProxyPolicy somehow leaves it untracked', async () => {
+      vi.mocked(evaluateClaudeAnalyticsGate).mockResolvedValue({ tracked: false, reason: 'not-in-allowlist' });
+      const plugin = new ClaudeClassifierUsagePlugin();
+      const interceptor: ProxyInterceptor = await plugin.createInterceptor(
+        createPluginContext('ai-run-sso', { analyticsDestination: destination, analyticsKey: 'launch-key', port: 1 })
+      );
+      vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+      const requestBody = Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8');
+      const context = createProxyContext(
+        { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+        requestBody,
+        'req-m'
+      );
+      await interceptor.onRequest!(context);
+      const upstream = makeResponse({ 'content-type': 'application/json' });
+      const tools = createTools(Buffer.from(JSON.stringify({ usage: { input_tokens: 1 }, stop_reason: 'end_turn' }), 'utf-8'));
+      await interceptor.onUpstreamResponse!(context, upstream, tools);
+
+      await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
+        context
+      );
+
+      expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+      expect(holdPendingClassifierUsage).not.toHaveBeenCalled();
+    });
+
+    it('(n) a JWT launch (authMethod: "jwt") records nothing — no cwd lookup, no idempotency check, no build, no forward', async () => {
+      const plugin = new ClaudeClassifierUsagePlugin();
+      const interceptor: ProxyInterceptor = await plugin.createInterceptor(
+        createPluginContext('ai-run-sso', { authMethod: 'jwt' })
+      );
+      vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+      const requestBody = Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8');
+      const context = createProxyContext(
+        { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+        requestBody,
+        'req-n'
+      );
+      await interceptor.onRequest!(context);
+      const upstream = makeResponse({ 'content-type': 'application/json' });
+      const tools = createTools(Buffer.from(JSON.stringify({ usage: { input_tokens: 1 }, stop_reason: 'end_turn' }), 'utf-8'));
+      await interceptor.onUpstreamResponse!(context, upstream, tools);
+
+      await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
+        context
+      );
+
+      expect(isClassifierUsageRecorded).not.toHaveBeenCalled();
+      expect(buildClassifierUsageEvent).not.toHaveBeenCalled();
+      expect(holdPendingClassifierUsage).not.toHaveBeenCalled();
+      expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+    });
+
+    it('(o) an SSO launch whose owner never resolved (no analyticsDestination/analyticsKey) keeps the old root-spool, cwd-gated behaviour', async () => {
+      vi.mocked(resolveSessionCwd).mockResolvedValue(undefined);
+      const plugin = new ClaudeClassifierUsagePlugin();
+      const interceptor: ProxyInterceptor = await plugin.createInterceptor(createPluginContext('ai-run-sso', {}));
+      vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+      const requestBody = Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8');
+      const context = createProxyContext(
+        { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+        requestBody,
+        'req-o'
+      );
+      await interceptor.onRequest!(context);
+      const upstream = makeResponse({ 'content-type': 'application/json' });
+      const tools = createTools(Buffer.from(JSON.stringify({ usage: { input_tokens: 1 }, stop_reason: 'end_turn' }), 'utf-8'));
+      await interceptor.onUpstreamResponse!(context, upstream, tools);
+
+      await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
+        context
+      );
+
+      expect(resolveSessionHookFields).toHaveBeenCalledWith('s1', undefined);
+      expect(isClassifierUsageRecorded).toHaveBeenCalledWith('s1', 'req-o', undefined);
+      expect(holdPendingClassifierUsage).toHaveBeenCalledTimes(1);
+      expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+    });
   });
 });
