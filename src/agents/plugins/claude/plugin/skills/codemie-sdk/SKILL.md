@@ -138,12 +138,17 @@ codemie sdk assistants conversations [<id>] [--limit <n>] [--ids <ids-or-links>]
 ```bash
 codemie sdk workflows list [--search <text>] [--projects <name>] [--page <n>] [--per-page <n>] [--json]
 codemie sdk workflows get <id> [--json]
-codemie sdk workflows create --data '<json>' --config '<yaml>' | --config path/to/config.yaml
-codemie sdk workflows update <id> --data '<json>' [--config '<yaml>' | --config path/to/config.yaml]
+codemie sdk workflows create --data '<json>' --config '<yaml>' | --config path/to/config.yaml [--format json]
+codemie sdk workflows update <id> --data '<json>' [--config '<yaml>' | --config path/to/config.yaml] [--format json]
+codemie sdk workflows validate --config path/to/config.yaml [--project <name>] [--data '<json>' | --json <file>] [--format json]
 codemie sdk workflows delete <id>
 ```
 
 **Required on create:** `name`, `project`, `mode` (`"Sequential"`), `shared` (boolean), plus `--config` with YAML graph definition
+
+**Validate** dry-runs the YAML without saving. It checks the file as a *new* workflow, so results can differ from `update`. A clean validate does not cover `create`'s category, guardrail, autonomous-mode and access checks. `--config` is required; `--project` is required unless `--data`/`--json` provides `project`. `--json <file>` on `validate` is the metadata file, not the output format; use `--format json` for machine-readable output.
+
+**Exit status:** errors exit `1`; warnings only exit `0`. With `--format json`, stdout contains only the JSON result or report.
 
 ---
 

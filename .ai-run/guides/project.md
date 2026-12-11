@@ -36,7 +36,7 @@
 
 **Status**: configured
 **Adapter**: `gh` CLI (authenticated; repo remote is GitHub).
-**Instructions**: Check current branch state via `gh pr list --head $(git branch --show-current)` and avoid creating duplicate PRs. Follow Conventional Commits and the project Squash-and-Merge default. Create with `gh pr create --title "<type>(<scope>): <subject>" --body "<body>"` using the Body Template below.
+**Instructions**: Check current branch state via `gh pr list --head $(git branch --show-current)` and avoid creating duplicate PRs. Follow Conventional Commits and the project Squash-and-Merge default. Create with `gh pr create --title "<type>(<scope>): <subject>" --body "<body>"` using the Body Template below. Title has no ticket key. Put `Jira: EPMCDME-<ID>` in the body.
 
 ## Complexity Scoring
 
