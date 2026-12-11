@@ -117,17 +117,27 @@ describe('CODEMIE_MODEL override at launch', () => {
     expect(status.modelText).toBe(bannerModel(env));
   });
 
-  it.each([
-    ['not set', undefined],
-    ['empty', ''],
-  ])('reports the profile model when CODEMIE_MODEL is %s', async (_name, value) => {
-    if (value !== undefined) process.env.CODEMIE_MODEL = value;
+  it('reports the profile model when CODEMIE_MODEL is not set', async () => {
     const status = await loadStatusConfig(repo);
     const env = await launch(repo);
 
     expect(env).toMatchObject({ CODEMIE_MODEL_SOURCE: 'default', CODEMIE_MODEL_ENV_ORIGIN: '', CODEMIE_PROFILE_MODEL: '' });
     expect(bannerModel(env)).toBe(PROFILE_MODEL);
     expect(status.modelText).toBe(PROFILE_MODEL);
+  });
+
+  // EPMCDME-17343: a CODEMIE_MODEL that is set but empty is an invalid model value, not an unset one.
+  it('stops the launch when CODEMIE_MODEL is set but empty', async () => {
+    process.env.CODEMIE_MODEL = '';
+    const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`process.exit(${code})`);
+    }) as never);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(launch(repo)).rejects.toThrow('process.exit(1)');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(errors.mock.calls.flat().join(' ')).toContain('CODEMIE_MODEL');
   });
 
   it('status from a repo subfolder reads the same .codemie as the launcher', async () => {
