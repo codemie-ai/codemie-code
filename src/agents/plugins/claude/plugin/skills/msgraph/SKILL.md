@@ -94,10 +94,20 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --search "in
 # Read a specific email by ID (copy ID from list output)
 node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --read MESSAGE_ID
 
-# Send an email
+# Send a new email
 node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --send recipient@example.com --subject "Hello" --body "Message text"
 
-# Create a draft (saved to Drafts, never sent) with optional attachments
+# Reply to the sender only
+node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --reply MESSAGE_ID --body "Thanks, noted."
+
+# Reply to everyone in the thread recipients of that message (To/Cc)
+node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --reply-all MESSAGE_ID --body "Thanks all — here's the update."
+
+# Create a reply-all draft with attachments and optional HTML body
+# Files under 3 MB are attached directly, larger ones (up to 150 MB) via an upload session
+node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --reply-all-draft MESSAGE_ID --body-file reply.html --html --attach report.pdf,data.xlsx
+
+# Create a new draft (saved to Drafts, never sent) with optional attachments
 # --to/--cc/--bcc and --attach take comma-separated lists; use --html (or a .html --body-file) for an HTML body
 # Files under 3 MB are attached directly, larger ones (up to 150 MB) via an upload session
 node ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js emails --draft --to a@example.com,b@example.com --cc c@example.com --subject "Report" --body-file body.html --attach report.pdf,data.xlsx
