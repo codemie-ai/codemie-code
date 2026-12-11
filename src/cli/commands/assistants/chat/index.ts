@@ -12,11 +12,12 @@ import { type CodeMieClient, type FileToUpload } from 'codemie-sdk';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { StorageScope } from '@/env/types.js';
-import { createErrorContext, formatErrorForUser } from '@/utils/errors.js';
+import { ConfigurationError, createErrorContext, formatErrorForUser } from '@/utils/errors.js';
 import { getAuthenticatedClient, promptReauthentication } from '@/utils/auth.js';
+import { readMessageFile, readMessageStdin } from '@/utils/message-input.js';
 import { AuthMethod, ProviderName } from '@/providers/core/types.js';
 import type { CodemieAssistant, CodeMieConfigOptions } from '@/env/types.js';
-import { ROLES, MESSAGES, type HistoryMessage } from '../constants.js';
+import { ROLES, MESSAGES, MESSAGE_INPUT_MAX_BYTES, type HistoryMessage } from '../constants.js';
 import { loadConversationHistory } from './historyLoader.js';
 import { appendConversationTurn } from './historyPersister.js';
 import { isExitCommand, enableVerboseMode } from './utils.js';
@@ -26,6 +27,12 @@ import { detectCodexFileUploads } from './codexUploadsDetector.js';
 
 /** Assistant label color */
 const ASSISTANT_LABEL_COLOR = [177, 185, 249] as const;
+
+/** Positional marker that reads the message from stdin */
+const STDIN_MARKER = '-';
+
+/** Stdin is abandoned after this long with no data */
+const STDIN_IDLE_TIMEOUT_MS = 30_000;
 
 /**
  * Create assistants chat command
@@ -40,9 +47,10 @@ export function createAssistantsChatCommand(): Command {
     .option('-v, --verbose', MESSAGES.SHARED.OPTION_VERBOSE)
     .option('--conversation-id <id>', 'Conversation ID for maintaining context across calls')
     .option('--load-history', 'Load conversation history from previous sessions (default: true)', true)
-    .option('-f, --file <path>', 'File path to upload (can be used multiple times)', (value: string, previous: string[]) => {
+    .option('-f, --file <path>', MESSAGES.CHAT.OPTION_FILE, (value: string, previous: string[]) => {
       return previous ? [...previous, value] : [value];
     }, [] as string[])
+    .option('--message-file <path>', MESSAGES.CHAT.OPTION_MESSAGE_FILE)
     .option('--jwt-token <token>', 'JWT bearer token for authentication (bypasses SSO)')
     .action(async (
       assistantId: string | undefined,
@@ -54,7 +62,8 @@ export function createAssistantsChatCommand(): Command {
       }
 
       try {
-        await chatWithAssistant(assistantId, message, options);
+        const source = await resolveMessage(assistantId, message, options);
+        await chatWithAssistant(source.assistantId, source.message, options);
       } catch (error: unknown) {
         const context = createErrorContext(error);
         logger.error('Failed to chat with assistant', context);
@@ -64,6 +73,46 @@ export function createAssistantsChatCommand(): Command {
     });
 
   return command;
+}
+
+/**
+ * Resolve the message text from --message-file, stdin (`-`) or the literal argument.
+ * Runs before any config or network work, so a bad source fails fast with exit 1.
+ */
+async function resolveMessage(
+  assistantId: string | undefined,
+  message: string | undefined,
+  options: ChatCommandOptions
+): Promise<{ assistantId: string | undefined; message: string | undefined }> {
+  const messageFile = options.messageFile;
+
+  if (messageFile !== undefined && message !== undefined) {
+    throw new ConfigurationError(MESSAGES.CHAT.ERROR_MESSAGE_FILE_WITH_MESSAGE);
+  }
+
+  const readsFromSource =
+    messageFile !== undefined || message === STDIN_MARKER || assistantId === STDIN_MARKER;
+  if (!readsFromSource) {
+    return { assistantId, message };
+  }
+
+  if (!assistantId || assistantId === STDIN_MARKER) {
+    throw new ConfigurationError(MESSAGES.CHAT.ERROR_MESSAGE_SOURCE_NEEDS_ASSISTANT);
+  }
+
+  const text = messageFile !== undefined
+    ? await readMessageFile(messageFile, MESSAGE_INPUT_MAX_BYTES)
+    : await readMessageStdin({
+        maxBytes: MESSAGE_INPUT_MAX_BYTES,
+        idleTimeoutMs: STDIN_IDLE_TIMEOUT_MS,
+        isTTY: Boolean(process.stdin.isTTY),
+      });
+
+  if (text.trim().length === 0) {
+    throw new ConfigurationError(MESSAGES.CHAT.ERROR_MESSAGE_EMPTY);
+  }
+
+  return { assistantId, message: text };
 }
 
 /**
