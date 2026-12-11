@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+## [0.17.8] - 2026-12-11
+
 ### Added
 
 - A team with no CodeMie backend can gather the proxy's analytics with no login: `codemie analytics sync install` makes the local folder the destination of the machine's background proxy when it sets up at least one of Claude Code, Copilot CLI and Copilot Chat, a local proxy stores finished sessions under `~/.codemie/analytics/sessions/` as OTLP JSON lines, and the daily job delivers them as `codemie-analytics-<email slug>-<8 hex>-<UTC date>.otlp.jsonl.gz` — in parts of at most 50 MB — beside the JSON report. A CodeMie profile on the machine is no obstacle, and a launcher on a CodeMie profile goes on sending to its project ([docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#the-local-folder))
@@ -27,6 +29,7 @@ All notable changes to this project are documented in this file, following [Keep
 - `codemie analytics sync uninstall` finds the scheduled job by its command when the sync settings are lost, whatever the job's name, and its summary names what it removed: each job, the settings, or that no job was found
 - `codemie analytics sync uninstall` no longer reports a scheduled job as removed when the OS refused to stop it: the summary names the job as not removed with the OS's message and the command exits 1; only the names of the jobs left or not checked stay in the sync settings file, so running the uninstall again finds them, and `codemie analytics sync install` over such a job stops and asks to run the uninstall again
 - `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
+- `npm install -g @codemieai/code` no longer prints `ERESOLVE overriding peer dependency` warnings for `quickjs-wasi`, and the PAC (system proxy auto-config) evaluation runs on the `quickjs-wasi` version `pac-resolver` asks for
 
 ## [0.17.7] - 2026-12-09
 
