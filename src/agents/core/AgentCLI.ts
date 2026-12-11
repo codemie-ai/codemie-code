@@ -481,6 +481,12 @@ export class AgentCLI {
         : ConfigLoader.modelResolutionOf(config)?.envModelUsed
           ? 'env'
           : 'default';
+      // A provider whose exportEnvVars blanks CODEMIE_MODEL (anthropic-subscription defers to
+      // Claude's own defaults) would drop a model typed with --model: the flag is consumed here,
+      // so nothing else forwards it to the agent. An explicit choice wins over that blank.
+      if (typeof options.model === 'string' && options.model) {
+        providerEnv.CODEMIE_MODEL = options.model;
+      }
       // Always set, so a nested launch never inherits a stale override marker for the banner.
       const envModelShown = providerEnv.CODEMIE_MODEL_SOURCE === 'env' && Boolean(providerEnv.CODEMIE_MODEL);
       providerEnv[MODEL_ENV_ORIGIN_ENV] = envModelShown ? (resolveModelEnvOrigin(process.env) ?? '') : '';
