@@ -49,6 +49,23 @@ codemie profile refresh
 codemie profile logout
 ```
 
+### Signing In over SSH or from a Container
+
+After you sign in, the browser returns to a callback server that the CLI runs on a random
+`localhost` port. When the CLI runs on another machine (over SSH) or inside a Docker container,
+the browser cannot reach that server and shows a connection error instead. You can finish the
+sign-in without forwarding any port:
+
+1. Run `codemie profile login` (or `codemie setup`) in a terminal.
+2. Open the URL the CLI prints in your local browser and sign in.
+3. When the browser shows the connection error, copy the full URL from its address bar.
+4. Paste it into the terminal where the CLI is waiting and press Enter.
+
+The CLI accepts the pasted URL until the sign-in times out, and asks again if what you paste is not
+a valid callback URL. The URL carries your session, so do not share it or paste it anywhere else.
+Pasting needs an interactive terminal; see
+[Non-Interactive Environments](#non-interactive-environments-ciautomation) otherwise.
+
 ## Token Management
 
 SSO tokens are automatically managed, but you can control them manually:
@@ -330,6 +347,24 @@ Two deliberate limits of this store:
 - **POSIX-only protection.** The `0700`/`0600` modes and the machine-bound key protect the files on Linux and macOS. On Windows `chmod` is largely a no-op, so the files rely on the ACLs of your user profile.
 
 Several proxies for the same server can share one login file. When the server refuses a refresh token, the proxy reads the file again before giving up: if a sibling process has already rotated the refresh token and saved the new one, the proxy adopts that login (with its own client registration) instead of discarding it. It renews at most once with the adopted login, and only if the adopted access token needs it.
+
+### Authorizing over SSH or from a Container
+
+The proxy runs over stdio, so it cannot ask you to paste anything. When the browser cannot reach
+its callback server (the CLI runs over SSH or inside a Docker container), finish the login from a
+second terminal on the same machine:
+
+1. Start the client with a longer MCP startup timeout, since Claude Code gives up on a server after
+   30 seconds by default: `MCP_TIMEOUT=180000 claude`.
+2. Use the MCP server so that it asks for a login.
+3. In another terminal, run `codemie mcp-auth`. It prints the authorization URL of each login that
+   is waiting.
+4. Open that URL in your local browser and sign in. When the browser shows a connection error,
+   copy the full URL from its address bar, paste it and press Enter.
+
+You can also pass the URL as an argument (`codemie mcp-auth '<callback-url>'`), for example from a
+non-interactive shell. The command only sends the URL to a callback server that a running proxy is
+waiting on, and the login must finish before the callback server's 2-minute timeout.
 
 ### SSO Integration
 
