@@ -171,4 +171,23 @@ describe('claude-classifier-usage.pending', () => {
   it('test 9: hasPendingClassifierUsage for a session with nothing held is false, synchronously', () => {
     expect(hasPendingClassifierUsage('s9-never-held')).toBe(false);
   });
+
+  it('test 10: two concurrent resolution attempts for the same session never both forward the same entry', async () => {
+    const event1 = { foo: 'bar' };
+    holdPendingClassifierUsage('s10', 'req_1', event1);
+
+    vi.mocked(resolveSessionCwd).mockResolvedValue('/a');
+    vi.mocked(listHookRecords).mockResolvedValue([]);
+    vi.mocked(evaluateClaudeAnalyticsGate).mockResolvedValue({ tracked: true, reason: 'tracked' });
+    vi.mocked(isClassifierUsageRecorded).mockResolvedValue(false);
+
+    await Promise.all([
+      resolvePendingClassifierUsageForSession('s10'),
+      resolvePendingClassifierUsageForSession('s10'),
+    ]);
+
+    expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
+    expect(forwardOtlpEventsToSpool).toHaveBeenCalledWith([event1], CLAUDE_CODE_OTLP_AGENT_NAME);
+    expect(hasPendingClassifierUsage('s10')).toBe(false);
+  });
 });

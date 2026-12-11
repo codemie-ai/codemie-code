@@ -388,6 +388,72 @@ describe('ClaudeClassifierUsagePlugin', () => {
     expect(buildClassifierUsageEvent).not.toHaveBeenCalled();
   });
 
+  it('(j) an SSE error event completes the call and marks it as an api error, still forwarding the record', async () => {
+    const plugin = new ClaudeClassifierUsagePlugin();
+    const interceptor: ProxyInterceptor = await plugin.createInterceptor(createPluginContext());
+    vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+    const requestBody = Buffer.from(JSON.stringify({ model: 'requested-model' }), 'utf-8');
+    const context = createProxyContext(
+      { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+      requestBody,
+      'req-j'
+    );
+    await interceptor.onRequest!(context);
+
+    const upstream = makeResponse({ 'content-type': 'text/event-stream' });
+    const tools = createTools();
+    await interceptor.onUpstreamResponse!(context, upstream, tools);
+
+    const chunk1 = Buffer.from(
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}\n\n',
+      'utf-8'
+    );
+    const chunk2 = Buffer.from(
+      'data: {"type":"error","error":{"type":"overloaded_error","message":"boom"}}\n\n',
+      'utf-8'
+    );
+    await interceptor.onResponseChunk!(context, chunk1);
+    await interceptor.onResponseChunk!(context, chunk2);
+
+    expect(context.metadata.classifierUsageComplete).toBe(true);
+
+    await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
+      context
+    );
+
+    expect(buildClassifierUsageEvent).toHaveBeenCalledWith(expect.objectContaining({ isApiError: true }));
+    expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
+  });
+
+  it('(k) the immediate (cwd-already-resolvable) path never forwards when the consent gate marks the session untracked', async () => {
+    vi.mocked(evaluateClaudeAnalyticsGate).mockResolvedValue({ tracked: false, reason: 'not-in-allowlist' });
+    const plugin = new ClaudeClassifierUsagePlugin();
+    const interceptor: ProxyInterceptor = await plugin.createInterceptor(createPluginContext());
+    vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+    const requestBody = Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8');
+    const context = createProxyContext(
+      { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+      requestBody,
+      'req-k'
+    );
+    await interceptor.onRequest!(context);
+
+    const upstream = makeResponse({ 'content-type': 'application/json' });
+    const tools = createTools(
+      Buffer.from(JSON.stringify({ usage: { input_tokens: 1 }, stop_reason: 'end_turn' }), 'utf-8')
+    );
+    await interceptor.onUpstreamResponse!(context, upstream, tools);
+
+    await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
+      context
+    );
+
+    expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+    expect(holdPendingClassifierUsage).not.toHaveBeenCalled();
+  });
+
   it('(i) re-triggers pending resolution for ANY request in a session with something pending, not only classifier ones', async () => {
     vi.mocked(hasPendingClassifierUsage).mockImplementation((sessionId: string) => sessionId === 's1');
     vi.mocked(isClassifierRequest).mockReturnValue(false);

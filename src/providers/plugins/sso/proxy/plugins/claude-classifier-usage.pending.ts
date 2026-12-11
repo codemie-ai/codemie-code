@@ -89,8 +89,13 @@ export async function resolvePendingClassifierUsageForSession(sessionId: string)
   for (const key of keys) {
     const entry = pending.get(key);
     if (!entry) {
-      continue; // already removed by a previous iteration/caller
+      continue; // already claimed and removed by a concurrent or previous resolution attempt
     }
+
+    // Claim the entry synchronously, before any `await` below: this runs to completion in the
+    // same microtask as the `pending.get` above, so a concurrent resolution attempt for the same
+    // key can never observe it here and race past the idempotency check together (AR-5/AC3).
+    pending.delete(key);
 
     invalidateSessionHookFieldsCache(sessionId);
 
@@ -99,31 +104,28 @@ export async function resolvePendingClassifierUsageForSession(sessionId: string)
     const isTooOld = Date.now() - entry.heldAt > PENDING_MAX_AGE_MS;
 
     if (hasSessionEnd || isTooOld) {
-      pending.delete(key);
-      continue;
+      continue; // fail-closed drop — already removed above
     }
 
     const cwd = await resolveSessionCwd(sessionId);
     if (typeof cwd !== 'string' || cwd.length === 0) {
-      // Still unresolved — leave the entry queued for a future resolution attempt.
+      // Still unresolved — put the claimed entry back for a future resolution attempt.
+      pending.set(key, entry);
       continue;
     }
 
     const gateDecision = await evaluateClaudeAnalyticsGate(cwd);
     if (!gateDecision.tracked) {
-      pending.delete(key);
-      continue;
+      continue; // dropped — already removed above
     }
 
     const [, requestId] = splitPendingKey(key);
     const alreadyRecorded = await isClassifierUsageRecorded(sessionId, requestId);
     if (alreadyRecorded) {
-      pending.delete(key);
-      continue;
+      continue; // dropped — already removed above
     }
 
     await forwardOtlpEventsToSpool([entry.event], CLAUDE_CODE_OTLP_AGENT_NAME);
-    pending.delete(key);
   }
 }
 

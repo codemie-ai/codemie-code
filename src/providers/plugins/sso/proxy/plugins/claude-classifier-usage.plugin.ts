@@ -264,6 +264,16 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
 
       if (event.type === 'message_stop') {
         context.metadata.classifierUsageComplete = true;
+        continue;
+      }
+
+      if (event.type === 'error') {
+        // Anthropic's streaming API can emit a mid-stream error instead of message_stop; this
+        // call is still billed, so it must still be finalized (with the error flag set) instead
+        // of silently dropped.
+        context.metadata.classifierIsApiError = true;
+        context.metadata.classifierUsageComplete = true;
+        continue;
       }
     }
 
