@@ -65,7 +65,7 @@ Copy the plugin to Claude's plugin directory:
 
 ```bash
 # Copy from CodeMie CLI installation
-cp -r ~/.codemie/node_modules/@codemieai/cli/src/agents/plugins/claude/plugin \
+cp -r ~/.codemie/node_modules/@codemieai/code/src/agents/plugins/claude/plugin \
      ~/.claude/plugins/codemie
 
 # Or if using npm link during development
