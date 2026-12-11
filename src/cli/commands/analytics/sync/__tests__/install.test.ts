@@ -888,6 +888,7 @@ describe('runInstall — over a job a refused uninstall left', () => {
       expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
       expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
       expect(harness.deleteSettings).not.toHaveBeenCalled();
+      expect(harness.printed).not.toContain(KEPT_AGAIN);
     } finally {
       vi.unstubAllEnvs();
     }

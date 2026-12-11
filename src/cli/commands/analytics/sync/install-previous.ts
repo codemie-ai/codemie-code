@@ -90,8 +90,8 @@ async function putBackSettings(deps: InstallDeps, settingsRaw: string | null): P
  * schedule — then tells the developer which state the machine is in. The jobs are registered
  * as the CLI's own, from the restored settings: a standalone collector's settings are
  * collector-compatible, so its daily delivery carries on. A name-only file left by a refused
- * uninstall is put back with nothing registered, and the developer is told to run the
- * uninstall again; when this install removed every job it kept (`keptRemoved`), the file is
+ * uninstall is put back with nothing registered, and, when one of its names is this home's,
+ * the developer is told to run the uninstall again; when this install removed every job it kept (`keptRemoved`), the file is
  * deleted instead, as with no previous settings.
  */
 export async function restorePreviousInstall(
@@ -107,6 +107,8 @@ export async function restorePreviousInstall(
   if (!(await putBackSettings(deps, settingsRaw))) return;
 
   if (isNameOnlySettings(settingsRaw)) {
+    // A file whose names are all another home's jobs asks nothing of this home's uninstall.
+    if (previous.kept.length === 0) return;
     deps.print(
       storedTaskNames(settingsRaw).length > 1
         ? "The sync settings file keeps the jobs' names again; run `codemie analytics sync uninstall` to remove the jobs."
