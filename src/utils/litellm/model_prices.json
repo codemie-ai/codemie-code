@@ -4621,7 +4621,7 @@
 "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-ultrafast":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_read_input_token_cost":5e-7,"mode":"chat"},
 "databricks/databricks-gemini-nano-banana-2-1":{"input_cost_per_token":0.00000187502,"output_cost_per_token":0.00000937503,"cache_read_input_token_cost":1.8753e-7,"cache_creation_input_token_cost":0.00000187502,"mode":"chat"},
 "databricks/system.ai.gemini-4-neon":{"input_cost_per_token":0.00000374997,"output_cost_per_token":0.00001874999,"cache_read_input_token_cost":1.8753e-7,"cache_creation_input_token_cost":0.00000374997,"mode":"chat"},
-"databricks/databricks-kimi-k3-1-pro-fast":{"input_cost_per_token":0.00000199997,"output_cost_per_token":0.00000999999,"cache_read_input_token_cost":1.9999e-7,"cache_creation_input_token_cost":0.00000199997,"mode":"chat"},
+"databricks/databricks-kimi-k3-1-pro-fast":{"input_cost_per_token":0.00000399994,"output_cost_per_token":0.00001999998,"cache_read_input_token_cost":3.9998e-7,"cache_creation_input_token_cost":0.00000399994,"mode":"chat"},
 "fireworks_ai/accounts/fireworks/models/inkling-2-mini":{"input_cost_per_token":1.5e-7,"output_cost_per_token":5e-7,"cache_read_input_token_cost":1.5e-8,"mode":"chat"},
 "global.amazon.ergo-1.0":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000003,"cache_read_input_token_cost":3e-8,"cache_creation_input_token_cost":0.00000125,"mode":"chat"},
 "us.amazon.ergo-1.0":{"input_cost_per_token":0.0000011,"output_cost_per_token":0.0000033,"cache_read_input_token_cost":3.3e-8,"cache_creation_input_token_cost":0.000001375,"mode":"chat"},
@@ -4654,5 +4654,6 @@
 "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-spot":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000005,"cache_read_input_token_cost":1e-7,"mode":"chat"},
 "fireworks_ai/accounts/fireworks/routers/qwen4-max-spot":{"input_cost_per_token":7.5e-7,"output_cost_per_token":0.00000225,"cache_read_input_token_cost":3.75e-8,"mode":"chat"},
 "fireworks_ai/accounts/fireworks/routers/hy4-flash-spot":{"input_cost_per_token":3.5e-8,"output_cost_per_token":1.405e-7,"cache_read_input_token_cost":1.5e-9,"mode":"chat"},
-"fireworks_ai/accounts/fireworks/routers/inkling-2-mini-spot":{"input_cost_per_token":7.5e-8,"output_cost_per_token":2.5e-7,"cache_read_input_token_cost":7.5e-9,"mode":"chat"}
+"fireworks_ai/accounts/fireworks/routers/inkling-2-mini-spot":{"input_cost_per_token":7.5e-8,"output_cost_per_token":2.5e-7,"cache_read_input_token_cost":7.5e-9,"mode":"chat"},
+"together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1017-spot":{"input_cost_per_token":2e-7,"output_cost_per_token":8e-7,"cache_read_input_token_cost":4e-9,"mode":"chat"}
 }
