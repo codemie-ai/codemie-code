@@ -15,6 +15,8 @@ import { buildUsageRequestEvent } from '@/agents/plugins/claude-code-otlp/transc
 import type { OpenUsageRequest } from '@/agents/plugins/claude-code-otlp/transcript/parse-state.js';
 import { stableEventId, TEMPLATE_FIELDS } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.usage.js';
 import { listHookRecords } from './otlp-spool/copilot-usage-spool.js';
+import { withSessionSegment } from './otlp-spool/session-destination.js';
+import type { SessionAnalyticsDestination } from '../proxy-types.js';
 
 export interface BuildClassifierUsageEventInput {
   sessionId: string;
@@ -105,10 +107,15 @@ export function buildClassifierUsageEvent(input: BuildClassifierUsageEventInput)
  * Check whether a classifier-usage record for the given session and request_id
  * has already been recorded. Checks for `is_classifier_call: true` marker,
  * never bare event type, so an ordinary unmarked usage record is never mistaken
- * for an already-recorded classifier call (AR-5).
+ * for an already-recorded classifier call (AR-5). Reads the session's own spool segment when
+ * `destination` is given — a session proxy's own (EPMCDME-18309, #956); the root spool otherwise.
  */
-export async function isClassifierUsageRecorded(sessionId: string, requestId: string): Promise<boolean> {
-  const records = await listHookRecords(sessionId);
+export async function isClassifierUsageRecorded(
+  sessionId: string,
+  requestId: string,
+  destination?: SessionAnalyticsDestination
+): Promise<boolean> {
+  const records = await withSessionSegment(sessionId, destination, () => listHookRecords(sessionId));
   return records.some(
     (r) => r.type === 'agent.usage.request' && r.is_classifier_call === true && r.request_id === requestId
   );

@@ -1,4 +1,6 @@
 import { listHookRecords } from './otlp-spool/copilot-usage-spool.js';
+import { withSessionSegment } from './otlp-spool/session-destination.js';
+import type { SessionAnalyticsDestination } from '../proxy-types.js';
 import { TEMPLATE_FIELDS } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.usage.js';
 
 const CACHE_TTL_MS = 2000;
@@ -42,11 +44,14 @@ export function mergeHookRecordFields(events: Record<string, unknown>[]): Record
 /**
  * This process's short-lived cached merge for sessionId.
  * On cache hit (within TTL), returns the cached entry.
- * On cache miss or stale entry, calls listHookRecords, merges via mergeHookRecordFields,
- * caches the result (even undefined), and returns it.
+ * On cache miss or stale entry, reads the session's hooks spool — inside `destination`'s segment
+ * when the session proxy carries one (EPMCDME-18309, #956 made the daemon's shared spool obsolete
+ * for a session-proxy launch; `undefined` keeps the old root-spool read), merges via
+ * mergeHookRecordFields, caches the result (even undefined), and returns it.
  */
 export async function resolveSessionHookFields(
-  sessionId: string
+  sessionId: string,
+  destination?: SessionAnalyticsDestination
 ): Promise<Record<string, unknown> | undefined> {
   const now = Date.now();
   const cached = cache.get(sessionId);
@@ -55,8 +60,8 @@ export async function resolveSessionHookFields(
     return cached.fields;
   }
 
-  // Cache miss or stale; re-read from disk
-  const records = await listHookRecords(sessionId);
+  // Cache miss or stale; re-read from disk, in the session's own segment when it has one.
+  const records = await withSessionSegment(sessionId, destination, () => listHookRecords(sessionId));
   const fields = records.length > 0 ? mergeHookRecordFields(records) : undefined;
 
   // Cache the result (even undefined)
@@ -66,10 +71,10 @@ export async function resolveSessionHookFields(
 }
 
 /**
- * Returns (await resolveSessionHookFields(sessionId))?.cwd if it's a non-empty string, else undefined.
+ * Returns (await resolveSessionHookFields(sessionId, destination))?.cwd if it's a non-empty string, else undefined.
  */
-export async function resolveSessionCwd(sessionId: string): Promise<string | undefined> {
-  const fields = await resolveSessionHookFields(sessionId);
+export async function resolveSessionCwd(sessionId: string, destination?: SessionAnalyticsDestination): Promise<string | undefined> {
+  const fields = await resolveSessionHookFields(sessionId, destination);
   const cwd = fields?.cwd;
   if (typeof cwd === 'string' && cwd.length > 0) {
     return cwd;
