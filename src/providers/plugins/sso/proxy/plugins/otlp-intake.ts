@@ -10,8 +10,8 @@ import { isSafeSessionId } from '@/agents/core/session-id.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { maskOtlpJson } from './otlp-json-masking.js';
-import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
-import { claimSessionDestination } from './otlp-spool/session-destination.js';
+import { OTEL_JSON_STREAM_BY_SIGNAL } from './otlp-spool/spool-paths.js';
+import { claimSessionDestination, withSessionSegment } from './otlp-spool/session-destination.js';
 import { appendSpool } from './otlp-spool/spool-io.js';
 import type { OtlpHookBatchRequest, OtlpHookSpoolData } from './otlp.plugin.js';
 import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
@@ -200,14 +200,7 @@ class SpoolIntake implements OtlpIntake {
    * otherwise at the spool root.
    */
   private async inSessionSegment<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const session = this.parts.sessionAnalytics;
-    if (!session) return fn();
-    // The id may come from a request body and names a file: one that is not a safe file name is refused here, whatever
-    // the caller checked.
-    if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
-    const destination = await claimSessionDestination(sessionId, session.destination);
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
-    return withSpoolSegment(spoolSegment(destination), fn);
+    return withSessionSegment(sessionId, this.parts.sessionAnalytics?.destination, fn);
   }
 
   /**
