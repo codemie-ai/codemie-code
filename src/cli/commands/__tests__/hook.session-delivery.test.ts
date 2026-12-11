@@ -2180,6 +2180,8 @@ describe('SessionEnd inside the agent hook process', () => {
 
 describe('SessionStart source=clear closes the previous generation', () => {
   function clearStart() {
+    // Claude has written the transcript it announces; a missing one leaves the correlation pending
+    writeFileSync(join(home, 'next-transcript.jsonl'), '{"type":"user"}\n');
     return {
       hook_event_name: 'SessionStart',
       session_id: 'claude-native-next',
