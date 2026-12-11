@@ -170,5 +170,36 @@ describe('Claude analytics skill script with a JWT-only SSO login', () => {
     const summaries = summariesRequests();
     expect(summaries).toHaveLength(1);
     expect(summaries[0].authorization).toBe(`Bearer ${token}`);
+    // The stored API path is kept once the origin matches.
+    expect(summaries[0].url.startsWith('/code-assistant-api/v1/analytics/summaries')).toBe(true);
+  });
+
+  it('sends no request anywhere when the stored JWT apiUrl is on another origin than the configured stand', async () => {
+    const stand = await startMockApi();
+    const foreign = await startMockApi();
+    try {
+      const auth = await import('@/providers/plugins/sso/auth/index.js');
+      // A JWT stored under the stand's URL whose apiUrl names a different origin.
+      const stored = await auth.storeSSOAuth(
+        { success: true, apiUrl: `${foreign.origin}/code-assistant-api`, jwt: token },
+        stand.origin
+      );
+      expect(stored?.type).toBe('jwt');
+
+      const env: NodeJS.ProcessEnv = { ...process.env, CODEMIE_HOME: tempHome, CODEMIE_URL: stand.origin };
+      delete env.CODEMIE_API_KEY;
+      const result = await runAnalyticsCli(['summaries'], env, tempHome!);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('No CodeMie credentials found');
+      expect(result.stdout + result.stderr).not.toContain(token);
+      expect(stand.requests).toHaveLength(0);
+      expect(foreign.requests).toHaveLength(0);
+      expect(api!.requests).toHaveLength(0);
+    } finally {
+      await clearSSOAuth?.(stand.origin);
+      await stand.close();
+      await foreign.close();
+    }
   });
 });

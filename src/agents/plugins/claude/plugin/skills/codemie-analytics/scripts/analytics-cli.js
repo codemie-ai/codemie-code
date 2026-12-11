@@ -241,16 +241,27 @@ function selectRecord(candidates, now = Date.now()) {
   return live[0] ?? null;
 }
 
-// Reads the per-URL record, falling back to the global record (when given) only when it belongs to the same origin.
-function loadRecord(perUrlFile, globalFile, normalizedBase) {
-  let record = readEncryptedFile(perUrlFile);
-  if (!record && globalFile) {
-    record = readEncryptedFile(globalFile);
-    if (record && record.apiUrl) {
-      if (normalizeToBase(record.apiUrl) !== normalizedBase) record = null;
-    }
+// True when both URLs parse as http(s) and share one origin (scheme, host, port).
+function hasSameHttpOrigin(apiUrl, configuredBase) {
+  if (typeof apiUrl !== 'string') return false;
+  try {
+    const target = new URL(apiUrl);
+    const configured = new URL(configuredBase);
+    const isHttp = (u) => u.protocol === 'http:' || u.protocol === 'https:';
+    return isHttp(target) && isHttp(configured) && target.origin === configured.origin;
+  } catch {
+    return false;
   }
-  return record && typeof record === 'object' ? record : null;
+}
+
+// Reads the per-URL record, then the global one (when given). A record is returned only when its
+// apiUrl is on the configured origin, wherever it was loaded from: the stored path is kept as the
+// request base only after that check, so a stored token is never sent to another origin.
+function loadRecord(perUrlFile, globalFile, normalizedBase) {
+  const onConfiguredOrigin = (r) => r !== null && typeof r === 'object' && hasSameHttpOrigin(r.apiUrl, normalizedBase);
+  let record = readEncryptedFile(perUrlFile);
+  if (!onConfiguredOrigin(record) && globalFile) record = readEncryptedFile(globalFile);
+  return onConfiguredOrigin(record) ? record : null;
 }
 
 // ─── Security helpers ───────────────────────────────────────────────────────
