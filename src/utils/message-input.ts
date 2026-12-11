@@ -30,7 +30,7 @@ export async function readMessageFile(path: string, maxBytes: number): Promise<s
     throw toFileError(error, path);
   }
   if (!info.isFile()) {
-    throw new ConfigurationError(`Message file is not a regular file: ${path}`);
+    throw notRegularFileError(path);
   }
   if (info.size > maxBytes) {
     throw capError(maxBytes);
@@ -60,7 +60,7 @@ export async function readMessageFile(path: string, maxBytes: number): Promise<s
       chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
     }
     logger.debug('Read message file', { path, bytes: total });
-    return Buffer.concat(chunks).toString('utf8');
+    return decodeText(Buffer.concat(chunks));
   } finally {
     await handle.close();
   }
@@ -82,6 +82,15 @@ export function readMessageStdin(opts: ReadMessageStdinOptions): Promise<string>
   }
 
   const stream = opts.stream ?? process.stdin;
+  const closable = stream as NodeJS.ReadableStream & { readableEnded?: boolean; destroyed?: boolean };
+
+  if (closable.readableEnded === true || closable.destroyed === true) {
+    return Promise.reject(
+      new ConfigurationError(
+        'stdin is already closed, so there is no message to read. Pipe the text in, or use --message-file <path>.'
+      )
+    );
+  }
 
   return new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -96,6 +105,7 @@ export function readMessageStdin(opts: ReadMessageStdinOptions): Promise<string>
       stream.off('data', onData);
       stream.off('end', onEnd);
       stream.off('error', onError);
+      stream.off('close', onClose);
     };
 
     const fail = (error: Error): void => {
@@ -131,18 +141,40 @@ export function readMessageStdin(opts: ReadMessageStdinOptions): Promise<string>
     const onEnd = (): void => {
       cleanup();
       logger.debug('Read message from stdin', { bytes: total });
-      resolve(Buffer.concat(chunks).toString('utf8'));
+      resolve(decodeText(Buffer.concat(chunks)));
     };
 
     const onError = (error: Error): void => {
       fail(new ConfigurationError(`Cannot read message from stdin: ${error.message}`));
     };
 
+    // 'close' without a prior 'end' means the producer went away mid-message.
+    // A normal finish removes this listener in onEnd before 'close' is emitted.
+    const onClose = (): void => {
+      fail(
+        new ConfigurationError(
+          'stdin closed before the message was complete. Pipe the text in, or use --message-file <path>.'
+        )
+      );
+    };
+
     stream.on('data', onData);
     stream.on('end', onEnd);
     stream.on('error', onError);
+    stream.on('close', onClose);
     armIdleTimer();
   });
+}
+
+/** Decode UTF-8 and drop a leading byte-order mark that Windows editors and shells add. */
+function decodeText(bytes: Buffer): string {
+  return bytes.toString('utf8').replace(/^\uFEFF/, '');
+}
+
+function notRegularFileError(path: string): ConfigurationError {
+  return new ConfigurationError(
+    `Message file is not a regular file: ${path}. For piped text or process substitution, pipe the text in and use - instead.`
+  );
 }
 
 function capError(maxBytes: number): ConfigurationError {
@@ -160,7 +192,7 @@ function toFileError(error: unknown, path: string): ConfigurationError {
     return new ConfigurationError(`Cannot read message file (permission denied): ${path}`);
   }
   if (code === 'EISDIR') {
-    return new ConfigurationError(`Message file is not a regular file: ${path}`);
+    return notRegularFileError(path);
   }
   const reason = error instanceof Error ? error.message : String(error);
   return new ConfigurationError(`Cannot read message file ${path}: ${reason}`);

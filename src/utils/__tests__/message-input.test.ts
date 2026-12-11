@@ -7,6 +7,7 @@ import { mkdtemp, writeFile, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough } from 'stream';
+import { once } from 'events';
 import { CodeMieError } from '@/utils/errors.js';
 
 async function load(): Promise<typeof import('../message-input.js')> {
@@ -49,6 +50,22 @@ describe('message-input', () => {
       await mkdir(sub);
 
       await expect(readMessageFile(sub, 1024)).rejects.toThrow(/not a regular file/);
+    });
+
+    it('names the stdin marker in the not-a-regular-file error', async () => {
+      const { readMessageFile } = await load();
+      const sub = join(dir, 'another-directory');
+      await mkdir(sub);
+
+      await expect(readMessageFile(sub, 1024)).rejects.toThrow(/use - instead/);
+    });
+
+    it('strips a leading UTF-8 byte-order mark from the text', async () => {
+      const { readMessageFile } = await load();
+      const path = join(dir, 'bom.md');
+      await writeFile(path, '﻿hello', 'utf8');
+
+      await expect(readMessageFile(path, 1024)).resolves.toBe('hello');
     });
 
     it('resolves an empty file to an empty string', async () => {
@@ -183,6 +200,29 @@ describe('message-input', () => {
       stream.end();
 
       await expect(pending).resolves.toBe('€!');
+    });
+
+    it('rejects when the stream closes before it ends', async () => {
+      const { readMessageStdin } = await load();
+      const stream = new PassThrough();
+
+      const pending = readMessageStdin({ maxBytes: 1024, idleTimeoutMs: 30_000, isTTY: false, stream });
+      stream.write('partial');
+      stream.destroy();
+
+      await expect(pending).rejects.toThrow(/closed before/);
+    });
+
+    it('rejects at once when stdin was already closed', async () => {
+      const { readMessageStdin } = await load();
+      const stream = new PassThrough();
+      stream.end();
+      stream.resume();
+      await once(stream, 'end');
+
+      await expect(
+        readMessageStdin({ maxBytes: 1024, idleTimeoutMs: 30_000, isTTY: false, stream })
+      ).rejects.toThrow(/already closed/);
     });
 
     it('rejects with a CodeMieError on a stream error', async () => {

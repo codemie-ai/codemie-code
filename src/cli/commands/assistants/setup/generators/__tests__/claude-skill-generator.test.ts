@@ -113,6 +113,13 @@ describe('Claude Skill Generator', () => {
 			);
 		});
 
+		it('should not leave stray tab indentation in the generated SKILL.md', async () => {
+			await registerClaudeSkill(mockAssistant);
+
+			const content = String(vi.mocked(fs.writeFile).mock.calls[0][1]);
+			expect(content).not.toMatch(/^\t/m);
+		});
+
 		it('should include correct command with assistant ID and conversation id flag', async () => {
 			// Act
 			await registerClaudeSkill(mockAssistant);
