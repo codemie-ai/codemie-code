@@ -51,4 +51,5 @@ Orphaned, not wired into any Vitest project and not referenced elsewhere: `tests
 
 ## Known-failure policy
 
-Not established — no `xfail`/quarantine-style convention was found in the existing suite. `stlc-bug` will ask the first time it needs to keep a failing regression test, and record the answer here.
+- **Policy:** Vitest it.fails(...) for a kept regression test of an open defect: CI stays green, and the test turns red once the fix lands so the marker is removed. The test name carries the reason (known bug: <slug>, per publication.ticket_refs).
+- _Recorded by stlc-bug on 2026-12-11 (profile-status-local-from-home, proxy-connect-ignores-active-profile)._
