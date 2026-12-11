@@ -5,7 +5,17 @@
 export interface SyncReport {
   fileName: string;
   bytes: Buffer;
+  /** Media type of `bytes`, as a target labels the delivered file; absent: `application/json`. */
+  contentType?: string;
 }
+
+/**
+ * The files of one run for one target, in delivery order. `notBuilt` names a whole part of the run — the OTLP files or
+ * the JSON report — whose builder threw (the run fails, the marker stays); `warning` names a session not read (the
+ * marker stays, the line stays `ok sent`); `leftOut` names what the run leaves out without keeping the marker for it
+ * (named on the run's line; a run that delivers moves the marker when nothing else keeps it).
+ */
+export type SyncFiles = SyncReport[] & { notBuilt?: string; warning?: string; leftOut?: string };
 
 export type IncludeExternalPolicy = 'windows' | 'always' | 'never';
 

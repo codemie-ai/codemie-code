@@ -5,6 +5,7 @@ import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSI
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
 import { resolveCollection } from './shared/analytics-collection/resolve.js';
 import { destinationFromEnv, intakeFromEnv } from './shared/analytics-collection/destination.js';
+import { localSender } from './shared/analytics-collection/local-sender.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -1766,13 +1767,16 @@ export function createHookCommand(): Command {
           // The session proxy's intake (address and per-launch key) is a credential: bound into the sender here, never
           // part of the destination and never handed to the adapter.
           const intake = launch?.source === 'session-proxy' ? intakeFromEnv(process.env) : null;
+          const localIntake = collection.intake;
           await analyticsAgent.processOtlpEvent(otlpInput, {
             ensureOtlpProxy: collection.launcher,
             policy: collection.hookPolicy(),
             ...(launch ? { destination: launch } : { resolveDestination: () => collection.destination() }),
             forwardOtlpEventsToSpool: intake
               ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
-              : forwardOtlpEventsToSpool,
+              : localIntake
+                ? localSender(localIntake)
+                : forwardOtlpEventsToSpool,
           });
           await logger.close();
           process.exitCode = 0;

@@ -47,14 +47,8 @@ import {
 } from './sections.js';
 import { deliverySections } from './delivery-sections.js';
 import { PROXY_DOCTOR_GROUPS } from './groups.js';
-import { analyticsProjectSections } from '../analytics-project-report.js';
-import { projectSessionLines, renderSessionLines } from '../session-lines.js';
-
-/** Every session the queue still holds, one `sessions` line each, with the doctor-only details. Never rejects. */
-async function sessionSections(): Promise<Sections> {
-  const report = await projectSessionLines();
-  return renderSessionLines(report, { doctor: true }).map((message) => ({ id: 'sessions' as const, status: 'info' as const, message }));
-}
+import { projectSessionLines } from '../session-lines.js';
+import { destinationFindings, guardedLocal, withLocalHints } from './destination-sections.js';
 import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from '../flag-list.js';
 
 /**
@@ -69,6 +63,7 @@ import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from '../flag-list.js';
  * - `connectors`: analytics connectors' scope and collection preferences
  * - `cli-path`: an older CodeMie CLI first on PATH
  * - `sessions`: one line per session the queue still holds; a listing, not a verdict
+ * - `local`: the local folder's rows and per-session lines, in place of the project findings and the session lines
  * - `verbose`: a failure while gathering the `--verbose` detail
  */
 export type ProxyDoctorSectionId =
@@ -83,6 +78,7 @@ export type ProxyDoctorSectionId =
   | 'analytics-project'
   | 'cli-path'
   | 'sessions'
+  | 'local'
   | 'verbose';
 
 export interface ProxyDoctorSection extends HealthCheckDetail {
@@ -197,7 +193,7 @@ async function contactDaemon(state: DaemonState): Promise<DaemonContact> {
       }],
     };
   }
-  const running = `Running at ${state.url} (pid ${state.pid}, profile ${state.profile}`;
+  const running = `Running at ${state.url} (pid ${state.pid}, ${state.mode === 'local' ? 'local folder' : `profile ${state.profile}`}`;
   const recorded = recordedHealthIssue(state);
   const daemon: ProxyDoctorSection = state.version
     ? { id: 'daemon', status: 'ok', message: `${running}, version ${state.version})` }
@@ -343,6 +339,8 @@ function dropDuplicateSignIn(sections: Sections): Sections {
 interface FillContext {
   /** The running daemon's state; null when it is stopped. */
   state: DaemonState | null;
+  /** The machine's collection has its own doctor rows: no sign-in, delivery or Claude Desktop group is filled. */
+  local: boolean;
   targets: ClientTargetState[] | null;
   analyticsActive: boolean;
   nothingConnected: boolean;
@@ -354,6 +352,7 @@ interface FillContext {
  */
 function emptyGroupSection(id: ProxyDoctorSectionId, sections: Sections, ctx: FillContext): ProxyDoctorSection | null {
   const { state, nothingConnected } = ctx;
+  if (ctx.local && (id === 'auth' || id === 'delivery' || id === 'desktop')) return null;
   const connectHint = (reason: string, command: string): Pick<ProxyDoctorSection, 'hint'> =>
     nothingConnected ? {} : { hint: renderHint({ reason, command }) };
   switch (id) {
@@ -432,6 +431,7 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
     });
   }
   if (!running) state = null;
+  const local = await guardedLocal(sections);
 
   const [connectors, targets] = await Promise.all([
     collectConnectors(),
@@ -458,7 +458,6 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
     }
     sections.push(...connectorSections(connectors));
     sections.push(...(await guarded('cli-path', 'CLI path', cliPathSections)));
-    sections.push(...(await analyticsProjectSections()), ...(await sessionSections()));
   } else {
     const live = state;
     let verifiedReply: AnalyticsHealthReply | undefined;
@@ -466,20 +465,22 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
       const result = await contactDaemon(live);
       if (!result.verified) return result.sections;
       verifiedReply = result.reply;
+      // The local daemon has no upstream: no sign-in to check.
+      if (local) return result.sections;
       return [...result.sections, ...(await guarded('auth', 'Sign-in', () => authSections(live, result.reply, opts.authProbe)))];
     });
     sections.push(...contact);
     const rest = await Promise.all([
       guarded('clients', 'Clients', () => clientSections(live, targets, connectors, nothingConnected)),
-      analyticsActive ? guarded('delivery', 'Analytics delivery', () => deliverySections(live, verifiedReply, projectSessionLines)) : Promise.resolve([]),
-      guarded('desktop', 'Claude Desktop', () => desktopSections(live)),
+      analyticsActive && !local ? guarded('delivery', 'Analytics delivery', () => deliverySections(live, verifiedReply, projectSessionLines)) : Promise.resolve([]),
+      local ? Promise.resolve([]) : guarded('desktop', 'Claude Desktop', () => desktopSections(live)),
       guarded('claude-code-otlp', 'Claude Code OTLP endpoint', () => claudeOtlpSections(live, claudeScope)),
       Promise.resolve(connectorSections(connectors)),
       guarded('cli-path', 'CLI path', cliPathSections),
     ]);
     for (const group of rest) sections.push(...group);
-    sections.push(...(await analyticsProjectSections()), ...(await sessionSections()));
   }
+  sections.push(...(await destinationFindings(local)));
 
   const report: ProxyDoctorReport = { sections: [], nothingConnected };
   if (opts.verbose) {
@@ -487,7 +488,7 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
     report.verbose = detail.verbose;
     sections.push(...detail.sections);
   }
-  const filled = fillEmptyGroups(dropDuplicateSignIn(sections), { state, targets, analyticsActive, nothingConnected });
-  report.sections = scrubKey(filled, state?.gatewayKey);
+  const filled = fillEmptyGroups(dropDuplicateSignIn(sections), { state, targets, analyticsActive, nothingConnected, local: local !== null });
+  report.sections = scrubKey(local ? withLocalHints(filled) : filled, state?.gatewayKey);
   return report;
 }

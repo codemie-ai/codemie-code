@@ -328,7 +328,8 @@ describe('CoworkEventProducer.run', () => {
     expect(grown[0]).toMatchObject({ message_id: 'msg_synthetic_D' });
     expect(grown[2]).toMatchObject({ event_id: `agent.prompt.submit:${CLI}:00000000-0000-4000-8000-0000000000d1` });
     expect(ended.map((event) => event['event_id'])).toEqual([
-      `agent.session.summary:${CLI}:summary:final:2026-11-10T10:20:05.000Z`,
+      // The summary carries the session's price_meta, whose discriminator ends its id.
+      expect.stringMatching(new RegExp(`^agent\\.session\\.summary:${CLI}:summary:final:2026-11-10T10:20:05\\.000Z:[0-9a-f]{12}$`)),
       `agent.session.end:${CLI}:2026-11-10T10:20:05.000Z`,
     ]);
   });
@@ -350,6 +351,64 @@ describe('CoworkEventProducer.run', () => {
 
     expect(discovered.map((session) => session.agentSessionId).sort()).toEqual([CLI, CLI_2].sort());
     expect(existsSync(join(codemieHome, 'proxy', 'otlp-spool'))).toBe(false);
+  });
+
+  describe('price_meta', () => {
+    const withMeta = (list: WireEvent[]): WireEvent[] => list.filter((event) => event['price_meta'] !== undefined);
+    const usageOf = (list: WireEvent[]): WireEvent[] => list.filter((event) => event['type'] === 'agent.usage.request');
+    const summariesOf = (list: WireEvent[]): WireEvent[] => list.filter((event) => event['type'] === 'agent.session.summary');
+
+    it('puts price_meta on the first usage request and the summary of a session, and nowhere else', async () => {
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      const all = events();
+      const [firstUsage] = usageOf(all);
+      expect(firstUsage['price_meta']).toMatchObject({ version: 1, source: 'litellm', models: expect.any(Object) });
+      expect(Object.keys((firstUsage['price_meta'] as { models: object }).models).length).toBeGreaterThan(0);
+      expect(summariesOf(all)).toHaveLength(1);
+      expect(summariesOf(all)[0]['price_meta']).toMatchObject({ version: 1, source: 'litellm' });
+      expect(withMeta(all).every((event) => ['agent.usage.request', 'agent.session.summary'].includes(String(event['type'])))).toBe(true);
+      // The session introduces its models once: no later usage request, subagent's included, repeats the meta.
+      expect(withMeta(usageOf(all))).toEqual([firstUsage]);
+      expect(String(summariesOf(all)[0]['event_id'])).toMatch(/:[0-9a-f]{12}$/);
+    });
+
+    it('gives a second incremental pass with no new model no usage price_meta, and its summary still carries it', async () => {
+      const producer = newProducer();
+      await settle(producer, LAST_LINE_MS + 20_000);
+      const before = events().length;
+      const firstMeta = summariesOf(events())[0]['price_meta'];
+
+      appendFileSync(mainPath(), userLine('00000000-0000-4000-8000-0000000000e1', '2026-11-10T10:20:00.000Z', 'Another synthetic question'));
+      appendFileSync(mainPath(), assistantLine('00000000-0000-4000-8000-0000000000e2', '2026-11-10T10:20:05.000Z', 'msg_synthetic_E', [{ type: 'text', text: 'Done.' }]));
+      await settle(producer, Date.parse('2026-11-10T10:20:05.000Z') + 60_000);
+
+      const grown = events().slice(before);
+      expect(usageOf(grown)).toHaveLength(1);
+      expect(withMeta(usageOf(grown))).toEqual([]);
+      expect(summariesOf(grown)).toHaveLength(1);
+      expect(summariesOf(grown)[0]['price_meta']).toEqual(firstMeta);
+    });
+
+    it('emits identical event ids and the same meta when the session is read again from its start', async () => {
+      const producer = newProducer();
+      await settle(producer, LAST_LINE_MS + 20_000);
+      const first = events();
+
+      rmSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork.json`));
+      rmSync(join(codemieHome, 'analytics', 'state', `${CLI}.json`), { force: true });
+      await producer.run(LAST_LINE_MS + 40_000);
+
+      const again = events().slice(first.length);
+      const firstIds = first.map((event) => event['event_id']);
+      expect(again.length).toBeGreaterThan(0);
+      expect(again.filter((event) => !firstIds.includes(event['event_id']))).toEqual([]);
+      expect(withMeta(usageOf(again))).toHaveLength(1);
+      expect(summariesOf(again)).toHaveLength(1);
+      const metaOf = (list: WireEvent[]): unknown[] => withMeta(list).map((event) => [event['event_id'], event['price_meta']]);
+      for (const entry of metaOf(again)) expect(metaOf(first)).toContainEqual(entry);
+      expect(summariesOf(again).map((event) => event['event_id'])).toEqual(summariesOf(first).map((event) => event['event_id']));
+    });
   });
 
   it('appends the same event_ids again after the cursor file was deleted', async () => {
@@ -1066,7 +1125,8 @@ describe('CoworkEventProducer while Desktop is not connected', () => {
     expect(grown.map((event) => event['type'])).toEqual(['agent.usage.request', 'agent.session.summary', 'agent.prompt.submit']);
     expect(grown[0]).toMatchObject({ message_id: 'msg_synthetic_D' });
     expect(ended.map((event) => event['event_id'])).toEqual([
-      `agent.session.summary:${CLI}:summary:final:2026-11-10T10:20:05.000Z`,
+      // The summary carries the session's price_meta, whose discriminator ends its id.
+      expect.stringMatching(new RegExp(`^agent\\.session\\.summary:${CLI}:summary:final:2026-11-10T10:20:05\\.000Z:[0-9a-f]{12}$`)),
       `agent.session.end:${CLI}:2026-11-10T10:20:05.000Z`,
     ]);
   });

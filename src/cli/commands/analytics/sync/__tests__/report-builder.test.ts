@@ -8,6 +8,7 @@ import { buildSyncReport } from '../report-builder.js';
 import { dailyWindow } from '../window.js';
 
 const EMAIL = 'Dev.User+tag@example.com';
+const BASE = 'codemie-analytics-dev-user-tag-example-com-1a2b3c4d-2026-10-29';
 
 function delta(sessionId: string, i: number): MetricDelta {
   return {
@@ -86,22 +87,20 @@ describe('buildSyncReport', () => {
     const window = dailyWindow(now, null, 7);
     const source = new StubSource({ rawSessions: [] });
 
-    const report = await buildSyncReport({ source, window, email: EMAIL, includeExternal: false, now });
+    const report = await buildSyncReport({ source, window, email: EMAIL, includeExternal: false, now, baseName: BASE });
 
     expect(report).toBeNull();
   });
 
-  it('builds a daily report with the lowercased, slugged filename and matching meta fields', async () => {
+  it('builds a daily report named <base>.report.json with matching meta fields', async () => {
     const now = new Date('2026-10-29T12:34:56.000Z');
     const window = dailyWindow(now, null, 7);
     const source = new StubSource({ rawSessions: [session('s1')], cost: cost('s1') });
 
-    const report = await buildSyncReport({ source, window, email: EMAIL, includeExternal: false, now });
+    const report = await buildSyncReport({ source, window, email: EMAIL, includeExternal: false, now, baseName: BASE });
 
     expect(report).not.toBeNull();
-    // emailSlug is applied to the lowercased email, so sync filenames never carry mixed case
-    // even though the shared `emailSlug` helper itself is unchanged.
-    expect(report!.fileName).toBe('codemie-analytics-dev-user-tag-example-com-2026-10-29.report.json');
+    expect(report!.fileName).toBe('codemie-analytics-dev-user-tag-example-com-1a2b3c4d-2026-10-29.report.json');
 
     const payload = JSON.parse(report!.bytes.toString('utf-8'));
     expect(payload.meta.userEmail).toBe(EMAIL);

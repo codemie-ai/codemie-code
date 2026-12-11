@@ -1,16 +1,16 @@
 /**
- * How `codemie proxy connect` chooses, confirms, resolves and saves the background destination (its only writer): the
- * profile connect runs on and the destination by value. Choosing and confirming write nothing; `destinationSaver` is
- * the one write, which the caller runs once a target was wired, and only when `changed`.
+ * How `codemie proxy connect` chooses, confirms, resolves and saves the background destination: the profile connect
+ * runs on and the destination by value. Choosing and confirming write nothing; `destinationSaver` is the one write,
+ * which the caller runs once a target was wired, and only when `changed`. Over the local folder the project record is
+ * written by the replacement (`local-replacement.ts`), which `proxy start | restart --profile` run too.
  */
 import chalk from 'chalk';
 import inquirer from 'inquirer';
 import { ConfigLoader } from '@/utils/config.js';
 import { ProviderRegistry } from '@/providers/index.js';
-import { authMaterial, resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
+import { resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
-import { CodeMieUserInfoError, fetchCodeMieUserInfo, projectMembership } from '@/providers/core/codemie-auth-helpers.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { renderHint } from '@/utils/hint.js';
@@ -20,6 +20,7 @@ import { isNonInteractiveEnvironment } from '@/utils/interactive.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { DEPRECATION_REMOVE_ON, deprecate, registerDeprecation, type DeprecationEntry } from '@/cli/deprecation.js';
 import {
+  readBackgroundChoice,
   readStoredDestination,
   sameDestination,
   storedDestinationPath,
@@ -27,9 +28,12 @@ import {
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { readConnectionRecord } from './daemon-manager.js';
+import { recordedProfileDir, type ProfileFoundIn } from './profile-scope.js';
 import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
-import { printPlainNotice } from './session-analytics-notice.js';
+import { checkProjectAccess } from './project-access.js';
+
+export { checkProjectAccess } from './project-access.js';
 
 export type LoadedProfileConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
@@ -85,6 +89,13 @@ export interface ConnectProfileChoice {
   profileSource: ConnectProfileSource;
   /** The stored destination, when one is stored. */
   stored: StoredDestination | null;
+  /**
+   * The folder the recorded profile was loaded from (`profileSource: 'record'`, the profile found), the working folder
+   * included.
+   */
+  profileDir?: string;
+  /** Where the recorded profile was found (`recordedProfileDir`); absent for a profile built from the record. */
+  foundIn?: ProfileFoundIn;
 }
 
 export interface ConnectDestination {
@@ -98,6 +109,7 @@ export interface ConnectDestination {
 }
 
 const DEFAULT_LABEL = 'CodeMie';
+const SSO_PROVIDER = 'ai-run-sso';
 const DEFAULT_COMMAND = 'codemie proxy connect';
 
 /** The names of the SSO-backed profiles the working directory sees (the ones connect can run on). */
@@ -110,9 +122,17 @@ export async function listSsoProfileNames(): Promise<string[]> {
 
 type SsoProxyConfig = { config: LoadedProfileConfig; profileSource: 'explicit' | 'active' };
 
-/** `profileName` as the proxy's profile; throws, naming the SSO-backed profiles to try, when it is not SSO-backed. */
-async function explicitSsoProxyConfig(profileName: string, clientLabel: string, commandExample: string): Promise<SsoProxyConfig> {
-  const explicitConfig = await ConfigLoader.load(process.cwd(), { name: profileName });
+/**
+ * `profileName`, loaded from `profileDir`, as the proxy's profile; throws, naming the SSO-backed profiles to try, when it
+ * is not SSO-backed.
+ */
+async function explicitSsoProxyConfig(
+  profileName: string,
+  clientLabel: string,
+  commandExample: string,
+  profileDir: string = process.cwd()
+): Promise<SsoProxyConfig> {
+  const explicitConfig = await ConfigLoader.load(profileDir, { name: profileName });
   const explicitProvider = ProviderRegistry.getProvider(explicitConfig.provider ?? '');
   if (explicitProvider?.authType === 'sso') return { config: explicitConfig, profileSource: 'explicit' };
 
@@ -161,16 +181,18 @@ async function activeSsoProxyConfig(clientLabel: string, commandExample: string)
 }
 
 /**
- * Resolve an SSO-backed CodeMie profile for the proxy: `profileName`, else the active profile. `commandExample` is the
- * base command echoed back in remediation messages (e.g. `codemie proxy connect --claude-desktop`).
+ * Resolve an SSO-backed CodeMie profile for the proxy: `profileName` (loaded from `profileDir`, the working folder by
+ * default), else the active profile. `commandExample` is the base command echoed back in remediation messages (e.g.
+ * `codemie proxy connect --claude-desktop`).
  */
 export async function resolveSsoProxyConfig(
   profileName: string | undefined,
   clientLabel: string,
-  commandExample: string
+  commandExample: string,
+  profileDir?: string
 ): Promise<SsoProxyConfig> {
   return profileName
-    ? explicitSsoProxyConfig(profileName, clientLabel, commandExample)
+    ? explicitSsoProxyConfig(profileName, clientLabel, commandExample, profileDir)
     : activeSsoProxyConfig(clientLabel, commandExample);
 }
 
@@ -204,10 +226,37 @@ async function promptForProfile(names: string[], commandExample: string): Promis
 }
 
 /**
+ * With no SSO-backed profile on the machine, in a terminal: asks to create one and, on yes, runs the SSO provider
+ * set-up `codemie setup` runs, for a global profile. Whether the set-up ran. A set-up that fails or is cancelled has
+ * shown its own error already: it throws one line that no analytics destination was saved (the set-up may have stored
+ * a login or a profile before it stopped).
+ */
+async function offerSsoProfileSetup(): Promise<boolean> {
+  if (isNonInteractiveEnvironment()) return false;
+  if (!(await confirmReplace('No CodeMie SSO profile was found. Create one now?'))) return false;
+  const setupSteps = ProviderRegistry.getSetupSteps(SSO_PROVIDER);
+  if (!setupSteps) throw new ConfigurationError(`Provider "${SSO_PROVIDER}" does not have setup steps configured`);
+  const { handlePluginSetup } = await import('@/cli/commands/setup.js');
+  try {
+    await handlePluginSetup(SSO_PROVIDER, setupSteps, null, false, 'global');
+  } catch (error) {
+    logger.debug('[connect] SSO profile set-up failed', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    throw new ConfigurationError('The SSO profile set-up did not finish. No analytics destination was saved.');
+  }
+  return true;
+}
+
+/**
  * The profile connect runs on (spec "Choosing it"), before any side effect. An unreadable stored destination refuses
- * here, naming the file. `--profile` wins; else the connection record's profile; else, with a destination stored, the
- * active profile (the destination stays the stored one); else `--yes` takes the active profile with the deprecation
- * notice; else the only SSO-backed profile, or the one picked from a list.
+ * here, naming the file. `--profile` wins; else the connection record's profile — not while the record is the local
+ * folder —, loaded from the folder it resolves in (`recordedProfileDir`); a record's profile found nowhere, with a
+ * destination stored, is built from that destination
+ * (`profileConfigOfRecord`) and the stored destination kept with no request, as with a profile that is found; else, with
+ * a destination stored, the active profile (the destination stays the stored one); else `--yes` takes the active
+ * profile with the deprecation notice; else the only SSO-backed profile, or the one picked from a list. With no
+ * SSO-backed profile and no `--yes`, in a terminal connect offers to create one (`offerSsoProfileSetup`) and goes on
+ * with the profiles as they are after it: the one SSO-backed profile by its name, with a destination stored too (the
+ * active profile may be another one), else as before.
  */
 export async function chooseConnectProfile(opts: ConnectDestinationOptions): Promise<ConnectProfileChoice> {
   const read = await readStoredDestination();
@@ -224,19 +273,31 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
   if (opts.profile) {
     return { ...(await resolveSsoProxyConfig(opts.profile, label, example)), stored };
   }
-  const record = await readConnectionRecord();
+  const record = (await readBackgroundChoice()).kind === 'local-folder' ? null : await readConnectionRecord();
   if (record?.profile) {
-    const { config } = await resolveSsoProxyConfig(record.profile, label, example);
-    return { config, profileSource: 'record', stored };
+    const found = await recordedProfileDir(record.profile);
+    if (stored && !found) {
+      return { config: profileConfigOfRecord(record.profile, stored), profileSource: 'record', stored };
+    }
+    const { config } = await resolveSsoProxyConfig(record.profile, label, example, found?.profileDir);
+    return { config, profileSource: 'record', stored, ...found };
   }
   if (stored) {
+    if (!opts.yes && (await listSsoProfileNames()).length === 0 && (await offerSsoProfileSetup())) {
+      const names = await listSsoProfileNames();
+      if (names.length === 1) {
+        const { config } = await resolveSsoProxyConfig(names[0], label, example);
+        return { config, profileSource: 'only', stored };
+      }
+    }
     return { ...(await resolveSsoProxyConfig(undefined, label, example)), stored };
   }
   if (opts.yes) {
     deprecate(CONNECT_YES_WITHOUT_PROFILE_DEPRECATION);
     return { ...(await resolveSsoProxyConfig(undefined, label, example)), stored };
   }
-  const names = await listSsoProfileNames();
+  let names = await listSsoProfileNames();
+  if (names.length === 0 && (await offerSsoProfileSetup())) names = await listSsoProfileNames();
   if (names.length === 0) {
     return { ...(await resolveSsoProxyConfig(undefined, label, example)), stored };
   }
@@ -246,6 +307,14 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
   }
   const { config } = await resolveSsoProxyConfig(await promptForProfile(names, example), label, example);
   return { config, profileSource: 'chosen', stored };
+}
+
+/**
+ * The SSO profile `name` as the stored destination gives it, for a recorded profile that is gone: provider
+ * `ai-run-sso`, the destination's environment as `baseUrl` and its login address as `codeMieUrl`.
+ */
+export function profileConfigOfRecord(name: string, stored: StoredDestination): LoadedProfileConfig {
+  return { name, provider: SSO_PROVIDER, baseUrl: stored.environmentUrl, codeMieUrl: stored.loginUrl };
 }
 
 /**
@@ -266,14 +335,15 @@ export async function resolveConnectProfile(
  * The destination of `config` by value: its analytics project, and the environment and verified owner of the login at
  * its login address (`codeMieUrl`, else `baseUrl`) — the login the hook and the daemon will find usable for it. The
  * project is the profile's global analytics project (`ConfigLoader.analyticsProjectOf`, the source every other reader
- * uses), never the one a repo-local config of the folder connect runs in resolves. The verified credentials of that
- * login come with it, for the project access check.
+ * uses); a profile with no global analytics project takes the project the working folder resolves for it (the one
+ * `config` holds), saved by value. A profile with no project anywhere stops. The verified credentials of
+ * that login come with it, for the project access check.
  */
 export async function destinationOfProfile(
   config: LoadedProfileConfig
 ): Promise<{ destination: DestinationValue; credentials: SSOAuth }> {
   const name = sanitizeDisplayText(config.name ?? 'default');
-  const project = (await ConfigLoader.analyticsProjectOf(config.name))?.trim();
+  const project = (await ConfigLoader.analyticsProjectOf(config.name))?.trim() || config.codeMieProject?.trim();
   if (!project) {
     throw new ConfigurationError(
       `Profile "${name}" has no CodeMie project, so background sessions have nowhere to be reported. Nothing was saved.\n` +
@@ -294,52 +364,6 @@ export async function destinationOfProfile(
     );
   }
   return { destination: { project, environmentUrl: credentials.apiUrl, owner, loginUrl }, credentials };
-}
-
-/** Short limits, and a redirect (to the sign-in page) answered as a refused login rather than followed. */
-const ACCESS_CHECK_OPTIONS = { timeout: 5000, maxRetries: 0, followRedirects: false };
-
-/** A 401, a 403 or a redirect: the login is expired or refused. */
-function isRefusedLogin(error: unknown): boolean {
-  if (!(error instanceof CodeMieUserInfoError) || error.statusCode === undefined) return false;
-  return error.statusCode === 401 || error.statusCode === 403 || (error.statusCode >= 300 && error.statusCode < 400);
-}
-
-/**
- * Whether the signed-in account of `destination` holds its project, before anything is saved. A project the account
- * does not hold, or a refused login (401, 403, a redirect to the sign-in page), stops connect with how to fix it; a
- * network failure or an answer without the project arrays goes on with one stderr line that access was not checked.
- */
-async function checkProjectAccess(destination: DestinationValue, credentials: SSOAuth): Promise<void> {
-  const project = sanitizeDisplayText(destination.project);
-  const owner = sanitizeDisplayText(destination.owner);
-  const loginUrl = sanitizeDisplayText(destination.loginUrl);
-  let membership: ReturnType<typeof projectMembership>;
-  try {
-    const userInfo = await fetchCodeMieUserInfo(credentials.apiUrl, authMaterial(credentials), ACCESS_CHECK_OPTIONS);
-    membership = projectMembership(userInfo, destination.project);
-  } catch (error) {
-    if (isRefusedLogin(error)) {
-      throw new ConfigurationError(
-        `The login ${owner} at ${loginUrl} was refused, so access to project ${project} cannot be checked. Nothing was saved.\n` +
-        renderHint({ reason: 'Sign in again', command: `codemie profile login --url ${loginUrl}` })
-      );
-    }
-    logger.debug(
-      '[connect] project access not checked',
-      ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) })
-    );
-    membership = 'unknown';
-  }
-  if (membership === 'not_member') {
-    throw new ConfigurationError(
-      `The account ${owner} signed in at ${loginUrl} does not hold project ${project}, so background sessions cannot be reported there. Nothing was saved.\n` +
-      renderHint({ reason: 'Choose a project this account holds', command: 'codemie setup' })
-    );
-  }
-  if (membership === 'unknown') {
-    printPlainNotice(`Project access was not checked: the projects of ${owner} could not be fetched; project ${project} is used as configured.`);
-  }
 }
 
 function describeDestination(d: DestinationValue): string {
@@ -436,8 +460,9 @@ export async function resolveConnectDestination(opts: ConnectDestinationOptions)
 }
 
 /**
- * The one write of the stored destination, for `connectTargets`: the returned function saves `connect.destination` the
- * first time it is called, and only when it `changed` (nothing to save: it does nothing). A failed write is reported
+ * The write of the stored destination for `connectTargets`, which calls it once a target was wired: the returned
+ * function saves `connect.destination` the first time it is called, and only when it `changed` (nothing to save: it
+ * does nothing — over the local folder the replacement wrote the record before any target was wired). A failed write is reported
  * as a failed `Background destination` result in `results` rather than thrown, so the other targets still report.
  */
 export function destinationSaver(connect: ConnectDestination | null | undefined, results: TargetResult[]): () => Promise<void> {

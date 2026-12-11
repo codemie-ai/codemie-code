@@ -5,8 +5,10 @@ import chalk from 'chalk';
 import { createProgram } from './program.js';
 import { FirstTimeExperience } from './first-time.js';
 import { installSystemProxyDispatcher } from '../utils/system-proxy-dispatcher.js';
+import { printLocalNotice } from './commands/shared/analytics-collection/local-notice.js';
 
 installSystemProxyDispatcher();
+printLocalNotice(process.argv, process.stderr);
 const program = createProgram();
 
 // Check for --task option before parsing commands

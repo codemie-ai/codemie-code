@@ -57,7 +57,7 @@ const SESSION: Fields<ReportSessionRecord> = {
   tools: [{ toolName: 'string', totalCalls: 'number', successCount: 'number', failureCount: 'number', successRate: 'number' }],
   skillInvocations: [INVOCATIONS], agentInvocations: [INVOCATIONS], commandInvocations: [INVOCATIONS],
   sessionSource: 'string', tokens: TOKENS, costUSD: 'number', cacheReadCostUSD: 'number',
-  perModelCost: [{ model: 'string', tokens: TOKENS, costUSD: 'number', unpriced: 'boolean', estimated: 'boolean', local: 'boolean' }],
+  perModelCost: [{ model: 'string', tokens: TOKENS, costUSD: 'number', unpriced: 'boolean', estimated: 'boolean', local: 'boolean', partial: 'boolean' }],
   hadLog: 'boolean', agentSessionFile: 'string',
   costSeries: [{ t: 'number', cost: 'number', tokens: 'number' }],
   modelTimeline: [{

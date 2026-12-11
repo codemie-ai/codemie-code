@@ -85,6 +85,10 @@ export interface TranscriptParseState {
   reopenedAt?: number;
   /** A continued session has done work of its own; until then it reports nothing (EPMCDME-16992). */
   continuationActive?: boolean;
+  /** Models already covered by a `price_meta` on a usage request (every model seen, priceable or
+   *  not), so the meta is re-sent only when a pass introduces a new one; absent in a state saved
+   *  before it existed. */
+  priceMetaModels?: string[];
   /** Subagents whose usage is held back until they are told from a skill fork (`fork-skill.ts`);
    *  absent in a state saved before it existed. */
   deferredAgentIds?: string[];
