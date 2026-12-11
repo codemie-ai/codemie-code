@@ -44,7 +44,7 @@ import {
   executeAfterRun
 } from './lifecycle-helpers.js';
 import { redactSecrets } from './config-redaction.js';
-import { extractGeneratedConfig } from './print-config.js';
+import { extractGeneratedConfig, hasUserSuppliedOpenCodeConfig } from './print-config.js';
 import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
 import { VersionWarningStore } from '../../utils/version-warnings.js';
 import { getCurrentCliVersion } from '../../utils/cli-updater.js';
@@ -812,13 +812,17 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // Transform CODEMIE_* → agent-specific env vars (based on envMapping)
     env = this.transformEnvVars(env);
 
+    // Remember whether the user brought their own OpenCode config: beforeRun() overwrites
+    // those channels, and the dry-run print needs to know they existed.
+    const userSuppliedOpenCodeConfig = hasUserSuppliedOpenCodeConfig(env);
+
     // Lifecycle hook: beforeRun (provider-aware)
     // Can override or extend env transformations, setup config files
     env = await executeBeforeRun(this, this.metadata.lifecycle, this.metadata.name, env, this.extractConfig(env));
 
     if (runOptions?.dryRun) {
       try {
-        const generatedConfig = extractGeneratedConfig(env);
+        const generatedConfig = extractGeneratedConfig(env, userSuppliedOpenCodeConfig);
         console.log(JSON.stringify(redactSecrets(generatedConfig), null, 2));
       } finally {
         // setupProxy() (called earlier in this method) may have started a real
