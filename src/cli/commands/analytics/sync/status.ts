@@ -27,7 +27,7 @@ import { loadSyncSettings } from './config-store.js';
 import { lookbackText, webhookHost } from './format.js';
 import { readMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
-import { isNameOnlySettings, readSyncSettingsRaw } from './settings-raw.js';
+import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
 import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
 import type { JobState, Scheduler } from './scheduler/index.js';
@@ -193,19 +193,20 @@ async function printTargets(deps: StatusDeps, settings: SyncSettings, log: strin
 }
 
 /** Prints the status of a machine without settings: the jobs a name-only settings file keeps for this home that are
- * not gone (present, or whose presence cannot be told), else the install hint. */
+ * still there, and those whose presence cannot be told, else the install hint. */
 async function printNotInstalled(deps: StatusDeps, raw: string | null): Promise<void> {
   const left: string[] = [];
-  const kept = isNameOnlySettings(raw) ? await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command()) : [];
-  for (const name of kept) {
-    if ((await deps.schedulerFor(name).exists()) !== 'absent') left.push(name);
+  const unchecked: string[] = [];
+  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command())) {
+    const presence = await deps.schedulerFor(name).exists();
+    if (presence === 'present') left.push(name);
+    else if (presence === 'unknown') unchecked.push(name);
   }
   deps.print('Analytics sync is not installed.');
-  deps.print(
-    left.length > 0
-      ? `  The OS job ${left.join(', ')} was left by an uninstall the OS refused; run \`codemie analytics sync uninstall\` again.`
-      : `  ${new SyncTargetMissingError().message}`
-  );
+  const again = 'run `codemie analytics sync uninstall` again.';
+  if (left.length > 0) deps.print(`  The OS job ${left.join(', ')} was left by an uninstall the OS refused; ${again}`);
+  if (unchecked.length > 0) deps.print(`  The OS job ${unchecked.join(', ')} could not be checked and may still be registered; ${again}`);
+  if (left.length === 0 && unchecked.length === 0) deps.print(`  ${new SyncTargetMissingError().message}`);
 }
 
 /**

@@ -213,7 +213,7 @@ async function replaceJob(deps: InstallDeps, settings: SyncSettings, cmd: JobCom
     return await deps.schedulerFor(newName).register(cmd, settings.at);
   } catch (err) {
     printFailure(deps, err);
-    await restorePreviousInstall(deps, previous, cmd, newName, keptRemoved === previous.kept.length);
+    await restorePreviousInstall(deps, previous, cmd, newName, previous.kept.length > 0 && keptRemoved === previous.kept.length);
     return null;
   }
 }

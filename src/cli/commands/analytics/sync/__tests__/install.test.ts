@@ -847,6 +847,69 @@ describe('runInstall — over a job a refused uninstall left', () => {
     expect(harness.printed).not.toContain(KEPT_AGAIN);
   });
 
+  it("the default-named job running another home's sync over a name-only file: never unregistered", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor, byName } = makeNamedSchedulers({
+        [KEPT]: { unregister: vi.fn(async () => ({ removed: true })) },
+        [DEFAULT_NAME]: { command: vi.fn(async () => theirs) }
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps)).toBe(0);
+      expect(byName.get(KEPT)?.unregister).toHaveBeenCalledTimes(1);
+      expect(byName.get(DEFAULT_NAME)?.unregister).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("every kept name another home's and a register that fails: the file put back, not deleted", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor } = makeNamedSchedulers({
+        [KEPT]: { command: vi.fn(async () => theirs) },
+        [DEFAULT_NAME]: failingRegister()
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+      expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+      expect(harness.deleteSettings).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a name-only file that cannot be put back: one line about the kept names, none about the daily delivery', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => nameOnlyRaw,
+      restoreSettingsRaw: vi.fn(async () => {
+        throw new Error('EACCES: permission denied');
+      })
+    });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+    expect(harness.printed).toContain('The job names kept for the uninstall retry could not be put back: EACCES: permission denied');
+    expect(harness.printed.join('\n')).not.toContain('Daily delivery is stopped');
+  });
+
   it('full settings with a refused removal: the answer is ignored, the install goes on', async () => {
     const { schedulerFor } = makeNamedSchedulers({
       [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }

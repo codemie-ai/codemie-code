@@ -4,7 +4,7 @@
 import { DEFAULT_AT, validateAt } from './config-store.js';
 import type { InstallDeps } from './install.js';
 import { errorMessage } from './redact.js';
-import { defaultSchedulerName, ownedKeptNames, ownedNames, sameSchedulerName } from './scheduler/index.js';
+import { defaultSchedulerName, isOwnedJob, ownedKeptNames, ownedNames, sameSchedulerName } from './scheduler/index.js';
 import type { JobCommand } from './scheduler/index.js';
 import { isNameOnlySettings, storedTaskName, storedTaskNames } from './settings-raw.js';
 
@@ -25,10 +25,10 @@ export interface PreviousInstall {
   kept: string[];
 }
 
-/** The names of this home a name-only file keeps ({@link ownedKeptNames}); a command that cannot be read counts as
- * none. */
+/** The names of this home a name-only file keeps ({@link ownedKeptNames}): a job whose command cannot be read counts as
+ * this home's. */
 export function keptNamesOf(deps: InstallDeps, settingsRaw: string | null): Promise<string[]> {
-  return ownedKeptNames(settingsRaw, (name) => deps.schedulerFor(name).command().catch(() => null));
+  return ownedKeptNames(settingsRaw, (name) => deps.schedulerFor(name).command());
 }
 
 /** Never throws. A name-only file left by a refused uninstall is no install to restore: its names are only removed. */
@@ -37,7 +37,9 @@ export async function snapshotPreviousInstall(deps: InstallDeps): Promise<Previo
   if (isNameOnlySettings(settingsRaw)) {
     const kept = await keptNamesOf(deps, settingsRaw);
     const defaultName = defaultSchedulerName(process.platform);
-    const names = kept.some((name) => sameSchedulerName(name, defaultName, process.platform)) ? kept : [...kept, defaultName];
+    const keptDefault = kept.some((name) => sameSchedulerName(name, defaultName, process.platform));
+    const ownDefault = !keptDefault && isOwnedJob(defaultName, await deps.schedulerFor(defaultName).command());
+    const names = ownDefault ? [...kept, defaultName] : kept;
     return { settingsRaw, jobs: [], names, kept };
   }
   const at = previousRunTime(settingsRaw);
@@ -72,6 +74,10 @@ async function putBackSettings(deps: InstallDeps, settingsRaw: string | null): P
     await deps.restoreSettingsRaw(settingsRaw);
     return true;
   } catch (err) {
+    if (isNameOnlySettings(settingsRaw)) {
+      deps.print(`The job names kept for the uninstall retry could not be put back: ${errorMessage(err)}`);
+      return false;
+    }
     deps.print(`Your previous settings could not be restored: ${errorMessage(err)}`);
     deps.print('Daily delivery is stopped on this machine until install succeeds.');
     return false;

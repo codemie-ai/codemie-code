@@ -914,7 +914,7 @@ describe('runUninstall — the job names kept for a retry', () => {
     expect(teardownSaw).toEqual(new Error('EACCES: unlink'));
     expect(records).not.toHaveBeenCalled();
     expect(printed).toEqual([
-      'Analytics sync uninstalled, but the OS job team-sync could not be removed.',
+      'Uninstall failed, and the OS job team-sync could not be removed.',
       '  launchctl: boom',
       '  The sync settings could not be removed (EACCES: unlink); the job keeps running with them until it is removed.',
       MARKERS,
@@ -983,6 +983,23 @@ describe('runUninstall — the job names kept for a retry', () => {
         loadSettings: async () => null,
         schedulerFor: schedulersBy({}, {}, {}, asked),
         ...settingsFile(JSON.stringify({ taskName: '../evil' })),
+        removeWorkingCopy: async () => false,
+        findSyncJobs: async () => [syncJob('found')],
+        print: () => undefined,
+      })
+    );
+
+    expect(asked).toEqual(['found', DEFAULT]);
+  });
+
+  it('a raw file that loads as null and holds more than the names: its taskName is not tried as a kept name', async () => {
+    const asked: string[] = [];
+
+    await withHome(() =>
+      runUninstall({
+        loadSettings: async () => null,
+        schedulerFor: schedulersBy({}, {}, {}, asked),
+        ...settingsFile(JSON.stringify({ taskName: 'team-sync', webhookUrl: '' })),
         removeWorkingCopy: async () => false,
         findSyncJobs: async () => [syncJob('found')],
         print: () => undefined,

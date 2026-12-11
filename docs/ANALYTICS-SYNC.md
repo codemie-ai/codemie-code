@@ -405,7 +405,8 @@ It shows whether the OS job is actually registered and enabled, the run time, lo
 policy, the webhook host (signature masked), the git target, the last run's outcome, and
 the last successful send. "disabled" means the job was removed outside the CLI; run install
 again. "not installed" with `The OS job <name> was left by an uninstall the OS refused` means
-the job is still registered or could not be checked; run `codemie analytics sync uninstall` again.
+the job is still registered, and `The OS job <name> could not be checked and may still be
+registered` that its presence cannot be told; either way, run `codemie analytics sync uninstall` again.
 
 On a machine with the local folder it also prints `Mode: local — …`, the sync email, and a
 line when the scheduled job points at a Node or a script that is gone. `codemie proxy doctor`,

@@ -18,9 +18,7 @@ import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/uti
 import { getCodemiePath } from '@/utils/paths.js';
 
 import {
-  LAUNCHD_LABEL,
-  SYSTEMD_UNIT_NAME,
-  WINDOWS_TASK_NAME,
+  defaultSchedulerName,
   launchdPlist,
   systemdUnits,
   type JobCommand
@@ -34,30 +32,23 @@ import {
 } from './windows.js';
 import { commandOf, darwinPlistPath, linuxServicePath, linuxUnitDir } from './search.js';
 
-export { assertNameSupportedOnPlatform, resolveJobCommand, validateSchedulerName } from './generators.js';
-export { findSyncJobs, isOfThisHome, ownedKeptNames, type FoundSyncJob } from './search.js';
+export {
+  assertNameSupportedOnPlatform,
+  defaultSchedulerName,
+  resolveJobCommand,
+  sameSchedulerName,
+  validateSchedulerName
+} from './generators.js';
+export { findSyncJobs, isOfThisHome, isOwnedJob, ownedKeptNames, type FoundSyncJob } from './search.js';
 
 /** Settings shape the name resolver needs (a subset of `SyncSettings`). */
 export interface SchedulerNameSettings {
   taskName?: string;
 }
 
-/** The default scheduler job name for a platform: launchd label, systemd unit base name, or Windows task name. */
-export function defaultSchedulerName(platform: NodeJS.Platform): string {
-  if (platform === 'darwin') return LAUNCHD_LABEL;
-  if (platform === 'win32') return WINDOWS_TASK_NAME;
-  return SYSTEMD_UNIT_NAME;
-}
-
 /** Scheduler job name for the saved settings: the saved full name, or the platform default. */
 export function resolveSchedulerName(settings: SchedulerNameSettings, platform: NodeJS.Platform): string {
   return settings.taskName ?? defaultSchedulerName(platform);
-}
-
-/** Whether two job names are the same job on `platform` (launchd and Task Scheduler names are
- * case-insensitive in practice; systemd unit names are case-sensitive). */
-export function sameSchedulerName(a: string, b: string, platform: NodeJS.Platform): boolean {
-  return platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
 }
 
 /** Names this installation owns on the platform: the saved name plus the default, de-duplicated. */

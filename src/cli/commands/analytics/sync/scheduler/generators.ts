@@ -452,3 +452,16 @@ export function parseTaskSchedulerXml(text: string): JobCommand | null {
   const [node, entry, ...args] = words;
   return { node, entry, args, env };
 }
+
+/** The default scheduler job name for a platform: launchd label, systemd unit base name, or Windows task name. */
+export function defaultSchedulerName(platform: NodeJS.Platform): string {
+  if (platform === 'darwin') return LAUNCHD_LABEL;
+  if (platform === 'win32') return WINDOWS_TASK_NAME;
+  return SYSTEMD_UNIT_NAME;
+}
+
+/** Whether two job names are the same job on `platform` (launchd and Task Scheduler names are
+ * case-insensitive in practice; systemd unit names are case-sensitive). */
+export function sameSchedulerName(a: string, b: string, platform: NodeJS.Platform): boolean {
+  return platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
+}

@@ -31,11 +31,11 @@ import {
   defaultSchedulerName,
   findSyncJobs,
   isOfThisHome,
+  isOwnedJob,
   ownedKeptNames,
   resolveSchedulerName,
   sameSchedulerName
 } from './scheduler/index.js';
-import { isSyncJobCommand } from './scheduler/generators.js';
 import type { FoundSyncJob, Scheduler } from './scheduler/index.js';
 import type { SyncSettings } from './types.js';
 import { gitWorkingCopyPath } from './targets/git-target.js';
@@ -84,8 +84,7 @@ async function lostSettingsJobs(
     .filter((name) => !found.some((job) => same(job, name)));
   const name = defaultSchedulerName(process.platform);
   if ([...found, ...kept].some((job) => same(job, name))) return { found, kept };
-  const command = await deps.schedulerFor(name).command();
-  if (command !== null && !(isSyncJobCommand(command) && isOfThisHome({ name, command }))) return { found, kept };
+  if (!isOwnedJob(name, await deps.schedulerFor(name).command())) return { found, kept };
   return { found, kept, fallback: name };
 }
 
@@ -147,11 +146,14 @@ function settingsLine(result: UninstallResult): string | undefined {
 /** Prints the summary of an uninstall that removed or left something and answers its exit code. */
 function printSummary(deps: UninstallDeps, result: UninstallResult): number {
   const { removed, jobsLeft, workingCopyRemoved, unchecked, noJobLine } = result;
-  deps.print(
-    jobsLeft.length > 0
-      ? `Analytics sync uninstalled, but the OS job ${jobsLeft.map((job) => job.name).join(', ')} could not be removed.`
-      : 'Analytics sync uninstalled.'
-  );
+  const leftNames = jobsLeft.map((job) => job.name).join(', ');
+  if (result.deletionError !== undefined) {
+    deps.print(jobsLeft.length > 0 ? `Uninstall failed, and the OS job ${leftNames} could not be removed.` : 'Uninstall failed.');
+  } else {
+    deps.print(
+      jobsLeft.length > 0 ? `Analytics sync uninstalled, but the OS job ${leftNames} could not be removed.` : 'Analytics sync uninstalled.'
+    );
+  }
   for (const job of jobsLeft) reasonLine(job).forEach((line) => deps.print(line));
   for (const name of removed) deps.print(`  The OS job ${name} was removed.`);
   for (const job of unchecked) {
