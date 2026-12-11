@@ -230,3 +230,52 @@ This branch (`claude.plugin.ts:291-299`) has zero existing coverage; these are n
 **Spec coverage:** Task 0 — executed against live traffic; findings recorded and cited by Tasks 1-6, no stop condition triggered. AC3 (detection, usage extraction, marker, idempotency, consent/`cwd` gating, deferred emission) — Tasks 1-6, revised for the system-prompt signal and the two-process topology. AC5 (non-regression) — Task 7 (done). AC4 (cost recomputation within 5%) and AC6 (post-deployment backend confirmation + ticket comment, now with the `cost_usd`-vs-token-priced caveat) — Task 8. The `is_classifier_call` marker and `claude-code-otlp` agent tagging — Task 3/5. Decisions on session-key, fresh gate evaluation, `cwd`-from-any-record-type, deferred-not-skipped emission, dedup scoped to the marker — Global Constraints plus Tasks 2-4.
 
 **Negative constraints:** NG1 (Control Plane pricing) — no task touches anything outside this repo. NG2 (no backfill) — no task reads or replays pre-fix sessions. NG3 (auto-mode gate stays as-is) — Task 7 only adds tests (done); no task edits `claude.plugin.ts:291-299`'s logic; `safeguards`/`safeguard_results` were confirmed absent in Task 0(a)'s real capture, so no revisit is triggered. NG4 (no OTLP fallback date-tag normalization) — untouched; Task 1's detection module no longer references `model` at all, so there is no date-tag surface to normalize in the first place. NG5 (no UI changes) — none planned. "No double-counting" (AC3) — Task 3's dedup is scoped to `is_classifier_call` plus `request_id`, never bare event type (AR-5). "Never call the gate with an unknown `cwd`" — Task 4/5's deferred-not-immediate emission. "Never accumulate SSE usage fields across chunks" — Task 5 Step 6, dedicated test (Step 1(d)). "Never emit on a broken/interrupted stream, and never leave dangling state" — Task 5 Step 7's `classifierUsageComplete` guard, dedicated test (Step 1(f)). "Never cache the consent gate check itself" — Task 2/4 cache only the on-disk hook-record lookup, with a short TTL; Task 4/5 call `evaluateClaudeAnalyticsGate` fresh every time. "Never write to the hooks spool file from this plugin's own process" (single-writer safety, the central Task-0 finding) — Task 5 delivers only via `forwardOtlpEventsToSpool` to the daemon's existing HTTP endpoint, never `appendSpool`; dedicated test (Step 1(b), (j) in the test list) and a Review Focus item calling out a direct `appendSpool` call as a correctness bug. "Never rely on an in-memory cache the daemon populates" — Task 2 reads the on-disk spool directly from the plugin's own process; Task 6 removes the now-dead `otlp.plugin.ts` wiring from the prior round entirely. "Never prefer JWT email over an available hook-record identity" — Task 3's `fallbackEmail` is used only when `templateFields` carries none of `user_email`/`developer_name`/`identity_source`. "Never re-hardcode the provider set" (AR-4) — Task 5 imports it from the shared module (done, committed). "Never pass a bare string to `appendSpool`'s `projectNames`" (AR-3, prior round) — moot: this plugin no longer calls `appendSpool` at all; the daemon's own existing hooks-ingestion handler (reached via `forwardOtlpEventsToSpool`) applies its normal, single, already-correct project-policy handling to the delivered record, the same as any other hook batch.
+
+---
+
+## Fix-up Addendum (post-#956, applied directly as code, no new planning round)
+
+`main` moved 149 commits ahead of this plan's approval, including #956 ("report sessions through session and
+background proxies with stored destinations"). That PR made this plan's Tasks 2-6 premise — hooks/OTEL go through
+a *shared daemon*, a different process from this plugin — obsolete for the common case: a session-proxy launch
+(every `ai-run-sso` SSO launch whose owner resolved before the proxy started) now runs its own hooks/OTEL inside
+the *same* per-launch proxy process this plugin already lives in, spooled under
+`<spool>/<spoolSegment(destination)>/`, and starts no daemon at all. See `task0-findings.md`'s "Superseded by
+#956" note for the detailed premise correction.
+
+Fixed directly on the branch (see commit history, not a plan revision — the architecture finding came after Stage
+5 had already completed against the daemon premise, and the fix is a narrow, mechanical correction of the
+delivery/read path, not a new design):
+
+1. **Reads** (Tasks 2, 3): `resolveSessionHookFields`/`resolveSessionCwd`/`isClassifierUsageRecorded` now take an
+   optional session-proxy `destination` and read through `withSessionSegment` (extracted from
+   `OtlpIntake.inSessionSegment` into `session-destination.ts`, reused rather than duplicated) — the session's own
+   segment when the launch carries one, the spool root otherwise (unchanged for a background/pre-#956 launch).
+2. **Delivery** (Task 5): a session-proxy launch (`ProxyConfig.analyticsDestination` + `analyticsKey` both
+   present) forwards straight to this same proxy's own intake (`forwardOtlpEventsToSpool`'s `destination`/`intake`
+   options, which already supported this — the daemon is never read or started for it) instead of the old
+   no-opts call, which silently fell back to reading daemon state and found none.
+3. **Gate** (Task 4/5): a session-proxy launch calls `evaluateClaudeAnalyticsGate` with `SessionProxyPolicy`
+   (`@/agents/core/collection-policy.js`) so its `alwaysTracked()` answers before `cwd` is ever touched — the
+   classifier spend is tracked exactly when this same proxy's own main usage write already is, unconditionally.
+   No pending-hold on an unresolved `cwd` for this path; the background path (no session-proxy destination) keeps
+   the original cwd-gated, pending-hold behavior unchanged.
+4. **JWT launch** (`authMethod === 'jwt'`, Behaviour 9 in #956's own plan.md numbering): no hooks/OTEL are sent for
+   this launch at all (`TELEMETRY_OFF_ENV`) — `finalizeClassifierUsage` now returns immediately, before any cwd
+   lookup, idempotency check, or event build.
+5. **Tests**: a non-mocked spool test (`claude-classifier-usage.session-proxy-spool.test.ts`, real files in a temp
+   spool root) proves a classifier record forwarded under a session-proxy destination lands in the same segment
+   and the same session file as hooks the real intake write path put there, and that `SessionProxyPolicy` tracks a
+   cwd an exclusion gate would otherwise reject; the mocked plugin test suite covers the three-way wiring
+   (session-proxy / JWT / background) end to end.
+
+**AC6 follow-up, unresolved by this fix-up:** #980 ("price CLI usage from LiteLLM and send `price_meta`") landed
+after this plan's Task 0 findings and attaches `price_meta` to the *first* `agent.usage.request` of a normal
+transcript-processing pass (`price-meta-attach.ts`) so the backend can price a session without relying on OTel's
+own `cost_usd`. This classifier plugin's event is built and forwarded standalone, outside that pass, so it still
+carries no `price_meta` and no `cost_usd` — Task 0(b)'s "transcript-only rows add $0 to `cost_daily.cost_usd`"
+finding is unchanged by #980 for this specific record. Whether the backend's post-#980 pipeline now expects
+`price_meta` as the normal path for every `agent.usage.request` (in which case a classifier row with neither
+`price_meta` nor `cost_usd` may need a second look) or still falls back to token-based pricing for an unpriced row
+exactly as Task 0(b) described is unconfirmed from this repo. Add this question to the AC6 backend-owner
+coordination in `ac4-ac6-verification.md` before the ticket comment is finalized.

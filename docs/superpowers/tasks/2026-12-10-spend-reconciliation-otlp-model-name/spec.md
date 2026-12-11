@@ -51,6 +51,18 @@ A new SSO proxy plugin (e.g. `src/providers/plugins/sso/proxy/plugins/claude-cla
 
 **Tests**: a new `claude-classifier-usage.plugin.test.ts` covering detection against both the classifier and the ordinary-call sample (Task 0(a)), usage extraction (buffered + SSE), one-record-per-call idempotency scoped to `is_classifier_call` rather than bare event type, the `is_classifier_call` marker, `cwd` resolution from the session's per-session hook records including the deferred-emission path (held with no record yet, resolved once a later hook event supplies `cwd`, skipped only at session end with none ever found), and the consent/allowlist gate evaluated against that resolved `cwd` (record suppressed when `evaluateClaudeAnalyticsGate` reports untracked), following `claude-request-normalizer.plugin.test.ts`/`routing-header-injector.plugin.test.ts` conventions (AC3). AC4's cost-recomputation check — that the classifier calls' cost, recomputed from tokens, is within 5% of the session's LiteLLM-billed classifier spend — is **intentionally verified outside this automated suite**: it requires comparing against real production LiteLLM billing data that CI cannot produce. It is executed instead as a post-deployment manual runbook (`docs/superpowers/tasks/2026-12-10-spend-reconciliation-otlp-model-name/ac4-ac6-verification.md`), run once real auto-mode traffic has flowed through the shipped code; that runbook validates the proxy's own token-extraction and pricing arithmetic only, and is not evidence the backend's cost rollup ingested the new record (see AC6). Non-regression tests for the previously-uncovered `AUTO_MODE_SERVER_UNSUPPORTED_PROVIDERS`/`CLAUDE_CODE_AUTO_MODE_SERVER` branch, pattern from `claude.plugin.tool-search.test.ts` (AC5). Exact test data sourcing is a plan-stage detail.
 
+**Fix-up addendum (post-#956):** the mechanism above describes the daemon-based architecture this spec was
+written against — `listHookRecords`/`appendSpool` called "from inside the daemon process". #956 ("report
+sessions through session and background proxies with stored destinations") landed on `main` after this spec's
+approval and made that premise obsolete for the common case: a session-proxy launch now runs its own hooks/OTEL
+inside this same per-launch proxy process (no daemon at all), spooled in a destination segment this plugin
+resolves and claims itself, and delivery goes to this proxy's own intake, never `appendSpool` directly and never
+the daemon. The consent/allowlist gate is also bypassed (not evaluated against an unresolved `cwd`) for a
+session-proxy launch specifically, via `SessionProxyPolicy` — tracked exactly when the main usage write already
+is. See `plan.md`'s "Fix-up Addendum (post-#956)" for the applied mechanism and `task0-findings.md`'s "Superseded
+by #956" note for the architecture correction; this paragraph is the pointer CR-006 (deferred at code review)
+asked for, not a rewrite of the mechanism narrative above.
+
 ## AC6 (story AC6)
 
 Before the comment is posted: confirm, post-deployment, that at least one real session's new classifier `agent.usage.request` record (carrying `is_classifier_call`) has reached the backend's `cost_daily` rollup — the same kind of operational check Task 0(b) already does, run once against a live record instead of a synthetic one, coordinated with the codemie-dev/backend owner. AC4's recomputation alone does not satisfy this: it confirms the proxy's own arithmetic, not that the backend ingested, deduped, and costed the row.

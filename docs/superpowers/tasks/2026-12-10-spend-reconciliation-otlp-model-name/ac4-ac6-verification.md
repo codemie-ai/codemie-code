@@ -15,12 +15,40 @@ Both steps require a live deployment, real classifier traffic, and coordination 
 
 ## Prerequisites
 
-1. The fix (Tasks 1–7 from `plan.md`) has been committed and deployed to production.
+1. The fix (Tasks 1–7 from `plan.md`, plus the post-#956 fix-up — see `plan.md`'s "Fix-up Addendum") has been committed and deployed to production.
 2. Claude Code has been running for at least one complete session with auto-mode classifier traffic on the `ai-run-sso` provider.
 3. Access to:
    - CodeMie Insights (LiteLLM billing) to retrieve a session's billed classifier spend.
    - The analytics backend (via backend owner coordination) to query `cost_daily` and inspect `is_classifier_call` marker persistence.
    - EPMCDME-18309 ticket for posting the final comment.
+4. **No daemon restart is needed or expected for the common case.** Since #956, an `ai-run-sso` session with a
+   resolved owner runs as a *session proxy*: its own hooks/OTEL, including this fix's classifier records, go
+   through that same per-launch proxy process, not the shared background daemon — there is no daemon step in
+   this runbook to restart or re-verify. Confirm this is the launch under test (Step 0 below) before reading
+   anything else here as evidence.
+
+---
+
+## Step 0: Confirm the launch is a session proxy, and that records land in its destination segment
+
+Before AC4/AC6 below: pick a real `ai-run-sso` session with classifier traffic (same session Step 1 of AC4 uses
+is fine) and confirm, from the client machine that ran it:
+
+1. The launch had a resolved owner at proxy start (an SSO login, not a JWT launch, and not one whose owner
+   lookup failed before the proxy started — `BaseAgentAdapter.ts:1372-1376`). A JWT launch sends no hooks/OTEL at
+   all and this fix intentionally records nothing for it (Behaviour 9); an SSO launch whose owner never resolved
+   falls back to the pre-#956 root-spool, cwd-gated path, which this step does not apply to.
+2. The session's classifier `agent.usage.request` record (`is_classifier_call: true`) is present in the spool
+   **segment matching this launch's own destination** (`<spool>/<spoolSegment(destination)>/<session-id>.hooks.ndjson`),
+   not at the spool root — the same segment the session's other, ordinary hook records (e.g. `agent.session.start`)
+   are in. Finding the classifier record only at the root, or in a different segment than the session's other
+   hooks, is a regression of this fix-up, not a backend issue.
+3. The record reaches the **launch profile's own CodeMie project** (`ProxyConfig.analyticsDestination.project`
+   at launch time) once it is ingested — not some other project the session happened to also touch.
+
+Only once this step confirms the delivery mechanism itself is working does a result from AC4/AC6 below mean
+anything: a correct-looking cost recomputation (AC4) against a record that never actually reached the right
+segment or project would be a false positive.
 
 ---
 
@@ -122,6 +150,15 @@ Fill in the **Results** section below with:
 - The marker field `is_classifier_call` must be present and queryable in the backend's logs or staging tables.
 - The row must have successfully passed through the dedup pipeline without being dropped or duplicated.
 - The cost must have been correctly attributed to the session.
+- **New since #980 ("price CLI usage from LiteLLM and send `price_meta`"): ask whether the backend now expects
+  `price_meta` on every `agent.usage.request` row to price it, or still falls back to token-based pricing for a
+  row that has neither `price_meta` nor an OTel `cost_usd`.** This classifier record is built and forwarded
+  standalone, outside the normal transcript-processing pass that attaches `price_meta` to the first usage row of
+  a batch (`price-meta-attach.ts`), so it carries neither field. If the backend now requires `price_meta` to price
+  a row at all (rather than falling back to tokens as Task 0(b) found), the classifier row may be recorded but
+  priced as $0 even in AI Attribution/Control Plane — not just in `cost_daily.cost_usd` as the Cost Attribution
+  Note below already expects. Confirm which is true before posting the comment; if `price_meta` turns out to be
+  required, that is a follow-up fix, not something this runbook can resolve.
 
 ### Step 3: Determine Comment Scenario
 
@@ -233,8 +270,8 @@ Depending on whether the backend owner has confirmed the classifier rows reached
 
 ## Appendix: Reference Materials
 
-- **Task 0 findings**: `task0-findings.md` (the real-traffic capture that established the classifier-detection signal and confirmed backend costing mechanism)
-- **Spec**: `spec.md` (AC4 and AC6 requirements)
-- **Plan**: `plan.md` (Tasks 1–7 implementation details)
+- **Task 0 findings**: `task0-findings.md` (the real-traffic capture that established the classifier-detection signal and confirmed backend costing mechanism; see its "Superseded by #956" note for the architecture correction behind Step 0 above)
+- **Spec**: `spec.md` (AC4 and AC6 requirements; see its "Fix-up addendum (post-#956)" note)
+- **Plan**: `plan.md` (Tasks 1–7 implementation details; see its "Fix-up Addendum (post-#956)" for the applied session-proxy delivery fix and the #980/`price_meta` open question above)
 - **Backend coordination contacts**: codemie-dev repo owner, `rollups.py` and `otlp.py` maintainers
 - **Pricing reference**: CodeMie's model pricing table and cache-token discount rates (coordinate with backend owner for the exact values applied to `ai-run-sso` sessions)
