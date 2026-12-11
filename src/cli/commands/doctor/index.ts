@@ -19,7 +19,8 @@ import {
   AgentsCheck,
   WorkflowsCheck,
   FrameworksCheck,
-  ProxyCheck
+  ProxyCheck,
+  CliVersionGateCheck
 } from './checks/index.js';
 import { ProviderRegistry } from '../../../providers/core/registry.js';
 import { adaptProviderResult } from './type-adapters.js';
@@ -103,7 +104,8 @@ export function createDoctorCommand(): Command {
         new AgentsCheck(),
         new WorkflowsCheck(),
         new FrameworksCheck(),
-        new ProxyCheck()
+        new ProxyCheck(),
+        new CliVersionGateCheck()
       ];
 
       // Run and display standard checks immediately
