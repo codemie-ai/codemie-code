@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17807_claude-desktop-gateway-import",
+  "head": "17230456830dc9f7ecbcbe02ca99c3a9954c0da5",
+  "runner": "npm",
+  "started_at": "2026-12-01T10:02:31Z",
+  "completed_at": "2026-12-01T10:18:51Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4434,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 60613,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 18850,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 28719,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 537273,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "741 files passed; 14102 tests passed, 7 skipped."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 264603,
+      "command": "E=$(mktemp -d); unshare -rm sh -c \"mount --bind $E /etc/bash_completion.d && npx vitest run --project cli\"",
+      "exit_code": 0,
+      "notes": "Run with /etc/bash_completion.d hidden via: E=$(mktemp -d); unshare -rm sh -c \"mount --bind $E /etc/bash_completion.d && npx vitest run --project cli\" (environment workaround: global-python-argcomplete sets a default completion handler that breaks tests/integration/completion/documented-setup.test.ts on this machine; file identical to origin/main). 60 files passed, 3 skipped; 517 tests passed, 14 skipped."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1490,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "npm run commitlint:last is --from HEAD~1 --to HEAD; on the merge commit HEAD~1 is the first parent so the range includes the merged upstream commits; 0 problems, 0 warnings."
+    },
+    {
+      "id": "secrets",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 792,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: exit 0 but output was 'No staged changes to scan' (script scans only the staged diff; tree is clean). Supplementary: same gitleaks v8.30.1 image and .gitleaks.toml run via docker on 'git diff origin/main...HEAD' (555817 bytes) exited 0, 'no leaks found'. CI scans unconditionally."
+    }
+  ],
+  "failures": {}
+}

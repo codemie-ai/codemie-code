@@ -4,7 +4,7 @@
  */
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -696,5 +696,253 @@ describe('disconnectTargets — the analytics aggregates', () => {
     expect(lines).toContain('  --claude-otlp         Every Claude client (analytics, and the Desktop/VS Code proxy route)');
     expect(lines).toContain('  --copilot-otlp        Every Copilot client (Copilot Chat and Copilot CLI analytics)');
     expect(lines).toContain('  codemie proxy disconnect --claude-otlp');
+  });
+});
+
+describe('disconnectClaudeDesktop — the profile library', () => {
+  const LOCAL = 'codemie-proxy';
+  const USER_PROFILE = {
+    inferenceProvider: 'gateway',
+    inferenceGatewayBaseUrl: 'https://gateway.example.com',
+    inferenceGatewayApiKey: 'user-secret-key',
+  };
+  const CODEMIE_PROFILE = {
+    inferenceProvider: 'gateway',
+    inferenceGatewayBaseUrl: 'http://127.0.0.1:4002',
+    inferenceGatewayApiKey: `${LOCAL}.claude-desktop`,
+  };
+  const LEGACY_CONFIG = {
+    inferenceProvider: 'gateway',
+    inferenceGatewayBaseUrl: 'http://127.0.0.1:4001',
+    inferenceGatewayApiKey: LOCAL,
+    unrelatedUserKey: 'kept',
+  };
+  let home: string;
+  let libDir: string;
+  let printed: string[];
+
+  async function seed(meta: Record<string, unknown>, profiles: Record<string, unknown>, record?: Record<string, unknown>): Promise<void> {
+    await mkdir(libDir, { recursive: true });
+    await writeFile(join(libDir, '_meta.json'), JSON.stringify(meta), 'utf-8');
+    for (const [id, content] of Object.entries(profiles)) await writeFile(join(libDir, `${id}.json`), JSON.stringify(content), 'utf-8');
+    if (record) {
+      const { getDesktopStatePath } = await import('../connectors/desktop-library.js');
+      await mkdir(dirname(getDesktopStatePath()), { recursive: true });
+      await writeFile(getDesktopStatePath(), JSON.stringify({
+        version: 1, baseDir: dirname(libDir), codemieProfileId: 'codemie-1', applied: true, previousAppliedId: 'user-1',
+        sourceProfile: { kind: 'profile', id: 'user-1', name: 'Mine' },
+        imported: { mcp: ['notes'], marketplaces: [], settings: ['someSetting'] }, legacyProfiles: [], ...record,
+      }), 'utf-8');
+    }
+  }
+
+  beforeEach(async () => {
+    vi.resetModules();
+    process.exitCode = 0;
+    home = await mkdtemp(join(tmpdir(), 'disconnect-desktop-home-'));
+    for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) vi.stubEnv(name, home);
+    vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+    const { getDesktopBaseDir } = await import('../connectors/desktop.js');
+    libDir = join(getDesktopBaseDir(), 'configLibrary');
+    printed = [];
+    const capture = (message: unknown): void => { printed.push(stripVTControlCharacters(String(message))); };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+  });
+
+  afterEach(async () => {
+    await (await import('@/utils/logger.js')).logger.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    process.exitCode = 0;
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('re-applies the user profile and reads what was imported, and from which profile, off the record', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      {}
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBe('user-1');
+    expect(out).toContain('Applied profile: Mine');
+    expect(out).toContain('notes');
+    expect(out).toContain('someSetting');
+    expect(out).toContain('from "Mine"');
+    expect(out).toContain('Quit and reopen Claude Desktop');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('says MCP servers none when only marketplaces and settings were imported', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      { imported: { mcp: [], marketplaces: ['acme/plugins'], settings: [] } }
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain('MCP servers: none');
+    expect(printed.join('\n')).toContain('Plugins (1): acme/plugins');
+  });
+
+  it('says nothing is restorable when the previous profile is gone, and names no applied profile', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'codemie-1': CODEMIE_PROFILE },
+      { previousAppliedId: null }
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain('nothing to restore');
+    expect(out).toContain('Quit and reopen Claude Desktop');
+    expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBeUndefined();
+  });
+
+  it('names the user\'s own profiles to apply when nothing is restorable', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      { previousAppliedId: null }
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain('No profile is applied');
+    expect(out).toContain('apply one of yours (Mine)');
+    expect(out).toContain('codemie proxy connect --claude-desktop');
+    expect(out).not.toContain('will not load its configuration');
+  });
+
+  it('names an unreadable profile file and says Desktop will not load its configuration, even when the previous profile is restored', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'stray', name: 'Stray' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      {}
+    );
+    await writeFile(join(libDir, 'stray.json'), '{nope', 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain('will not load its configuration');
+    expect(out).toContain(join(libDir, 'stray.json'));
+    expect(out).not.toContain('No profile is applied');
+    expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBe('user-1');
+  });
+
+  it('shows the whole path of an unreadable file, however long', async () => {
+    const longId = `profile-${'x'.repeat(90)}`;
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: longId, name: 'Long' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      {}
+    );
+    await writeFile(join(libDir, `${longId}.json`), '{nope', 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain(join(libDir, `${longId}.json`));
+  });
+
+  it('with the previous profile unreadable, names that file and the user\'s other profiles', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'user-2', name: 'Other mine' }] },
+      { 'codemie-1': CODEMIE_PROFILE, 'user-2': USER_PROFILE },
+      {}
+    );
+    await writeFile(join(libDir, 'user-1.json'), '{nope', 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    const out = printed.join('\n');
+    expect(out).toContain(join(libDir, 'user-1.json'));
+    expect(out).toContain('apply one of yours (Other mine)');
+    expect(out).not.toContain('(Mine');
+  });
+
+  it('leaves a different applied profile applied and says so', async () => {
+    await seed(
+      { appliedId: 'other', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }, { id: 'other', name: 'Other' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE, other: USER_PROFILE },
+      {}
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain('Applied profile: Other (left as it is)');
+    expect(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')).appliedId).toBe('other');
+  });
+
+  it('says the recorded profile is no longer CodeMie\'s and changes no Desktop file', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'codemie-1': USER_PROFILE },
+      {}
+    );
+    const before = await readFile(join(libDir, '_meta.json'), 'utf-8');
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain('no longer CodeMie\'s');
+    expect(await readFile(join(libDir, '_meta.json'), 'utf-8')).toBe(before);
+  });
+
+  it('strips control characters from a profile name before showing it', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mi\u001b[31mne' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      { sourceProfile: { kind: 'profile', id: 'user-1', name: 'Mi\u001b[31mne' } }
+    );
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+    const log = vi.mocked(console.log);
+
+    await disconnectClaudeDesktop();
+
+    expect(log.mock.calls.map((call) => String(call[0])).join('\n')).not.toContain('\u001b[31mne');
+  });
+
+  it('with no record, removes a legacy profile in place as before', async () => {
+    await seed({ appliedId: 'a', entries: [{ id: 'a', name: 'Foundry Proxy' }] }, { a: LEGACY_CONFIG });
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(printed.join('\n')).toContain('Claude Desktop disconnected');
+    expect(JSON.parse(await readFile(join(libDir, 'a.json'), 'utf-8'))).toEqual({ unrelatedUserKey: 'kept' });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('a profile that cannot be written fails the target with exit code 1 and writes no record', async () => {
+    await seed(
+      { appliedId: 'codemie-1', entries: [{ id: 'user-1', name: 'Mine' }, { id: 'codemie-1', name: 'CodeMie Proxy' }] },
+      { 'user-1': USER_PROFILE, 'codemie-1': CODEMIE_PROFILE },
+      {}
+    );
+    // a directory where the index file must be replaced makes its write fail
+    await rm(join(libDir, '_meta.json'));
+    await mkdir(join(libDir, '_meta.json'));
+    const { disconnectClaudeDesktop } = await import('../disconnect-orchestrator.js');
+
+    await disconnectClaudeDesktop();
+
+    expect(process.exitCode).toBe(1);
+    expect(printed.join('\n')).toContain('✗ Claude Desktop');
   });
 });

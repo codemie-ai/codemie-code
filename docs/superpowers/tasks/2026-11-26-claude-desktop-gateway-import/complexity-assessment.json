@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "task": "Make `codemie proxy connect --claude-desktop` (and the --claude-otlp Desktop route) detect an existing Claude Desktop gateway profile, import chosen categories into a separate reused 'CodeMie Proxy' profile, record state, and restore the user's profile on disconnect (EPMCDME-17807).",
+  "generated": "2026-11-26T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Touches the Desktop connector (desktop.ts writer/remover/MCP reconcile/_meta handling), connect-orchestrator (runClaudeDesktop, resolveClaudeRoutes), disconnect-orchestrator, client-targets, proxy/index.ts options, claude-client-config-state (decideDesktopRoute), claude-desktop.gateway.ts read helpers, plus new abstractions: multi-profile enumeration, category import, per-category prompt, restore record. Single repo, so no cross-service XXL."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest existing pattern is the in-place writeDesktopConfig/removeDesktopConfig and the managed-MCP state file, which diverge from this work (separate profile, restore, record-backed identification). Rewrites and restores a user's own config files that Desktop edits while running; sealed keys, symlinked profiles and silent {} fallbacks (conflict with AC12) add data-loss risk. Profile field names for plugin marketplaces and switches are unverified. The ACs enumerate many edge/error cases (AC12, AC17 legacy profiles, sealed keys) with no existing multi-profile test template, so Technical Risk bumped. Lean higher at borderline."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Roughly 8-10 modified source files plus heavy churn in desktop.ts tests (in-place/delete-on-empty assertions), orchestrator and route tests, and 3-5 new files (import module, prompt, state record, tests) across proxy/, proxy/connectors, proxy/prompts and telemetry/clients/claude-desktop."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "CLI/prompt layer, service/connector logic, file-based persistence with a new restore state record and _meta.json rewrite, and the external Claude Desktop config contract plus org MCP catalog. No DB schema, but new persisted state with restore semantics."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: ACs enumerate edge and error cases (unreadable profile/index, legacy CodeMie-under-user-name profiles, sealed keys) with no existing test template covering multi-profile defensive patterns.",
+    "Technical Risk: touches data the user owns (restore of user profile) and 'Similar to X but different' reuse of existing writer; bump from L to XL.",
+    "Component Scope: touches shared connector and claims over decideDesktopRoute and multiple connect/disconnect workflows (connect, disconnect, --all, --claude-otlp)."
+  ],
+  "split_recommendation": null
+}

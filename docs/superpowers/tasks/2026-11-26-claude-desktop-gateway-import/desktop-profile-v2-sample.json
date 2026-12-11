@@ -1,0 +1,40 @@
+{
+  "_note": "Trimmed sample supplied by the user on 2026-11-26: a Claude Desktop gateway profile AFTER `codemie proxy connect --claude-desktop`, in Desktop's schema v2 (nested) layout. Original had ~40 managedServers; only 3 kept here (one bundled dcr default, two CodeMie org byo entries abbreviated). The user reports their own MCP servers were gone after connect and suggests Desktop keeps the real user MCP config in a separate file. No plugin marketplace or switch keys appear in this profile.",
+  "$schemaVersion": 2,
+  "inference": {
+    "provider": "gateway",
+    "baseUrl": "http://127.0.0.1:50272",
+    "credential": { "kind": "static", "apiKey": "codemie-proxy.claude-desktop" }
+  },
+  "models": { "discoveryEnabled": true },
+  "mcp": {
+    "managedServers": [
+      {
+        "name": "Notion",
+        "transport": "http",
+        "url": "https://mcp.notion.com/mcp",
+        "oauth": { "mode": "dcr" }
+      },
+      {
+        "name": "expertise_search",
+        "transport": "http",
+        "url": "https://codemie.lab.epam.com/mcp/mcp-proxy/expertise_search",
+        "oauth": {
+          "mode": "byo",
+          "clientId": "codemie-mcp-proxy",
+          "authorizationServer": ["https://auth.codemie.lab.epam.com/realms/codemie-prod"],
+          "authorizationUrl": "https://auth.codemie.lab.epam.com/realms/codemie-prod/protocol/openid-connect/auth?kc_idp_hint=epam-oidc&prompt=login",
+          "tokenUrl": "https://auth.codemie.lab.epam.com/realms/codemie-prod/protocol/openid-connect/token",
+          "scope": "openid profile email",
+          "callbackHost": "localhost",
+          "callbackPort": 3118,
+          "asSelection": {
+            "via": "issuer",
+            "authorizationServer": ["https://auth.codemie.lab.epam.com/realms/codemie-prod"]
+          }
+        }
+      }
+    ]
+  },
+  "workspace": { "allowedEgressHosts": ["*"] }
+}
