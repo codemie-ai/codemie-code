@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 24,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "4+ components across multiple subsystems with new abstractions: the new classifier-usage proxy plugin pipeline (detection, cwd-resolution, event-record-building, and an in-memory pending queue — 5 new/wired files plus registration in proxy plugins/index.ts), the Claude agent plugin integration (claude.plugin.ts + new claude-auto-mode-providers.ts), the shared copilot-cli-otlp usage utility reused for TEMPLATE_FIELDS/stableEventId, and unrelated CLI assistants-setup/sdk-services files also touched in the same diff."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Established patterns are reused throughout (routing-header-injector's buffer-splitting approach, the existing OTLP forward-to-spool pipeline, the Migration-less idempotency-by-marker pattern) so the baseline is M, but the plugin must parse live SSE streaming responses (onResponseChunk handling message_start/message_delta/message_stop/error) to extract billing usage from a heuristic (system-prompt-marker) detection signal feeding spend-reconciliation data — Real-time/Streaming red flag bumps this to L."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Diffstat reports 24 files changed (2660 insertions / 20 deletions), which maps directly to the 16+ file XXL band: 5 new proxy-plugin source files, 1 new agent-plugin source file, 6 new proxy-plugin test files, 1 new agent-plugin test file, 5 docs/story files, plus 6 modified pre-existing files (index.ts, claude.plugin.ts, copilot-cli-otlp.usage.ts, helpers.ts, assistants.ts, assistants-builder.test.ts, .claude/settings.json)."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "4 distinct layers touched: Infrastructure (proxy plugin registration + spool forwarding to the OTLP daemon), External (intercepting Anthropic/Claude API request and response traffic for the classifier calls), Service (classifier detection/record/pending business logic and the shared copilot-cli-otlp usage utility), and Workflow/CLI (the unrelated assistants-setup and sdk-services files also present in the diff) — matching the L criteria of 3-4 layers, short of XL since no DB-Persistence/schema layer is involved."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M (3) to L (4): real-time/streaming requirement — SSE response-chunk parsing (message_start/message_delta/message_stop/error) is required to extract classifier usage for spend-reconciliation accuracy."
+  ],
+  "split_recommendation": null
+}

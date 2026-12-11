@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "task": "Investigate whether the ai-run-sso SSO proxy can identify and meter Claude Code's auto-mode classifier calls, then either emit a usage record from the proxy into the existing OTLP analytics pipeline, hand off attribution to the CodeMie backend, or document the gap.",
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "If the preferred path (recording in codemie-code) is chosen, the work spans a new SSO proxy plugin that classifies request intent (no existing plugin does this — only capability-based normalization exists), a new write path from the long-lived proxy daemon into the OTLP spool (the spool/forwarder pipeline today only accepts short-lived `codemie hook` CLI invocations — a structural gap, not missing glue code), and likely an extension of the shared `agent.usage.request` event shape consumed by every agent adapter and the backend dedup pipeline. Three new/changed components across the proxy layer and the shared OTLP ingestion layer, with a genuinely new abstraction (daemon-internal spool write) — matches XL."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "AC2 is an explicit, still-open three-way architectural decision (record in codemie-code / attribute in backend / document only) that the spec itself must resolve before scope is fixed. Two open questions remain (Q1: unconfirmed backend event-type support; Q2: decision ownership if backend attribution is chosen), plus two claims the repo cannot verify (gateway `safeguards`/`safeguard_results` behavior; the $2.55 production gap). Each AC2 branch has clear, well-written acceptance criteria once chosen, which keeps this at L rather than XL/XXL, but real rework risk exists if the preferred path turns out infeasible."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No exact precedent exists for telling a classifier call apart from an ordinary one, or for emitting a new analytics record from a response body (as opposed to decorating one, per `routing-header-injector.plugin.ts`'s precedent). Correctness matters (AC3 no double-counting, AC4 cost within 5% of billed classifier spend). Reusable precedents do exist for the underlying mechanics (buffered and SSE response-body reading, provider-gated plugin skip convention), which keeps this at L rather than XL."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Estimated footprint if recording in codemie-code is chosen: new proxy plugin + its test, a new/changed write path into otlp-spool, a possible `agent.usage.request` shape extension touched in `usage-request.ts`/`orchestrator.ts`, new non-regression tests for the untested `AUTO_MODE_SERVER_UNSUPPORTED_PROVIDERS` branch, and an architecture-doc update — roughly 4-6 modified and 2-4 new files across `src/providers/plugins/sso/proxy/`, `src/agents/plugins/claude-code-otlp/`, `src/agents/plugins/claude/`, and `docs/`."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared infrastructure — the OTLP spool/forwarder pipeline is agent-agnostic and shared by every agent adapter (claude-code-otlp, copilot-cli-otlp, etc.), not just this story's traffic, so a new daemon-internal write path or an extended event shape is a change to a shared utility, not an isolated one."
+  ],
+  "split_recommendation": null
+}
