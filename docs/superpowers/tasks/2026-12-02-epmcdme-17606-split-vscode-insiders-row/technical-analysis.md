@@ -1,3 +1,5 @@
+> **Rebase note (2026-12-11):** written before main's `remedies` removal (`routedExtensionNote(flag)`, `analyticsClientHint(row, commands)` now take no remedies) and #905 (`installed` field, "VS Code not installed yet" hint). References to `remedies` below are historical; `plan.md` is current.
+
 # Technical Research
 
 **Task**: proxy clients vscode-claude-code insiders
