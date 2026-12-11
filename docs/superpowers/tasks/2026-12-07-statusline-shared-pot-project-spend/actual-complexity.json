@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-07T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 13,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Small diff but costly to reproduce and understand: on shared-pot budget rows current_spending is the member's own spend while total is the whole-project percentage, an API contract that the prior spec left ambiguous. The fix (budget_limit*total/100) had to be inferred from the backend semantics rather than stated, so the real effort was diagnosis, not code volume." },
+    { "dimension": "technical_risk", "reason": "Scored M, the highest of the remaining dimensions. The derived formula rests on an inferred backend contract with guards for non-finite or non-positive limits. The CACHE_SCHEMA bump (3 to 4) discards stale cached rows. The change is display-only and trivially reversible." }
+  ],
+  "red_flags_applied": [
+    "Requirements Clarity bumped: prior spec ambiguous about which spend figure belongs next to the whole-project percentage ('similar to X but different' style ambiguity)"
+  ],
+  "split_recommendation": null
+}
