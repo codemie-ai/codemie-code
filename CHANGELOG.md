@@ -25,7 +25,7 @@ All notable changes to this project are documented in this file, following [Keep
 - With a background destination saved, a stopped proxy is started again by the next hook after the profile the last connect recorded was deleted
 - `codemie proxy doctor` and `codemie proxy analytics status` name a Claude Code hook whose recorded command is gone, with the command to run
 - `codemie analytics sync uninstall` finds the scheduled job by its command when the sync settings are lost, whatever the job's name, and its summary names what it removed: each job, the settings, or that no job was found
-- `codemie analytics sync uninstall` no longer reports a scheduled job as removed when the OS refused to stop it: the summary names the job as not removed and the command exits 1
+- `codemie analytics sync uninstall` no longer reports a scheduled job as removed when the OS refused to stop it: the summary names the job as not removed with the OS's message and the command exits 1; only the names of the jobs left or not checked stay in the sync settings file, so running the uninstall again finds them, and `codemie analytics sync install` over such a job stops and asks to run the uninstall again
 - `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
 
 ## [0.17.7] - 2026-12-09

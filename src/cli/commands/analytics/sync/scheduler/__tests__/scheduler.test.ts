@@ -5,7 +5,7 @@ import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/uti
 import type { ExecResult, exec as realExec } from '@/utils/exec.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import { createScheduler, findSyncJobs, type SchedulerDeps, type SchedulerFs } from '../index.js';
+import { createScheduler, findSyncJobs, ownedKeptNames, type SchedulerDeps, type SchedulerFs } from '../index.js';
 import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
@@ -351,14 +351,14 @@ describe('query', () => {
 });
 
 describe('unregister', () => {
-  it('darwin: boots the job out and removes the plist, returning true', async () => {
+  it('darwin: boots the job out and removes the plist, returning removed', async () => {
     const { exec, calls } = fakeExec([OK]);
     const fs = fakeFs([PLIST_PATH]);
     const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
 
-    const removed = await scheduler.unregister();
+    const result = await scheduler.unregister();
 
-    expect(removed).toBe(true);
+    expect(result).toEqual({ removed: true });
     expect(calls).toEqual([{ command: 'launchctl', args: ['bootout', `gui/501/${LAUNCHD_LABEL}`] }]);
     expect(fs.removed).toContain(PLIST_PATH);
   });
@@ -370,20 +370,20 @@ describe('unregister', () => {
     const sleep = async (ms: number): Promise<void> => void sleeps.push(ms);
     const scheduler = createScheduler({ ...baseDeps('darwin', exec, fs), sleep }, LAUNCHD_LABEL);
 
-    await expect(scheduler.unregister()).resolves.toBe(true);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: true });
     expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'print']);
     expect(sleeps).toEqual([]);
     expect(fs.removed).toContain(PLIST_PATH);
   });
 
-  it('darwin: a job launchd refuses to boot out is not reported removed, its plist is', async () => {
+  it('darwin: a job launchd refuses to boot out is not reported removed, with the bootout\'s output; its plist is removed', async () => {
     const { exec, calls } = fakeExec([FAIL, OK]);
     const fs = fakeFs([PLIST_PATH]);
     const sleeps: { ms: number; afterCalls: number }[] = [];
     const sleep = async (ms: number): Promise<void> => void sleeps.push({ ms, afterCalls: calls.length });
     const scheduler = createScheduler({ ...baseDeps('darwin', exec, fs), sleep }, LAUNCHD_LABEL);
 
-    await expect(scheduler.unregister()).resolves.toBe(false);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'boom', command: 'launchctl' });
     expect(calls).toEqual([
       { command: 'launchctl', args: ['bootout', `gui/501/${LAUNCHD_LABEL}`] },
       { command: 'launchctl', args: ['print', `gui/501/${LAUNCHD_LABEL}`] },
@@ -399,16 +399,60 @@ describe('unregister', () => {
     const sleep = async (ms: number): Promise<void> => void sleeps.push({ ms, afterCalls: calls.length });
     const scheduler = createScheduler({ ...baseDeps('darwin', exec, fakeFs([PLIST_PATH])), sleep }, LAUNCHD_LABEL);
 
-    await expect(scheduler.unregister()).resolves.toBe(true);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: true });
     expect(calls).toHaveLength(3);
     expect(sleeps).toEqual([{ ms: 1000, afterCalls: 2 }]);
   });
 
-  it('darwin: returns false and tolerates absence when nothing was registered', async () => {
+  it('darwin: not removed, with the bootout\'s reason, when nothing was registered', async () => {
     const { exec } = fakeExec([new Error('not found')]);
     const scheduler = createScheduler(baseDeps('darwin', exec, fakeFs()), LAUNCHD_LABEL);
 
-    await expect(scheduler.unregister()).resolves.toBe(false);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'not found', command: 'launchctl' });
+  });
+
+  it('darwin: a retry whose plist is already gone and whose bootout is refused answers the bootout\'s output', async () => {
+    const { exec, calls } = fakeExec([{ code: 5, stdout: '', stderr: 'Boot-out failed: 5: Input/output error' }]);
+    const scheduler = createScheduler(baseDeps('darwin', exec, fakeFs()), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toEqual({
+      removed: false,
+      reason: 'Boot-out failed: 5: Input/output error',
+      command: 'launchctl'
+    });
+    expect(calls.map((call) => call.args[0])).toEqual(['bootout']);
+  });
+
+  it('darwin: a refused bootout that printed nothing answers its exit code', async () => {
+    const { exec } = fakeExec([{ code: 1, stdout: '', stderr: '' }]);
+    const scheduler = createScheduler(baseDeps('darwin', exec, fakeFs()), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'exited with code 1', command: 'launchctl' });
+  });
+
+  it('darwin: a plist that cannot be removed is not removed, with the removal\'s error and no command, whatever the bootout did', async () => {
+    const { exec } = fakeExec([OK]);
+    const fs = fakeFs([PLIST_PATH]);
+    fs.rm = async (path: string) => {
+      throw Object.assign(new Error(`EACCES: permission denied, unlink '${path}'`), { code: 'EACCES' });
+    };
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toEqual({
+      removed: false,
+      reason: `EACCES: permission denied, unlink '${PLIST_PATH}'`
+    });
+  });
+
+  it('darwin: a refused bootout and a plist that cannot be removed answer the removal\'s error', async () => {
+    const { exec } = fakeExec([FAIL]);
+    const fs = fakeFs([PLIST_PATH]);
+    fs.rm = async () => {
+      throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    };
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'EPERM: operation not permitted' });
   });
 
   it('linux: disables a timer that is already disabled, removes both units and reloads systemd', async () => {
@@ -416,9 +460,9 @@ describe('unregister', () => {
     const fs = fakeFs([SERVICE_PATH, TIMER_PATH]);
     const scheduler = createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME);
 
-    const removed = await scheduler.unregister();
+    const result = await scheduler.unregister();
 
-    expect(removed).toBe(true);
+    expect(result).toEqual({ removed: true });
     expect(calls).toEqual([
       { command: 'systemctl', args: ['--user', 'disable', '--now', `${SYSTEMD_UNIT_NAME}.timer`] },
       { command: 'systemctl', args: ['--user', 'daemon-reload'] }
@@ -426,49 +470,96 @@ describe('unregister', () => {
     expect(fs.removed).toEqual(expect.arrayContaining([SERVICE_PATH, TIMER_PATH]));
   });
 
-  it('linux: a timer systemd refuses to stop is not reported removed, its units are', async () => {
-    const { exec, calls } = fakeExec([FAIL, OK, OK]);
+  it('linux: a timer systemd refuses to stop is not reported removed, with the disable\'s output; its units are removed', async () => {
+    const { exec, calls } = fakeExec([FAIL, OK, OK, { code: 0, stdout: 'active', stderr: '' }]);
     const fs = fakeFs([SERVICE_PATH, TIMER_PATH]);
     const scheduler = createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME);
 
-    await expect(scheduler.unregister()).resolves.toBe(false);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'boom', command: 'systemctl' });
     expect(calls).toEqual([
       { command: 'systemctl', args: ['--user', 'disable', '--now', `${SYSTEMD_UNIT_NAME}.timer`] },
+      { command: 'systemctl', args: ['--user', 'stop', `${SYSTEMD_UNIT_NAME}.timer`] },
       { command: 'systemctl', args: ['--user', 'daemon-reload'] },
       { command: 'systemctl', args: ['--user', 'is-active', `${SYSTEMD_UNIT_NAME}.timer`] }
     ]);
     expect(fs.removed).toEqual(expect.arrayContaining([SERVICE_PATH, TIMER_PATH]));
   });
 
-  it('linux: a timer whose disable failed and that is not active is reported removed with its units', async () => {
-    const { exec } = fakeExec([FAIL, OK, FAIL]);
+  it('linux: a timer whose disable failed and that is inactive is reported removed with its units', async () => {
+    const { exec } = fakeExec([FAIL, FAIL, OK, { code: 3, stdout: 'inactive', stderr: '' }]);
     const scheduler = createScheduler(baseDeps('linux', exec, fakeFs([SERVICE_PATH, TIMER_PATH])), SYSTEMD_UNIT_NAME);
 
-    await expect(scheduler.unregister()).resolves.toBe(true);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: true });
   });
 
-  it('linux: returns false when no unit exists', async () => {
+  it('linux: a stop that failed gives its output as the reason', async () => {
+    const { exec } = fakeExec([
+      FAIL,
+      { code: 1, stdout: '', stderr: 'Failed to stop codemie-analytics-sync.timer: Access denied' },
+      OK,
+      { code: 0, stdout: 'active', stderr: '' }
+    ]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs([SERVICE_PATH, TIMER_PATH])), SYSTEMD_UNIT_NAME);
+
+    await expect(scheduler.unregister()).resolves.toEqual({
+      removed: false,
+      reason: 'Failed to stop codemie-analytics-sync.timer: Access denied',
+      command: 'systemctl'
+    });
+  });
+
+  it('linux: a timer with no unit file that stop stopped is reported removed', async () => {
+    const { exec, calls } = fakeExec([FAIL, OK, { code: 4, stdout: '', stderr: '' }]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
+
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: true });
+    expect(calls.map((call) => call.args[1])).toEqual(['disable', 'stop', 'is-active']);
+  });
+
+  it('linux: an is-active that cannot be asked (no user bus) is no stop: not removed', async () => {
+    const { exec } = fakeExec([FAIL, OK, OK, { code: 1, stdout: '', stderr: 'Failed to connect to bus: No medium found' }]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs([SERVICE_PATH, TIMER_PATH])), SYSTEMD_UNIT_NAME);
+
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'boom', command: 'systemctl' });
+  });
+
+  it('linux: not removed when no unit exists, with the disable\'s output', async () => {
     const { exec } = fakeExec([FAIL]);
     const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
 
-    await expect(scheduler.unregister()).resolves.toBe(false);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'boom', command: 'systemctl' });
   });
 
   it('win32: deletes a task disabled outside the CLI and reports it removed', async () => {
     const { exec, calls } = fakeExec([OK]);
     const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
 
-    const removed = await scheduler.unregister();
+    const result = await scheduler.unregister();
 
-    expect(removed).toBe(true);
+    expect(result).toEqual({ removed: true });
     expect(calls).toEqual([{ command: 'schtasks', args: ['/Delete', '/F', '/TN', WINDOWS_TASK_NAME] }]);
   });
 
-  it('win32: returns false when no task exists', async () => {
+  it('win32: not removed when the delete fails, with schtasks\' output', async () => {
     const { exec } = fakeExec([FAIL]);
     const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
 
-    await expect(scheduler.unregister()).resolves.toBe(false);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'boom', command: 'schtasks' });
+  });
+
+  it('win32: a schtasks that cannot be spawned answers its message, never throws', async () => {
+    const { exec } = fakeExec([new Error('spawn schtasks ENOENT')]);
+    const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
+
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false, reason: 'spawn schtasks ENOENT', command: 'schtasks' });
+  });
+
+  it('an unknown platform: not removed', async () => {
+    const { exec, calls } = fakeExec([]);
+    const scheduler = createScheduler(baseDeps('freebsd' as NodeJS.Platform, exec, fakeFs()), LAUNCHD_LABEL);
+
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: false });
+    expect(calls).toEqual([]);
   });
 });
 
@@ -497,7 +588,7 @@ describe('custom task names', () => {
     const fs = fakeFs([customPlist, PLIST_PATH]);
     const scheduler = createScheduler(baseDeps('darwin', exec, fs), NAME);
 
-    await expect(scheduler.unregister()).resolves.toBe(true);
+    await expect(scheduler.unregister()).resolves.toEqual({ removed: true });
     await expect(scheduler.query()).resolves.toBe('enabled');
 
     expect(calls).toEqual([
@@ -521,7 +612,7 @@ describe('custom task names', () => {
     const { exec, calls } = fakeExec([OK, OK]);
     const fs = fakeFs([customService, customTimer, SERVICE_PATH, TIMER_PATH]);
 
-    await expect(createScheduler(baseDeps('linux', exec, fs), NAME).unregister()).resolves.toBe(true);
+    await expect(createScheduler(baseDeps('linux', exec, fs), NAME).unregister()).resolves.toEqual({ removed: true });
 
     expect(calls[0]).toEqual({ command: 'systemctl', args: ['--user', 'disable', '--now', `${NAME}.timer`] });
     expect(fs.removed).toEqual(expect.arrayContaining([customService, customTimer]));
@@ -831,6 +922,30 @@ describe('findSyncJobs', () => {
     });
     const found = await findSyncJobs(baseDeps('darwin', fakeExec([]).exec, fs));
     expect(found.map((job) => job.name)).toEqual(['sync.a']);
+  });
+});
+
+describe('ownedKeptNames', () => {
+  const syncRun = (env: Record<string, string>): JobCommand => ({ ...CMD, env });
+  const raw = JSON.stringify({ taskName: 'gone', taskNames: ['gone', 'mine', 'theirs', 'backup'] });
+  const commands: Record<string, JobCommand | null> = {
+    gone: null,
+    mine: syncRun({ CODEMIE_HOME: '/homes/a/.codemie' }),
+    theirs: syncRun({ CODEMIE_HOME: '/homes/b/.codemie' }),
+    backup: { node: '/usr/bin/python3', entry: '/opt/backup/run.py', args: ['--nightly'], env: {} }
+  };
+
+  it('keeps a name with no command and one with this home\'s sync run; drops another home\'s and another program\'s', async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      await expect(ownedKeptNames(raw, async (name) => commands[name] ?? null)).resolves.toEqual(['gone', 'mine']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('no settings file: none', async () => {
+    await expect(ownedKeptNames(null, async () => null)).resolves.toEqual([]);
   });
 });
 

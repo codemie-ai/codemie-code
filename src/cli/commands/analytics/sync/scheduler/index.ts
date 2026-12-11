@@ -18,14 +18,12 @@ import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/uti
 import { getCodemiePath } from '@/utils/paths.js';
 
 import {
-  LAUNCHD_LABEL,
-  SYSTEMD_UNIT_NAME,
-  WINDOWS_TASK_NAME,
+  defaultSchedulerName,
   launchdPlist,
   systemdUnits,
   type JobCommand
 } from './generators.js';
-import { commandOutput, succeeded } from './exec.js';
+import { attempt, commandOutput, succeeded } from './exec.js';
 import {
   existsWindows,
   queryWindows,
@@ -34,30 +32,23 @@ import {
 } from './windows.js';
 import { commandOf, darwinPlistPath, linuxServicePath, linuxUnitDir } from './search.js';
 
-export { assertNameSupportedOnPlatform, resolveJobCommand, validateSchedulerName } from './generators.js';
-export { findSyncJobs, type FoundSyncJob } from './search.js';
+export {
+  assertNameSupportedOnPlatform,
+  defaultSchedulerName,
+  resolveJobCommand,
+  sameSchedulerName,
+  validateSchedulerName
+} from './generators.js';
+export { findSyncJobs, isOfThisHome, isOwnedJob, ownedKeptNames, type FoundSyncJob } from './search.js';
 
 /** Settings shape the name resolver needs (a subset of `SyncSettings`). */
 export interface SchedulerNameSettings {
   taskName?: string;
 }
 
-/** The default scheduler job name for a platform: launchd label, systemd unit base name, or Windows task name. */
-export function defaultSchedulerName(platform: NodeJS.Platform): string {
-  if (platform === 'darwin') return LAUNCHD_LABEL;
-  if (platform === 'win32') return WINDOWS_TASK_NAME;
-  return SYSTEMD_UNIT_NAME;
-}
-
 /** Scheduler job name for the saved settings: the saved full name, or the platform default. */
 export function resolveSchedulerName(settings: SchedulerNameSettings, platform: NodeJS.Platform): string {
   return settings.taskName ?? defaultSchedulerName(platform);
-}
-
-/** Whether two job names are the same job on `platform` (launchd and Task Scheduler names are
- * case-insensitive in practice; systemd unit names are case-sensitive). */
-export function sameSchedulerName(a: string, b: string, platform: NodeJS.Platform): boolean {
-  return platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
 }
 
 /** Names this installation owns on the platform: the saved name plus the default, de-duplicated. */
@@ -109,10 +100,21 @@ export type JobState = 'enabled' | 'disabled';
  * itself failed, so the task may or may not be there. */
 export type TaskPresence = 'present' | 'absent' | 'unknown';
 
+/** What `unregister()` did. */
+export interface UnregisterResult {
+  /** `true` when anything was actually present (a loaded/registered job or its files) and is gone; `false` when there
+   * was nothing to remove or the OS refused to remove the job and it is still there. */
+  removed: boolean;
+  /** Why the removal failed, as the OS said it, when `removed` is false and a removal call failed. */
+  reason?: string;
+  /** The program whose call failed, when `reason` is its output; absent when `reason` is a file's error. */
+  command?: string;
+}
+
 export interface Scheduler {
   preflight(): Promise<void>;
   register(cmd: JobCommand, at: string): Promise<RegisterResult>;
-  unregister(): Promise<boolean>;
+  unregister(): Promise<UnregisterResult>;
   query(): Promise<JobState>;
   /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. */
   exists(): Promise<TaskPresence>;
@@ -139,13 +141,14 @@ function errorDetail(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Remove `path`, reporting whether it existed (no `force`, so a missing file rejects). */
-async function removeFile(deps: SchedulerDeps, path: string): Promise<boolean> {
+/** Remove `path` (no `force`, so a missing file rejects): `removed`, `absent` when it did not exist, or `failed` with
+ * the error that kept it. */
+async function removeFile(deps: SchedulerDeps, path: string): Promise<'removed' | 'absent' | { failed: unknown }> {
   try {
     await deps.fs.rm(path);
-    return true;
-  } catch {
-    return false;
+    return 'removed';
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : { failed: err };
   }
 }
 
@@ -321,38 +324,54 @@ async function exists(deps: SchedulerDeps, name: string): Promise<TaskPresence> 
   }
 }
 
-async function unregisterDarwin(deps: SchedulerDeps, name: string): Promise<boolean> {
+async function unregisterDarwin(deps: SchedulerDeps, name: string): Promise<UnregisterResult> {
   const target = darwinDomainTarget(deps, name);
-  const bootedOut = await succeeded(deps, 'launchctl', ['bootout', target]);
-  const plistRemoved = await removeFile(deps, darwinPlistPath(deps, name));
-  if (bootedOut) return true;
-  if (!plistRemoved) return false;
+  const bootout = await attempt(deps, 'launchctl', ['bootout', target]);
+  const plist = await removeFile(deps, darwinPlistPath(deps, name));
+  // A plist that stays loads the job again at the next login, whatever the bootout did.
+  if (typeof plist === 'object') return { removed: false, reason: errorDetail(plist.failed) };
+  if (bootout.ok) return { removed: true };
+  const refused: UnregisterResult = { removed: false, reason: bootout.reason, command: 'launchctl' };
+  if (plist === 'absent') return refused;
   // A job launchd refused to boot out is not removed: with its plist gone it still runs until logout.
   // launchctl can answer a bootout it has started with "36: Operation now in progress", so a job that is still
   // there is asked for once more.
   const loaded = (): Promise<boolean> => succeeded(deps, 'launchctl', ['print', target]);
-  if (!(await loaded())) return true;
+  if (!(await loaded())) return { removed: true };
   await deps.sleep(BOOTSTRAP_RETRY_DELAY_MS);
-  return !(await loaded());
+  return (await loaded()) ? refused : { removed: true };
 }
 
-async function unregisterLinux(deps: SchedulerDeps, name: string): Promise<boolean> {
+/** Whether `is-active` answers the timer stopped: inactive, failed or an unknown unit (exit 3 or 4, or that word).
+ * Any other failure, a missing user bus among them, is no answer. */
+async function timerStopped(deps: SchedulerDeps, name: string): Promise<boolean> {
+  try {
+    const result = await deps.exec('systemctl', ['--user', 'is-active', linuxTimerUnit(name)]);
+    return result.code === 3 || result.code === 4 || ['inactive', 'failed', 'unknown'].includes(result.stdout.trim());
+  } catch {
+    return false;
+  }
+}
+
+async function unregisterLinux(deps: SchedulerDeps, name: string): Promise<UnregisterResult> {
   // Disable whatever state the timer is in (enabled, or disabled outside the CLI).
-  const disabled = await succeeded(deps, 'systemctl', ['--user', 'disable', '--now', linuxTimerUnit(name)]);
-  const serviceRemoved = await removeFile(deps, linuxServicePath(deps, name));
-  const timerRemoved = await removeFile(deps, linuxTimerPath(deps, name));
+  const disable = await attempt(deps, 'systemctl', ['--user', 'disable', '--now', linuxTimerUnit(name)]);
+  // A timer with no unit file can still run: `disable` refuses it, `stop` does not.
+  const stop = disable.ok ? undefined : await attempt(deps, 'systemctl', ['--user', 'stop', linuxTimerUnit(name)]);
+  const serviceRemoved = (await removeFile(deps, linuxServicePath(deps, name))) === 'removed';
+  const timerRemoved = (await removeFile(deps, linuxTimerPath(deps, name))) === 'removed';
   if (serviceRemoved || timerRemoved) {
     await succeeded(deps, 'systemctl', ['--user', 'daemon-reload']);
   }
-  if (disabled) return true;
+  if (disable.ok) return { removed: true };
   // A timer systemd refused to stop is not removed: with its units gone it still runs until the user's systemd stops.
-  return (serviceRemoved || timerRemoved) && !(await succeeded(deps, 'systemctl', ['--user', 'is-active', linuxTimerUnit(name)]));
+  if ((stop?.ok || serviceRemoved || timerRemoved) && (await timerStopped(deps, name))) return { removed: true };
+  const reason = stop !== undefined && !stop.ok ? stop.reason : disable.reason;
+  return { removed: false, reason, command: 'systemctl' };
 }
 
-/** Remove the job regardless of its enabled state; `true` when anything was actually present
- * (a loaded/registered job or its files), `false` when there was nothing to remove or the OS
- * refused to stop the job and it is still running. */
-async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
+/** Remove the job regardless of its enabled state; see {@link UnregisterResult}. */
+async function unregister(deps: SchedulerDeps, name: string): Promise<UnregisterResult> {
   switch (deps.platform) {
     case 'darwin':
       return unregisterDarwin(deps, name);
@@ -361,7 +380,7 @@ async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
     case 'win32':
       return unregisterWindows(deps, name);
     default:
-      return false;
+      return { removed: false };
   }
 }
 
