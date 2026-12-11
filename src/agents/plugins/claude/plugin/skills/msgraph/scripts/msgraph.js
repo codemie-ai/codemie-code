@@ -51,10 +51,11 @@ const CACHE_FILE  = path.join(os.homedir(), '.ms_graph_token_cache.json');
 const GRAPH_BASE  = 'https://graph.microsoft.com/v1.0';
 const GRAPH_BETA  = 'https://graph.microsoft.com/beta';
 const TIMEOUT_MS  = 5 * 60 * 1000;
+const REQUEST_IDLE_MS = 60 * 1000;
 
 // Graph accepts file attachments below 3 MB in a single POST; larger ones (up to 150 MB)
 // need an upload session whose chunks are a multiple of 320 KiB.
-const ATTACH_INLINE_MAX = 3 * 1024 * 1024;
+const ATTACH_INLINE_MAX = 3000000;
 const ATTACH_MAX        = 150 * 1024 * 1024;
 const ATTACH_CHUNK      = 320 * 1024 * 10;
 const MIME_TYPES = {
@@ -92,9 +93,27 @@ function httpsRequest(urlStr, options = {}, body = null) {
       });
     });
     req.on('error', reject);
+    // Idle (no bytes either way) timeout. The message never carries the URL: an uploadUrl is a bearer secret.
+    req.setTimeout(Number(process.env.MSGRAPH_REQUEST_TIMEOUT_MS) || options.timeoutMs || REQUEST_IDLE_MS,
+      () => req.destroy(new Error('Request timed out')));
     if (body) req.write(body);
     req.end();
   });
+}
+
+// A 429 means the request was not processed, so any method may be sent again: up to 3 attempts,
+// waiting Retry-After seconds (capped at 60) or 2 s, then 4 s.
+async function withRetry(send) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (e) {
+      if (e.statusCode !== 429 || attempt >= 2) throw e;
+      const ra = parseInt(e.headers?.['retry-after'] || '', 10);
+      const waitS = Number.isFinite(ra) && ra > 0 ? Math.min(60, ra) : 2 ** attempt * 2;
+      await new Promise(r => setTimeout(r, waitS * 1000));
+    }
+  }
 }
 
 async function oauthPost(urlStr, params) {
@@ -112,38 +131,50 @@ async function oauthPost(urlStr, params) {
 async function graphGet(endpoint, token, params = {}) {
   const qs  = new URLSearchParams(params).toString();
   const url = `${GRAPH_BASE}${endpoint}${qs ? '?' + qs : ''}`;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await httpsRequest(url, { headers: { Authorization: `Bearer ${token}` } });
-      return JSON.parse(res.body);
-    } catch (e) {
-      if (e.statusCode === 429 && attempt < 2) {
-        const ra = parseInt(e.headers?.['retry-after'] || '', 10);
-        const waitS = Number.isFinite(ra) && ra > 0 ? Math.min(60, ra) : Math.min(30, 2 ** attempt * 2);
-        await new Promise(r => setTimeout(r, waitS * 1000));
-        continue;
-      }
-      throw e;
+  const res = await withRetry(() => httpsRequest(url, { headers: { Authorization: `Bearer ${token}` } }));
+  return JSON.parse(res.body);
+}
+
+// Collects `value` rows of a paged collection by following @odata.nextLink.
+// `filter` keeps only rows it accepts; `max` stops paging once that many rows are kept.
+async function graphGetAll(endpoint, token, { max, filter, params } = {}) {
+  const rows = [];
+  const seen = new Set();
+  let next = endpoint;
+  let p = params || {};
+  while (next) {
+    const page = await graphGet(next, token, p);
+    for (const row of page.value || []) {
+      if (filter && !filter(row)) continue;
+      rows.push(row);
+      if (max && rows.length >= max) return rows;
     }
+    const nl = page['@odata.nextLink'];
+    // Only a link under the v1.0 base can be followed (graphGet prepends it); a repeated one would page forever.
+    if (nl && (!nl.startsWith(GRAPH_BASE + '/') || seen.has(nl))) throw new Error(`Unexpected @odata.nextLink from ${endpoint.split('?')[0]}: not under ${GRAPH_BASE} or repeated`);
+    if (nl) seen.add(nl);
+    next = nl ? nl.slice(GRAPH_BASE.length) : null;
+    p = {};
   }
+  return rows;
 }
 
 async function graphPost(endpoint, token, body) {
   const bodyStr = JSON.stringify(body);
-  const res = await httpsRequest(`${GRAPH_BASE}${endpoint}`, {
+  const res = await withRetry(() => httpsRequest(`${GRAPH_BASE}${endpoint}`, {
     method:  'POST',
     headers: {
       Authorization:    `Bearer ${token}`,
       'Content-Type':   'application/json',
       'Content-Length': Buffer.byteLength(bodyStr),
     },
-  }, bodyStr);
+  }, bodyStr));
   return res.body ? JSON.parse(res.body) : {};
 }
 
 async function graphPatch(endpoint, token, body, extraHeaders = {}) {
   const bodyStr = JSON.stringify(body);
-  const res = await httpsRequest(`${GRAPH_BASE}${endpoint}`, {
+  const res = await withRetry(() => httpsRequest(`${GRAPH_BASE}${endpoint}`, {
     method:  'PATCH',
     headers: {
       Authorization:    `Bearer ${token}`,
@@ -151,12 +182,13 @@ async function graphPatch(endpoint, token, body, extraHeaders = {}) {
       'Content-Length': Buffer.byteLength(bodyStr),
       ...extraHeaders,
     },
-  }, bodyStr);
+  }, bodyStr));
   // Planner PATCH returns 204 with an empty body unless Prefer: return=representation is sent.
   return res.body ? JSON.parse(res.body) : {};
 }
 
 function graphDownload(endpoint, token) {
+  const graphUrl = `${GRAPH_BASE}${endpoint}`;
   function fetch(url, auth) {
     return new Promise((resolve, reject) => {
       const u       = new URL(url);
@@ -174,6 +206,7 @@ function graphDownload(endpoint, token) {
             const err = new Error(`HTTP ${res.statusCode}`);
             err.statusCode   = res.statusCode;
             err.responseBody = Buffer.concat(chunks).toString('utf8');
+            err.responseUrl  = graphUrl; // never the redirect hop: it carries a temporary token
             return reject(err);
           }
           resolve(Buffer.concat(chunks));
@@ -182,7 +215,7 @@ function graphDownload(endpoint, token) {
       }).on('error', reject);
     });
   }
-  return fetch(`${GRAPH_BASE}${endpoint}`, token);
+  return fetch(graphUrl, token);
 }
 
 async function graphUpload(endpoint, token, content, contentType = 'application/octet-stream') {
@@ -210,11 +243,11 @@ function saveCache(data) {
 // ── HTML helpers ──────────────────────────────────────────────────────────────
 function escapeHtml(str) {
   return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#x27;');
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#x27;');
 }
 
 // ── PKCE helpers ──────────────────────────────────────────────────────────────
@@ -261,12 +294,12 @@ function startLocalServer() {
 
           clearTimeout(timer);
           const html = code
-            ? `<!DOCTYPE html><html><head><title>Login successful</title></head><body style="font-family:sans-serif;padding:40px">
+              ? `<!DOCTYPE html><html><head><title>Login successful</title></head><body style="font-family:sans-serif;padding:40px">
                 <h2 style="color:#107c10">&#10003; Authentication successful</h2>
                 <p>You can close this tab and return to the terminal.</p>
                 <script>window.close();</script>
                </body></html>`
-            : `<!DOCTYPE html><html><head><title>Login failed</title></head><body style="font-family:sans-serif;padding:40px">
+              : `<!DOCTYPE html><html><head><title>Login failed</title></head><body style="font-family:sans-serif;padding:40px">
                 <h2 style="color:#d13438">&#10007; Authentication failed</h2>
                 <p><strong>${error ? escapeHtml(error) : 'Unknown error'}</strong></p>
                 <p>${desc ? escapeHtml(desc) : ''}</p>
@@ -388,25 +421,68 @@ async function tryGetToken() {
 }
 
 // ── Formatters ────────────────────────────────────────────────────────────────
+// Formats an ISO timestamp as UTC with a "(UTC)" label, e.g. "2026-11-20 09:00 (UTC)", so it is
+// never mistaken for local time next to the calendar's local times. Unparseable values print raw.
+// Width of a UTC date column: fits '2026-11-20 09:00 (UTC)'.
+const UTC_DT_WIDTH = 22;
+
 function fmtDt(iso) {
   if (!iso) return 'N/A';
-  try { return new Date(iso).toISOString().slice(0, 16).replace('T', ' '); }
+  try { return `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} (UTC)`; }
   catch { return (iso || '').slice(0, 16).replace('T', ' '); }
 }
 
-// Formats a Graph dateTimeTimeZone object ({ dateTime, timeZone }). To Do returns a
-// zone-less dateTime, so a UTC value would otherwise be parsed as local time by fmtDt.
-function fmtDtTz(dtz) {
-  if (!dtz?.dateTime) return 'N/A';
+// Parses a Graph dateTimeTimeZone object ({ dateTime, timeZone }) into a Date.
+// Graph returns zone-less dateTime values; they are UTC when timeZone is UTC, which is
+// always the case today because no `Prefer: outlook.timezone` header is sent. A zone-less
+// value in any other zone can't be converted without a zone database, so it returns null
+// and callers print the raw value instead of guessing.
+function graphDate(dtz) {
+  if (!dtz?.dateTime) return null;
   let s = dtz.dateTime;
-  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(s) && (dtz.timeZone || '').toUpperCase() === 'UTC') s += 'Z';
-  return fmtDt(s);
+  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
+    if ((dtz.timeZone || '').toUpperCase() !== 'UTC') return null;
+    s += 'Z';
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
 }
 
-// Formats a calendar event start/end as local time with an offset label, e.g.
-// "2026-11-20 12:00 (UTC+3)". All-day events print the date only.
-// Zone-less values with a non-UTC timeZone are not handled; this cannot happen today
-// because no `Prefer: outlook.timezone` header is sent, so Graph returns UTC.
+// Raw Graph value plus its zone name, for values graphDate can't convert.
+function fmtRawTz(dtz) {
+  return `${dtz.dateTime.slice(0, 16).replace('T', ' ')}${dtz.timeZone ? ` (${dtz.timeZone})` : ''}`;
+}
+
+// Formats a Graph dateTimeTimeZone object as UTC (used by To Do due dates).
+function fmtDtTz(dtz) {
+  if (!dtz?.dateTime) return 'N/A';
+  const d = graphDate(dtz);
+  return d ? fmtDt(d.toISOString()) : fmtRawTz(dtz);
+}
+
+// Width of the calendar date column: fits the longest fmtLocal label, e.g. '2026-11-20 13:00 (UTC+12:45)'.
+const CAL_DT_WIDTH = 28;
+
+// Formats a Date as local time with an offset label, e.g. "2026-11-20 12:00 (UTC+3)".
+
+function fmtLocal(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const abs = Math.abs(off);
+  const mm = abs % 60;
+  const label = off === 0 ? 'UTC' : `UTC${off < 0 ? '-' : '+'}${Math.floor(abs / 60)}${mm ? ':' + p(mm) : ''}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} (${label})`;
+}
+
+// Formats an ISO timestamp (e.g. createdDateTime) as local time with an offset label.
+function fmtLocalDt(iso) {
+  if (!iso) return 'N/A';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? fmtDt(iso) : fmtLocal(d);
+}
+
+// Formats a calendar event start/end as local time with an offset label.
+// All-day events print the date only.
 function fmtCalDt(ev, which) {
   const dtz = ev?.[which];
   if (!dtz?.dateTime) return 'N/A';
@@ -417,16 +493,15 @@ function fmtCalDt(ev, which) {
     last.setUTCDate(last.getUTCDate() - 1);
     return `${last.toISOString().slice(0, 10)} (all day)`;
   }
-  let s = dtz.dateTime;
-  if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(s) && (dtz.timeZone || '').toUpperCase() === 'UTC') s += 'Z';
-  const d = new Date(s);
-  if (isNaN(d.getTime())) return fmtDtTz(dtz);
-  const p = (n) => String(n).padStart(2, '0');
-  const off = -d.getTimezoneOffset();
-  const abs = Math.abs(off);
-  const mm = abs % 60;
-  const label = off === 0 ? 'UTC' : `UTC${off < 0 ? '-' : '+'}${Math.floor(abs / 60)}${mm ? ':' + p(mm) : ''}`;
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} (${label})`;
+  const d = graphDate(dtz);
+  return d ? fmtLocal(d) : fmtRawTz(dtz);
+}
+
+// Formats an event's start-end range; a single-day all-day event prints its date once.
+function fmtCalRange(ev) {
+  const start = fmtCalDt(ev, 'start');
+  const end   = fmtCalDt(ev, 'end');
+  return start === end ? start : `${start} — ${end}`;
 }
 
 function fmtSize(n) {
@@ -527,8 +602,10 @@ function toRecipients(v) {
 }
 
 // Validate every attachment up front so a bad path never leaves a half-built draft behind.
+// A value that is itself an existing file is one path (names may contain commas); otherwise split on commas.
 function resolveAttachments(v) {
-  return splitList(v).map(p => {
+  const whole = typeof v === 'string' && fs.existsSync(v) && fs.statSync(v).isFile();
+  return (whole ? [v] : splitList(v)).map(p => {
     const file = path.resolve(p);
     let st;
     try { st = fs.statSync(file); } catch { throw new Error(`Attachment not found: ${p}`); }
@@ -539,45 +616,17 @@ function resolveAttachments(v) {
   });
 }
 
-async function addAttachment(token, messageId, att) {
-  const base = `/me/messages/${encodeURIComponent(messageId)}/attachments`;
-  if (att.size < ATTACH_INLINE_MAX) {
-    await graphPost(base, token, {
-      '@odata.type': '#microsoft.graph.fileAttachment',
-      name:          att.name,
-      contentType:   att.contentType,
-      contentBytes:  fs.readFileSync(att.file).toString('base64'),
-    });
-    return;
-  }
-  const session = await graphPost(`${base}/createUploadSession`, token, {
-    AttachmentItem: { attachmentType: 'file', name: att.name, size: att.size, contentType: att.contentType },
-  });
-  const fd = fs.openSync(att.file, 'r');
-  try {
-    for (let start = 0; start < att.size; start += ATTACH_CHUNK) {
-      const len = Math.min(ATTACH_CHUNK, att.size - start);
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, start);
-      // The upload URL is pre-authorised: sending the Graph bearer token to it is rejected.
-      await httpsRequest(session.uploadUrl, {
-        method:  'PUT',
-        headers: {
-          'Content-Length': len,
-          'Content-Range':  `bytes ${start}-${start + len - 1}/${att.size}`,
-          'Content-Type':   'application/octet-stream',
-        },
-      }, buf);
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-// Create a draft in the Drafts folder. Never sends: the user reviews and sends it from Outlook.
-async function cmdEmailDraft(args, token) {
+// Pure local checks for `emails --draft`, run before getValidToken(): bad input never reaches the
+// network or the token cache. Returns the validated message; throws plain Errors.
+function validateDraftArgs(args) {
+  if (args.send !== undefined) throw new Error('Use either --draft or --send, not both');
+  if (args.read !== undefined) throw new Error('Use either --draft or --read, not both');
   for (const k of ['to', 'cc', 'bcc', 'subject', 'body', 'bodyFile', 'attach']) {
     if (args[k] === true) throw new Error(`--${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())} needs a value`);
+  }
+  // A recipient or attachment list given as "" (or only commas and spaces) is a flag without a value too.
+  for (const k of ['to', 'cc', 'bcc', 'attach']) {
+    if (typeof args[k] === 'string' && !splitList(args[k]).length) throw new Error(`--${k} needs a value`);
   }
   if (args.body !== undefined && args.bodyFile !== undefined) throw new Error('Use either --body or --body-file, not both');
 
@@ -585,34 +634,113 @@ async function cmdEmailDraft(args, token) {
   if (args.bodyFile !== undefined) {
     try { content = fs.readFileSync(args.bodyFile, 'utf8'); } catch { throw new Error(`Cannot read --body-file: ${args.bodyFile}`); }
   }
-  const html        = !!args.html || /\.html?$/i.test(args.bodyFile || '');
   const attachments = resolveAttachments(args.attach);
+  return {
+    subject:     args.subject || '(no subject)',
+    contentType: args.html || /\.html?$/i.test(args.bodyFile || '') ? 'HTML' : 'Text',
+    content,
+    attachments,
+  };
+}
 
-  const draft = await graphPost('/me/messages', token, {
-    subject:       args.subject || '(no subject)',
-    body:          { contentType: html ? 'HTML' : 'Text', content },
-    toRecipients:  toRecipients(args.to),
-    ccRecipients:  toRecipients(args.cc),
-    bccRecipients: toRecipients(args.bcc),
+// PUT the file to a pre-authorised uploadUrl in ATTACH_CHUNK pieces, one chunk buffer in memory.
+// httpsRequest, not graphUpload: the uploadUrl carries its own authorisation and rejects the Graph
+// bearer token. Errors are built from the status or message only, never from err.responseUrl.
+async function putChunks(uploadUrl, filePath, size) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(Math.min(ATTACH_CHUNK, size));
+    let start = 0;
+    while (start < size) {
+      const want = Math.min(ATTACH_CHUNK, size - start);
+      let got = 0;
+      while (got < want) {
+        const n = fs.readSync(fd, buf, got, want - got, start + got);
+        if (n === 0) break;
+        got += n;
+      }
+      if (got < want) throw new Error(`File ended early at byte ${start + got} of ${size}`);
+      let res;
+      try {
+        res = await withRetry(() => httpsRequest(uploadUrl, {
+          method:  'PUT',
+          timeoutMs: 2 * REQUEST_IDLE_MS,
+          headers: {
+            'Content-Type':   'application/octet-stream',
+            'Content-Length': got,
+            'Content-Range':  `bytes ${start}-${start + got - 1}/${size}`,
+          },
+        }, buf.subarray(0, got)));
+      } catch (e) {
+        throw new Error(e.statusCode ? `Upload failed: HTTP ${e.statusCode}` : `Upload failed: ${e.message}`);
+      }
+      if (res.status < 200 || res.status >= 300) throw new Error(`Upload failed: HTTP ${res.status}`);
+      start += got;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function addAttachment(token, messageId, att) {
+  const endpoint = `/me/messages/${encodeURIComponent(messageId)}/attachments`;
+  if (att.size < ATTACH_INLINE_MAX) {
+    await graphPost(endpoint, token, {
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      name:          att.name,
+      contentType:   att.contentType,
+      contentBytes:  fs.readFileSync(att.file).toString('base64'),
+    });
+    return;
+  }
+  const session = await graphPost(`${endpoint}/createUploadSession`, token, {
+    AttachmentItem: { attachmentType: 'file', name: att.name, size: att.size, contentType: att.contentType },
   });
+  if (!session.uploadUrl) throw new Error('Upload session response had no uploadUrl');
+  await putChunks(session.uploadUrl, att.file, att.size);
+}
 
-  for (const att of attachments) {
+// Create a draft in the Drafts folder. Never sends: the user reviews and sends it from Outlook.
+async function cmdEmailDraft(args, token, draft) {
+  let created;
+  try {
+    created = await graphPost('/me/messages', token, {
+      subject:       draft.subject,
+      body:          { contentType: draft.contentType, content: draft.content },
+      toRecipients:  toRecipients(args.to),
+      ccRecipients:  toRecipients(args.cc),
+      bccRecipients: toRecipients(args.bcc),
+    });
+  } catch (e) {
+    if (e.statusCode === 403) throw new Error(`Permission denied creating the draft: the token needs Mail.ReadWrite. Re-authenticate with: node ${path.basename(process.argv[1])} login --force`);
+    throw e;
+  }
+
+  if (!created.id) throw new Error('Graph created the draft but returned no id; attachments were not added');
+
+  for (const att of draft.attachments) {
     try {
-      await addAttachment(token, draft.id, att);
+      await addAttachment(token, created.id, att);
     } catch (e) {
-      throw new Error(`Draft ${draft.id} was created but attaching "${att.name}" failed: ${(e.responseBody || e.message).slice(0, 200)}`);
+      throw new Error(`Draft ${created.id} was created but attaching "${att.name}" failed: ${(e.responseBody || e.message).slice(0, 200)}`);
     }
   }
 
-  if (args.json) { console.log(JSON.stringify({ id: draft.id, webLink: draft.webLink, attachments: attachments.map(a => a.name) }, null, 2)); return; }
+  if (args.json) {
+    console.log(JSON.stringify({ id: created.id, webLink: created.webLink, attachments: draft.attachments.map(a => a.name) }, null, 2));
+    return;
+  }
   console.log(`Draft created (not sent): ${draft.subject}`);
-  console.log(`ID       : ${draft.id}`);
-  for (const a of attachments) console.log(`Attached : ${a.name} (${fmtSize(a.size)})`);
-  if (draft.webLink) console.log(`Open     : ${draft.webLink}`);
+  console.log(`ID       : ${created.id}`);
+  for (const a of draft.attachments) console.log(`Attached : ${a.name} (${fmtSize(a.size) || '0 B'})`);
+  if (created.webLink) console.log(`Open     : ${created.webLink}`);
 }
 
 async function cmdEmails(args) {
+  const draft = args.draft ? validateDraftArgs(args) : null;
+  if (args.conversation === true) { console.error('Error: --conversation requires a CONV_ID'); process.exit(1); }
   const token = await getValidToken();
+  if (draft) return cmdEmailDraft(args, token, draft);
 
   if (args.send) {
     await graphPost('/me/sendMail', token, {
@@ -623,11 +751,6 @@ async function cmdEmails(args) {
       },
     });
     console.log(`Email sent to ${args.send}`);
-    return;
-  }
-
-  if (args.draft) {
-    await cmdEmailDraft(args, token);
     return;
   }
 
@@ -647,23 +770,26 @@ async function cmdEmails(args) {
   const limit  = parseInt(args.limit) || 10;
 
   if (args.conversation) {
-    // Graph rejects $orderby with $filter on conversationId ("InefficientFilter").
-    // Pull more rows than asked and sort client-side.
-    const cv = await graphGet('/me/messages', token, {
-      $filter: `conversationId eq '${args.conversation}'`,
-      $top:    Math.max(limit, 25),
+    // Graph rejects $orderby together with a conversationId $filter ("InefficientFilter"):
+    // page through the thread and sort here. At most 500 messages are read (one more is asked for, to know
+    // whether the thread is longer), so on a longer thread the newest may be missed; stderr says so.
+    const cv = await graphGetAll('/me/messages', token, { max: 501, params: {
+      $filter: `conversationId eq '${String(args.conversation).replace(/'/g, "''")}'`,
+      $top:    100,
       $select: 'id,subject,from,sentDateTime,receivedDateTime,isRead,bodyPreview,conversationId',
-    });
-    let msgs = cv.value || [];
-    msgs.sort((a, b) => (b.sentDateTime || b.receivedDateTime || '').localeCompare(a.sentDateTime || a.receivedDateTime || ''));
-    msgs = msgs.slice(0, limit);
+    } });
+    if (cv.length > 500) { cv.length = 500; console.error('Note: conversation listing stopped at 500 messages; the thread is longer and the newest may be missing.'); }
+    const when = m => m.sentDateTime || m.receivedDateTime || '';
+    // The whole thread (up to the 500 read above) unless --limit asks for fewer: the list default of 10
+    // would silently drop the oldest messages of a longer thread.
+    const msgs = cv.sort((a, b) => when(b).localeCompare(when(a))).slice(0, parseInt(args.limit) || cv.length);
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
     if (!msgs.length) { console.log('No messages in this conversation.'); return; }
-    console.log(`\n${'Sent'.padEnd(16)}  ${'From'.padEnd(28)}  Subject`);
+    console.log(`\n${'Sent'.padEnd(UTC_DT_WIDTH)}  ${'From'.padEnd(28)}  Subject`);
     console.log('─'.repeat(80));
     for (const m of msgs) {
       const from = (m.from?.emailAddress?.name || '').slice(0, 28).padEnd(28);
-      console.log(`${fmtDt(m.sentDateTime || m.receivedDateTime).padEnd(16)}  ${from}  ${(m.subject || '(no subject)').slice(0, 40)}`);
+      console.log(`${fmtDt(when(m)).padEnd(UTC_DT_WIDTH)}  ${from}  ${(m.subject || '(no subject)').slice(0, 40)}`);
     }
     return;
   }
@@ -683,14 +809,14 @@ async function cmdEmails(args) {
   if (args.json) { console.log(JSON.stringify(emails, null, 2)); return; }
   if (!emails.length) { console.log('No emails found.'); return; }
 
-  console.log(`\n${'ID'.padEnd(36)}  ${'Date'.padEnd(16)}  Rd  Subject`);
+  console.log(`\n${'ID'.padEnd(36)}  ${'Date'.padEnd(UTC_DT_WIDTH)}  Rd  Subject`);
   console.log('─'.repeat(80));
   for (const e of emails) {
     const mark    = e.isRead ? '✓' : '●';
     const att     = e.hasAttachments ? '📎' : '  ';
     const subject = (e.subject || '(no subject)').slice(0, 45);
     const sender  = (e.from?.emailAddress?.name || '').slice(0, 20);
-    console.log(`${e.id.slice(0,36)}  ${fmtDt(e.receivedDateTime).padEnd(16)}  ${mark}   ${att} ${subject}  (${sender})`);
+    console.log(`${e.id.slice(0,36)}  ${fmtDt(e.receivedDateTime).padEnd(UTC_DT_WIDTH)}  ${mark}   ${att} ${subject}  (${sender})`);
   }
 }
 
@@ -738,7 +864,7 @@ async function cmdCalendar(args) {
     } else {
       console.log(`\nBusy slots (${events.length} events):`);
       for (const e of events)
-        console.log(`  ${fmtCalDt(e, 'start')} — ${fmtCalDt(e, 'end')}: ${e.subject || '(no title)'}`);
+        console.log(`  ${fmtCalRange(e)}: ${e.subject || '(no title)'}`);
     }
     return;
   }
@@ -758,18 +884,23 @@ async function cmdCalendar(args) {
   if (args.json) { console.log(JSON.stringify(events, null, 2)); return; }
   if (!events.length) { console.log('No upcoming events.'); return; }
 
-  console.log(`\n${'Date & Time'.padEnd(28)}    Title`);
+  console.log(`\n${'Date & Time'.padEnd(CAL_DT_WIDTH)}    Title`);
   console.log('─'.repeat(80));
   for (const e of events) {
     const online    = e.isOnlineMeeting ? '🎥' : '  ';
     const title     = (e.subject || '(no title)').slice(0, 45);
     const organizer = (e.organizer?.emailAddress?.name || '').slice(0, 20);
     const loc       = (e.location?.displayName || '').slice(0, 20);
-    console.log(`${fmtCalDt(e, 'start').padEnd(28)}  ${online}  ${title}  (${organizer})${loc ? `  @ ${loc}` : ''}`);
+    console.log(`${fmtCalDt(e, 'start').padEnd(CAL_DT_WIDTH)}  ${online}  ${title}  (${organizer})${loc ? `  @ ${loc}` : ''}`);
   }
 }
 
 async function cmdSharepoint(args) {
+  for (const [key, flag] of [['drives', '--drives'], ['driveFile', '--drive-file'], ['item', '--item'], ['path', '--path']]) {
+    if (args[key] === true) throw new Error(`${flag} needs a value`);
+  }
+  if ((args.drive || args.driveFile) && args.item !== undefined && args.path !== undefined) throw new Error('Use either --item or --path, not both');
+  if (args.drive && args.max !== undefined && !(/^\d+$/.test(args.max) && +args.max > 0)) throw new Error('--max needs a positive number');
   const token = await getValidToken();
   const limit = parseInt(args.limit) || 20;
 
@@ -818,7 +949,7 @@ async function cmdSharepoint(args) {
     return;
   }
 
-  // --- Any document library (drive) of a site, not just the default one ---
+  // Any document library (drive) of a site, not just its default one.
   const encPath = p => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 
   if (args.drives) {
@@ -835,32 +966,36 @@ async function cmdSharepoint(args) {
   }
 
   if (args.drive && args.drive !== true) {
-    const driveId = args.drive;
-    const max     = parseInt(args.limit) || 200;
-    const select  = { $top: 200, $select: 'id,name,size,lastModifiedDateTime,file,folder,webUrl' };
+    // --limit caps each folder (default 200), as it always has; --max, when given, caps the rows in total
+    // across a --recursive walk. Each read asks for one row beyond the cap: that row is how "more items
+    // exist" is known without a guess.
+    const driveId   = args.drive;
+    const perFolder = parseInt(args.limit) || 200;
+    const total     = args.max !== undefined ? parseInt(args.max, 10) : Infinity;
+    const select    = { $top: 200, $select: 'id,name,size,lastModifiedDateTime,file,folder,webUrl' };
     const childrenEp = (itemId, p) => itemId ? `/drives/${driveId}/items/${itemId}/children`
       : (p ? `/drives/${driveId}/root:/${encPath(p)}:/children` : `/drives/${driveId}/root/children`);
-
-    async function listFolder(itemId, p) {
-      const out = [];
-      let data = await graphGet(childrenEp(itemId, p), token, select);
-      for (;;) {
-        out.push(...(data.value || []));
-        const next = data['@odata.nextLink'];
-        if (!next || out.length >= max) break;
-        data = await graphGet(next.slice(GRAPH_BASE.length), token);
-      }
-      return out.slice(0, max);
-    }
+    const capLabel = parseInt(args.limit) ? `--limit ${perFolder}` : perFolder;
 
     const rows = [];
+    let stopped = false;
     async function walk(itemId, p, prefix) {
-      for (const it of await listFolder(itemId, p)) {
+      const items = await graphGetAll(childrenEp(itemId, p), token, { max: perFolder + 1, params: select });
+      if (items.length > perFolder) {
+        items.length = perFolder;
+        console.error(`Note: listing stopped at ${capLabel} items${prefix ? ` in "${prefix.slice(0, -1)}"` : ''}; more items exist.`);
+      }
+      for (const it of items) {
+        if (rows.length >= total) { stopped = true; return; }
         rows.push({ ...it, relPath: prefix + it.name });
-        if (args.recursive && it.folder) await walk(it.id, null, `${prefix}${it.name}/`);
+        if (args.recursive && it.folder) {
+          await walk(it.id, null, `${prefix}${it.name}/`);
+          if (stopped) return;
+        }
       }
     }
     await walk(args.item, args.path, '');
+    if (stopped) console.error(`Note: listing stopped at --max ${total} items in total; more items exist.`);
 
     if (args.json) { console.log(JSON.stringify(rows, null, 2)); return; }
     console.log(`\nDrive ${driveId} / ${args.item ? 'item ' + args.item : (args.path || 'root')}:`);
@@ -906,7 +1041,7 @@ async function cmdSharepoint(args) {
   console.log('            --download ITEM_ID [--output FILE]');
   console.log('            --site-file SITE_ID --path FILE_PATH [--output LOCAL_PATH]');
   console.log('            --drives SITE_ID                                 (list all document libraries)');
-  console.log('            --drive DRIVE_ID [--path P | --item ID] [--recursive] [--limit N]');
+  console.log('            --drive DRIVE_ID [--path P | --item ID] [--limit N] [--recursive [--max N]]');
   console.log('            --drive-file DRIVE_ID (--path P | --item ID) [--output LOCAL_PATH]');
 }
 
@@ -917,18 +1052,23 @@ async function listMemberTeams(token) {
   const teams = [];
   let next = '/me/memberOf';
   let params = { $select: 'id,displayName,description,resourceProvisioningOptions', $top: 999 };
+  const seen = new Set();
   while (next) {
     const page = await graphGet(next, token, params);
     for (const g of page.value || [])
       if (Array.isArray(g.resourceProvisioningOptions) && g.resourceProvisioningOptions.includes('Team')) teams.push(g);
     const nl = page['@odata.nextLink'];
-    next = nl ? nl.replace(GRAPH_BASE, '') : null;
+    // graphGet prepends GRAPH_BASE, so only a link under it can be followed; a repeated one would loop forever.
+    if (nl && (!nl.startsWith(GRAPH_BASE + '/') || seen.has(nl))) throw new Error('Unexpected @odata.nextLink from /me/memberOf: not under ' + GRAPH_BASE + ' or repeated');
+    if (nl) seen.add(nl);
+    next = nl ? nl.slice(GRAPH_BASE.length) : null;
     params = {};
   }
   return teams;
 }
 
 async function cmdTeams(args) {
+  if (args.messages && args.max !== undefined && !(/^\d+$/.test(args.max) && +args.max > 0)) throw new Error('--max needs a positive number');
   const token = await getValidToken();
   const limit = parseInt(args.limit) || 20;
 
@@ -939,11 +1079,11 @@ async function cmdTeams(args) {
     const data  = await graphGet('/me/chats', token, { $top: limit, $expand: 'lastMessagePreview' });
     const chats = data.value || [];
     if (args.json) { console.log(JSON.stringify(chats, null, 2)); return; }
-    console.log(`\n${'Chat ID'.padEnd(50)}  ${'Type'.padEnd(10)}  Last msg            Topic`);
+    console.log(`\n${'Chat ID'.padEnd(50)}  ${'Type'.padEnd(10)}  ${'Last msg'.padEnd(UTC_DT_WIDTH)}  Topic`);
     console.log('─'.repeat(80));
     for (const c of chats) {
       const last = c.lastMessagePreview?.createdDateTime || c.lastUpdatedDateTime || '';
-      console.log(`${(c.id || '').padEnd(50)}  ${(c.chatType || '').padEnd(10)}  ${fmtDt(last).padEnd(18)}  ${c.topic || '(direct message)'}`);
+      console.log(`${(c.id || '').padEnd(50)}  ${(c.chatType || '').padEnd(10)}  ${fmtDt(last).padEnd(UTC_DT_WIDTH)}  ${c.topic || '(direct message)'}`);
     }
     return;
   }
@@ -984,25 +1124,18 @@ async function cmdTeams(args) {
   }
 
   if (args.messages) {
-    // Graph returns HTTP 400 if $select is used on the Teams messages endpoint — pass $top only.
-    // `--max N` paginates via @odata.nextLink up to N messages total (capped per page at 50 by Graph).
-    const max = args.max ? parseInt(args.max, 10) : null;
-    const perPage = max ? Math.min(50, max) : limit;
-    let next = `/me/chats/${args.messages}/messages?$top=${perPage}`;
-    const msgs = [];
-    while (next) {
-      const data = await graphGet(next.replace(GRAPH_BASE, '').replace('https://graph.microsoft.com/v1.0', ''), token, {});
-      for (const m of (data.value || [])) {
-        msgs.push(m);
-        if (max && msgs.length >= max) break;
-      }
-      if (max && msgs.length >= max) break;
-      const nl = data['@odata.nextLink'];
-      if (!nl || !max) break; // no pagination unless --max set
-      next = nl;
+    if (args.messages === true) {
+      console.error('Error: --messages requires a CHAT_ID (teams --messages CHAT_ID [--limit N | --max N])');
+      process.exit(1);
     }
+    // Graph returns HTTP 400 if $select is used on the Teams messages endpoint — pass $top only.
+    // `--max N` follows @odata.nextLink up to N messages (Graph caps a page at 50); without it, one page.
+    const max  = parseInt(args.max, 10) > 0 ? parseInt(args.max, 10) : null;
+    const msgs = max
+      ? await graphGetAll(`/me/chats/${args.messages}/messages`, token, { max, params: { $top: Math.min(50, max) } })
+      : (await graphGet(`/me/chats/${args.messages}/messages`, token, { $top: limit })).value || [];
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
-    console.log(`\nMessages in chat ${args.messages.slice(0, 20)}... (${msgs.length}):`);
+    console.log(`\nMessages in chat ${args.messages.slice(0, 20)}...:`);
     console.log('─'.repeat(60));
     for (const m of [...msgs].reverse()) {
       const sender = m.from?.user?.displayName || 'System';
@@ -1024,10 +1157,9 @@ async function cmdTeams(args) {
     // which the default scope set already includes).
     let teams;
     try {
-      const data = await graphGet('/me/joinedTeams', token, { $select: 'id,displayName,description' });
-      teams = data.value || [];
+      teams = await graphGetAll('/me/joinedTeams', token, { params: { $select: 'id,displayName,description' } });
     } catch (e) {
-      if (!/403|Forbidden/.test(e.message)) throw e;
+      if (e.statusCode !== 403) throw e;
       teams = await listMemberTeams(token);
     }
     if (args.json) { console.log(JSON.stringify(teams, null, 2)); return; }
@@ -1040,6 +1172,13 @@ async function cmdTeams(args) {
 }
 
 async function cmdChannels(args) {
+  let mentions;
+  if (args.send && args.mentionsJson !== undefined) {
+    if (typeof args.mentionsJson !== 'string') throw new Error('--mentions-json needs a value');
+    try { mentions = JSON.parse(args.mentionsJson); } catch (e) { throw new Error(`--mentions-json is not valid JSON: ${e.message}`); }
+    if (!Array.isArray(mentions)) throw new Error('--mentions-json must be a JSON array');
+  }
+  if (args.send && args.subject === true) throw new Error('--subject needs a value');
   const token = await getValidToken();
   const limit = parseInt(args.limit) || 20;
 
@@ -1063,20 +1202,10 @@ async function cmdChannels(args) {
   }
 
   if (args.members) {
-    // Use the groups endpoint (teamId == groupId) so we don't need Team.ReadBasic.All;
-    // pages through every member of the underlying M365 group.
-    const members = [];
-    let next = `/groups/${args.teamId}/members/microsoft.graph.user`;
-    let params = { $select: 'id,displayName,userPrincipalName,mail', $top: 100 };
-    while (next) {
-      const page = await graphGet(next, token, params);
-      for (const m of page.value || []) members.push(m);
-      const nl = page['@odata.nextLink'];
-      if (!nl) break;
-      // Strip the base + use as endpoint; reuse no extra params (link contains them).
-      next = nl.replace('https://graph.microsoft.com/v1.0', '');
-      params = {};
-    }
+    // Groups endpoint (teamId == groupId): no Team.ReadBasic.All needed; pages through every member.
+    const members = await graphGetAll(`/groups/${args.teamId}/members/microsoft.graph.user`, token, {
+      params: { $select: 'id,displayName,userPrincipalName,mail', $top: 100 },
+    });
     if (args.json) { console.log(JSON.stringify(members, null, 2)); return; }
     console.log(`\nTeam members (${members.length}):`);
     console.log('─'.repeat(60));
@@ -1090,25 +1219,8 @@ async function cmdChannels(args) {
     process.exit(1);
   }
 
-  if (args.replies) {
-    // --replies MSG_ID  →  replies to a specific channel message
-    const data = await graphGet(`/teams/${args.teamId}/channels/${args.channelId}/messages/${args.replies}/replies`, token, { $top: limit });
-    const reps = data.value || [];
-    if (args.json) { console.log(JSON.stringify(reps, null, 2)); return; }
-    console.log(`\nReplies to message ${args.replies.slice(0, 20)}...:`);
-    console.log('─'.repeat(60));
-    for (const r of [...reps].sort((a, b) => (a.createdDateTime || '').localeCompare(b.createdDateTime || ''))) {
-      const rs = r.from?.user?.displayName || 'System';
-      const rb = stripHtml(r.body?.content || '').slice(0, 200);
-      console.log(`[${fmtDt(r.createdDateTime)}] ${rs}: ${rb}`);
-    }
-    return;
-  }
-
   if (args.messages) {
-    const params = { $top: limit };
-    if (args.expandReplies) params.$expand = 'replies';
-    const data = await graphGet(`/teams/${args.teamId}/channels/${args.channelId}/messages`, token, params);
+    const data = await graphGet(`/teams/${args.teamId}/channels/${args.channelId}/messages`, token, { $top: limit, $expand: 'replies' });
     const msgs = data.value || [];
     if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
     console.log(`\nMessages in channel ${args.channelId.slice(0, 30)}...:`);
@@ -1117,8 +1229,11 @@ async function cmdChannels(args) {
       const sender = m.from?.user?.displayName || 'System';
       const body   = stripHtml(m.body?.content || '').slice(0, 200);
       console.log(`[${fmtDt(m.createdDateTime)}] ${sender}: ${body}`);
+      // Replies are always requested ($expand, so --json carries them); --expand-replies prints them too.
       if (args.expandReplies && Array.isArray(m.replies) && m.replies.length) {
-        const replies = [...m.replies].sort((a, b) => (a.createdDateTime || '').localeCompare(b.createdDateTime || ''));
+        const replies = m.replies
+          .filter(r => r.messageType !== 'unknownFutureValue' && !r.deletedDateTime)
+          .sort((a, b) => (a.createdDateTime || '').localeCompare(b.createdDateTime || ''));
         for (const r of replies) {
           const rs = r.from?.user?.displayName || 'System';
           const rb = stripHtml(r.body?.content || '').slice(0, 160);
@@ -1129,18 +1244,36 @@ async function cmdChannels(args) {
     return;
   }
 
-  if (args.send) {
-    const res = await graphPost(`/teams/${args.teamId}/channels/${args.channelId}/messages`, token, {
-      body: { contentType: 'html', content: args.send },
+  if (args.replies) {
+    // Pages on until --limit live replies are found (deleted ones and placeholders do not count) or the thread ends.
+    const msgs = await graphGetAll(`/teams/${args.teamId}/channels/${args.channelId}/messages/${args.replies}/replies`, token, {
+      max: limit, params: { $top: 50 }, filter: m => m.messageType !== 'unknownFutureValue' && !m.deletedDateTime,
     });
+    if (args.json) { console.log(JSON.stringify(msgs, null, 2)); return; }
+    console.log(`\nReplies to message ${args.replies.slice(0, 20)}...:`);
+    console.log('─'.repeat(60));
+    for (const m of [...msgs].reverse()) {
+      const sender = m.from?.user?.displayName || 'System';
+      const body   = stripHtml(m.body?.content || '').slice(0, 200);
+      console.log(`[${fmtDt(m.createdDateTime)}] ${sender}: ${body}`);
+    }
+    return;
+  }
+
+  if (args.send) {
+    const content = typeof args.subject === 'string' && args.subject ? `<b>${escapeHtml(args.subject)}</b><br>${args.send}` : args.send;
+    const payload = { body: { contentType: 'html', content } };
+    if (args.mentionsJson !== undefined) payload.mentions = mentions;
+    const res = await graphPost(`/teams/${args.teamId}/channels/${args.channelId}/messages`, token, payload);
     console.log(`Message sent. ID: ${res.id}`);
     return;
   }
 
   console.log('channels --team-id ID --list');
-  console.log('         --team-id ID --channel-id ID --messages [--limit N]');
+  console.log('         --team-id ID --members');
+  console.log('         --team-id ID --channel-id ID --messages [--limit N] [--expand-replies]');
   console.log('         --team-id ID --channel-id ID --replies MSG_ID [--limit N]');
-  console.log('         --team-id ID --channel-id ID --send MSG');
+  console.log('         --team-id ID --channel-id ID --send MSG [--subject S] [--mentions-json J]');
 }
 
 // ── Meeting AI Insights (Copilot recap) ────────────────────────────────────────
@@ -1195,7 +1328,7 @@ async function printMeetingInsights(token, oid, meetingId, args) {
 
   for (const ai of full) {
     console.log(`\n${'═'.repeat(60)}`);
-    console.log(`AI Insight ${ai.id || ''}  (${fmtDt(ai.createdDateTime)})`);
+    console.log(`AI Insight ${ai.id || ''}  (${fmtLocalDt(ai.createdDateTime)})`);
 
     const notes = ai.meetingNotes || [];
     if (notes.length) {
@@ -1221,7 +1354,7 @@ async function printMeetingInsights(token, oid, meetingId, args) {
     if (mentions.length) {
       console.log('\nMentions:');
       for (const m of mentions)
-        console.log(`  @ ${fmtDt(m.eventDateTime)} ${m.speaker?.user?.displayName || ''}: ${(m.transcriptUtterance || '').slice(0, 200)}`);
+        console.log(`  @ ${fmtLocalDt(m.eventDateTime)} ${m.speaker?.user?.displayName || ''}: ${(m.transcriptUtterance || '').slice(0, 200)}`);
     }
   }
 }
@@ -1318,7 +1451,7 @@ async function cmdTranscripts(args) {
               console.log('No transcripts available for this meeting.');
             } else {
               for (const t of transcripts)
-                console.log(`Transcript ID: ${t.id}  Created: ${fmtDt(t.createdDateTime)}`);
+                console.log(`Transcript ID: ${t.id}  Created: ${fmtLocalDt(t.createdDateTime)}`);
             }
           } catch (e3) {
             console.log(`Transcripts error: ${e3.message}`);
@@ -1332,7 +1465,7 @@ async function cmdTranscripts(args) {
     console.log(`\nOnline meetings (${startDate} – ${endDate}):`);
     console.log('─'.repeat(80));
     for (const e of events)
-      console.log(`  ${fmtCalDt(e, 'start').padEnd(28)}  ${e.subject || '(no title)'}`);
+      console.log(`  ${fmtCalDt(e, 'start').padEnd(CAL_DT_WIDTH)}  ${e.subject || '(no title)'}`);
     return;
   }
 
@@ -1343,7 +1476,7 @@ async function cmdTranscripts(args) {
     console.log(`\nTranscripts for meeting ${args.meeting.slice(0, 30)}...:`);
     console.log('─'.repeat(60));
     for (const t of transcripts)
-      console.log(`ID: ${t.id}  Created: ${fmtDt(t.createdDateTime)}`);
+      console.log(`ID: ${t.id}  Created: ${fmtLocalDt(t.createdDateTime)}`);
     return;
   }
 
@@ -1496,7 +1629,7 @@ function cmdClaims(args) {
   const line = () => `${c.gray}${'─'.repeat(W)}${c.reset}`;
   const section = label => `\n${c.bold}${c.cyan}  ${label}${c.reset}\n${line()}`;
   const row = (label, value, color = c.white) =>
-    `  ${c.gray}${label.padEnd(12)}${c.reset}  ${color}${value}${c.reset}`;
+      `  ${c.gray}${label.padEnd(12)}${c.reset}  ${color}${value}${c.reset}`;
   const absent = `${c.dim}(not present)${c.reset}`;
 
   const now      = Math.floor(Date.now() / 1000);
@@ -1505,14 +1638,14 @@ function cmdClaims(args) {
   const secsLeft = expTs - now;
   const minsLeft = Math.floor(secsLeft / 60);
   const expStr   = expTs
-    ? new Date(expTs * 1000).toISOString().slice(0, 19).replace('T', ' ')
-    : 'N/A';
+      ? new Date(expTs * 1000).toISOString().slice(0, 19).replace('T', ' ')
+      : 'N/A';
   const iatStr   = iatTs
-    ? new Date(iatTs * 1000).toISOString().slice(0, 19).replace('T', ' ')
-    : 'N/A';
+      ? new Date(iatTs * 1000).toISOString().slice(0, 19).replace('T', ' ')
+      : 'N/A';
   const expiryHint = secsLeft > 0
-    ? `${c.dim} (expires in ${minsLeft}m)${c.reset}`
-    : `${c.red} (EXPIRED)${c.reset}`;
+      ? `${c.dim} (expires in ${minsLeft}m)${c.reset}`
+      : `${c.red} (EXPIRED)${c.reset}`;
 
   const deviceId = payload.deviceid || payload.device_id || null;
   const upn      = payload.upn || payload.unique_name || 'N/A';
@@ -1551,8 +1684,8 @@ function cmdClaims(args) {
   const cols      = 2;
   for (let i = 0; i < scopes.length; i += cols) {
     const row2 = scopes.slice(i, i + cols)
-      .map(s => `${c.dim}•${c.reset} ${s.padEnd(colWidth)}`)
-      .join('  ');
+        .map(s => `${c.dim}•${c.reset} ${s.padEnd(colWidth)}`)
+        .join('  ');
     console.log(`  ${row2}`);
   }
   console.log('');
@@ -1602,10 +1735,10 @@ async function cmdOnenote(args) {
     const notebooks = data.value || [];
     if (args.json) { console.log(JSON.stringify(notebooks, null, 2)); return; }
     if (!notebooks.length) { console.log('No notebooks found.'); return; }
-    console.log(`\n${'ID'.padEnd(36)}  ${'Modified'.padEnd(18)}  Name`);
+    console.log(`\n${'ID'.padEnd(36)}  ${'Modified'.padEnd(UTC_DT_WIDTH)}  Name`);
     console.log('─'.repeat(80));
     for (const nb of notebooks)
-      console.log(`${(nb.id || '').padEnd(36)}  ${fmtDt(nb.lastModifiedDateTime).padEnd(18)}  ${nb.displayName || 'N/A'}`);
+      console.log(`${(nb.id || '').padEnd(36)}  ${fmtDt(nb.lastModifiedDateTime).padEnd(UTC_DT_WIDTH)}  ${nb.displayName || 'N/A'}`);
     return;
   }
 
@@ -1628,10 +1761,10 @@ async function cmdOnenote(args) {
     if (args.json) { console.log(JSON.stringify(pages, null, 2)); return; }
     if (!pages.length) { console.log('No pages found.'); return; }
     console.log(`\nPages in section ${args.pages.slice(0, 20)}...:`);
-    console.log(`${'ID'.padEnd(36)}  ${'Modified'.padEnd(18)}  Title`);
+    console.log(`${'ID'.padEnd(36)}  ${'Modified'.padEnd(UTC_DT_WIDTH)}  Title`);
     console.log('─'.repeat(80));
     for (const p of pages)
-      console.log(`${(p.id || '').padEnd(36)}  ${fmtDt(p.lastModifiedDateTime).padEnd(18)}  ${p.title || '(untitled)'}`);
+      console.log(`${(p.id || '').padEnd(36)}  ${fmtDt(p.lastModifiedDateTime).padEnd(UTC_DT_WIDTH)}  ${p.title || '(untitled)'}`);
     return;
   }
 
@@ -1704,11 +1837,11 @@ async function cmdPlanner(args) {
     const tasks = (data.value || []).slice(0, limit);
     if (args.json) { console.log(JSON.stringify(tasks, null, 2)); return; }
     if (!tasks.length) { console.log('No tasks assigned to you.'); return; }
-    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(16)}  Title`);
+    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(UTC_DT_WIDTH)}  Title`);
     console.log('─'.repeat(80));
     for (const t of tasks) {
       const due = t.dueDateTime ? fmtDt(t.dueDateTime) : '';
-      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, 16)}  ${t.title || '(untitled)'}`);
+      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, UTC_DT_WIDTH)}  ${t.title || '(untitled)'}`);
     }
     return;
   }
@@ -1748,11 +1881,11 @@ async function cmdPlanner(args) {
     const tasks = (data.value || []).slice(0, limit);
     if (args.json) { console.log(JSON.stringify(tasks, null, 2)); return; }
     if (!tasks.length) { console.log('No tasks in this plan.'); return; }
-    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(16)}  Title`);
+    console.log(`\n${'Task ID'.padEnd(30)}  ${'%'.padEnd(4)}  ${'Due'.padEnd(UTC_DT_WIDTH)}  Title`);
     console.log('─'.repeat(80));
     for (const t of tasks) {
       const due = t.dueDateTime ? fmtDt(t.dueDateTime) : '';
-      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, 16)}  ${t.title || '(untitled)'}`);
+      console.log(`${(t.id || '').padEnd(30)}  ${String(t.percentComplete ?? 0).padEnd(4)}  ${pad(due, UTC_DT_WIDTH)}  ${t.title || '(untitled)'}`);
     }
     return;
   }
@@ -1850,10 +1983,12 @@ async function cmdTodo(args) {
 
 // ── CLI Parser ────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
+  // 'messages' is not in BOOL: `teams --messages CHAT_ID` takes a value. `channels ... --messages`
+  // still parses to true, because it is followed by another flag or ends the line.
   const BOOL = new Set(['json','unread','sites','chats','teamsList','contacts',
     'manager','reports','availability','notebooks','list','vtt','help','force',
-    'plans','buckets','tasks','myTasks','lists','insights','expandReplies','members','recursive',
-    'draft','html']);
+    'plans','buckets','tasks','myTasks','lists','insights','expandReplies',
+    'draft','html','members','recursive']);
   const args = { _: [] };
   let i = 0;
   while (i < argv.length) {
@@ -1861,7 +1996,7 @@ function parseArgs(argv) {
     if (a.startsWith('--')) {
       const raw = a.slice(2);
       const key = raw.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-      if (BOOL.has(key) || i + 1 >= argv.length || argv[i + 1].startsWith('--')) {
+      if (BOOL.has(key) || i + 1 >= argv.length || /^--[A-Za-z]/.test(argv[i + 1])) {
         args[key] = true;
       } else {
         args[key] = argv[++i];
@@ -1889,23 +2024,22 @@ Data:
   me [--json]                          Your profile
   emails [--limit N] [--unread] [--search Q] [--folder NAME]
          [--read ID] [--conversation CONV_ID] [--send TO --subject S --body B] [--json]
-         [--draft [--to A,B] [--cc A,B] [--bcc A,B] --subject S (--body B | --body-file F) [--html]
-                  [--attach FILE1,FILE2]]   (saves to Drafts, never sends)
+  emails --draft [--to A,B] [--cc A] [--bcc A] [--subject S] [--body B | --body-file F] [--html]
+         [--attach F1,F2] [--json]   (creates a draft, never sends)
   calendar [--limit N] [--json]
            [--create TITLE --start DT --end DT [--location L] [--timezone TZ]]
            [--availability --start DT --end DT]
   sharepoint [--resolve-site HOSTNAME_PATH]
              [--sites] [--site ID [--path P]] [--download ID [--output FILE]]
              [--site-file SITE_ID --path FILE_PATH [--output LOCAL_PATH]]
-             [--drives SITE_ID] [--drive DRIVE_ID [--path P | --item ID] [--recursive]]
+             [--drives SITE_ID] [--drive DRIVE_ID [--path P | --item ID] [--limit N] [--recursive [--max N]]]
              [--drive-file DRIVE_ID (--path P | --item ID) [--output LOCAL_PATH]] [--json]
-  teams [--chats] [--messages CHAT_ID] [--send MSG --chat-id ID] [--teams-list]
+  teams [--chats] [--messages CHAT_ID [--max N]] [--send MSG --chat-id ID] [--teams-list]
         [--lookup-user EMAIL] [--dm EMAIL --send MSG] [--json]
-  channels --team-id ID --list
-           --team-id ID --members
+  channels --team-id ID --list | --members
            --team-id ID --channel-id ID --messages [--limit N] [--expand-replies]
            --team-id ID --channel-id ID --replies MSG_ID [--limit N]
-           --team-id ID --channel-id ID --send MSG [--json]
+           --team-id ID --channel-id ID --send MSG [--subject S] [--mentions-json J] [--json]
   onedrive [--path P] [--upload FILE [--dest PATH]] [--download ID [--output FILE]]
            [--info ID] [--json]
   people [--contacts] [--search NAME] [--limit N] [--json]
@@ -1982,7 +2116,12 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error(err.message);
-  process.exit(1);
-});
+// Entry point only when run as a script; a require() (the tests) gets the paging helper instead.
+if (require.main === module) {
+  main().catch(err => {
+    console.error(err.message);
+    process.exit(1);
+  });
+} else {
+  module.exports = { graphGetAll };
+}

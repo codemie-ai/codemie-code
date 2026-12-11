@@ -33,6 +33,8 @@ const message = {
 https.request = (_options, onResponse) => {
   const req = new EventEmitter();
   req.write = () => {};
+  req.setTimeout = () => req;
+  req.destroy = () => {};
   req.end = () => {
     const res = new EventEmitter();
     res.statusCode = 200;
