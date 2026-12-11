@@ -1049,7 +1049,7 @@ is logged out, via `loginctl enable-linger`.
 **`install` options:** `--webhook <url>` (required, https; or `--webhook-b64 <value>`, the
 same URL base64url-encoded as printed by `bootstrap` — pass one, not both), `--at <HH:MM>` (default
 `03:00`), `--lookback-days <1-30>` (default `7`, follows CLI updates when omitted),
-`--include-external <windows|always|never>` (default `never`), `--task-name <name>` (full scheduler task name, used as-is), `--force` (overwrite an existing task with that name that this tool did not create). Install prints the run
+`--include-external <windows|always|never>` (default `never`), `--task-name <name>` (full scheduler task name, used as-is), `--force` (overwrite an existing task with that name that is not a CodeMie CLI job). Install prints the run
 time, lookback, policy, the webhook host (signature masked), the email the reports will
 carry, and a hint to verify with `sync run`/`sync status`. Running `install` again
 replaces the existing job and settings rather than duplicating them, and keeps the
@@ -1079,18 +1079,21 @@ and Task Scheduler add limits of their own, reported before anything is changed.
 terminal without the flag, install prompts `Scheduler task name (Enter for default "<default>"):`;
 without a terminal it uses the default. The name is saved as `taskName` in
 `analytics-sync.json` only when it differs from the default. If a task with that name already
-exists and is neither the previously installed job nor the platform default, install warns
+exists and does not run the CodeMie CLI (the default name included), install warns
 that it will be deleted and overwritten: it asks `y/N` (default No) when you typed the name
-at the prompt, and otherwise refuses unless `--force` is given. `status` prints the resolved
+at the prompt, and otherwise refuses unless `--force` is given. Ownership is decided by what
+the job runs, not by its name: CLI jobs under the chosen, saved or default name are replaced,
+and any other foreign job is kept with a notice. `status` prints the resolved
 name as `OS job name`; `uninstall` and `status` resolve it from saved settings (an unreadable
 file is reported, not guessed). `bootstrap` asks for an optional name and prints `--task-name`
 in the install command. Manual `launchctl`/`systemctl`/`schtasks` commands must use the
 resolved name.
 
-**Taking over the standalone collector.** If the standalone collector's daily job is
-already registered, `install` removes it before registering the CLI's job and keeps the
-collector's last-sent marker, so the next run neither re-sends nor leaves a gap. The
-output says the collector's clone folder, `~/.codemie/codemie-onboarding`, can be deleted.
+**Taking over the standalone collector.** The collector's daily job uses the default name. A
+default-name `install` asks before replacing it (or needs `--force`), then removes it and
+keeps the collector's last-sent marker, so the next run neither re-sends nor leaves a gap. The
+output says the collector's clone folder, `~/.codemie/codemie-onboarding`, can be deleted. An
+install under a custom `--task-name` leaves the collector's job running, and both jobs deliver.
 
 **State** (under `~/.codemie`, via `getCodemiePath()`): settings at `analytics-sync.json`
 (mode `600`), the last-sent marker at `analytics-last-sent`, and the run log at
@@ -1100,7 +1103,9 @@ output says the collector's clone folder, `~/.codemie/codemie-onboarding`, can b
 time, lookback, policy, the webhook host, the last run's time and outcome (parsed from the
 log), and the last successful send (the marker) — or "not installed"/"never" where nothing
 has run yet. **`uninstall`** removes the OS job and the settings file; the last-sent marker
-and the run log are kept.
+and the run log are kept. The job is removed only when it runs the CodeMie CLI: a task under
+the saved or default name that runs something else is kept (an unreadable one too, unless the
+settings file names it), and the settings file is still removed.
 
 See [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync) for the
 full per-platform scheduler detail, the run log line format, and the delivery contract.

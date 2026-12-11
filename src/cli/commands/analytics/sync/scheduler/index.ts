@@ -10,7 +10,7 @@
  */
 
 import { dirname, join } from 'path';
-import { homedir as osHomedir, userInfo } from 'os';
+import { homedir as osHomedir, tmpdir, userInfo } from 'os';
 import { access, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
 
 import { exec as realExec } from '@/utils/exec.js';
@@ -34,7 +34,12 @@ import {
 } from './windows.js';
 import { commandOf, darwinPlistPath, linuxServicePath, linuxUnitDir } from './search.js';
 
-export { assertNameSupportedOnPlatform, resolveJobCommand, validateSchedulerName } from './generators.js';
+export {
+  SCHEDULED_RUN_ARGS,
+  assertNameSupportedOnPlatform,
+  resolveJobCommand,
+  validateSchedulerName
+} from './generators.js';
 export { findSyncJobs, type FoundSyncJob } from './search.js';
 
 /** Settings shape the name resolver needs (a subset of `SyncSettings`). */
@@ -60,9 +65,16 @@ export function sameSchedulerName(a: string, b: string, platform: NodeJS.Platfor
   return platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
 }
 
-/** Names this installation owns on the platform: the saved name plus the default, de-duplicated. */
-export function ownedNames(settings: SchedulerNameSettings, platform: NodeJS.Platform): string[] {
-  return [...new Set([resolveSchedulerName(settings, platform), defaultSchedulerName(platform)])];
+/** The job names install examines, de-duplicated by {@link sameSchedulerName}: the chosen
+ * name, the saved name (when there is one), then the platform default. */
+export function candidateNames(chosen: string, saved: string | undefined, platform: NodeJS.Platform): string[] {
+  const names: string[] = [];
+  for (const name of [chosen, saved, defaultSchedulerName(platform)]) {
+    if (name !== undefined && !names.some((known) => sameSchedulerName(known, name, platform))) {
+      names.push(name);
+    }
+  }
+  return names;
 }
 export type { JobCommand } from './generators.js';
 
@@ -76,6 +88,8 @@ export interface SchedulerFs {
   exists(path: string): Promise<boolean>;
   /** The text of the file at `path`, read as UTF-8. */
   readFile(path: string): Promise<string>;
+  /** Read `path` as raw bytes, for a copy that must be written back unchanged. */
+  readFileBytes(path: string): Promise<Buffer>;
   /** The names of the entries of the folder at `path`. */
   readdir(path: string): Promise<string[]>;
 }
@@ -109,6 +123,18 @@ export type JobState = 'enabled' | 'disabled';
  * itself failed, so the task may or may not be there. */
 export type TaskPresence = 'present' | 'absent' | 'unknown';
 
+/** A job's definition files as found on disk, kept so a failed install can put the job back. */
+export interface SavedJobDefinition {
+  /** darwin plist, or linux service and timer; empty on win32. Raw bytes, so a file that is not
+   * UTF-8 text (a binary plist) is written back unchanged. */
+  files: Array<{ path: string; content: Buffer }>;
+  /** Whether the job was enabled when saved. On win32 the task XML carries its own state. */
+  enabled: boolean;
+  /** win32 only: the task XML as `Export-ScheduledTask` returned it, encoded as UTF-16 LE with a
+   * BOM — the encoding `schtasks /Create /XML` imports without loss. */
+  windowsTaskXml?: Buffer;
+}
+
 export interface Scheduler {
   preflight(): Promise<void>;
   register(cmd: JobCommand, at: string): Promise<RegisterResult>;
@@ -119,6 +145,12 @@ export interface Scheduler {
   /** The command the registered job of this name runs; `null` when there is none, it cannot be read
    * or does not parse. Never throws. */
   command(): Promise<JobCommand | null>;
+  /** A copy of the job's definition (darwin plist, linux service and timer, win32 task XML), or
+   * `null` when it cannot be read. Never throws. */
+  saveDefinition(): Promise<SavedJobDefinition | null>;
+  /** Writes a saved definition back and enables the job again when it was enabled (win32:
+   * imports the saved task XML). Throws when the platform rejects it. */
+  restoreDefinition(saved: SavedJobDefinition): Promise<void>;
 }
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -133,6 +165,12 @@ function linuxTimerUnit(name: string): string {
 
 function linuxTimerPath(deps: SchedulerDeps, name: string): string {
   return join(linuxUnitDir(deps), linuxTimerUnit(name));
+}
+
+/** Temp file a win32 restore imports the saved task XML from. Not the file `register` uses, so
+ * a registration and a restore never share one. */
+function windowsRestoreXmlPath(): string {
+  return join(tmpdir(), 'codemie-analytics-sync-task-restore.xml');
 }
 
 function errorDetail(err: unknown): string {
@@ -180,17 +218,9 @@ async function preflight(deps: SchedulerDeps): Promise<void> {
  * immediate bootstrap of the same label can fail with "5: Input/output error". */
 const BOOTSTRAP_RETRY_DELAY_MS = 1000;
 
-async function registerDarwin(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
-  const plistPath = darwinPlistPath(deps, name);
-  // launchd opens StandardOutPath itself and fails silently when its directory is missing.
-  const launchdLogPath = getCodemiePath('logs', 'analytics-sync.launchd.log');
-  await deps.fs.mkdir(dirname(launchdLogPath), { recursive: true });
-  await deps.fs.mkdir(dirname(plistPath), { recursive: true });
-  await deps.fs.writeFile(plistPath, launchdPlist(cmd, at, launchdLogPath, name), { encoding: 'utf-8' });
-
-  // Tolerates "not loaded" (and any other failure) — a prior job may not exist.
-  await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
-
+/** `launchctl bootstrap` of `plistPath`, retried once after {@link BOOTSTRAP_RETRY_DELAY_MS}.
+ * Throws `SyncSchedulerRegisterError` when both attempts fail. */
+async function bootstrapDarwin(deps: SchedulerDeps, plistPath: string): Promise<void> {
   const bootstrapArgs = ['bootstrap', `gui/${deps.uid()}`, plistPath];
   let bootstrap = await deps.exec('launchctl', bootstrapArgs);
   if (bootstrap.code !== 0) {
@@ -201,6 +231,19 @@ async function registerDarwin(deps: SchedulerDeps, name: string, cmd: JobCommand
     const output = commandOutput(bootstrap);
     throw new SyncSchedulerRegisterError(`launchctl bootstrap failed: ${output}`, output);
   }
+}
+
+async function registerDarwin(deps: SchedulerDeps, name: string, cmd: JobCommand, at: string): Promise<RegisterResult> {
+  const plistPath = darwinPlistPath(deps, name);
+  // launchd opens StandardOutPath itself and fails silently when its directory is missing.
+  const launchdLogPath = getCodemiePath('logs', 'analytics-sync.launchd.log');
+  await deps.fs.mkdir(dirname(launchdLogPath), { recursive: true });
+  await deps.fs.mkdir(dirname(plistPath), { recursive: true });
+  await deps.fs.writeFile(plistPath, launchdPlist(cmd, at, launchdLogPath, name), { encoding: 'utf-8' });
+
+  // Tolerates "not loaded" (and any other failure) — a prior job may not exist.
+  await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
+  await bootstrapDarwin(deps, plistPath);
 
   return {};
 }
@@ -365,6 +408,148 @@ async function unregister(deps: SchedulerDeps, name: string): Promise<boolean> {
   }
 }
 
+const UTF16LE_BOM = Buffer.from([0xff, 0xfe]);
+
+/** Characters PowerShell's task cmdlets may read as a wildcard pattern in `-TaskName`. */
+const POWERSHELL_WILDCARD = /[*?[\]`]/;
+
+/** The variable that carries the task name into the export script, so the name never becomes
+ * script text: PowerShell ends a quoted literal at a curly quote (U+2018-U+201B) as well. */
+const POWERSHELL_TASK_NAME_VAR = 'CODEMIE_TASK_NAME';
+
+/** How long the PowerShell export may take before the task counts as not saveable. */
+const POWERSHELL_EXPORT_TIMEOUT_MS = 30_000;
+
+/**
+ * The root-folder task's XML as UTF-16 LE with a BOM, or `null` when it cannot be exported.
+ *
+ * Exported through PowerShell (`Export-ScheduledTask`) and carried over the pipe as base64 of
+ * its UTF-16 text, not read from `schtasks /Query /XML`: schtasks writes to a pipe in the
+ * console's OEM code page, so a character outside that code page is lost, and
+ * `schtasks /Create /XML` reads those bytes back in a different code page. Measured on English
+ * Windows with code page 437: "é" was written as 0x82 and imported as U+201A. The base64 text is
+ * ASCII, so no code page touches it.
+ *
+ * A name PowerShell could read as a wildcard pattern is not exported: it might match another
+ * task, and restoring that task's XML under this name would be worse than restoring nothing.
+ */
+async function saveWindowsDefinition(deps: SchedulerDeps, name: string): Promise<SavedJobDefinition | null> {
+  if (POWERSHELL_WILDCARD.test(name)) {
+    return null;
+  }
+  const script =
+    "$ErrorActionPreference = 'Stop'; " +
+    '[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(' +
+    `[string](Export-ScheduledTask -TaskName $env:${POWERSHELL_TASK_NAME_VAR} -TaskPath '\\')))`;
+  try {
+    const result = await deps.exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: POWERSHELL_EXPORT_TIMEOUT_MS,
+      env: { [POWERSHELL_TASK_NAME_VAR]: name }
+    });
+    const base64 = result.stdout.trim();
+    if (result.code !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+      return null;
+    }
+    const xml = Buffer.from(base64, 'base64');
+    if (!xml.toString('utf16le').includes('<Task')) {
+      return null;
+    }
+    return { files: [], enabled: true, windowsTaskXml: Buffer.concat([UTF16LE_BOM, xml]) };
+  } catch {
+    return null;
+  }
+}
+
+async function restoreWindowsDefinition(deps: SchedulerDeps, name: string, xml: Buffer): Promise<void> {
+  const xmlPath = windowsRestoreXmlPath();
+  await deps.fs.writeFile(xmlPath, xml);
+  try {
+    const create = await deps.exec('schtasks', ['/Create', '/XML', xmlPath, '/TN', name, '/F']);
+    if (create.code !== 0) {
+      const output = commandOutput(create);
+      throw new SyncSchedulerRegisterError(`schtasks /Create failed: ${output}`, output);
+    }
+  } finally {
+    await deps.fs.rm(xmlPath, { force: true }).catch(() => undefined);
+  }
+}
+
+async function saveDefinition(deps: SchedulerDeps, name: string): Promise<SavedJobDefinition | null> {
+  let paths: string[];
+  switch (deps.platform) {
+    case 'darwin':
+      paths = [darwinPlistPath(deps, name)];
+      break;
+    case 'linux':
+      paths = [linuxServicePath(deps, name), linuxTimerPath(deps, name)];
+      break;
+    case 'win32':
+      return saveWindowsDefinition(deps, name);
+    default:
+      return null;
+  }
+  try {
+    const files: SavedJobDefinition['files'] = [];
+    for (const path of paths) {
+      files.push({ path, content: await deps.fs.readFileBytes(path) });
+    }
+    return { files, enabled: (await query(deps, name)) === 'enabled' };
+  } catch {
+    return null;
+  }
+}
+
+async function restoreDefinition(deps: SchedulerDeps, name: string, saved: SavedJobDefinition): Promise<void> {
+  if (deps.platform === 'win32') {
+    if (!saved.windowsTaskXml) {
+      throw new SyncSchedulerRegisterError('no saved task XML to import', '');
+    }
+    return restoreWindowsDefinition(deps, name, saved.windowsTaskXml);
+  }
+
+  for (const file of saved.files) {
+    await deps.fs.mkdir(dirname(file.path), { recursive: true });
+    await deps.fs.writeFile(file.path, file.content);
+  }
+
+  if (deps.platform === 'darwin') {
+    await deps.exec('launchctl', ['bootout', darwinDomainTarget(deps, name)]).catch(() => undefined);
+    if (saved.enabled) {
+      // A rollback has just booted this label out, so the retry matters here as in `register`.
+      await bootstrapDarwin(deps, saved.files[0].path);
+    }
+    return;
+  }
+
+  const daemonReload = await deps.exec('systemctl', ['--user', 'daemon-reload']);
+  if (daemonReload.code !== 0) {
+    const output = commandOutput(daemonReload);
+    throw new SyncSchedulerRegisterError(`systemctl --user daemon-reload failed: ${output}`, output);
+  }
+  if (saved.enabled) {
+    const enableNow = await deps.exec('systemctl', ['--user', 'enable', '--now', linuxTimerUnit(name)]);
+    if (enableNow.code !== 0) {
+      const output = commandOutput(enableNow);
+      throw new SyncSchedulerRegisterError(`systemctl --user enable --now failed: ${output}`, output);
+    }
+  }
+}
+
+/** The command a person runs by hand to remove the task `name` on `platform`. */
+export function manualRemoveCommand(name: string, platform: NodeJS.Platform): string {
+  switch (platform) {
+    case 'win32':
+      return `schtasks /Delete /TN "${name}" /F`;
+    case 'darwin':
+      return `launchctl bootout gui/$(id -u)/${name} && rm ~/Library/LaunchAgents/${name}.plist`;
+    default:
+      return (
+        `systemctl --user disable --now ${name}.timer && ` +
+        `rm ~/.config/systemd/user/${name}.service ~/.config/systemd/user/${name}.timer`
+      );
+  }
+}
+
 export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
   return {
     preflight: () => preflight(deps),
@@ -372,7 +557,9 @@ export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
     unregister: () => unregister(deps, name),
     query: () => query(deps, name),
     exists: () => exists(deps, name),
-    command: () => commandOf(deps, name)
+    command: () => commandOf(deps, name),
+    saveDefinition: () => saveDefinition(deps, name),
+    restoreDefinition: (saved: SavedJobDefinition) => restoreDefinition(deps, name, saved)
   };
 }
 
@@ -404,6 +591,7 @@ export function createRealSchedulerDeps(): SchedulerDeps {
         }
       },
       readFile: (path: string) => readFile(path, 'utf-8'),
+      readFileBytes: (path: string) => readFile(path),
       readdir: (path: string) => readdir(path)
     }
   };

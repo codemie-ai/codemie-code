@@ -1,15 +1,18 @@
+import { readFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
-import type { ExecResult, exec as realExec } from '@/utils/exec.js';
+import type { ExecOptions, ExecResult, exec as realExec } from '@/utils/exec.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import { createScheduler, findSyncJobs, type SchedulerDeps, type SchedulerFs } from '../index.js';
+import { createScheduler, findSyncJobs, manualRemoveCommand, type SchedulerDeps, type SchedulerFs } from '../index.js';
 import {
   LAUNCHD_LABEL,
   SYSTEMD_UNIT_NAME,
   WINDOWS_TASK_NAME,
+  isSyncJobCommand,
   launchdPlist,
   systemdUnits,
   taskSchedulerXml,
@@ -28,17 +31,24 @@ interface FakeCall {
   args: string[];
 }
 
-function fakeExec(responses: Array<ExecResult | Error>): { exec: typeof realExec; calls: FakeCall[] } {
+function fakeExec(responses: Array<ExecResult | Error>): {
+  exec: typeof realExec;
+  calls: FakeCall[];
+  /** The options of each call, in call order. */
+  options: Array<ExecOptions | undefined>;
+} {
   const calls: FakeCall[] = [];
-  const exec = (async (command: string, args: string[] = []) => {
+  const options: Array<ExecOptions | undefined> = [];
+  const exec = (async (command: string, args: string[] = [], callOptions?: ExecOptions) => {
     calls.push({ command, args });
+    options.push(callOptions);
     const response = responses[calls.length - 1] ?? { code: 0, stdout: '', stderr: '' };
     if (response instanceof Error) {
       throw response;
     }
     return response;
   }) as unknown as typeof realExec;
-  return { exec, calls };
+  return { exec, calls, options };
 }
 
 type FakeFs = SchedulerFs & {
@@ -48,14 +58,14 @@ type FakeFs = SchedulerFs & {
 };
 
 /** `present` lists the files that exist: `rm` of anything else rejects with ENOENT, as the
- * real `fs.rm` does without `force`. `texts` are files that exist with their text; a text
- * file is read back by `readFile` and listed by `readdir` of its folder. */
-function fakeFs(present: string[] = [], texts: Record<string, string> = {}): FakeFs {
+ * real `fs.rm` does without `force`. `texts` are files that exist with their content; such a
+ * file is read back by `readFile` (as text) and `readFileBytes`, and listed by `readdir` of its folder. */
+function fakeFs(present: string[] = [], texts: Record<string, string | Buffer> = {}): FakeFs {
   const writes: { path: string; data: string | Buffer }[] = [];
   const removed: string[] = [];
   const mkdirs: string[] = [];
   const existing = new Set([...present, ...Object.keys(texts)]);
-  const contents = new Map(Object.entries(texts));
+  const contents = new Map<string, string | Buffer>(Object.entries(texts));
   const enoent = (path: string): Error => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
   return {
     writes,
@@ -68,15 +78,20 @@ function fakeFs(present: string[] = [], texts: Record<string, string> = {}): Fak
     async writeFile(path: string, data: string | Buffer) {
       writes.push({ path, data });
       existing.add(path);
-      contents.set(path, data.toString());
+      contents.set(path, data);
     },
     async exists(path: string) {
       return existing.has(path);
     },
     async readFile(path: string) {
-      const text = contents.get(path);
-      if (text === undefined || !existing.has(path)) throw enoent(path);
-      return text;
+      const content = contents.get(path);
+      if (content === undefined || !existing.has(path)) throw enoent(path);
+      return content.toString('utf-8');
+    },
+    async readFileBytes(path: string) {
+      const content = contents.get(path);
+      if (content === undefined || !existing.has(path)) throw enoent(path);
+      return Buffer.from(content);
     },
     async readdir(path: string) {
       const names = [...existing].filter((file) => dirname(file) === path).map((file) => basename(file));
@@ -108,6 +123,18 @@ function baseDeps(
     fs
   };
 }
+
+/**
+ * `schtasks /Query /TN <name> /XML` exactly as Node read it from a pipe on English Windows with
+ * console code page 437, for a task created with `/TR "cmd.exe /c echo café"`. Only the author
+ * and the user SID were replaced. It is single-byte text (the "é" is 0x82) under a header that
+ * claims UTF-16, with CR CR LF line ends.
+ */
+const REAL_SCHTASKS_XML = readFileSync(join(__dirname, 'fixtures', 'schtasks-query-xml.en-US.cp437.bin'));
+
+/** The same capture on the same machine for `/TR "cmd.exe /c echo привіт café"`: code page 437
+ * has no Cyrillic, so schtasks wrote the word as six question marks. */
+const REAL_SCHTASKS_XML_CYRILLIC = readFileSync(join(__dirname, 'fixtures', 'schtasks-query-xml.en-US.cp437.cyrillic.bin'));
 
 const OK: ExecResult = { code: 0, stdout: '', stderr: '' };
 const FAIL: ExecResult = { code: 1, stdout: '', stderr: 'boom' };
@@ -641,13 +668,27 @@ describe('exists', () => {
     });
 
     it('is absent when only other tasks are listed, including a longer name with the same prefix', async () => {
-      const { exec } = fakeExec([listing('My Custom Task 2', 'Other')]);
+      const { exec } = fakeExec([listing('My Custom Task 2', 'Other'), FAIL]);
       await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Custom Task').exists()).resolves.toBe('absent');
     });
 
     it('is absent for an empty listing', async () => {
-      const { exec } = fakeExec([{ code: 0, stdout: '', stderr: '' }]);
+      const { exec } = fakeExec([{ code: 0, stdout: '', stderr: '' }, FAIL]);
       await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Custom Task').exists()).resolves.toBe('absent');
+    });
+
+    it('asks by name for a task the code page listing cannot show, and finds it', async () => {
+      // Code page 437 has no U+2019: schtasks lists "Sviat’s sync" as "Sviat?s sync".
+      const name = 'Sviat\u2019s sync';
+      const { exec, calls } = fakeExec([listing('Sviat?s sync'), OK]);
+
+      await expect(createScheduler(baseDeps('win32', exec, fakeFs()), name).exists()).resolves.toBe('present');
+      expect(calls[1]).toEqual({ command: 'schtasks', args: ['/Query', '/TN', name] });
+    });
+
+    it('is unknown when the query by name throws', async () => {
+      const { exec } = fakeExec([listing('Other'), new Error('spawn schtasks ENOENT')]);
+      await expect(createScheduler(baseDeps('win32', exec, fakeFs()), 'My Custom Task').exists()).resolves.toBe('unknown');
     });
 
     it('is unknown when schtasks exits non-zero', async () => {
@@ -664,6 +705,270 @@ describe('exists', () => {
   it('is unknown on an unsupported platform', async () => {
     const { exec } = fakeExec([]);
     await expect(createScheduler(baseDeps('freebsd' as NodeJS.Platform, exec, fakeFs()), NAME).exists()).resolves.toBe('unknown');
+  });
+});
+
+describe('command, real schtasks output', () => {
+  /** What `command()` reads when schtasks prints `bytes`: the real `exec` decodes stdout as UTF-8. */
+  const read = (bytes: Buffer): Promise<JobCommand | null> =>
+    createScheduler(
+      baseDeps('win32', fakeExec([{ code: 0, stdout: bytes.toString('utf8'), stderr: '' }]).exec, fakeFs()),
+      'codemie-fixture-test'
+    ).command();
+  /** The real capture with only its command and arguments swapped for a CLI job's. */
+  const asCliJob = (entry: string): Buffer =>
+    Buffer.from(
+      REAL_SCHTASKS_XML.toString('latin1')
+        .replace('<Command>cmd.exe</Command>', '<Command>C:\\Program Files\\nodejs\\node.exe</Command>')
+        .replace(/<Arguments>[^<]*<\/Arguments>/, `<Arguments>"${entry}" analytics sync run --scheduled</Arguments>`),
+      'latin1'
+    );
+
+  it('is single-byte text without a BOM, not UTF-16', () => {
+    expect(REAL_SCHTASKS_XML.subarray(0, 5).toString('latin1')).toBe('<?xml');
+    expect(REAL_SCHTASKS_XML.includes(0x00)).toBe(false);
+    expect(REAL_SCHTASKS_XML.includes(Buffer.from([0x63, 0x61, 0x66, 0x82]))).toBe(true);
+  });
+
+  it('reads a CLI job from the real output shape and recognizes it', async () => {
+    const command = await read(asCliJob('C:\\Users\\dev\\codemie.js'));
+
+    expect(command).toEqual({
+      node: 'C:\\Program Files\\nodejs\\node.exe',
+      entry: 'C:\\Users\\dev\\codemie.js',
+      args: ['analytics', 'sync', 'run', '--scheduled'],
+      env: {}
+    });
+    expect(isSyncJobCommand(command!)).toBe(true);
+  });
+
+  it('reads no command from output that lost a character, so a path is never misread', async () => {
+    // "é" in the task (en-US) and a Cyrillic word (six "?") do not survive the console code page.
+    await expect(read(REAL_SCHTASKS_XML)).resolves.toBeNull();
+    await expect(read(REAL_SCHTASKS_XML_CYRILLIC)).resolves.toBeNull();
+    // A CLI job under a non-ASCII profile path is unreadable too: install and uninstall then count
+    // it as the CLI's only when the settings record names it.
+    await expect(read(asCliJob('C:\\Users\\Ren\x82\\codemie.js'))).resolves.toBeNull();
+  });
+});
+
+describe('saveDefinition and restoreDefinition', () => {
+  const PLIST = '<plist>foreign</plist>';
+
+  it('darwin: saves the plist with its enabled state and writes it back and bootstraps it', async () => {
+    const { exec, calls } = fakeExec([OK]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: PLIST });
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    const saved = await scheduler.saveDefinition();
+
+    expect(saved).toEqual({ files: [{ path: PLIST_PATH, content: Buffer.from(PLIST) }], enabled: true });
+
+    calls.length = 0;
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes).toEqual([{ path: PLIST_PATH, data: Buffer.from(PLIST) }]);
+    expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'bootstrap']);
+    expect(calls[1].args).toEqual(['bootstrap', 'gui/501', PLIST_PATH]);
+  });
+
+  it('darwin: a binary plist is saved and written back byte for byte', async () => {
+    // Not valid UTF-8: a text round trip would replace 0xff, 0xfe and 0xd8.
+    const binary = Buffer.concat([Buffer.from('bplist00'), Buffer.from([0xff, 0xfe, 0x00, 0xd8, 0x80])]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: binary });
+    const scheduler = createScheduler(baseDeps('darwin', fakeExec([OK]).exec, fs), LAUNCHD_LABEL);
+
+    const saved = await scheduler.saveDefinition();
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes).toHaveLength(1);
+    expect(Buffer.compare(fs.writes[0].data as Buffer, binary)).toBe(0);
+  });
+
+  it('darwin: retries the bootstrap once after the asynchronous bootout and succeeds', async () => {
+    const saved = { files: [{ path: PLIST_PATH, content: Buffer.from(PLIST) }], enabled: true };
+    const { exec, calls } = fakeExec([OK, { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }, OK]);
+    const sleeps: number[] = [];
+    const deps = { ...baseDeps('darwin', exec, fakeFs()), sleep: async (ms: number) => void sleeps.push(ms) };
+
+    await expect(createScheduler(deps, LAUNCHD_LABEL).restoreDefinition(saved)).resolves.toBeUndefined();
+
+    expect(calls.map((call) => call.args[0])).toEqual(['bootout', 'bootstrap', 'bootstrap']);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it('darwin: throws SyncSchedulerRegisterError when the bootstrap fails twice', async () => {
+    const saved = { files: [{ path: PLIST_PATH, content: Buffer.from(PLIST) }], enabled: true };
+    const scheduler = createScheduler(baseDeps('darwin', fakeExec([OK, FAIL, FAIL]).exec, fakeFs()), LAUNCHD_LABEL);
+
+    await expect(scheduler.restoreDefinition(saved)).rejects.toBeInstanceOf(SyncSchedulerRegisterError);
+  });
+
+  it('darwin: a disabled job is written back without bootstrapping', async () => {
+    const { exec, calls } = fakeExec([FAIL]);
+    const fs = fakeFs([PLIST_PATH], { [PLIST_PATH]: PLIST });
+    const scheduler = createScheduler(baseDeps('darwin', exec, fs), LAUNCHD_LABEL);
+
+    const saved = await scheduler.saveDefinition();
+    expect(saved?.enabled).toBe(false);
+
+    calls.length = 0;
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes).toHaveLength(1);
+    expect(calls.map((call) => call.args[0])).not.toContain('bootstrap');
+  });
+
+  it('linux: saves service and timer, writes both back, reloads and enables the timer', async () => {
+    const { exec, calls } = fakeExec([{ code: 0, stdout: 'enabled\n', stderr: '' }]);
+    const fs = fakeFs([SERVICE_PATH, TIMER_PATH], { [SERVICE_PATH]: 'svc', [TIMER_PATH]: 'tmr' });
+    const scheduler = createScheduler(baseDeps('linux', exec, fs), SYSTEMD_UNIT_NAME);
+
+    const saved = await scheduler.saveDefinition();
+
+    expect(saved).toEqual({
+      files: [
+        { path: SERVICE_PATH, content: Buffer.from('svc') },
+        { path: TIMER_PATH, content: Buffer.from('tmr') }
+      ],
+      enabled: true
+    });
+
+    calls.length = 0;
+    await scheduler.restoreDefinition(saved!);
+
+    expect(fs.writes.map((write) => write.path)).toEqual([SERVICE_PATH, TIMER_PATH]);
+    expect(calls.map((call) => call.args.join(' '))).toEqual([
+      '--user daemon-reload',
+      `--user enable --now ${SYSTEMD_UNIT_NAME}.timer`
+    ]);
+  });
+
+  it('returns null when a definition file cannot be read', async () => {
+    const darwin = createScheduler(baseDeps('darwin', fakeExec([]).exec, fakeFs()), LAUNCHD_LABEL);
+    const linux = createScheduler(
+      baseDeps('linux', fakeExec([]).exec, fakeFs([SERVICE_PATH], { [SERVICE_PATH]: 'svc' })),
+      SYSTEMD_UNIT_NAME
+    );
+
+    expect(await darwin.saveDefinition()).toBeNull();
+    expect(await linux.saveDefinition()).toBeNull();
+  });
+
+  describe('win32', () => {
+    const XML_TEXT = '<?xml version="1.0" encoding="UTF-16"?>\r\n<Task><Arguments>/c echo caf\u00e9 \u043f\u0440\u0438\u0432\u0456\u0442</Arguments></Task>';
+    // What a restore imports: UTF-16 LE with a BOM.
+    const XML_BYTES = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(XML_TEXT, 'utf16le')]);
+    /** What the PowerShell export prints: base64 of the XML's UTF-16 LE text, no BOM. */
+    const exported = (over: Partial<ExecResult> = {}): ExecResult => ({
+      code: 0,
+      stdout: Buffer.from(XML_TEXT, 'utf16le').toString('base64'),
+      stderr: '',
+      ...over
+    });
+    const save = (r: ExecResult | Error, name = WINDOWS_TASK_NAME): Promise<unknown> =>
+      createScheduler(baseDeps('win32', fakeExec([r]).exec, fakeFs()), name).saveDefinition();
+
+    it('exports the task through PowerShell and keeps it as UTF-16 LE with a BOM, non-ASCII intact', async () => {
+      const { exec, calls, options } = fakeExec([exported()]);
+      const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task');
+
+      const saved = await scheduler.saveDefinition();
+
+      expect(saved?.windowsTaskXml?.equals(XML_BYTES)).toBe(true);
+      expect(saved?.windowsTaskXml?.toString('utf16le')).toContain('caf\u00e9 \u043f\u0440\u0438\u0432\u0456\u0442');
+      expect(calls).toHaveLength(1);
+      expect(calls[0].command).toBe('powershell');
+      expect(calls[0].args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
+      expect(calls[0].args[3]).toContain("Export-ScheduledTask -TaskName $env:CODEMIE_TASK_NAME -TaskPath '\\'");
+      expect(options[0]?.env).toEqual({ CODEMIE_TASK_NAME: 'My Task' });
+    });
+
+    it('never reads the task to restore from schtasks, whose piped output loses characters', async () => {
+      const { exec, calls } = fakeExec([exported()]);
+
+      await createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task').saveDefinition();
+
+      expect(calls.some((call) => call.command === 'schtasks')).toBe(false);
+    });
+
+    it('never puts the name into the script, so no quote in it can end a literal', async () => {
+      for (const name of ["Dev's task; rm $HOME", 'Sviat\u2019s sync\u2018; rm $HOME', 'a\u201A\u201Bb']) {
+        const { exec, calls, options } = fakeExec([exported()]);
+
+        await createScheduler(baseDeps('win32', exec, fakeFs()), name).saveDefinition();
+
+        expect(calls[0].args[3]).not.toContain(name);
+        expect(options[0]?.env).toEqual({ CODEMIE_TASK_NAME: name });
+      }
+    });
+
+    it('does not export a name PowerShell could read as a wildcard pattern', async () => {
+      for (const name of ['job[1]', 'job*', 'job?', 'job`n']) {
+        const { exec, calls } = fakeExec([exported()]);
+
+        await expect(createScheduler(baseDeps('win32', exec, fakeFs()), name).saveDefinition()).resolves.toBeNull();
+        expect(calls).toHaveLength(0);
+      }
+    });
+
+    it('returns null when the export fails, exits non-zero or does not print a task', async () => {
+      await expect(save(new Error('spawn powershell ENOENT'))).resolves.toBeNull();
+      await expect(save(exported({ code: 1 }))).resolves.toBeNull();
+      await expect(save(exported({ stdout: '' }))).resolves.toBeNull();
+      await expect(save(exported({ stdout: 'Export-ScheduledTask : No MSFT_ScheduledTask objects found' }))).resolves.toBeNull();
+      await expect(save(exported({ stdout: Buffer.from('not a task', 'utf16le').toString('base64') }))).resolves.toBeNull();
+    });
+
+    it('restores by writing the identical bytes to its own temp file and importing them', async () => {
+      const { exec, calls } = fakeExec([OK]);
+      const fs = fakeFs();
+      const scheduler = createScheduler(baseDeps('win32', exec, fs), 'My Task');
+
+      await scheduler.restoreDefinition({ files: [], enabled: true, windowsTaskXml: XML_BYTES });
+
+      expect(fs.writes).toHaveLength(1);
+      const { path, data } = fs.writes[0];
+      expect(Buffer.isBuffer(data) && data.equals(XML_BYTES)).toBe(true);
+      expect(path).not.toBe(join(tmpdir(), 'codemie-analytics-sync-task.xml'));
+      expect(calls).toEqual([{ command: 'schtasks', args: ['/Create', '/XML', path, '/TN', 'My Task', '/F'] }]);
+      expect(fs.removed).toEqual([path]);
+    });
+
+    it('throws with the schtasks output when the import fails, and still cleans up', async () => {
+      const fs = fakeFs();
+      const scheduler = createScheduler(
+        baseDeps('win32', fakeExec([{ code: 1, stdout: '', stderr: 'ERROR: account needs a password' }]).exec, fs),
+        'My Task'
+      );
+
+      await expect(scheduler.restoreDefinition({ files: [], enabled: true, windowsTaskXml: XML_BYTES })).rejects.toThrow(
+        /account needs a password/
+      );
+      expect(fs.removed).toHaveLength(1);
+    });
+
+    it('tolerates a failed cleanup of the temp file', async () => {
+      const fs = fakeFs();
+      fs.rm = async () => {
+        throw new Error('EBUSY');
+      };
+      const scheduler = createScheduler(baseDeps('win32', fakeExec([OK]).exec, fs), 'My Task');
+
+      await expect(scheduler.restoreDefinition({ files: [], enabled: true, windowsTaskXml: XML_BYTES })).resolves.toBeUndefined();
+    });
+  });
+});
+
+describe('manualRemoveCommand', () => {
+  it('names the per-platform removal', () => {
+    expect(manualRemoveCommand('My Task', 'win32')).toBe('schtasks /Delete /TN "My Task" /F');
+    expect(manualRemoveCommand('lbl', 'darwin')).toContain('launchctl bootout gui/$(id -u)/lbl');
+    expect(manualRemoveCommand('lbl', 'darwin')).toContain('lbl.plist');
+    const linux = manualRemoveCommand('unit', 'linux');
+    expect(linux).toContain('systemctl --user disable --now unit.timer');
+    expect(linux).toContain('unit.service');
+    expect(linux).toContain('unit.timer');
   });
 });
 

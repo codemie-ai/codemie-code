@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Install command, scheduler index, per-platform generators and the shared exec utility were all changed to classify jobs by what they run." },
+    { "dimension": "technical_risk", "reason": "Wrong classification could delete a user's own scheduled task. The behavior differs across three OS schedulers, and the work needed a new per-platform job-args reader with no exact precedent." },
+    { "dimension": "file_change_estimate", "reason": "12 files changed (about 5 source/docs, 7 test files), which falls in the XL file-count band. Most are tests and docs." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped to L: touches the shared exec utility (src/utils/exec.ts)"
+  ],
+  "split_recommendation": null
+}

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { runUninstall } from '../uninstall.js';
 import type { UninstallDeps } from '../uninstall.js';
-import { defaultSchedulerName, type JobCommand, type Scheduler, type TaskPresence } from '../scheduler/index.js';
+import { defaultSchedulerName, manualRemoveCommand, type JobCommand, type Scheduler, type TaskPresence } from '../scheduler/index.js';
 import type { SyncSettings } from '../types.js';
 
 function schedulerReturning(present: boolean): Scheduler {
@@ -12,6 +12,8 @@ function schedulerReturning(present: boolean): Scheduler {
     unregister: async () => present,
     query: async () => 'disabled',
     exists: async () => 'absent',
+    saveDefinition: async () => null,
+    restoreDefinition: async () => undefined,
     command: async () => null,
   };
 }
@@ -37,6 +39,8 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
       unregister: (...args: []) => unregister(...args),
       query: async () => 'disabled',
       exists: async () => 'absent',
+      saveDefinition: async () => null,
+      restoreDefinition: async () => undefined,
       command: async () => null,
     })
   );
@@ -54,6 +58,98 @@ function makeDeps(overrides: Partial<UninstallDeps> = {}): Harness {
 
   return { deps, printed, unregister, deleteSettings, removeWorkingCopy };
 }
+
+/** The command of a job whose argv is `[node, entry, ...args]`; `null` stays unreadable. */
+function asCommand(argv: string[] | null): JobCommand | null {
+  return argv === null ? null : { node: argv[0], entry: argv[1], args: argv.slice(2), env: {} };
+}
+
+const CLI_ARGS = ['/usr/bin/node', '/home/dev/.codemie/bin/codemie.js', 'analytics', 'sync', 'run', '--scheduled'];
+const FOREIGN_ARGS = ['/usr/bin/node', 'other.exe'];
+const SETTINGS: SyncSettings = { webhookUrl: 'https://hooks.example.invalid/abc', at: '03:00' } as SyncSettings;
+
+/** A scheduler whose job exists and whose definition reads as `args` (`null` = unreadable). */
+function jobRunning(args: string[] | null): { scheduler: Scheduler; unregister: ReturnType<typeof vi.fn> } {
+  const unregister = vi.fn(async () => true);
+  const scheduler: Scheduler = {
+    preflight: async () => undefined,
+    register: async () => ({}),
+    unregister,
+    query: async () => 'enabled',
+    exists: async () => 'present',
+    command: async () => asCommand(args),
+    saveDefinition: async () => null,
+    restoreDefinition: async () => undefined,
+  };
+  return { scheduler, unregister };
+}
+
+describe('runUninstall - job ownership', () => {
+  it('unregisters a job that runs the CLI scheduled sync', async () => {
+    const { scheduler, unregister } = jobRunning(CLI_ARGS);
+    const { deps } = makeDeps({ loadSettings: async () => SETTINGS, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a readable foreign job under the default name, says so, and still removes settings and working copy', async () => {
+    const { scheduler, unregister } = jobRunning(FOREIGN_ARGS);
+    const harness = makeDeps({ loadSettings: async () => null, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(harness.deps)).toBe(0);
+
+    expect(unregister).not.toHaveBeenCalled();
+    expect(harness.deleteSettings).toHaveBeenCalledTimes(1);
+    expect(harness.removeWorkingCopy).toHaveBeenCalledTimes(1);
+    const output = harness.printed.join('\n');
+    expect(output).toMatch(/kept.*not a CodeMie/i);
+    expect(output).toContain(`The OS task ${defaultSchedulerName(process.platform)} was kept.`);
+    expect(output).not.toMatch(/OS job .+ was removed/);
+  });
+
+  it('keeps a readable foreign job even when the settings file names it', async () => {
+    const { scheduler, unregister } = jobRunning(FOREIGN_ARGS);
+    const { deps, printed } = makeDeps({ loadSettings: async () => SETTINGS, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(unregister).not.toHaveBeenCalled();
+    expect(printed.join('\n')).toMatch(/kept.*not a CodeMie/i);
+  });
+
+  it('removes an unreadable job when the settings file names it', async () => {
+    const { scheduler, unregister } = jobRunning(null);
+    const { deps } = makeDeps({ loadSettings: async () => SETTINGS, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unreadable job when no settings file names it, with the manual removal hint', async () => {
+    const { scheduler, unregister } = jobRunning(null);
+    const harness = makeDeps({ loadSettings: async () => null, schedulerFor: () => scheduler });
+
+    expect(await runUninstall(harness.deps)).toBe(0);
+
+    expect(unregister).not.toHaveBeenCalled();
+    const output = harness.printed.join('\n');
+    expect(output).toMatch(/could not read what it runs/i);
+    expect(output).toContain(manualRemoveCommand(defaultSchedulerName(process.platform), process.platform));
+  });
+
+  it('does not say "nothing to remove" when a foreign job was kept', async () => {
+    const { scheduler } = jobRunning(FOREIGN_ARGS);
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      schedulerFor: () => scheduler,
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    expect(await runUninstall(deps)).toBe(0);
+    expect(printed.join('\n')).not.toMatch(/nothing to remove/i);
+  });
+});
 
 describe('runUninstall', () => {
   it('calls unregister, deleteSettings and removeWorkingCopy, and exits 0', async () => {
@@ -140,6 +236,51 @@ describe('runUninstall', () => {
 
     expect(code).toBe(0);
     expect(printed.join('\n')).not.toMatch(/nothing to remove/i);
+  });
+
+  it('does not claim an OS task was kept when none existed (only the settings were removed)', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => ({ taskName: 'Mine' }) as SyncSettings,
+      schedulerFor: () => schedulerReturning(false),
+      deleteSettings: vi.fn(async () => true),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    const code = await runUninstall(deps);
+
+    expect(code).toBe(0);
+    const output = printed.join('\n');
+    expect(output).toMatch(/The sync settings were removed\./);
+    expect(output).not.toMatch(/OS task .+ was kept/);
+    expect(output).not.toMatch(/OS job .+ was removed/);
+  });
+
+  it('does not claim settings were removed when only the OS job existed', async () => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(true),
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => false),
+    });
+
+    await runUninstall(deps);
+
+    const output = printed.join('\n');
+    expect(output).toContain(`The OS job ${defaultSchedulerName(process.platform)} was removed.`);
+    expect(output).not.toMatch(/settings were removed/);
+  });
+
+  it('prints no removal line for the OS job or settings when only the working copy existed', async () => {
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => schedulerReturning(false),
+      deleteSettings: vi.fn(async () => false),
+      removeWorkingCopy: vi.fn(async () => true),
+    });
+
+    await runUninstall(deps);
+
+    const output = printed.join('\n');
+    expect(output).toMatch(/local git working copy was removed/);
+    expect(output).not.toMatch(/OS job .+ was removed|OS task|settings were removed/);
   });
 
   it('keeps both last-sent markers and the run log (never calls anything related to them)', async () => {
@@ -437,6 +578,7 @@ describe('runUninstall — the summary names what was removed', () => {
         ...schedulerReturning(false),
         unregister: async () => registered.delete(name),
         exists: async () => (registered.has(name) ? 'present' : 'absent'),
+        command: async () => asCommand(CLI_ARGS),
       }),
       findSyncJobs: async () => [...registered].filter((name) => name === 'mine').map(foundJob),
       deleteSettings: vi.fn(async () => {

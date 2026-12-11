@@ -8,6 +8,7 @@ import { isScheduledSyncRun } from '@/utils/scheduled-run.js';
 import { SyncConfigError } from '@/utils/errors.js';
 
 import {
+  SCHEDULED_RUN_ARGS,
   assertNameSupportedOnPlatform,
   isSyncJobCommand,
   launchdPlist,
@@ -209,6 +210,44 @@ describe('assertNameSupportedOnPlatform', () => {
 
   it('accepts any validated name on darwin', () => {
     expect(() => assertNameSupportedOnPlatform('My Task: * ? | <x>', 'darwin')).not.toThrow();
+  });
+});
+
+describe('definition parsers', () => {
+  const NASTY: JobCommand = {
+    node: 'C:\\Program Files\\node js\\node.exe',
+    entry: '/opt/my "app" 100% $HOME\\dir & co\\codemie.js',
+    args: [...SCHEDULED_RUN_ARGS],
+    env: {}
+  };
+
+  it('round-trips the launchd plist', () => {
+    const parsed = parseLaunchdPlist(launchdPlist(NASTY, '07:05', '/tmp/l.log', 'x'));
+    expect(parsed).toEqual(NASTY);
+    expect(isSyncJobCommand(parsed!)).toBe(true);
+  });
+
+  it('round-trips the systemd service', () => {
+    const parsed = parseSystemdService(systemdUnits(NASTY, '07:05').service);
+    expect(parsed).toEqual(NASTY);
+    expect(isSyncJobCommand(parsed!)).toBe(true);
+  });
+
+  it('round-trips the Task Scheduler XML', () => {
+    const parsed = parseTaskSchedulerXml(taskSchedulerXml(NASTY, '07:05'));
+    expect(parsed).toEqual(NASTY);
+    expect(isSyncJobCommand(parsed!)).toBe(true);
+  });
+
+  it('round-trips an entry ending in a backslash', () => {
+    const cmd = { ...NASTY, entry: 'C:\\dir with space\\' };
+    expect(parseTaskSchedulerXml(taskSchedulerXml(cmd, '07:05'))).toEqual(cmd);
+  });
+
+  it('returns null for unparseable input', () => {
+    expect(parseLaunchdPlist('garbage')).toBeNull();
+    expect(parseSystemdService('[Service]\nType=oneshot\n')).toBeNull();
+    expect(parseTaskSchedulerXml('<Task></Task>')).toBeNull();
   });
 });
 

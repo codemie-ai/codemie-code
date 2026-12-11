@@ -12,7 +12,8 @@
  * calls it once; a teardown that throws before that leaves both, and what it removed before a
  * later step threw stays removed. Settings that are missing
  * leave the jobs of this home to the search by command, with the platform's default name tried
- * as well.
+ * as well. A job tried by its name (the settings' name, or the platform's default one) is removed only
+ * when it is the CLI's own, decided from what it runs (`./scheduler/ownership.ts`).
  *
  * `runUninstall` never throws and never calls `process.exit`.
  */
@@ -30,10 +31,12 @@ import {
   createScheduler,
   defaultSchedulerName,
   findSyncJobs,
+  manualRemoveCommand,
   resolveSchedulerName,
   sameSchedulerName
 } from './scheduler/index.js';
 import { isSyncJobCommand } from './scheduler/generators.js';
+import { classifyJob } from './scheduler/ownership.js';
 import type { FoundSyncJob, Scheduler } from './scheduler/index.js';
 import type { SyncSettings } from './types.js';
 import { gitWorkingCopyPath } from './targets/git-target.js';
@@ -85,31 +88,60 @@ async function lostSettingsJobs(deps: UninstallDeps, findSyncJobs: () => Promise
   return { found, fallback: name };
 }
 
+/**
+ * What to do with the job tried by its name, decided from what it runs (same rule as install,
+ * `./scheduler/ownership.ts`): `remove` the CLI's own; `kept` (after printing why) a job that runs something else, and
+ * an unreadable one unless the settings file names it; `untold` when neither its presence nor what it runs can be
+ * told and no settings file names it — it is not removed, and nobody may have installed it, so it gets no line.
+ */
+async function namedJob(deps: UninstallDeps, scheduler: Scheduler, name: string, hasRecord: boolean): Promise<'remove' | 'kept' | 'untold'> {
+  const presence = await scheduler.exists().catch(() => 'unknown' as const);
+  const command = presence === 'absent' ? null : await scheduler.command().catch(() => null);
+  const jobClass = classifyJob(presence, command, hasRecord);
+  if (jobClass === 'foreign-readable') {
+    deps.print(`Kept existing task "${name}": it is not a CodeMie CLI job.`);
+    return 'kept';
+  }
+  if (jobClass === 'foreign-unreadable') {
+    if (presence === 'unknown') return 'untold';
+    deps.print(
+      `Kept existing task "${name}": could not read what it runs. If it is CodeMie's, remove it by hand: ` +
+        manualRemoveCommand(name, process.platform)
+    );
+    return 'kept';
+  }
+  return 'remove';
+}
+
 /** What `runUninstall` removed and left, for its summary. */
 interface UninstallResult {
   /** The jobs unregistered, in the order they were. */
   removed: string[];
   jobsLeft: string[];
+  /** The tasks tried by their name and kept: they are not the CLI's own. */
+  kept: string[];
   deleted: boolean;
   workingCopyRemoved: boolean;
   /** The settings' job name when it was not unregistered and the scheduler could not tell its presence. */
   unchecked: string[];
-  /** The line for no job unregistered, none left and none unchecked; `undefined` when the platform's default name,
+  /** The line for no job unregistered, none left, none kept and none unchecked; `undefined` when the platform's default name,
    * tried with the settings lost, answered `unknown`. */
   noJobLine?: string;
 }
 
 /** Prints the summary of an uninstall that removed or left something and answers its exit code. */
 function printSummary(deps: UninstallDeps, result: UninstallResult): number {
-  const { removed, jobsLeft, deleted, workingCopyRemoved, unchecked, noJobLine } = result;
+  const { removed, jobsLeft, kept, deleted, workingCopyRemoved, unchecked, noJobLine } = result;
   deps.print(
     jobsLeft.length > 0
       ? `Analytics sync uninstalled, but the OS job ${jobsLeft.join(', ')} could not be removed.`
       : 'Analytics sync uninstalled.'
   );
   for (const name of removed) deps.print(`  The OS job ${name} was removed.`);
+  for (const name of kept) deps.print(`  The OS task ${name} was kept.`);
   for (const name of unchecked) deps.print(`  The OS job ${name} could not be checked: it may still be registered.`);
-  if (removed.length === 0 && jobsLeft.length === 0 && unchecked.length === 0 && noJobLine !== undefined) deps.print(noJobLine);
+  const noJob = removed.length === 0 && jobsLeft.length === 0 && kept.length === 0 && unchecked.length === 0;
+  if (noJob && noJobLine !== undefined) deps.print(noJobLine);
   if (deleted) deps.print('  The sync settings were removed.');
   if (workingCopyRemoved) deps.print('  The local git working copy was removed.');
   deps.print('  The last-sent markers (webhook and git) and the run log were kept.');
@@ -122,6 +154,7 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
   let workingCopyRemoved: boolean;
   let tornDown = false;
   const jobsLeft: string[] = [];
+  const kept: string[] = [];
   const unchecked: string[] = [];
   let noJobLine: string | undefined;
   try {
@@ -131,7 +164,7 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
       : { found: [], fallback: resolveSchedulerName(settings ?? {}, process.platform) };
     noJobLine = settings === null ? '  No OS job of analytics sync was found.' : `  No OS job named ${fallback} was found.`;
     // A found job that stays is a job left; the settings' job name, or the platform's default name tried as well, is
-    // one only when it is still there after `unregister()` answered false; when that cannot be told, the settings'
+    // kept when it is not the CLI's own, and is a job left only when it is still there after `unregister()` answered false; when that cannot be told, the settings'
     // name is unchecked and the default name, which nobody may have installed, gets no line.
     const removeInstall = async (): Promise<void> => {
       for (const name of found) {
@@ -140,7 +173,10 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
       }
       if (fallback !== undefined) {
         const scheduler = deps.schedulerFor(fallback);
-        if (await scheduler.unregister()) removed.push(fallback);
+        const decision = await namedJob(deps, scheduler, fallback, settings !== null);
+        if (decision === 'kept') kept.push(fallback);
+        else if (decision === 'untold') noJobLine = undefined;
+        else if (await scheduler.unregister()) removed.push(fallback);
         else {
           const presence = await scheduler.exists();
           if (presence === 'present') jobsLeft.push(fallback);
@@ -159,11 +195,12 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     return 1;
   }
 
-  if (removed.length === 0 && !deleted && !workingCopyRemoved && !tornDown && jobsLeft.length === 0 && unchecked.length === 0) {
+  const jobsTouched = removed.length > 0 || jobsLeft.length > 0 || kept.length > 0 || unchecked.length > 0;
+  if (!jobsTouched && !deleted && !workingCopyRemoved && !tornDown) {
     deps.print('Nothing to remove: analytics sync is not installed.');
     return 0;
   }
-  return printSummary(deps, { removed, jobsLeft, deleted, workingCopyRemoved, unchecked, noJobLine });
+  return printSummary(deps, { removed, jobsLeft, kept, deleted, workingCopyRemoved, unchecked, noJobLine });
 }
 
 /** Real dependencies for `runUninstall`: the real scheduler and settings store, the git

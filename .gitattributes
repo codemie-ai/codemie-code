@@ -5,3 +5,7 @@
 # shebang line (e.g. src/agents/plugins/claude/plugin/statusline.mjs) with a
 # "SyntaxError: Invalid or unexpected token".
 * text=auto eol=lf
+
+# Captured command output kept byte for byte (single-byte code page text with CR CR LF line
+# ends): never normalize it.
+src/cli/commands/analytics/sync/scheduler/__tests__/fixtures/*.bin binary
