@@ -5,7 +5,8 @@ import {
   checkForCliUpdate,
   updateCli,
   isAutoUpdateEnabled,
-  isCodemieConnectInstall
+  isCodemieConnectInstall,
+  CODEMIE_CONNECT_UPDATE_MESSAGE
 } from '../../utils/cli-updater.js';
 import { getErrorMessage } from '../../utils/errors.js';
 
@@ -18,7 +19,12 @@ export function createSelfUpdateCommand(): Command {
     .action(async (options?: { check?: boolean }) => {
       try {
         if (await isCodemieConnectInstall()) {
-          console.log('This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.');
+          console.log(CODEMIE_CONNECT_UPDATE_MESSAGE);
+          console.log(
+            chalk.dim(
+              '  The global npm package is a separate install: updating it does not change this runtime.'
+            )
+          );
           return;
         }
 
