@@ -78,6 +78,12 @@ export interface ModelResolution {
   profileModel?: string;
 }
 
+/** Options for `load()` that change which layers take part. */
+export interface LocalConfigLoadOptions {
+  /** Resolve the selected profile from global config only; no local profile or local `activeProfile` overlay. */
+  ignoreLocalProfile?: boolean;
+}
+
 type ConfigSource = ConfigWithSource['source'];
 
 interface LayeredResolution {
@@ -222,9 +228,10 @@ export class ConfigLoader {
   static async load(
     workingDir: string = process.cwd(),
     cliOverrides?: Partial<CodeMieConfigOptions>,
-    envDir: string = workingDir
+    envDir: string = workingDir,
+    loadOptions?: LocalConfigLoadOptions
   ): Promise<CodeMieConfigOptions> {
-    const { config } = await this.resolveLayered(workingDir, cliOverrides, envDir);
+    const { config } = await this.resolveLayered(workingDir, cliOverrides, envDir, loadOptions);
     return config;
   }
 
@@ -240,7 +247,8 @@ export class ConfigLoader {
   private static async resolveLayered(
     workingDir: string,
     cliOverrides: Partial<CodeMieConfigOptions> | undefined,
-    envDir: string
+    envDir: string,
+    loadOptions?: LocalConfigLoadOptions
   ): Promise<LayeredResolution> {
     const merge = this.createLayerMerge();
 
@@ -263,7 +271,9 @@ export class ConfigLoader {
     // team's project defaults for this repository. When a different global profile is
     // selected via --profile, those project defaults should still apply unless the
     // repository explicitly defines an override for the selected profile name.
-    const localProfileName = await this.resolveLocalProfileName(workingDir, selectedProfileName);
+    const localProfileName = loadOptions?.ignoreLocalProfile
+      ? undefined
+      : await this.resolveLocalProfileName(workingDir, selectedProfileName);
 
     // 4. Global config (~/.codemie/codemie-cli.config.json)
     merge.apply(await this.loadGlobalConfigProfile(selectedProfileName), 'global');
@@ -271,7 +281,9 @@ export class ConfigLoader {
     // 3. Project-local config (.codemie/codemie-cli.config.json) — provider identity
     // (name/model/baseUrl/apiKey/etc.). Repo/tooling-context fields no longer live on
     // the profile; they resolve independently below via resolveWorkspace().
-    const localConfig = await this.loadLocalConfigProfile(workingDir, localProfileName);
+    const localConfig = loadOptions?.ignoreLocalProfile
+      ? {}
+      : await this.loadLocalConfigProfile(workingDir, localProfileName);
 
     // When the selected global profile differs from the team's local profile, the local
     // team profile must not replace provider, model, or credentials — apply none of it.

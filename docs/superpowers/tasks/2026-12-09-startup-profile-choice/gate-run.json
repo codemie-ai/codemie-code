@@ -1,0 +1,87 @@
+{
+ "schema": 1,
+ "branch": "feat/EPMCDME-18028-profile-choice-at-startup",
+ "head": "e2224de7276a07d48dc7bba3dde0df7a2fb6d8e9",
+ "runner": "npm",
+ "started_at": "2026-12-09T00:00:00Z",
+ "completed_at": "2026-12-09T00:00:00Z",
+ "status": "PASSED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "license-check",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 1000,
+   "command": "npm run license-check",
+   "exit_code": 0
+  },
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 5000,
+   "command": "npm run lint",
+   "exit_code": 0
+  },
+  {
+   "id": "typecheck",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 5000,
+   "command": "npm run typecheck",
+   "exit_code": 0
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 10000,
+   "command": "npm run build",
+   "exit_code": 0
+  },
+  {
+   "id": "unit",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 188000,
+   "command": "npx vitest run --project unit",
+   "exit_code": 0
+  },
+  {
+   "id": "integration",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 58000,
+   "command": "npx vitest run --project cli",
+   "exit_code": 0
+  },
+  {
+   "id": "secrets",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 1000,
+   "command": "npm run validate:secrets",
+   "exit_code": 0,
+   "notes": "Output: 'No staged changes to scan'; scans staged files only. Stage changes to run locally; CI scans unconditionally."
+  },
+  {
+   "id": "commitlint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 0,
+   "command": "npm run commitlint:last",
+   "exit_code": 0
+  },
+  {
+   "id": "lint-staged",
+   "source": "hook",
+   "status": "SKIPPED",
+   "duration_ms": 1000,
+   "command": "npx lint-staged",
+   "exit_code": 0,
+   "notes": "'lint-staged could not find any staged files'; runs only on staged files at commit time."
+  }
+ ],
+ "failures": {}
+}

@@ -62,6 +62,8 @@ project context, but it cannot replace the selected provider, model, or credenti
 
 **Key rule**: `activeProfile` switches are stored in local config when `.codemie/` exists; the profile data itself can come from either source.
 
+**Startup profile choice**: when a global profile is configured and the nearest local `.codemie` config defines profiles, an agent launch without `--profile` warns on stderr that they exist. Where prompting is possible (not task mode, `CODEMIE_NO_PROMPTS`, non-TTY or `CODEMIE_AGENT`) it also offers the global profile (preselected) plus the local ones for that run only; nothing is saved. Picking the global profile loads it with `ConfigLoader.load(..., { ignoreLocalProfile: true })`, so no local profile overlays it. See `file:src/agents/core/startup-profile-choice.ts`.
+
 `file:src/utils/config.ts` — `loadWithSources()` implements the merge.
 
 ---

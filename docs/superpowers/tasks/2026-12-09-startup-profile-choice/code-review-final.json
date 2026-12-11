@@ -1,0 +1,169 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up for CR-001/004/005 approved; CR-002/003 deferred"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "fix CR-001, CR-004, CR-005; CR-002/003 deferred"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up for CR-001/004/005 approved; CR-002/003 deferred"
+    }
+  ],
+  "reviewed_head": "e2224de7276a07d48dc7bba3dde0df7a2fb6d8e9",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/event-fields/identity-fields.ts",
+      "line": 312,
+      "title": "Hook reload ignores global pick with same-named local",
+      "problem": "When the user picks the global profile at startup, AgentCLI loads it with ignoreLocalProfile, but loadHookConfig reloads by name only via CODEMIE_PROFILE_NAME and calls ConfigLoader.load without loadOptions. If a local profile has the same name as the global one, hook-time config resolves from the local profile. The added tests use a global profile with no same-named local, so they pass either way.",
+      "impact": "Launch and hooks use different profiles (model, routing proof, project) when names collide. Trigger needs a same-named local and global profile, which is realistic for names such as 'default'.",
+      "recommendation": "Export a marker (e.g. CODEMIE_IGNORE_LOCAL_PROFILE) on a global pick and have loadHookConfig pass { ignoreLocalProfile: true } when it is set. Add a test with same-named global and local profiles with different models.",
+      "status": "fixed",
+      "fix": {
+        "change": "Global pick exports CODEMIE_IGNORE_LOCAL_PROFILE=1; loadHookConfig passes ignoreLocalProfile when set on a managed launch",
+        "test": "identity-profile.test.ts same-named global/local"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/startup-profile-choice.ts",
+      "line": 10,
+      "title": "Heavy import from profile command module",
+      "problem": "renderProfileSelectionUI is imported from the whole profile/index.js command module, from the agents layer, instead of a narrower module.",
+      "impact": "Layering and import-weight concern with no behavior consequence today; a circular import was not confirmed.",
+      "recommendation": "Import the renderer from a narrow shared module if one exists, without editing src/cli/commands/profile/**.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/startup-profile-choice.ts",
+      "line": 36,
+      "title": "Config reads on startup path are unguarded",
+      "problem": "ConfigLoader.listProfiles and loadMultiProviderConfig are awaited without try/catch before the normal load. The warning is advisory, so a config read failure here aborts launch earlier than before.",
+      "impact": "Only triggers on a malformed or unreadable config, which the subsequent ConfigLoader.load most likely rejects too; reachability of a new failure was not confirmed.",
+      "recommendation": "Wrap the choice in try/catch, log at debug, and return {} so the normal load decides.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/startup-profile-choice.ts",
+      "line": 47,
+      "title": "Warning claims global is used unconditionally",
+      "problem": "The text says the global profile is used unless you choose one. When the local config has its own activeProfile, the no-prompt path returns {} and the local overlay still applies.",
+      "impact": "Misleading warning in non-interactive runs with a local activeProfile; no behavior change.",
+      "recommendation": "Soften the wording or word it by whether a local activeProfile exists.",
+      "status": "fixed",
+      "fix": {
+        "change": "Warning no longer claims the global profile is used unconditionally",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose to fix",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/startup-profile-choice.ts",
+      "line": 58,
+      "title": "Row names not sanitized for terminal",
+      "problem": "The 'Continue with <global>' row and local row names go to renderProfileSelectionUI raw, while the warning text uses sanitizeDisplayText.",
+      "impact": "Profile names containing control or ESC sequences reach the terminal; needs a crafted profile name in a config the user already trusts.",
+      "recommendation": "Apply sanitizeDisplayText to the display names of rows, keeping the real name for selection.",
+      "status": "fixed",
+      "fix": {
+        "change": "Row names sanitized for display; real name kept for the selection",
+        "test": "startup-profile-choice.test.ts sanitized rows"
+      },
+      "disposition": {
+        "rationale": "user chose to fix",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All non-merge subjects in the range use allowed types and scopes and are under 100 chars."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed source uses .js import extensions, interfaces, explicit return types on exports, no console.log, no any; no guide rule violation found."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credential logging, path building from user input or attribution header changes. Nothing is persisted."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}
