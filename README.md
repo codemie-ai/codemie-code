@@ -449,6 +449,13 @@ You can also message a registered assistant directly through CodeMie:
 codemie assistants chat "assistant-id" "Review this API design"
 ```
 
+For a message longer than about 800 characters, or multi-line text, write it to a file and pass `--message-file <path>`, or pipe it on stdin with `-`. `-f/--file` still attaches files:
+
+```bash
+codemie assistants chat "assistant-id" --message-file message.md
+cat message.md | codemie assistants chat "assistant-id" -
+```
+
 ### CodeMie Platform Skills in Claude
 
 In addition to assistants, CodeMie platform skills can be installed directly as Claude Code slash commands.

@@ -24,7 +24,14 @@ CodeMie can answer to all you questions about capabilities, usage and so on.
 codemie assistants chat "05959338-06de-477d-9cc3-08369f858057" "message"
 ```
 
+**Long messages:** use `--message-file` (first choice, write the file with a file tool) or stdin (`-`, for output piped from another program) for any message longer than about 800 characters, and always for multi-line or generated text such as ticket bodies; use `--file` for attachments.
+
 ## Examples
+
+**Long message from a file:**
+```bash
+codemie assistants chat "05959338-06de-477d-9cc3-08369f858057" --message-file "message.md"
+```
 
 **Simple message:**
 ```bash
