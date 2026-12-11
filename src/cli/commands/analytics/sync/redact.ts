@@ -55,3 +55,9 @@ export function errorMessage(err: unknown): string {
   const joined = messages.length > 0 ? messages.join(': ') : String(err);
   return redactSecrets(joined);
 }
+
+/** The first non-empty line of an OS command's reason, trimmed and redacted; `undefined` when there is none. */
+export function firstReasonLine(reason: string | undefined): string | undefined {
+  const first = reason?.split(/\r?\n/).find((line) => line.trim() !== '')?.trim();
+  return first === undefined ? undefined : redactSecrets(first);
+}

@@ -382,10 +382,18 @@ If the check itself fails, install says it could not tell whether the task exist
 it the same way. The check runs before any existing job is removed, so a refusal leaves
 everything as it was.
 
+An install over a job the last uninstall could not remove stops, names it with the OS's
+message, keeps its name and asks to run the uninstall again
+(`Install failed: the OS job <name> could not be removed (<message>); run
+\`codemie analytics sync uninstall\` again`), exit 1. When the job's presence cannot be checked,
+the line reads `could not be removed or checked` instead.
+
 Reinstalling under a new name replaces the old job (and the default-name job), so one job
 remains. `sync uninstall` and `sync status` resolve the name from the saved settings; if the
 settings file can't be read, they report that instead of guessing a name. `sync status` prints
-the resolved name on an `OS job name` line.
+the resolved name on an `OS job name` line. A settings file that holds only the job names, left
+by an uninstall the OS refused, reads as not installed: `sync status` names the left job, and
+the way out is running the uninstall again.
 
 ### See what it is doing
 
@@ -396,7 +404,9 @@ codemie analytics sync status
 It shows whether the OS job is actually registered and enabled, the run time, lookback,
 policy, the webhook host (signature masked), the git target, the last run's outcome, and
 the last successful send. "disabled" means the job was removed outside the CLI; run install
-again.
+again. "not installed" with `The OS job <name> was left by an uninstall the OS refused` means
+the job is still registered, and `The OS job <name> could not be checked and may still be
+registered` that its presence cannot be told; either way, run `codemie analytics sync uninstall` again.
 
 On a machine with the local folder it also prints `Mode: local — …`, the sync email, and a
 line when the scheduled job points at a Node or a script that is gone. `codemie proxy doctor`,
@@ -435,6 +445,17 @@ This removes the scheduled job, the settings file that holds the webhook, and th
 working copy (`analytics-sync-repo/`). It's safe to run when nothing is installed, and safe
 to run twice.
 
+When the OS refuses to stop the job, the uninstall names it with the OS's message
+(`launchctl: <message>`) and exits 1. How long the job keeps running depends on the OS: on macOS
+until logout (or, when its plist could not be removed, again at every login), on Linux until the
+user's systemd stops (with linger, until reboot), on Windows until the uninstall removes it. A job
+whose presence could not be checked is named as possibly still registered, with its reason;
+alone it leaves exit 0. Either way the settings are removed but the file keeps the names of
+those jobs, so running the uninstall again finds them. When the names cannot be written, the
+settings are removed as before and the summary says the names could not be kept, exit 1; when
+the settings cannot be removed either, the summary says so, the settings stay and the job keeps
+running with them until it is removed, exit 1.
+
 On a machine with the local folder it also stops the local proxy, removes the local-folder
 record, removes CodeMie's hooks and telemetry settings from every client that holds them
 (nothing a user or another tool wrote is touched), and drops what the proxy had not stored
@@ -445,7 +466,9 @@ Copilot Chat, the Copilot connector config for Copilot Chat and Copilot CLI — 
 cannot be read stops the uninstall before anything is removed; mend the file it names and run
 the uninstall again. So does a sync settings file that does not parse — mend it, or run
 `sync install` again (with `--force` when the job has a name of its own). When the settings file is simply gone, the uninstall still finds the job by its
-command.
+command. After a refused removal the job is found by the name kept in `analytics-sync.json`;
+with that file deleted, only a job under the platform's default name is found (on Windows, any
+job by its command).
 
 What stays:
 
@@ -696,7 +719,7 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 
 | Path | Written by | Holds |
 | --- | --- | --- |
-| `analytics-sync.json` | `sync install` | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only) (mode 600) |
+| `analytics-sync.json` | `sync install`; `sync uninstall` when the OS refused to remove a job | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only) (mode 600); after a refused uninstall, `taskName` / `taskNames` alone — the names of the jobs left or not checked |
 | `analytics-last-sent` | each successful webhook delivery | the time of the last confirmed send |
 | `analytics-last-sent-git` | each successful git delivery | the same, for the git target |
 | `analytics-sync-repo/` | each git delivery | a shallow working copy of the team repository |

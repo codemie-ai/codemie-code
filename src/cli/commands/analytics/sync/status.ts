@@ -27,8 +27,9 @@ import { loadSyncSettings } from './config-store.js';
 import { lookbackText, webhookHost } from './format.js';
 import { readMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
+import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
-import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from './scheduler/index.js';
+import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
 import type { JobState, Scheduler } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
@@ -42,6 +43,8 @@ export interface StatusDeps {
   loadSettings(): Promise<SyncSettings | null>;
   /** A scheduler bound to the given OS job name (the resolved one). */
   schedulerFor(name: string): Scheduler;
+  /** The settings file as stored, or `null` when there is none; read for the job names a refused uninstall kept. */
+  readSettingsRaw(): Promise<string | null>;
   /** The run log's full contents, or `null` when the file does not exist (or cannot be
    * read) — status never fails over a missing/unreadable log; it just reports "never". */
   readLog(): Promise<string | null>;
@@ -169,18 +172,61 @@ function gitPathText(path: string | undefined): string {
   return path ?? '(repository root)';
 }
 
+/** Prints the block of each configured delivery target: its last run or failure and its last successful delivery. */
+async function printTargets(deps: StatusDeps, settings: SyncSettings, log: string | null, now: Date): Promise<void> {
+  if (settings.webhookUrl !== undefined) {
+    const lastRun = log === null ? null : parseLastRun(log, 'webhook');
+    const lastSend = await lastMarkerText(deps, 'webhook', now);
+    deps.print(`  Webhook:               ${webhookHost(settings.webhookUrl)}`);
+    deps.print(`  Last run:              ${lastRunText(lastRun)}`);
+    deps.print(`  Last successful send:  ${lastSend}`);
+  }
+  if (settings.git !== undefined) {
+    const lastFailure = log === null ? null : parseLastFailure(log, 'git');
+    const lastPush = await lastMarkerText(deps, 'git', now);
+    deps.print(`  Repository:            ${redactSecrets(settings.git.repoUrl)}`);
+    deps.print(`  Branch:                ${settings.git.branch ?? 'default'}`);
+    deps.print(`  Path:                  ${gitPathText(settings.git.path)}`);
+    deps.print(`  Last successful push:  ${lastPush}`);
+    deps.print(`  Last failure:          ${lastRunText(lastFailure)}`);
+  }
+}
+
+/** Prints the status of a machine without settings: the jobs a name-only settings file keeps for this home that are
+ * still there, and those whose presence cannot be told, else the install hint. */
+async function printNotInstalled(deps: StatusDeps, raw: string | null): Promise<void> {
+  const left: string[] = [];
+  const unchecked: string[] = [];
+  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command())) {
+    const presence = await deps.schedulerFor(name).exists();
+    if (presence === 'present') left.push(name);
+    else if (presence === 'unknown') unchecked.push(name);
+  }
+  deps.print('Analytics sync is not installed.');
+  const again = 'run `codemie analytics sync uninstall` again.';
+  if (left.length > 0) deps.print(`  The OS job ${left.join(', ')} was left by an uninstall the OS refused; ${again}`);
+  if (unchecked.length > 0) deps.print(`  The OS job ${unchecked.join(', ')} could not be checked and may still be registered; ${again}`);
+  if (left.length === 0 && unchecked.length === 0) deps.print(`  ${new SyncTargetMissingError().message}`);
+}
+
+/**
+ * Prints whether analytics sync is installed and its job enabled, the settings and each target's last run; without
+ * settings, the jobs a refused uninstall left, else the install hint. Answers 1 when the settings file cannot be read
+ * or is invalid, else 0.
+ */
 export async function runStatus(deps: StatusDeps): Promise<number> {
   let settings: SyncSettings | null;
+  let raw: string | null = null;
   try {
     settings = await deps.loadSettings();
+    if (settings === null) raw = await deps.readSettingsRaw();
   } catch (err) {
     deps.print(`Status failed: ${errorMessage(err)}`);
     return 1;
   }
 
   if (settings === null) {
-    deps.print('Analytics sync is not installed.');
-    deps.print(`  ${new SyncTargetMissingError().message}`);
+    await printNotInstalled(deps, raw);
     return 0;
   }
 
@@ -202,23 +248,7 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   deps.print(`  Lookback window:       ${lookbackText(settings)}`);
   deps.print(`  Include external:      ${settings.includeExternal}`);
 
-  if (settings.webhookUrl !== undefined) {
-    const lastRun = log === null ? null : parseLastRun(log, 'webhook');
-    const lastSend = await lastMarkerText(deps, 'webhook', now);
-    deps.print(`  Webhook:               ${webhookHost(settings.webhookUrl)}`);
-    deps.print(`  Last run:              ${lastRunText(lastRun)}`);
-    deps.print(`  Last successful send:  ${lastSend}`);
-  }
-
-  if (settings.git !== undefined) {
-    const lastFailure = log === null ? null : parseLastFailure(log, 'git');
-    const lastPush = await lastMarkerText(deps, 'git', now);
-    deps.print(`  Repository:            ${redactSecrets(settings.git.repoUrl)}`);
-    deps.print(`  Branch:                ${settings.git.branch ?? 'default'}`);
-    deps.print(`  Path:                  ${gitPathText(settings.git.path)}`);
-    deps.print(`  Last successful push:  ${lastPush}`);
-    deps.print(`  Last failure:          ${lastRunText(lastFailure)}`);
-  }
+  await printTargets(deps, settings, log, now);
 
   return 0;
 }
@@ -243,6 +273,7 @@ export function createRealStatusDeps(): StatusDeps {
     },
     loadSettings: () => loadSyncSettings(),
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
+    readSettingsRaw: () => readSyncSettingsRaw(),
     readLog: readSyncLog,
     readMarker: (target: TargetId, now: Date) => readMarker(now, target === 'git' ? gitMarkerPath() : undefined),
     now: () => new Date(),

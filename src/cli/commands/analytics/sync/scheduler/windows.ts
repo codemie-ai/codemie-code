@@ -5,9 +5,9 @@ import { tmpdir } from 'os';
 
 import { SyncSchedulerRegisterError } from '@/utils/errors.js';
 
-import { commandOutput, succeeded } from './exec.js';
+import { attempt, commandOutput } from './exec.js';
 import { taskSchedulerXml, type JobCommand } from './generators.js';
-import type { JobState, RegisterResult, SchedulerDeps, TaskPresence } from './index.js';
+import type { JobState, RegisterResult, SchedulerDeps, TaskPresence, UnregisterResult } from './index.js';
 
 /** Temp file schtasks reads the task XML from. Not injected: it is write-then-read within
  * a single `register()` call and the real OS tmpdir is always writable. */
@@ -99,10 +99,12 @@ export async function existsWindows(deps: SchedulerDeps, name: string): Promise<
   }
 }
 
-/** Deletes the task `name`; answers whether `schtasks /Delete` exited 0 (a missing task answers `false`). Never throws. */
-export async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<boolean> {
+/** Deletes the task `name`; `removed` when `schtasks /Delete` exited 0, else its output as the reason (a missing task
+ * answers `removed: false` too: schtasks cannot tell it from a refused one). Never throws. */
+export async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<UnregisterResult> {
   // Deletes the task whether it is enabled or was disabled outside the CLI.
-  return succeeded(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
+  const deleted = await attempt(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
+  return deleted.ok ? { removed: true } : { removed: false, reason: deleted.reason, command: 'schtasks' };
 }
 
 /** The bound of a `schtasks` query, and of the whole search of the sync jobs: what hangs rejects instead of holding it. */
