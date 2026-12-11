@@ -390,7 +390,7 @@ describe('ClaudeClassifierUsagePlugin', () => {
     expect(buildClassifierUsageEvent).not.toHaveBeenCalled();
   });
 
-  it('(j) an SSE error event completes the call and marks it as an api error, still forwarding the record', async () => {
+  it('(j) an SSE error event drops the call: nothing is finalized or forwarded', async () => {
     const plugin = new ClaudeClassifierUsagePlugin();
     const interceptor: ProxyInterceptor = await plugin.createInterceptor(createPluginContext());
     vi.mocked(isClassifierRequest).mockReturnValue(true);
@@ -418,14 +418,35 @@ describe('ClaudeClassifierUsagePlugin', () => {
     await interceptor.onResponseChunk!(context, chunk1);
     await interceptor.onResponseChunk!(context, chunk2);
 
-    expect(context.metadata.classifierUsageComplete).toBe(true);
+    await interceptor.onResponseComplete!(context, EMPTY_RESPONSE_METADATA);
 
-    await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
-      context
+    expect(context.metadata.classifierUsageComplete).toBeUndefined();
+    expect(buildClassifierUsageEvent).not.toHaveBeenCalled();
+    expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a 429 with a JSON body', 429, { error: { message: 'throttled' } }],
+    ['a 200 with a type: "error" body', 200, { type: 'error', error: { type: 'overloaded_error' } }],
+  ])('(p) %s is never recorded', async (_name, statusCode, body) => {
+    const plugin = new ClaudeClassifierUsagePlugin();
+    const interceptor: ProxyInterceptor = await plugin.createInterceptor(createPluginContext());
+    vi.mocked(isClassifierRequest).mockReturnValue(true);
+
+    const context = createProxyContext(
+      { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+      Buffer.from(JSON.stringify({ model: 'requested-model' }), 'utf-8'),
+      'req-p'
     );
+    await interceptor.onRequest!(context);
 
-    expect(buildClassifierUsageEvent).toHaveBeenCalledWith(expect.objectContaining({ isApiError: true }));
-    expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
+    const upstream = makeResponse({ 'content-type': 'application/json' }, statusCode);
+    await interceptor.onUpstreamResponse!(context, upstream, createTools(Buffer.from(JSON.stringify(body), 'utf-8')));
+    await interceptor.onResponseComplete!(context, EMPTY_RESPONSE_METADATA);
+
+    expect(context.metadata.classifierUsageComplete).toBeUndefined();
+    expect(buildClassifierUsageEvent).not.toHaveBeenCalled();
+    expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });
 
   it('(k) the immediate (cwd-already-resolvable) path never forwards when the consent gate marks the session untracked', async () => {

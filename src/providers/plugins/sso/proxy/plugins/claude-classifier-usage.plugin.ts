@@ -196,6 +196,13 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       return response;
     }
 
+    // A failed call is never recorded, like the transcript producer's API-error requests: it carries
+    // no usage and would only inflate the session's request count (each retry included).
+    if ((response.statusCode ?? 200) >= 300) {
+      context.metadata.isClassifierCall = false;
+      return response;
+    }
+
     // Read the model header first, before anything else — the fallback (body field,
     // non-SSE only) is applied only once the body is parsed below.
     context.metadata.classifierModel = headerToString(
@@ -224,6 +231,10 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       return tools.fromBuffer(response, body);
     }
 
+    if (parsed.type === 'error') {
+      return tools.fromBuffer(response, body);
+    }
+
     if (!context.metadata.classifierModel) {
       const fallback = parsed['x-litellm-model-name'];
       if (typeof fallback === 'string') {
@@ -244,7 +255,6 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       cacheCreation1hTokens: mapped.cacheCreation1hTokens ?? 0,
     } satisfies ClassifierUsageAccumulator;
     context.metadata.classifierStopReason = typeof parsed.stop_reason === 'string' ? parsed.stop_reason : '';
-    context.metadata.classifierIsApiError = parsed.type === 'error';
     context.metadata.classifierUsageComplete = true;
 
     return tools.fromBuffer(response, body);
@@ -298,11 +308,8 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       }
 
       if (event.type === 'error') {
-        // Anthropic's streaming API can emit a mid-stream error instead of message_stop; this
-        // call is still billed, so it must still be finalized (with the error flag set) instead
-        // of silently dropped.
-        context.metadata.classifierIsApiError = true;
-        context.metadata.classifierUsageComplete = true;
+        // A mid-stream error is a failed call too: stop processing it, so it is never finalized.
+        context.metadata.isClassifierCall = false;
         continue;
       }
     }
@@ -371,7 +378,7 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
         cacheCreation1hTokens: usage.cacheCreation1hTokens ?? 0,
       },
       stopReason: (context.metadata.classifierStopReason as string | undefined) ?? '',
-      isApiError: Boolean(context.metadata.classifierIsApiError),
+      isApiError: false,
       timestamp: new Date().toISOString(),
       templateFields: await resolveSessionHookFields(sessionId, sessionProxy?.destination),
       fallbackEmail: resolveEmailFromCredentials(this.context.credentials ?? null),
