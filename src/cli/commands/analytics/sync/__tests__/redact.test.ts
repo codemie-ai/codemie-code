@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { errorMessage, redactSecrets } from '../redact.js';
+import { errorMessage, firstReasonLine, redactSecrets } from '../redact.js';
 import {
   CodeMieError,
   ExportTooLargeError,
@@ -34,6 +34,18 @@ describe('redactSecrets', () => {
 
   it('replaces a URL userinfo user:token@ with ***@', () => {
     expect(redactSecrets('https://u:t@h/r')).toBe('https://***@h/r');
+  });
+});
+
+describe('firstReasonLine', () => {
+  it('answers the first non-empty line, trimmed and redacted', () => {
+    expect(firstReasonLine('\n  \n  POST https://user:tok@example.invalid/x?sig=SECRET failed  \nsecond line')).toBe(
+      'POST https://***@example.invalid/x?sig=REDACTED failed'
+    );
+  });
+
+  it('answers undefined for a reason of whitespace alone', () => {
+    expect(firstReasonLine(' \n\t\r\n ')).toBeUndefined();
   });
 });
 

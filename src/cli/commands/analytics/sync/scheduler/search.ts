@@ -1,8 +1,12 @@
 /** The search of the user's jobs of analytics sync by their command, and the command a named job runs. */
 
-import { join } from 'path';
+import { join, resolve } from 'path';
 
+import { getCodemieHome, isSamePath } from '@/utils/paths.js';
+
+import { storedTaskNames } from '../settings-raw.js';
 import { isSyncJobCommand, parseLaunchdPlist, parseSystemdService, parseTaskSchedulerXml, type JobCommand } from './generators.js';
+import { defaultSchedulerName, sameSchedulerName } from './index.js';
 import type { SchedulerDeps } from './index.js';
 import { SEARCH_TIMEOUT_MS, windowsJobNames, windowsTaskXml } from './windows.js';
 
@@ -104,4 +108,32 @@ export async function findSyncJobs(deps: SchedulerDeps): Promise<FoundSyncJob[]>
     if (command !== null && isSyncJobCommand(command)) jobs.push({ name, command });
   }
   return jobs;
+}
+
+/**
+ * Whether a found sync job is of this home: its `CODEMIE_HOME` names this run's CodeMie home; with none, when this run
+ * has no `CODEMIE_HOME`, or under the platform's default name.
+ */
+export function isOfThisHome(job: FoundSyncJob): boolean {
+  const jobHome = job.command.env.CODEMIE_HOME;
+  if (jobHome !== undefined) return isSamePath(resolve(jobHome), resolve(getCodemieHome()));
+  if (!process.env.CODEMIE_HOME) return true;
+  return sameSchedulerName(job.name, defaultSchedulerName(process.platform), process.platform);
+}
+
+/**
+ * The job names a raw settings file keeps ({@link storedTaskNames}) that this home may remove: those whose job command
+ * cannot be read (its files are gone) or reads as a sync run of this CodeMie home. A name under which another home's
+ * or another program's job stands is left out. `commandOf` reads the command a named job runs.
+ */
+export async function ownedKeptNames(
+  raw: string | null,
+  commandOf: (name: string) => Promise<JobCommand | null>
+): Promise<string[]> {
+  const owned: string[] = [];
+  for (const name of storedTaskNames(raw)) {
+    const command = await commandOf(name);
+    if (command === null || (isSyncJobCommand(command) && isOfThisHome({ name, command }))) owned.push(name);
+  }
+  return owned;
 }

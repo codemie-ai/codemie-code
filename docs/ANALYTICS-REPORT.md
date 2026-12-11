@@ -557,6 +557,8 @@ is registered. Only once the test push (if any) succeeds does install remove any
 job with the same identity (the collector's or a previous CLI install's), write the settings
 file, and register the new job. If registration fails after the settings were written, the
 settings file is deleted and install exits non-zero — nothing half-installed is left behind.
+An install over a job the last uninstall could not remove stops, names it with the OS's
+message, keeps its name and asks to run the uninstall again, exit 1.
 
 On success it prints the run time, the lookback (marked "default" when `--lookback-days`
 was omitted), the include-external policy, the webhook host only (the signature is always
@@ -652,16 +654,25 @@ Shows whether the OS job is actually registered and enabled (not just whether se
 exist), the run time, lookback, include-external policy, the webhook host (signature
 masked), the last run's time and outcome parsed from the log (`sent`/`skipped`/`failed`
 with its reason, or "never"), and the time of the last successful send (the marker, or
-"never"). Nothing installed reports "not installed" with the install command and exits 0.
+"never"). Nothing installed reports "not installed" with the install command and exits 0;
+with a settings file that holds only the job names, the line names the left job and the
+uninstall to run.
 Settings present but the job missing or disabled outside the CLI reports "disabled" and
 tells the developer to run install again.
 
 ### `uninstall`
 
-Removes the OS job and the settings file holding the webhook. The last-sent marker and the
-run log are kept, so a later re-install does not re-send or duplicate what was already
-delivered. Running `uninstall` again (or on a machine where nothing is installed) reports
-"nothing to remove" and exits 0.
+Removes the OS job and the settings file holding the webhook. When the OS refuses to stop the
+job, the uninstall names it with the OS's message and exits 1, and the job still runs until it
+is removed; a job whose presence could not be checked is named as possibly still registered,
+with its reason, and alone leaves exit 0. The settings are removed but the file keeps the names
+of both kinds of job, which `status` reads as not installed; when the names cannot be written,
+the settings are removed as before and the summary says the names could not be kept, exit 1 (when
+they cannot be removed either, they stay and the summary says so, exit 1). The last-sent
+marker and the run log are kept, so a later re-install does not re-send or duplicate what was
+already delivered. Running `uninstall` again (or on a machine where nothing is installed)
+reports "nothing to remove" and exits 0 — after a refused removal, the retry names the left
+job (exit 1) until the OS removes it.
 
 ### Taking over the standalone collector
 
@@ -680,7 +691,7 @@ All paths resolve via `getCodemiePath()` under `~/.codemie`:
 
 | What | Path |
 |---|---|
-| Settings (webhook, git target, run time, lookback, policy) | `analytics-sync.json` (mode `600`, re-applied on every write) |
+| Settings (webhook, git target, run time, lookback, policy) | `analytics-sync.json` (mode `600`, re-applied on every write); after an uninstall the OS refused, `taskName` / `taskNames` alone — the names of the jobs left or not checked |
 | Last-sent marker (webhook) | `analytics-last-sent` (ISO timestamp; a collector-written marker is honoured as-is) |
 | Last-sent marker (git) | `analytics-last-sent-git` (ISO timestamp; tracked independently of the webhook marker) |
 | Git working copy | `analytics-sync-repo` (one shared shallow clone of the configured `--git-repo`, refreshed/re-cloned each run; removed and re-cloned if its remote no longer matches the settings, or by install when a test push fails) |

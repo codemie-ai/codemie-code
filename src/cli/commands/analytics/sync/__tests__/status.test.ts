@@ -31,7 +31,7 @@ function schedulerStub(state: JobState): Scheduler {
   return {
     preflight: async () => undefined,
     register: async () => ({}),
-    unregister: async () => false,
+    unregister: async () => ({ removed: false }),
     query: async () => state,
     exists: async () => 'present',
   };
@@ -48,6 +48,7 @@ function makeDeps(overrides: Partial<StatusDeps> = {}): Harness {
   const deps: StatusDeps = {
     loadSettings: async () => BASE_SETTINGS,
     schedulerFor: () => schedulerStub('enabled'),
+    readSettingsRaw: async () => null,
     readLog: async () => null,
     readMarker: async () => null,
     now: () => NOW,
@@ -233,6 +234,56 @@ describe('runStatus', () => {
     const output = printed.join('\n');
     expect(output).toMatch(/not installed/i);
     expect(output).toContain('codemie analytics sync install --webhook <url>');
+  });
+
+  it('a settings file holding only the names a refused uninstall kept: names the left job and the uninstall, no install hint', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', taskNames: ['team-sync'] }),
+      schedulerFor: () => ({ ...schedulerStub('enabled'), command: async () => null }),
+    });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(printed).toEqual([
+      'Analytics sync is not installed.',
+      '  The OS job team-sync was left by an uninstall the OS refused; run `codemie analytics sync uninstall` again.',
+    ]);
+  });
+
+  it('a name-only file: a kept job that is gone gets the install hint, one whose presence is unknown the left-job line', async () => {
+    const NOT_INSTALLED = 'Analytics sync is not installed.';
+    const HINT = '  No sync target configured. Run: codemie analytics sync install --webhook <url> or --git-repo <url>';
+    const status = async (presence: 'absent' | 'unknown'): Promise<string[]> => {
+      const { deps, printed } = makeDeps({
+        loadSettings: async () => null,
+        readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', taskNames: ['team-sync'] }),
+        schedulerFor: () => ({ ...schedulerStub('disabled'), exists: async () => presence, command: async () => null }),
+      });
+      expect(await runStatus(deps)).toBe(0);
+      return printed;
+    };
+
+    expect(await status('absent')).toEqual([NOT_INSTALLED, HINT]);
+    expect(await status('unknown')).toEqual([
+      NOT_INSTALLED,
+      '  The OS job team-sync was left by an uninstall the OS refused; run `codemie analytics sync uninstall` again.',
+    ]);
+  });
+
+  it('a raw file that loads as null and holds more than the names: the install hint', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', webhookUrl: '' }),
+      schedulerFor: () => ({ ...schedulerStub('enabled'), command: async () => null }),
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed).toEqual([
+      'Analytics sync is not installed.',
+      '  No sync target configured. Run: codemie analytics sync install --webhook <url> or --git-repo <url>',
+    ]);
   });
 
   it('fails with a redacted message and a non-zero exit when settings are invalid', async () => {

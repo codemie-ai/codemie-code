@@ -19,7 +19,7 @@ vi.mock('@/cli/commands/analytics/sync/scheduler/index.js', async (importOrigina
   createScheduler: () => ({
     preflight: async () => undefined,
     register: async () => ({}),
-    unregister: async () => false,
+    unregister: async () => ({ removed: false }),
     query: async () => 'disabled',
     exists: async () => 'absent',
     command: async () => null,
