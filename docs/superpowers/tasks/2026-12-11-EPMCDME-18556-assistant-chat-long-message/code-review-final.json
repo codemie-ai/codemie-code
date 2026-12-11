@@ -1,0 +1,285 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the check round; all fix-set findings resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix all; CR-003 narrowed to naming stdin in the error message"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the check round; all fix-set findings resolved"
+    }
+  ],
+  "reviewed_head": "3e34eb25f361ce48c4c8cbb1a751932576261e04",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Prior verdict had no blocking findings, so finding_status is empty and nothing is unresolved. All 5 fix-set advisory ids (CR-001..CR-005) were checked against source at HEAD and resolved; CR-003 was narrowed by the user to naming stdin in the error message.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/assistants/setup/generators/claude-skill-generator.ts",
+      "line": 61,
+      "title": "Extra tab indent in generated SKILL.md",
+      "problem": "The Long messages paragraph (line 61) and the --message-file command line (line 70) sit one tab deeper than the dedent baseline, so one tab survives into the generated SKILL.md. The new test only checks substring presence.",
+      "impact": "Always triggered, cosmetic: the paragraph reads as a list continuation and the command line carries a leading tab that a shell tolerates; copy-paste is slightly off.",
+      "recommendation": "Use the same indent as neighbouring template lines for the Long messages paragraph and the --message-file command line.",
+      "status": "resolved",
+      "check_notes": "claude-skill-generator.ts lines 61 and 70 now use the same two-tab indent as neighbours; new test asserts no line starts with a tab.",
+      "fix": {
+        "change": "Dedented the Long messages paragraph and the --message-file command line in claude-skill-generator.ts to the neighbouring template indent; test asserts no generated line starts with a tab",
+        "test": "src/cli/commands/assistants/setup/generators/__tests__/claude-skill-generator.test.ts: should not leave stray tab indentation in the generated SKILL.md"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/assistants/setup/generators/codex-skill-generator.ts",
+      "line": 45,
+      "title": "No test for Codex skill long-message guidance",
+      "problem": "Regression-gap: the claude-skill, claude-agent and assistant-skill-dir tests assert --message-file, but no test covers registerCodexAssistantSkill, which was changed the same way.",
+      "impact": "Dropping the guidance from the Codex skill would ship silently; affects documentation text only, not runtime behavior.",
+      "recommendation": "Add a codex-skill-generator test asserting the written SKILL.md contains --message-file and the Long messages guidance.",
+      "status": "resolved",
+      "check_notes": "New codex-skill-generator.test.ts asserts --message-file, the Long messages rule and the 800-character threshold in the written SKILL.md.",
+      "fix": {
+        "change": "Added Codex skill generator tests covering the global path and the --message-file and long-message guidance",
+        "test": "src/cli/commands/assistants/setup/generators/__tests__/codex-skill-generator.test.ts"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/message-input.ts",
+      "line": 32,
+      "title": "Non-regular files rejected for --message-file",
+      "problem": "readMessageFile requires isFile(), so /dev/stdin, FIFOs and process substitution <(...) fail with not a regular file even though the read loop is already byte-capped.",
+      "impact": "Narrow trigger: callers using process substitution; workaround is a temp file or the stdin marker.",
+      "recommendation": "Allow readable non-regular files and rely on the streaming cap, or name the stdin marker in the error message.",
+      "status": "resolved",
+      "check_notes": "Narrowed by user: not-a-regular-file error now names stdin (-) at message-input.ts:174-178; FIFO and process substitution remain rejected by design.",
+      "fix": {
+        "change": "Non-regular file error now names the stdin marker (use - instead) instead of rejecting silently",
+        "test": "src/utils/__tests__/message-input.test.ts: names the stdin marker in the not-a-regular-file error"
+      },
+      "disposition": {
+        "rationale": "fix all chosen; user narrowed scope: only name stdin (-) in the not-a-regular-file error message, keep rejecting FIFO and process substitution",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/message-input.ts",
+      "line": 63,
+      "title": "UTF-8 BOM sent as message prefix",
+      "problem": "File content is decoded with toString('utf8') without stripping a leading U+FEFF.",
+      "impact": "Narrow trigger: files saved by Windows editors or PowerShell redirects; an invisible character prefixes the message.",
+      "recommendation": "Strip a leading U+FEFF after decoding.",
+      "status": "resolved",
+      "check_notes": "decodeText strips a leading U+FEFF on both file and stdin paths (message-input.ts:170); BOM test added.",
+      "fix": {
+        "change": "Leading UTF-8 BOM stripped after decoding for both file and stdin input",
+        "test": "src/utils/__tests__/message-input.test.ts: strips a leading UTF-8 byte-order mark from the text"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/message-input.ts",
+      "line": 111,
+      "title": "Stdin idle timer and close handling",
+      "problem": "The 30s idle timer is armed before any data arrives and is not configurable, and only data/end/error are handled, so a premature close or an already-ended stream stalls until the timer fires with a no-message error.",
+      "impact": "Narrow trigger: a producer silent for over 30s before its first byte, or a destroyed stdin; reachability of the closed-stream case unconfirmed. Failure is a clear error with a --message-file hint.",
+      "recommendation": "Arm the timer after the first byte or lengthen it for pipes, and settle on close or when the stream is already ended or destroyed.",
+      "status": "resolved",
+      "check_notes": "close listener and already-ended/destroyed check added (message-input.ts:85-93, 153-164); tests cover both. The idle timer is still armed before the first byte, which the prior recommendation offered as an alternative.",
+      "fix": {
+        "change": "stdin rejects on premature close and at once when the stream is already ended or destroyed; the 30s idle timeout is kept because AC3 requires it for an open pipe with no data",
+        "test": "src/utils/__tests__/message-input.test.ts: rejects when the stream closes before it ends; rejects at once when stdin was already closed"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Heredoc-to-stdin guidance unverified",
+      "problem": "The spec's open assumption says to verify that a heredoc piped to - from the Claude Code and Codex shell tools avoids the kill on an affected machine before the guidance is final. Nobody is named to do this.",
+      "impact": "If the assumption is false, the skills steer agents toward stdin that still gets killed; cannot be established from the diff.",
+      "recommendation": "Decide who verifies this on an affected machine and when, or accept the guidance as is.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "CLI: pass the message without the command line (--message-file <path> or stdin via -)",
+      "status": "pass",
+      "notes": "resolveMessage in chat/index.ts; readers in src/utils/message-input.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Skill: codemie-jira-assistant sends long payloads via --message-file, stdin or --file",
+      "status": "pass",
+      "notes": "SKILL.md Long messages paragraph; four generators carry the same rule"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Optional: warn when the message argument exceeds ~900 characters",
+      "status": "na",
+      "notes": "optional; spec records the decision not to warn"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Security policy: report the false positive to the security team",
+      "status": "na",
+      "notes": "process step: out of code scope"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: <id> --message-file <path> sends the file text in single-message mode",
+      "status": "pass",
+      "notes": "covered by chat-message-source tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: <id> - with piped stdin sends the stdin text",
+      "status": "pass",
+      "notes": "readMessageStdin with cap, 30s idle timeout, isTTY"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: '-' with TTY stdin exits 1 at once with a hint; open pipe with no data ends after idle timeout",
+      "status": "pass",
+      "notes": "isTTY rejection before touching stream; idle timer"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: empty, missing file, over-cap, conflicting sources, no assistant id each exit 1 before any network call",
+      "status": "pass",
+      "notes": "resolveMessage runs before chatWithAssistant"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: existing usage unchanged except literal '-' now read as stdin",
+      "status": "pass",
+      "notes": "non-source path returns args untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: generators, skills, README, tips carry --message-file guidance with 800-char threshold",
+      "status": "pass",
+      "notes": "all four generators, three SKILL.md, README, tips.json updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Help text distinguishes -f (attachment) from --message-file (message text)",
+      "status": "pass",
+      "notes": "OPTION_FILE and OPTION_MESSAGE_FILE in constants.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Reader in neutral src/utils/message-input.ts; 1 MiB cap as named constant; hook.ts and sdk untouched",
+      "status": "pass",
+      "notes": "MESSAGE_INPUT_MAX_BYTES = 1024*1024"
+    },
+    {
+      "kind": "spec",
+      "item": "Caller guidance check: heredoc to '-' avoiding the kill is verified (open assumption)",
+      "status": "na",
+      "notes": "process step: unverified assumption in spec"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in range match <type>(<scope>): <subject> with allowed types and scope assistants; all under 100 chars, imperative"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New code uses .js import extensions, explicit return types on exports, interface for shapes, ConfigurationError, logger.debug"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Input capped in bytes, regular file required, logs only path and byte counts; no secrets"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran; no blocking findings. 6 advisory findings (5 minor, 1 intent question: heredoc-to-stdin check unverified), 0 deferred, 9 dismissed as noise or intended per spec.",
+    "confidence": "high",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}
