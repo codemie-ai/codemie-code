@@ -28,20 +28,30 @@ export async function ensureSessionFile(
     const agentName = env.CODEMIE_AGENT || defaultAgentName;
     const provider = env.CODEMIE_PROVIDER || 'unknown';
     const project = env.CODEMIE_PROJECT;
-    const workingDirectory = process.cwd();
-
-    // Prefer values already resolved by BaseAgentAdapter (set in env before spawning the agent).
-    // Independent re-detection can diverge from the proxy's CODEMIE_REPOSITORY value, causing
-    // CLI_SESSION_TOTAL and CLI_LLM_USAGE_TOTAL to land in different ES repository buckets.
-    const gitBranch: string | undefined = env.CODEMIE_GIT_BRANCH || undefined;
-    const envRepository = env.CODEMIE_REPOSITORY;
-    let remoteRepository: string | undefined =
-      envRepository && envRepository !== 'unknown' ? envRepository : undefined;
+    // The launch folder may be a subfolder of a repo (or a parent holding one): the record stores
+    // the real repository root. Env values set by BaseAgentAdapter still win for repository and
+    // branch, so CLI_SESSION_TOTAL and CLI_LLM_USAGE_TOTAL stay in the same ES repository bucket.
+    let workingDirectory = process.cwd();
+    let gitBranch: string | undefined;
+    let remoteRepository: string | undefined;
+    try {
+      const { resolveSessionGitContext, normalizeBranch } = await import('../../../utils/processes.js');
+      const ctx = await resolveSessionGitContext(workingDirectory);
+      workingDirectory = ctx?.root ?? workingDirectory;
+      gitBranch = normalizeBranch(env.CODEMIE_GIT_BRANCH) ?? ctx?.branch;
+      const envRepository = env.CODEMIE_REPOSITORY;
+      remoteRepository = envRepository && envRepository !== 'unknown' ? envRepository : ctx?.repository;
+    } catch {
+      // Git detection optional
+      gitBranch = env.CODEMIE_GIT_BRANCH && env.CODEMIE_GIT_BRANCH !== 'HEAD' ? env.CODEMIE_GIT_BRANCH : undefined;
+      const envRepository = env.CODEMIE_REPOSITORY;
+      remoteRepository = envRepository && envRepository !== 'unknown' ? envRepository : undefined;
+    }
 
     if (!remoteRepository) {
       try {
         const { detectGitRemoteRepo } = await import('../../../utils/processes.js');
-        remoteRepository = await detectGitRemoteRepo(workingDirectory);
+        remoteRepository = await detectGitRemoteRepo(process.cwd());
       } catch {
         // Git detection optional
       }
