@@ -1,0 +1,359 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "All 5 blocking findings verified resolved by independent check round; confidence high; 0 unresolved, 0 unaccounted. Breaking-change risk flag (CR-002's explicit-null-now-throws) accepted as intentional correctness fix."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "All 5 blocking findings (CR-001 through CR-005) fixed and verified; 5 advisory findings (CR-006-CR-010) deferred as fix-later."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "All 5 blocking findings verified resolved by independent check round; confidence high; 0 unresolved, 0 unaccounted. Breaking-change risk flag (CR-002's explicit-null-now-throws) accepted as intentional correctness fix."
+    }
+  ],
+  "reviewed_head": "76d72d3ec99c3c923c3a468a4cd4853b143ba0a1",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 5 blocking findings from the prior round verified resolved against the fix-up diff and mapped evidence: CR-001's human decision (accept the manual post-deployment runbook as AC4's verification method) is recorded with a non-empty rationale; CR-002 adds rejectUnsupportedNullClear, which now throws before any merge when system_prompt/description/skill_ids is explicitly null, covered by 3 new tests; CR-003 claims (deletes) the pending entry synchronously before any await in resolvePendingClassifierUsageForSession, closing the TOCTOU double-forward race, covered by a new concurrent-resolution test; CR-004 adds an SSE `error` event branch that sets classifierIsApiError/classifierUsageComplete so an errored classifier call still finalizes and forwards; CR-005 adds a test covering the immediate path's `!decision.tracked` return. No new findings were discovered; this round verifies prior ids only.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "docs/superpowers/tasks/2026-12-10-spend-reconciliation-otlp-model-name/spec.md",
+      "title": "AC4 cost-recomputation accuracy test missing",
+      "problem": "spec.md's Tests paragraph requires 'a cost-recomputation check against the session's LiteLLM-billed classifier spend, within 5% (AC4)', but no automated test exists anywhere in the diff; the only artifact addressing it is an unexecuted manual runbook (ac4-ac6-verification.md) explicitly marked 'TBD — pending post-deployment production traffic.'",
+      "impact": "AC4 is a required story acceptance criterion; shipping with it unverified means the core financial-reconciliation claim of this feature (classifier spend within 5% of LiteLLM-billed spend) has no automated or executed proof before merge.",
+      "recommendation": "Human decision needed: either accept the post-deployment manual runbook as AC4's verification method (and update spec.md's Tests paragraph plus the story to reflect that this AC is intentionally verified outside the automated test suite), or implement an automated cost-recomputation test before this change ships.",
+      "status": "decided",
+      "check_notes": "fix_evidence.decision.outcome records the human decision to accept the manual post-deployment runbook as AC4's verification method, with a non-empty rationale.",
+      "fix": {
+        "change": "Human decision: accept the post-deployment manual runbook (ac4-ac6-verification.md) as AC4's verification method. spec.md's Tests paragraph (AC3-AC5 section) now states explicitly that AC4's cost-recomputation check is intentionally verified outside the automated suite via that runbook, because it requires real production LiteLLM billing data CI cannot produce. story.md's AC4 bullet makes no automated-test claim, so it was left unchanged.",
+        "test": "n/a — documentation-only; decision recorded via fix_evidence"
+      },
+      "decision": {
+        "outcome": "Accept the manual post-deployment runbook (ac4-ac6-verification.md) as AC4's verification method, instead of implementing an automated cost-recomputation test.",
+        "rationale": "AC4 requires comparing recomputed classifier cost against real production LiteLLM-billed spend for a session, which CI cannot produce; spec.md's Tests paragraph was updated to state this explicitly so the gap is documented intent rather than an unverified claim."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/services/assistants.ts",
+      "line": 85,
+      "title": "Explicit null clear silently reverted in updateAssistant",
+      "problem": "In updateAssistant (lines 85-87), system_prompt/description/skill_ids are each computed as `params.X ?? existing.X ?? undefined`. This line was added by commit 3367e5a4 on this branch (claimed 'no runtime behavior change') to fix a typecheck error, but it changed behavior: before, `{...existing, ...params}` forwarded an explicit `params.X: null` verbatim; now `null ?? existing.X` falls through to the old value. The CLI's update command casts arbitrary JSON via `as AssistantUpdateParams` (src/cli/commands/sdk/assistants.ts:203-207), so a caller can send `{\"description\": null}` intending to clear the field.",
+      "impact": "A user intentionally clearing description/system_prompt/skill_ids via explicit null gets no error and no indication the update was ignored — the old value silently persists. No test exercises this path: assistants-builder.test.ts's existing/base fixtures never set these fields to null.",
+      "recommendation": "Distinguish 'caller omitted the field' (undefined, preserve existing — current correct behavior) from 'caller explicitly sent null' (clear intent): either reject with a clear validation error naming the field, or implement the SDK's actual supported clear-value semantics instead of silently discarding the null. Add a regression test with existing.description/system_prompt/skill_ids set to null and params explicitly null.",
+      "status": "resolved",
+      "check_notes": "assistants.ts:69-85 adds rejectUnsupportedNullClear, thrown before any merge for an explicit null system_prompt/description/skill_ids; 3 new tests assert the rejection.",
+      "fix": {
+        "change": "updateAssistant now rejects an explicit null for system_prompt/description/skill_ids with a ConfigurationError naming the field, instead of silently falling back to the existing value (the update schema has no null-clear semantics for these fields).",
+        "test": "src/cli/commands/sdk/services/__tests__/assistants-builder.test.ts > \"updateAssistant explicit-null clear rejection\" (3 cases)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.pending.ts",
+      "line": 89,
+      "title": "Concurrent pending resolution can double-forward",
+      "problem": "resolvePendingClassifierUsageForSession (lines 85-128) has no lock between its idempotency check (isClassifierUsageRecorded, line 119) and pending.delete(key) (lines 121/126). onRequest (claude-classifier-usage.plugin.ts:136) fire-and-forgets a call to this function on every incoming request while anything is pending for that session, with no debounce — two requests arriving close together for the same session can both enter the loop, both await listHookRecords/resolveSessionCwd/evaluateClaudeAnalyticsGate concurrently, both see isClassifierUsageRecorded return false (the first call's forwarded record may not be visible yet, since the daemon ingests it asynchronously via an HTTP hop), and both call forwardOtlpEventsToSpool for the same event before either deletes the key.",
+      "impact": "The same classifier-usage record gets forwarded (and billed/counted) twice for one actual classifier call — directly violating AC3's stated 'never duplicated' requirement, with no test covering concurrent resolution attempts for the same session.",
+      "recommendation": "Add a per-session (or per-key) in-flight guard — e.g. claim the key synchronously before any await, or serialize resolution attempts per session — so two concurrent resolution calls for the same session never race past the idempotency check together.",
+      "status": "resolved",
+      "check_notes": "pending.ts:98 now deletes the entry synchronously right after the pending.get check, before any await, closing the TOCTOU window; new concurrency test 10 asserts a single forward.",
+      "fix": {
+        "change": "resolvePendingClassifierUsageForSession now claims (deletes) a pending entry synchronously before any await, re-queuing it only if cwd is still unresolved, so two concurrent resolution attempts for the same session can never both pass the idempotency check for the same entry.",
+        "test": "src/providers/plugins/sso/proxy/plugins/__tests__/claude-classifier-usage.pending.test.ts > \"test 10: two concurrent resolution attempts for the same session never both forward the same entry\""
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.plugin.ts",
+      "line": 246,
+      "title": "SSE error event drops classifier billing record",
+      "problem": "onResponseChunk's SSE handler (lines 228-268) only recognizes message_start, message_delta, and message_stop event types. Anthropic's streaming API can also emit an error event mid-stream; this handler has no branch for it, so classifierUsageComplete is never set to true for that call.",
+      "impact": "onResponseComplete only calls finalizeClassifierUsage when classifierUsageComplete is true (line 274); a classifier call that errors mid-stream never reaches finalize, so its record — including the is_api_error flag the non-SSE path does capture (line 217) — is dropped entirely, undermining this feature's own reconciliation goal for exactly the error-path billing events it exists to recover.",
+      "recommendation": "Add an event.type === 'error' branch that sets classifierIsApiError and marks classifierUsageComplete = true so the errored/billed call is still recorded.",
+      "status": "resolved",
+      "check_notes": "plugin.ts:270-277 adds an 'error' SSE branch setting classifierIsApiError/classifierUsageComplete; new test (j) asserts finalize is reached with isApiError true.",
+      "fix": {
+        "change": "onResponseChunk's SSE handler now recognizes a mid-stream `error` event, setting classifierIsApiError and classifierUsageComplete so an errored/billed classifier call still reaches finalize instead of being dropped.",
+        "test": "src/providers/plugins/sso/proxy/plugins/__tests__/claude-classifier-usage.plugin.test.ts > \"(j) an SSE error event completes the call and marks it as an api error, still forwarding the record\""
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.plugin.ts",
+      "line": 332,
+      "title": "Immediate-path consent gate branch untested",
+      "problem": "finalizeClassifierUsage's immediate (cwd-already-resolvable) path has a consent/allowlist gate check — `if (!decision.tracked) return;` (lines 332-335) — before forwarding. claude-classifier-usage.plugin.test.ts's shared beforeEach (line 102) always mocks evaluateClaudeAnalyticsGate to resolve tracked: true; no test in that file overrides it to tracked: false, so this return path has no covering assertion. The analogous check IS tested for the sibling pending-queue path (claude-classifier-usage.pending.test.ts, 'test 3: gate untracked').",
+      "impact": "If this branch is dropped or inverted on the immediate path, a classifier-usage event for a workspace the consent/allowlist gate marked untracked would be forwarded to the spool anyway — a privacy/consent regression — and no test would fail.",
+      "recommendation": "Add a test mirroring pending.test.ts's 'gate untracked' case for finalizeClassifierUsage: mock evaluateClaudeAnalyticsGate to resolve tracked: false and assert forwardOtlpEventsToSpool is not called.",
+      "status": "resolved",
+      "check_notes": "new test (k) mocks evaluateClaudeAnalyticsGate tracked:false on the cwd-already-resolvable path and asserts forwardOtlpEventsToSpool/holdPendingClassifierUsage are not called.",
+      "fix": {
+        "change": "No code change — the immediate-path consent gate check was already correct; added the missing regression test for it.",
+        "test": "src/providers/plugins/sso/proxy/plugins/__tests__/claude-classifier-usage.plugin.test.ts > \"(k) the immediate (cwd-already-resolvable) path never forwards when the consent gate marks the session untracked\""
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "docs/superpowers/tasks/2026-12-10-spend-reconciliation-otlp-model-name/spec.md",
+      "title": "spec.md not updated for delivery-mechanism pivot",
+      "problem": "spec.md's AC2 decision states the record is delivered via a direct appendSpool call with 'no HTTP hop through the hooks endpoint ... required,' but the implementation (claude-classifier-usage.plugin.ts:337, pending.ts:125) delivers it via forwardOtlpEventsToSpool, which POSTs to the daemon's /v1/analytics/hooks endpoint (src/agents/plugins/utils.ts:17) — exactly the HTTP hop spec.md said wasn't needed.",
+      "impact": "The deviation is itself correct and deliberately justified in the module's own comments and plan.md (the plugin runs in a different OS process from the daemon; a direct spool write would be an unsynchronized cross-process write) — this is documentation drift, not a functional defect, but leaves spec.md actively wrong for anyone auditing this feature later.",
+      "recommendation": "Update spec.md's AC2 mechanism-detail text to describe the HTTP-hop delivery via forwardOtlpEventsToSpool and the two-process rationale, matching what was actually built.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.cwd.ts",
+      "line": 11,
+      "title": "Pending/cwd caches never evicted for abandoned sessions",
+      "problem": "Both cache (claude-classifier-usage.cwd.ts:11, keyed by sessionId) and pending (claude-classifier-usage.pending.ts:37) are process-lifetime Maps with no proactive eviction; resolution/cleanup only happens when a later request for the same session triggers it (onRequest, plugin.ts:132). A session abandoned after a classifier call left an entry pending or cached is never cleaned up for the rest of the process's life.",
+      "impact": "Narrow trigger: the SSO proxy is a per-launch process whose own lifetime already bounds how long entries can accumulate, and each entry is a small plain object — a long-lived proxy process serving many short sessions would accumulate stale entries indefinitely, though.",
+      "recommendation": "Consider a periodic sweep (or a size/age cap) for both Maps, independent of the next-request-triggered cleanup.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.pending.ts",
+      "line": 60,
+      "title": "Session-end resolution relies on next request, not an event",
+      "problem": "spec.md's AC3 mechanism text says a deferred record is re-resolved 'when a later hook event for the same session is spooled, or at session end.' The actual trigger (plugin.ts onRequest, line 132) is only the session's own next proxied request; the session-end check is folded in as a side effect of that same resolution attempt (pending.ts:98). expirePendingClassifierUsageAtSessionEnd (pending.ts:60) is exported with a doc comment naming it for use 'at session end,' but has no call site anywhere in src/ outside its own test (pending.test.ts:138-142).",
+      "impact": "A session whose classifier call is deferred and which sends no further proxied request never resolves via an immediate session-end path; it only falls closed via the 10-minute PENDING_MAX_AGE_MS fallback (pending.ts:30) — the module's own doc comment explains this is because the plugin runs in a different OS process from the daemon, so an immediate in-process session-end signal may not be architecturally available here. The end state is the same (the record is eventually dropped); the gap is timing plus the dead, misleadingly-named exported function.",
+      "recommendation": "Either wire a real session-end signal to expirePendingClassifierUsageAtSessionEnd if one becomes available to this process, or remove the function and update spec.md's AC3 text and this module's doc comment to describe the actual next-request + age-bound mechanism as the final design, not a placeholder.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.pending.ts",
+      "line": 89,
+      "title": "Pending-resolution loop aborts on one entry's error",
+      "problem": "resolvePendingClassifierUsageForSession's for loop (lines 89-127) has no per-entry try/catch; an exception thrown while resolving one entry (e.g. listHookRecords, evaluateClaudeAnalyticsGate, or forwardOtlpEventsToSpool rejecting) propagates out and aborts the loop, leaving remaining entries of the same session unprocessed in that invocation — contradicting the function's own doc comment (lines 70-72): 'Each entry is resolved independently.'",
+      "impact": "Narrow trigger: requires multiple simultaneously-pending entries for one session plus a transient failure partway through. Entries aren't lost — onRequest retries resolution on every subsequent request for that session — just delayed until the next request (or the 10-minute age bound if there is none).",
+      "recommendation": "Wrap each iteration's body in its own try/catch, logging and continuing to the next key, so the doc comment's independence guarantee actually holds.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/claude-classifier-usage.plugin.ts",
+      "line": 190,
+      "title": "Classifier response JSON-parse failure logs nothing",
+      "problem": "In onUpstreamResponse, a JSON parse failure on the classifier response body (lines 189-195) is swallowed with a bare catch {} and no logging, while the sibling failure path just above it — tools.readBody throwing (lines 182-187) — is logged via logger.debug.",
+      "impact": "Narrow trigger: a non-SSE classifier response that fails to parse as JSON. When it happens, that classifier call's usage record is silently dropped with zero diagnostic trace, inconsistent with the sibling path and with this feature's own goal of making classifier spend traceable instead of vanishing silently.",
+      "recommendation": "Add a logger.debug call in the JSON-parse catch, matching the sibling pattern just above it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1 (investigation): proxy visibility/identification, response-usage readability, review feasibility, measured classifier cost vs gap",
+      "status": "pass",
+      "notes": "spec.md AC1 documents all four points with code citations; no code expected"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 (decision): pick one option (record in codemie-code / backend attribution / document only) and record why",
+      "status": "pass",
+      "notes": "spec.md picks 'Record in codemie-code'; new claude-classifier-usage.* plugin implements it"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: exactly one usage record per classifier call, carrying session/user/model/tokens/marker; never duplicated",
+      "status": "pass",
+      "notes": "finalizeClassifierUsage + buildClassifierUsageEvent/isClassifierUsageRecorded; covered by plugin/record tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: classifier cost recomputed from tokens within 5% of LiteLLM-billed classifier spend for the session",
+      "status": "partial",
+      "notes": "no automated cost-recomputation test in the diff; deferred to an unexecuted manual runbook (CR-001)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5 (non-regression): auto-mode-off sessions and unaffected providers produce unchanged telemetry, with test coverage",
+      "status": "pass",
+      "notes": "claude.plugin.auto-mode.test.ts + claude-classifier-usage.plugin.test.ts (a)/(c) cover both non-regression cases"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: EPMCDME-18309 gets a comment with the Cause-B outcome and expected remaining Insights-vs-Attribution diff",
+      "status": "na",
+      "notes": "post-deployment operational action, not a code change; tracked by a separate runbook outside this diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2 mechanism: deliver record via direct appendSpool, no HTTP hop through hooks endpoint required",
+      "status": "partial",
+      "notes": "implementation instead uses forwardOtlpEventsToSpool (HTTP hop), a justified pivot documented in code/plan.md; spec.md text not updated (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "New SSO proxy plugin detects classifier call via system-prompt-shape signal, gated via createInterceptor skip convention",
+      "status": "pass",
+      "notes": "claude-classifier-usage.plugin.ts + detection.ts implement and test this"
+    },
+    {
+      "kind": "spec",
+      "item": "cwd resolved from daemon's per-session hook records keyed by header session id, gate evaluated fresh per call",
+      "status": "pass",
+      "notes": "cwd.ts/plugin.ts/pending.ts call evaluateClaudeAnalyticsGate fresh each time; covered by cwd.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "cwd resolution reads latest record of any type carrying cwd/new_cwd, not only session-start/CwdChanged",
+      "status": "pass",
+      "notes": "mergeHookRecordFields folds cwd/new_cwd from every event, last-write-wins; covered by cwd.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "cwd not yet resolvable: emission deferred/re-resolved, re-resolved on a later hook event or at session end",
+      "status": "partial",
+      "notes": "deferred-hold/re-resolve implemented; actual re-resolution trigger is the session's next proxied request, not a spooled hook event (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "Idempotency scan filters on is_classifier_call + request id, never bare agent.usage.request type (AR-5)",
+      "status": "pass",
+      "notes": "isClassifierUsageRecorded in record.ts; record.test.ts #7 asserts an unmarked record is not matched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals NG1-NG5 not violated: no pricing changes, no backfill, no auto-mode default change, no model normalisation, no UI changes",
+      "status": "pass",
+      "notes": "AUTO_MODE_SERVER_UNSUPPORTED_PROVIDERS relocation is behaviorally unchanged per claude.plugin.auto-mode.test.ts"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 10 commit subjects in range use <type>(<scope>): <subject> with allowed types/scopes; all under the 100-char limit (max observed 90 chars)."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New proxy-plugin modules stay under file/function size guidance, use .js-extension ES module imports, explicit return types, JSDoc, logger.debug, no commented-out code."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No attribution header added/removed/renamed; new plugin only reads response headers; logger.debug never logs raw bodies/credentials; session ids validated via isSafeSessionId; no hardcoded secrets found."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "The edge-case lens timed out twice with no usable output (confidence capped low); acceptance flagged AC4's required cost-recomputation test as missing (decision_needed, CR-001) alongside two spec-wording partials for deliberate, code-justified pivots that spec.md itself was never updated to reflect (CR-006, CR-008); blind/verification lenses surfaced 4 further major defects verified against source — a TOCTOU double-forward race, an SSE error-path record loss, a silently-reverted null-clear regression in updateAssistant, and an untested consent-gate branch (CR-002 through CR-005). 5 advisory/minor findings were kept, 0 pre-existing items deferred, and 3 candidates dismissed as already-handled or below the documentation floor (see code-review-dismissed.local.md). Standards audit (commit-format/code-quality/security) passed clean with no coverage gap.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

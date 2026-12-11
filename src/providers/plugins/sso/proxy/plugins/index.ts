@@ -25,6 +25,7 @@ import { CopilotEncryptedContentSanitizerPlugin } from './copilot-encrypted-cont
 import { VsCodeRequestNormalizerPlugin } from './vscode-request-normalizer.plugin.js';
 import { LoggingPlugin } from './logging.plugin.js';
 import { RoutingHeaderInjectorPlugin } from './routing-header-injector.plugin.js';
+import { ClaudeClassifierUsagePlugin } from './claude-classifier-usage.plugin.js';
 import { SSOSessionSyncPlugin } from './sso.session-sync.plugin.js';
 import { OtlpPlugin } from './otlp.plugin.js';
 import { LocalAnalyticsPlugin } from './local-analytics.plugin.js';
@@ -58,6 +59,7 @@ export function registerCorePlugins(): void {
   registry.register(new HeaderInjectionPlugin());
   registry.register(new LoggingPlugin()); // Always enabled - logs to log files at INFO level
   registry.register(new RoutingHeaderInjectorPlugin()); // Priority 55 - copies router decision headers onto the response body so agents persist them
+  registry.register(new ClaudeClassifierUsagePlugin()); // Priority 56 - records auto-mode classifier usage via proxy request hook
   registry.register(new SSOSessionSyncPlugin()); // Priority 100 - syncs sessions via multiple processors
   registry.register(new OtlpPlugin(copilotHookLifecycle)); // Priority 10 - OTLP ingestion
   registry.register(new LocalAnalyticsPlugin(), { enabled: false }); // Priority 10 - the local daemon's intake into the local spool

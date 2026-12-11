@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "ticket": "spend-reconciliation-otlp-model-name",
+  "generated": "2026-12-11T06:29:16Z",
+  "budget": { "cap": 15, "planned": 2, "candidates": 2 },
+  "cases": [
+    {
+      "id": "spend-reconciliation-otlp-model-name_TC_001",
+      "title": "A real auto-mode classifier call through the ai-run-sso proxy emits exactly one marked usage record",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "ac",
+      "ac_refs": ["AC3"],
+      "preconditions": [
+        "developer is logged into the lab SSO profile (ai-run-sso provider) via an active local session",
+        "the local SSO proxy daemon is running for that session"
+      ],
+      "steps": [
+        {
+          "action": "cause Claude Code's client-side auto-mode classifier to fire a real verdict call for an active session",
+          "expected": "the request transits the local SSO proxy and is detected as a classifier call"
+        },
+        {
+          "action": "after the call completes, read back the session's hooks spool",
+          "expected": "exactly one agent.usage.request record is present for that call, carrying is_classifier_call: true, the session id, model, model_raw and all token counts"
+        }
+      ],
+      "verification": {
+        "approach": "read the session's hooks spool (ndjson) after the call and assert on the new record's fields",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "critical path for AC3"
+      }
+    },
+    {
+      "id": "spend-reconciliation-otlp-model-name_TC_002",
+      "title": "A classifier call already recorded is never recorded twice",
+      "priority": "P2",
+      "layer": "e2e_api",
+      "source": "ac",
+      "ac_refs": ["AC3"],
+      "preconditions": [
+        "developer is logged into the lab SSO profile (ai-run-sso provider) via an active local session",
+        "a classifier call for the session has already produced a marked usage record (TC_001)"
+      ],
+      "steps": [
+        {
+          "action": "trigger re-resolution for the same session (e.g. send another proxied request for the same session while the prior call's record already exists)",
+          "expected": "no second agent.usage.request record is appended for the same call"
+        },
+        {
+          "action": "read back the session's hooks spool",
+          "expected": "still exactly one is_classifier_call record for that call's request id"
+        }
+      ],
+      "verification": {
+        "approach": "read the session's hooks spool (ndjson) and count records matching the call's request id",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case for AC3 (idempotency / no double-counting)"
+      }
+    }
+  ]
+}

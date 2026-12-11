@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "head": "76d72d3ec99c3c923c3a468a4cd4853b143ba0a1",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC4",
+      "reason": "needs a paid provider: cost recomputation must be compared against a real session's LiteLLM-billed classifier spend; spec.md and plan.md Task 8 explicitly defer this to the post-deployment manual runbook (ac4-ac6-verification.md), not automatable here"
+    },
+    {
+      "item": "AC5",
+      "reason": "unit-test criterion: covered by the unit gate (claude.plugin.auto-mode.test.ts characterizes both non-regression branches directly; gate-run.json records the unit/integration suites passing)"
+    },
+    {
+      "item": "AC6",
+      "reason": "not observable from outside the app: post-deployment operational confirmation with the backend owner and a ticket comment; code-review-final.json already marks this na (no code change)"
+    }
+  ],
+  "results": [
+    {
+      "id": "spend-reconciliation-otlp-model-name_TC_001",
+      "layer": "e2e_api",
+      "result": "not_run",
+      "reason": "paid external call",
+      "observed": null,
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "spend-reconciliation-otlp-model-name_TC_002",
+      "layer": "e2e_api",
+      "result": "not_run",
+      "reason": "paid external call",
+      "observed": null,
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}

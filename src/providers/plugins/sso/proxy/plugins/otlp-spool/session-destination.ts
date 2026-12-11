@@ -9,7 +9,7 @@ import { publish } from '@/agents/core/evidence/record-store.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SessionAnalyticsDestination } from '../../proxy-types.js';
-import { destinationRecordFile, spoolBaseRoot } from './spool-paths.js';
+import { destinationRecordFile, spoolBaseRoot, withSpoolSegment } from './spool-paths.js';
 
 function asDestination(value: unknown): SessionAnalyticsDestination | null {
   if (!value || typeof value !== 'object') return null;
@@ -90,4 +90,25 @@ export async function claimSessionDestination(
     );
     return own;
   }
+}
+
+/**
+ * Runs `fn` with the session's spool resolved to where it belongs: inside the segment of `destination` (claimed for
+ * `sessionId` if not already recorded), when `destination` is given — a session proxy's own; at the spool root
+ * otherwise — the background daemon, or a launch with no session-proxy destination at all. The same rule
+ * `OtlpIntake.inSessionSegment` applies to every hooks/OTLP write it makes; call sites outside that class (the
+ * classifier-usage plugin's own reads) use this instead of duplicating it.
+ */
+export async function withSessionSegment<T>(
+  sessionId: string,
+  destination: SessionAnalyticsDestination | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (!destination) return fn();
+  // The id may come from a request body and names a file: one that is not a safe file name is refused here, whatever
+  // the caller checked.
+  if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
+  const claimed = await claimSessionDestination(sessionId, destination);
+  const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+  return withSpoolSegment(spoolSegment(claimed), fn);
 }

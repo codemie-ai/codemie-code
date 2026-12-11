@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18309_spend-reconciliation-otlp-model-name",
+  "head": "76d72d3ec99c3c923c3a468a4cd4853b143ba0a1",
+  "runner": "npm",
+  "started_at": "2026-12-11T06:13:15Z",
+  "completed_at": "2026-12-11T06:20:56Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1850,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4020,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4591,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7391,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 104180,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "6 failures in 3 files. Verified pre-existing on origin/main HEAD (01f46cf3) via a throwaway worktree, running the same two spec files in isolation: identical failures (5/28 failed there too). src/utils/__tests__/system-proxy-dispatcher.test.ts fails because this sandbox cannot route outbound connections to 127.0.0.2 (confirmed with a direct curl: connection refused/timeout) — not caused by this branch's diff, which does not touch that file. src/agents/core/__tests__/launch-identity.test.ts fails on 2 assertions expecting codeMieUrl 'https://codemie.example.com' but getting 'http://localhost:<port>' from the test's own local mock server — also reproduces unmodified on origin/main and is untouched by this branch's diff. Not caused by changes under review, but FAIL is reported literally per contract."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 38340,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets-scan",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 790,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output was exactly \"No staged changes to scan\" — the gate only scans git-staged files and nothing is staged in this working tree. Enable locally by staging the changed files first (git add) before running npm run validate:secrets; CI runs the equivalent secrets-detection job unconditionally regardless of local staging."
+    },
+    {
+      "id": "commitlint-range",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 340,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run check:pre-commit",
+      "notes": "Composite wrapper (typecheck && lint); both constituent commands already ran above as discrete gates with identical exit codes expected (same code, same environment). Not re-invoked to avoid duplicate execution."
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run ci",
+      "notes": "Composite wrapper (license-check && lint && build && vitest unit && vitest cli); all constituent commands already ran above as discrete gates. Not re-invoked to avoid duplicate execution."
+    },
+    {
+      "id": "windows-ci",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npx vitest run --project unit / --project cli (on windows-latest, via .github/workflows/ci.yml test-windows job)",
+      "notes": "Cross-platform CI gate requires a Windows runner, not available in this environment. Local CRLF repro procedure documented in the guide was not executed since it requires deliberately mutating files, which is out of scope for a gate run."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 500,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Self-skip: output was exactly \"lint-staged could not find any staged files.\" .husky/pre-commit's first step (lint-staged -> eslint + vitest related) never ran its checks because nothing is staged. Enable locally by staging the changed files (git add) before invoking npx lint-staged. The remaining two pre-commit hook steps (npm run typecheck, npm run validate:secrets) are already covered by the typecheck and secrets-scan guide gates above."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml (via .github/workflows/pr-title-lint.yml)",
+      "notes": "Lints the PR title via a reusable GitHub Actions workflow; requires an open pull request, which does not exist yet at gate-run time. Only CI can settle this."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-codeql.yml (via .github/workflows/codeql.yml)",
+      "notes": "CodeQL security scan requires GitHub Actions infrastructure (security-events: write permission, hosted runner); not runnable locally. Only CI can settle this."
+    },
+    {
+      "id": "secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-secrets-detection.yml (via .github/workflows/ci.yml secrets-detection job)",
+      "notes": "External reusable GitHub Actions workflow, not runnable locally. The local equivalent, the secrets-scan guide gate (npm run validate:secrets, Gitleaks-backed), was SKIPPED above because nothing is staged; CI runs this unconditionally regardless of local staging state. Only CI can settle this."
+    }
+  ],
+  "failures": {
+    "unit": "If this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".\n ❯ src/utils/__tests__/system-proxy-dispatcher.test.ts:103:3\n\n FAIL  |unit| src/utils/__tests__/system-proxy-dispatcher.test.ts > system proxy global fetch dispatcher > routes global fetch directly when NO_PROXY matches\nTypeError: fetch failed\nCaused by: ConnectTimeoutError: Connect Timeout Error (attempted address: 127.0.0.2:56462, timeout: 10000ms)\n ❯ onConnectTimeout node_modules/undici/lib/core/connect.js:237:24\n ❯ Immediate._onImmediate node_modules/undici/lib/core/connect.js:206:11\n\nSerialized Error: { code: 'UND_ERR_CONNECT_TIMEOUT' }\n\n FAIL  |unit| src/utils/__tests__/system-proxy-dispatcher.test.ts > system proxy global fetch dispatcher > routes the Node HTTP client through proxy and bypass paths per request\nAssertionError: promise rejected \"Error: Request timeout after 5000ms\" instead of resolving\n ❯ src/utils/__tests__/system-proxy-dispatcher.test.ts:166:90\nCaused by: Error: Request timeout after 5000ms\n ❯ ClientRequest.<anonymous> src/providers/core/base/http-client.ts:163:16\n\n FAIL  |unit| src/agents/core/__tests__/launch-identity.test.ts > launch identity policy > resolveLaunchIdentity > saved URL is the host that served the project list (PR #758 review, finding 2) > an exported CODEMIE_URL on an active unowned profile (no --profile) is not saved\nAssertionError: expected 'http://localhost:54361' to be 'https://codemie.example.com' // Object.is equality\nExpected: \"https://codemie.example.com\"\nReceived: \"http://localhost:54361\"\n ❯ src/agents/core/__tests__/launch-identity.test.ts:173:60\n\n FAIL  |unit| src/agents/core/__tests__/launch-identity.test.ts > launch identity policy > resolveLaunchIdentity > saved URL is the host that served the project list (PR #758 review, finding 2) > a subscription profile lists and saves with the persisted shared URL, never an exported one\nAssertionError: expected { provider: 'ai-run-sso', ... } to match object { Object (codeMieUrl) }\n- Expected\n+ Received\n  {\n-   \"codeMieUrl\": \"https://codemie.example.com\",\n+   \"codeMieUrl\": \"http://localhost:54361\",\n  }\n ❯ src/agents/core/__tests__/launch-identity.test.ts:195:46\n\n Test Files  3 failed | 542 passed (545)\n      Tests  6 failed | 9514 passed (9520)\n   Start at  08:14:03\n   Duration  103.25s (transform 25.27s, setup 0ms, import 156.21s, tests 370.74s, environment 44ms)"
+  }
+}

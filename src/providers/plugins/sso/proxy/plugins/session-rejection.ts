@@ -41,7 +41,7 @@ export interface UpstreamResponseShape {
 const SESSION_REJECTION_MESSAGE = 'authentication failed';
 
 /** The body as text, decoded by the response's Content-Encoding; throws when it cannot be. */
-function decodeBody(response: UpstreamResponseShape, body: Buffer | string): string {
+export function decodeBody(response: UpstreamResponseShape, body: Buffer | string): string {
   if (typeof body === 'string') return body;
   const header = response.headers?.['content-encoding'];
   const encodings = (Array.isArray(header) ? header.join(',') : typeof header === 'string' ? header : '')
