@@ -118,7 +118,7 @@ describe('Claude analytics skill script with a JWT-only SSO login', () => {
   let clearSSOAuth: ((url: string) => Promise<void>) | undefined;
   let token: string;
 
-  // Setup runs outside the tests, so a broken setup fails the suite instead of satisfying `it.fails`.
+  // Setup runs outside the tests, so a broken setup fails the suite rather than a single test.
   beforeAll(async () => {
     // Captured before any change, so afterAll restores it even when a later step throws.
     previousHome = process.env.CODEMIE_HOME;
@@ -163,30 +163,43 @@ describe('Claude analytics skill script with a JWT-only SSO login', () => {
   }
 
   // @case sso-plugin-authenticate-requests-with_TC_014
-  // Documents the known JWT-only analytics-skill defect as it behaves today: analytics-cli.js
-  // resolveAuth() reads only the cookie record (credentials/<storage key>.enc or the global
-  // sso-credentials.enc), requires `cookies` and never reads credentials/jwt-<storage key>.enc, so
-  // it stops with "No CodeMie credentials found" before any API call. When the product is fixed this
-  // test fails and must be removed together with the `.fails` marker below.
-  it('currently exits 1 with "No CodeMie credentials found" and calls no API (known defect)', async () => {
-    const result = await runSummaries();
-
-    expect(result.code, `stderr: ${result.stderr}`).toBe(1);
-    expect(result.stderr).toContain('No CodeMie credentials found');
-    expect(summariesRequests()).toEqual([]);
-  });
-
-  // @case sso-plugin-authenticate-requests-with_TC_014
-  // Target behaviour. Known product defect (the JWT-only analytics-skill defect): a JWT-only SSO
-  // login is not supported by the analytics skill script, so this is an expected failure. Setup is
-  // asserted in beforeAll, so it can only "pass" as `.fails` because the script does not
-  // authenticate with the JWT. Remove `.fails` (and the known-defect test above) once fixed.
-  it.fails('sends the stored SSO JWT as a bearer token to the CodeMie API and exits 0', async () => {
+  it('sends the stored SSO JWT as a bearer token to the CodeMie API and exits 0', async () => {
     const result = await runSummaries();
 
     expect(result.code, `stderr: ${result.stderr}`).toBe(0);
     const summaries = summariesRequests();
     expect(summaries).toHaveLength(1);
     expect(summaries[0].authorization).toBe(`Bearer ${token}`);
+    // The stored API path is kept once the origin matches.
+    expect(summaries[0].url.startsWith('/code-assistant-api/v1/analytics/summaries')).toBe(true);
+  });
+
+  it('sends no request anywhere when the stored JWT apiUrl is on another origin than the configured stand', async () => {
+    const stand = await startMockApi();
+    const foreign = await startMockApi();
+    try {
+      const auth = await import('@/providers/plugins/sso/auth/index.js');
+      // A JWT stored under the stand's URL whose apiUrl names a different origin.
+      const stored = await auth.storeSSOAuth(
+        { success: true, apiUrl: `${foreign.origin}/code-assistant-api`, jwt: token },
+        stand.origin
+      );
+      expect(stored?.type).toBe('jwt');
+
+      const env: NodeJS.ProcessEnv = { ...process.env, CODEMIE_HOME: tempHome, CODEMIE_URL: stand.origin };
+      delete env.CODEMIE_API_KEY;
+      const result = await runAnalyticsCli(['summaries'], env, tempHome!);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('No CodeMie credentials found');
+      expect(result.stdout + result.stderr).not.toContain(token);
+      expect(stand.requests).toHaveLength(0);
+      expect(foreign.requests).toHaveLength(0);
+      expect(api!.requests).toHaveLength(0);
+    } finally {
+      await clearSSOAuth?.(stand.origin);
+      await stand.close();
+      await foreign.close();
+    }
   });
 });
