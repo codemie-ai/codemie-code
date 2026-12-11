@@ -30,7 +30,7 @@
 
 import { IncomingMessage } from 'http';
 import { ProxyPlugin, PluginContext, ProxyInterceptor, UpstreamResponseTools, ResponseMetadata } from './types.js';
-import { ProxyContext } from '../proxy-types.js';
+import { ProxyContext, ProxyConfig, SessionAnalyticsDestination } from '../proxy-types.js';
 import { logger } from '../../../../../utils/logger.js';
 import { isClassifierRequest } from './claude-classifier-usage.detection.js';
 import { resolveSessionCwd, resolveSessionHookFields } from './claude-classifier-usage.cwd.js';
@@ -42,10 +42,40 @@ import {
 } from './claude-classifier-usage.pending.js';
 import { AUTO_MODE_SERVER_UNSUPPORTED_PROVIDERS } from '@/agents/plugins/claude/claude-auto-mode-providers.js';
 import { evaluateClaudeAnalyticsGate } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.gate.js';
+import { SessionProxyPolicy } from '@/agents/core/collection-policy.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
+import type { AnalyticsDestination, AnalyticsIntake } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
+
+/**
+ * This session's analytics destination and the session proxy's own intake (address + per-launch
+ * key), present exactly when the launch is an SSO session proxy with analytics configured
+ * (`ProxyConfig.analyticsDestination`/`analyticsKey`) — never for a JWT launch (neither field is
+ * ever set for one, `BaseAgentAdapter.buildProxyConfig`). Undefined for a launch whose owner never
+ * resolved (deleted from `config` before the proxy started): callers keep the pre-#956 root-spool,
+ * cwd-gated behaviour for that case, same as a launch with no session proxy at all.
+ */
+interface ClassifierSessionProxy {
+  destination: SessionAnalyticsDestination;
+  intake: AnalyticsIntake;
+}
+
+/** This session proxy's own base URL — the same value `BaseAgentAdapter` hands the launch as `CODEMIE_SESSION_ANALYTICS_URL` (`sso.proxy.ts`'s `gatewayUrl`), since this plugin runs inside that same process. */
+function ownIntakeUrl(config: Pick<ProxyConfig, 'host' | 'port'>): string {
+  return `http://${config.host || 'localhost'}:${config.port}`;
+}
+
+function resolveSessionProxy(config: ProxyConfig): ClassifierSessionProxy | undefined {
+  if (!config.analyticsDestination || !config.analyticsKey) {
+    return undefined;
+  }
+  return {
+    destination: config.analyticsDestination,
+    intake: { url: ownIntakeUrl(config), key: config.analyticsKey },
+  };
+}
 
 /** Accumulated usage, in this plugin's internal camelCase names. */
 interface ClassifierUsageAccumulator {
@@ -297,10 +327,19 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
   }
 
   /**
-   * Finalizes a detected classifier call: builds the usage event (Task 3), resolves cwd
-   * (Task 2), and either forwards it to the daemon's spool or holds it pending a resolvable
-   * cwd (Task 4). Private so tests can await it directly instead of racing the fire-and-forget
-   * call made from `onResponseComplete`.
+   * Finalizes a detected classifier call: builds the usage event (Task 3) and delivers it.
+   *
+   * Three launches, per `ClassifierSessionProxy`'s doc comment (EPMCDME-18309, #956 fix-up):
+   * - JWT (`authMethod === 'jwt'`): no hooks/OTel are sent for this launch at all — record nothing.
+   * - Session proxy (`analyticsDestination`+`analyticsKey` present): always tracked, exactly like
+   *   the main usage write this same proxy makes (`OtlpIntake.inSessionSegment`, no cwd gate) —
+   *   resolved from this session's own spool segment and delivered straight to this proxy's own
+   *   intake (`forwardOtlpEventsToSpool`'s `destination`/`intake`), never the shared daemon.
+   * - Neither (the pre-#956 background path, or an SSO launch whose owner never resolved): the
+   *   original root-spool, cwd-gated behaviour, holding on an unresolved cwd (Task 4).
+   *
+   * Private so tests can await it directly instead of racing the fire-and-forget call made from
+   * `onResponseComplete`.
    */
   private async finalizeClassifierUsage(context: ProxyContext): Promise<void> {
     const sessionId = context.headers['x-claude-code-session-id'];
@@ -308,8 +347,13 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       return;
     }
 
+    if (this.context.config.authMethod === 'jwt') {
+      return;
+    }
+
+    const sessionProxy = resolveSessionProxy(this.context.config);
     const requestId = context.metadata.classifierRequestId as string;
-    if (await isClassifierUsageRecorded(sessionId, requestId)) {
+    if (await isClassifierUsageRecorded(sessionId, requestId, sessionProxy?.destination)) {
       return;
     }
 
@@ -329,9 +373,22 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       stopReason: (context.metadata.classifierStopReason as string | undefined) ?? '',
       isApiError: Boolean(context.metadata.classifierIsApiError),
       timestamp: new Date().toISOString(),
-      templateFields: await resolveSessionHookFields(sessionId),
+      templateFields: await resolveSessionHookFields(sessionId, sessionProxy?.destination),
       fallbackEmail: resolveEmailFromCredentials(this.context.credentials ?? null),
     });
+
+    if (sessionProxy) {
+      // Behaviour 8: the same choke point as the background path below, but SessionProxyPolicy's
+      // alwaysTracked() short-circuits it before cwd is ever touched — so no cwd wait here, exactly
+      // like the main usage write this same session proxy already makes unconditionally.
+      const decision = await evaluateClaudeAnalyticsGate(await resolveSessionCwd(sessionId, sessionProxy.destination), new SessionProxyPolicy());
+      if (!decision.tracked) {
+        return;
+      }
+      const destination: AnalyticsDestination = { ...sessionProxy.destination, source: 'session-proxy' };
+      await forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME, { destination, intake: sessionProxy.intake });
+      return;
+    }
 
     const cwd = await resolveSessionCwd(sessionId);
     if (cwd === undefined) {
