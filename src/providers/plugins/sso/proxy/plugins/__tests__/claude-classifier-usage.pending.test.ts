@@ -24,6 +24,7 @@ import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import {
   holdPendingClassifierUsage,
+  holdUndeliveredClassifierUsage,
   hasPendingClassifierUsage,
   resolvePendingClassifierUsageForSession,
   expirePendingClassifierUsageAtSessionEnd,
@@ -34,6 +35,7 @@ describe('claude-classifier-usage.pending', () => {
     vi.clearAllMocks();
     vi.mocked(resolveSessionHookFields).mockResolvedValue({});
     vi.mocked(isClassifierUsageRecorded).mockResolvedValue(false);
+    vi.mocked(forwardOtlpEventsToSpool).mockResolvedValue(true);
   });
 
   it('test 1: unresolved cwd and no session-end — entry stays pending, no forward', async () => {
@@ -120,19 +122,58 @@ describe('claude-classifier-usage.pending', () => {
     nowSpy.mockRestore();
   });
 
-  it('test 6: already recorded — entry dropped, no duplicate forward', async () => {
-    const event1 = { foo: 'bar' };
-    holdPendingClassifierUsage('s6', 'req_1', event1);
-
-    vi.mocked(resolveSessionCwd).mockResolvedValue('/a');
-    vi.mocked(listHookRecords).mockResolvedValue([]);
-    vi.mocked(evaluateClaudeAnalyticsGate).mockResolvedValue({ tracked: true, reason: 'tracked' });
+  it('test 6: a redelivery already in the spool is dropped, not sent again', async () => {
+    const deliver = vi.fn().mockResolvedValue(true);
+    const destination = { project: 'p1', environmentUrl: 'https://env.example.com', owner: 'o@x.com' };
+    holdUndeliveredClassifierUsage('s6', 'req_1', { foo: 'bar' }, { deliver, destination });
     vi.mocked(isClassifierUsageRecorded).mockResolvedValue(true);
 
     await resolvePendingClassifierUsageForSession('s6');
 
+    expect(isClassifierUsageRecorded).toHaveBeenCalledWith('s6', 'req_1', destination);
+    expect(deliver).not.toHaveBeenCalled();
     expect(hasPendingClassifierUsage('s6')).toBe(false);
-    expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+  });
+
+  it('test 11: a failed redelivery stays queued until it succeeds, without waiting on cwd', async () => {
+    const deliver = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    holdUndeliveredClassifierUsage('s11', 'req_1', { foo: 'bar' }, { deliver });
+
+    await resolvePendingClassifierUsageForSession('s11');
+    expect(hasPendingClassifierUsage('s11')).toBe(true);
+
+    await resolvePendingClassifierUsageForSession('s11');
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(hasPendingClassifierUsage('s11')).toBe(false);
+    expect(resolveSessionCwd).not.toHaveBeenCalled();
+  });
+
+  it('test 12: a held record whose first forward fails is kept and redelivered', async () => {
+    holdPendingClassifierUsage('s12', 'req_1', { foo: 'bar' });
+    vi.mocked(resolveSessionCwd).mockResolvedValue('/a');
+    vi.mocked(listHookRecords).mockResolvedValue([]);
+    vi.mocked(evaluateClaudeAnalyticsGate).mockResolvedValue({ tracked: true, reason: 'tracked' });
+    vi.mocked(forwardOtlpEventsToSpool).mockResolvedValueOnce(false);
+
+    await resolvePendingClassifierUsageForSession('s12');
+    expect(hasPendingClassifierUsage('s12')).toBe(true);
+
+    await resolvePendingClassifierUsageForSession('s12');
+    expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(2);
+    expect(hasPendingClassifierUsage('s12')).toBe(false);
+  });
+
+  it('test 13: an entry that throws is kept and does not stop the next one', async () => {
+    const failing = vi.fn().mockRejectedValue(new Error('boom'));
+    const working = vi.fn().mockResolvedValue(true);
+    holdUndeliveredClassifierUsage('s13', 'req_1', {}, { deliver: failing });
+    holdUndeliveredClassifierUsage('s13', 'req_2', {}, { deliver: working });
+
+    await resolvePendingClassifierUsageForSession('s13');
+
+    expect(working).toHaveBeenCalledTimes(1);
+    expect(hasPendingClassifierUsage('s13')).toBe(true);
+    expirePendingClassifierUsageAtSessionEnd('s13');
   });
 
   it('test 7: expirePendingClassifierUsageAtSessionEnd drops all entries for a session, synchronously, no I/O', () => {

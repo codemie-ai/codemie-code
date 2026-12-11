@@ -8,6 +8,7 @@
  */
 
 import { IncomingMessage } from 'http';
+import { gzipSync } from 'node:zlib';
 import { Readable } from 'stream';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { PluginContext, ProxyInterceptor, UpstreamResponseTools } from '../types.js';
@@ -28,6 +29,7 @@ import { resolveSessionCwd, resolveSessionHookFields } from '../claude-classifie
 import { buildClassifierUsageEvent, isClassifierUsageRecorded } from '../claude-classifier-usage.record.js';
 import {
   holdPendingClassifierUsage,
+  holdUndeliveredClassifierUsage,
   hasPendingClassifierUsage,
   resolvePendingClassifierUsageForSession,
 } from '../claude-classifier-usage.pending.js';
@@ -362,32 +364,72 @@ describe('ClaudeClassifierUsagePlugin', () => {
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });
 
-  it('(h) skips an already-recorded classifier call (idempotency), never forwarding a duplicate', async () => {
-    vi.mocked(isClassifierUsageRecorded).mockResolvedValue(true);
-    const plugin = new ClaudeClassifierUsagePlugin();
-    const interceptor: ProxyInterceptor = await plugin.createInterceptor(createPluginContext());
+  async function runNonSse(headers: Record<string, string>, body: Buffer, configOverrides = {}): Promise<void> {
+    const interceptor = await new ClaudeClassifierUsagePlugin().createInterceptor(
+      createPluginContext('ai-run-sso', configOverrides)
+    );
     vi.mocked(isClassifierRequest).mockReturnValue(true);
-
-    const requestBody = Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8');
     const context = createProxyContext(
       { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
-      requestBody,
-      'req-h'
+      Buffer.from(JSON.stringify({ model: 'm' }), 'utf-8'),
+      'req-q'
     );
     await interceptor.onRequest!(context);
-
-    const upstream = makeResponse({ 'content-type': 'application/json' });
-    const tools = createTools(
-      Buffer.from(JSON.stringify({ usage: { input_tokens: 1 }, stop_reason: 'end_turn' }), 'utf-8')
-    );
-    await interceptor.onUpstreamResponse!(context, upstream, tools);
-
+    await interceptor.onUpstreamResponse!(context, makeResponse(headers), createTools(body));
     await (interceptor as unknown as { finalizeClassifierUsage(c: ProxyContext): Promise<void> }).finalizeClassifierUsage(
       context
     );
+  }
 
-    expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
-    expect(buildClassifierUsageEvent).not.toHaveBeenCalled();
+  it('(h) holds a record whose delivery fails, without a spool check on first delivery', async () => {
+    vi.mocked(forwardOtlpEventsToSpool).mockResolvedValue(false);
+
+    await runNonSse({ 'content-type': 'application/json' }, Buffer.from('{"usage":{"input_tokens":1}}'));
+
+    expect(isClassifierUsageRecorded).not.toHaveBeenCalled();
+    expect(holdUndeliveredClassifierUsage).toHaveBeenCalledWith('s1', 'req-q', expect.anything(), {
+      deliver: expect.any(Function),
+    });
+  });
+
+  it('(q) decodes a compressed response before parsing it', async () => {
+    await runNonSse(
+      { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      gzipSync('{"usage":{"input_tokens":7}}')
+    );
+
+    expect(buildClassifierUsageEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ usage: expect.objectContaining({ inputTokens: 7 }) })
+    );
+  });
+
+  it('(r) counts the aggregate cache write as 5m when the per-TTL split is absent', async () => {
+    await runNonSse({ 'content-type': 'application/json' }, Buffer.from('{"usage":{"cache_creation_input_tokens":25}}'));
+
+    expect(buildClassifierUsageEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ usage: expect.objectContaining({ cacheCreation5mTokens: 25, cacheCreation1hTokens: 0 }) })
+    );
+  });
+
+  it('(s) reads SSE lines cut by chunk boundaries', async () => {
+    const interceptor = await new ClaudeClassifierUsagePlugin().createInterceptor(createPluginContext());
+    vi.mocked(isClassifierRequest).mockReturnValue(true);
+    const context = createProxyContext(
+      { 'content-type': 'application/json', 'x-claude-code-session-id': 's1' },
+      Buffer.from('{"model":"m"}'),
+      'req-s'
+    );
+    await interceptor.onRequest!(context);
+    await interceptor.onUpstreamResponse!(context, makeResponse({ 'content-type': 'text/event-stream' }), createTools());
+
+    const stream =
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}\n\ndata: {"type":"message_stop"}\n\n';
+    for (let i = 0; i < stream.length; i += 9) {
+      await interceptor.onResponseChunk!(context, Buffer.from(stream.slice(i, i + 9)));
+    }
+
+    expect(context.metadata.classifierUsage).toMatchObject({ inputTokens: 5 });
+    expect(context.metadata.classifierUsageComplete).toBe(true);
   });
 
   it('(j) an SSE error event drops the call: nothing is finalized or forwarded', async () => {
@@ -529,7 +571,7 @@ describe('ClaudeClassifierUsagePlugin', () => {
       expect(holdPendingClassifierUsage).not.toHaveBeenCalled();
       expect(evaluateClaudeAnalyticsGate).toHaveBeenCalledWith(undefined, expect.any(SessionProxyPolicy));
       expect(resolveSessionHookFields).toHaveBeenCalledWith('s1', destination);
-      expect(isClassifierUsageRecorded).toHaveBeenCalledWith('s1', 'req-l', destination);
+      expect(isClassifierUsageRecorded).not.toHaveBeenCalled();
 
       const builtEvent = vi.mocked(buildClassifierUsageEvent).mock.results[0].value;
       expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
@@ -616,7 +658,6 @@ describe('ClaudeClassifierUsagePlugin', () => {
       );
 
       expect(resolveSessionHookFields).toHaveBeenCalledWith('s1', undefined);
-      expect(isClassifierUsageRecorded).toHaveBeenCalledWith('s1', 'req-o', undefined);
       expect(holdPendingClassifierUsage).toHaveBeenCalledTimes(1);
       expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
     });

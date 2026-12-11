@@ -32,6 +32,8 @@ export function mergeHookRecordFields(events: Record<string, unknown>[]): Record
 
     // Handle TEMPLATE_FIELDS
     for (const field of TEMPLATE_FIELDS) {
+      // cwd is resolved above; copying the raw field would undo new_cwd or replace it with ''.
+      if (field === 'cwd') continue;
       if (event[field] !== undefined) {
         result[field] = event[field];
       }

@@ -34,9 +34,11 @@ import { ProxyContext, ProxyConfig, SessionAnalyticsDestination } from '../proxy
 import { logger } from '../../../../../utils/logger.js';
 import { isClassifierRequest } from './claude-classifier-usage.detection.js';
 import { resolveSessionCwd, resolveSessionHookFields } from './claude-classifier-usage.cwd.js';
-import { buildClassifierUsageEvent, isClassifierUsageRecorded } from './claude-classifier-usage.record.js';
+import { buildClassifierUsageEvent } from './claude-classifier-usage.record.js';
+import { decodeBody } from './session-rejection.js';
 import {
   holdPendingClassifierUsage,
+  holdUndeliveredClassifierUsage,
   hasPendingClassifierUsage,
   resolvePendingClassifierUsageForSession,
 } from './claude-classifier-usage.pending.js';
@@ -84,6 +86,8 @@ interface ClassifierUsageAccumulator {
   cacheReadTokens: number;
   cacheCreation5mTokens: number;
   cacheCreation1hTokens: number;
+  /** The aggregate of both cache-write TTLs, for usage blocks without the per-TTL split. */
+  cacheCreationTotalTokens: number;
 }
 
 /** Narrows an `IncomingHttpHeaders` value (`string | string[] | undefined`) to a single string. */
@@ -108,6 +112,9 @@ function mapAnthropicUsageFields(usage: Record<string, unknown>): Partial<Classi
   }
   if (typeof usage.cache_read_input_tokens === 'number') {
     out.cacheReadTokens = usage.cache_read_input_tokens;
+  }
+  if (typeof usage.cache_creation_input_tokens === 'number') {
+    out.cacheCreationTotalTokens = usage.cache_creation_input_tokens;
   }
   const cacheCreation = usage.cache_creation;
   if (typeof cacheCreation === 'object' && cacheCreation !== null) {
@@ -225,9 +232,11 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
 
     let parsed: Record<string, unknown> = {};
     try {
-      parsed = JSON.parse(body.toString('utf-8'));
-    } catch {
-      // Not valid JSON — leave classifierUsageComplete unset, nothing to extract.
+      // The proxy forwards the client's Accept-Encoding, so the body may arrive compressed.
+      parsed = JSON.parse(decodeBody(response, body));
+    } catch (error) {
+      // Undecodable or not JSON — leave classifierUsageComplete unset, nothing to extract.
+      logger.debug(`[claude-classifier-usage] unreadable classifier response, not recorded: ${error}`);
       return tools.fromBuffer(response, body);
     }
 
@@ -246,14 +255,7 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       typeof parsed.usage === 'object' && parsed.usage !== null
         ? (parsed.usage as Record<string, unknown>)
         : {};
-    const mapped = mapAnthropicUsageFields(usageRaw);
-    context.metadata.classifierUsage = {
-      inputTokens: mapped.inputTokens ?? 0,
-      outputTokens: mapped.outputTokens ?? 0,
-      cacheReadTokens: mapped.cacheReadTokens ?? 0,
-      cacheCreation5mTokens: mapped.cacheCreation5mTokens ?? 0,
-      cacheCreation1hTokens: mapped.cacheCreation1hTokens ?? 0,
-    } satisfies ClassifierUsageAccumulator;
+    context.metadata.classifierUsage = mapAnthropicUsageFields(usageRaw);
     context.metadata.classifierStopReason = typeof parsed.stop_reason === 'string' ? parsed.stop_reason : '';
     context.metadata.classifierUsageComplete = true;
 
@@ -265,7 +267,12 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       return chunk;
     }
 
-    for (const lineBuf of splitBufferLines(chunk)) {
+    // A line cut by a chunk boundary is held until its end arrives; the chunk itself passes through.
+    const held = context.metadata.classifierSseTail as Buffer | undefined;
+    const lines = splitBufferLines(held ? Buffer.concat([held, chunk]) : chunk);
+    context.metadata.classifierSseTail = lines.pop();
+
+    for (const lineBuf of lines) {
       const line = lineBuf.toString('utf-8');
       if (!line.startsWith('data: ')) {
         continue;
@@ -275,7 +282,7 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       try {
         parsed = JSON.parse(line.slice(6));
       } catch {
-        // Not JSON (e.g. `[DONE]`) or a line split across chunks — left alone.
+        // Not JSON (e.g. `[DONE]`) — left alone.
         continue;
       }
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -360,10 +367,6 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
 
     const sessionProxy = resolveSessionProxy(this.context.config);
     const requestId = context.metadata.classifierRequestId as string;
-    if (await isClassifierUsageRecorded(sessionId, requestId, sessionProxy?.destination)) {
-      return;
-    }
-
     const usage = (context.metadata.classifierUsage ?? {}) as Partial<ClassifierUsageAccumulator>;
     const event = buildClassifierUsageEvent({
       sessionId,
@@ -374,7 +377,10 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
         inputTokens: usage.inputTokens ?? 0,
         outputTokens: usage.outputTokens ?? 0,
         cacheReadTokens: usage.cacheReadTokens ?? 0,
-        cacheCreation5mTokens: usage.cacheCreation5mTokens ?? 0,
+        // Without the 5m split, the aggregate's remainder is 5m, as in the transcript parser.
+        cacheCreation5mTokens:
+          usage.cacheCreation5mTokens ??
+          Math.max((usage.cacheCreationTotalTokens ?? 0) - (usage.cacheCreation1hTokens ?? 0), 0),
         cacheCreation1hTokens: usage.cacheCreation1hTokens ?? 0,
       },
       stopReason: (context.metadata.classifierStopReason as string | undefined) ?? '',
@@ -385,7 +391,7 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
     });
 
     if (sessionProxy) {
-      await this.deliverThroughSessionProxy(event, sessionProxy);
+      await this.deliverThroughSessionProxy(sessionId, requestId, event, sessionProxy);
       return;
     }
 
@@ -400,7 +406,10 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
       return;
     }
 
-    await forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME);
+    const deliver = (): Promise<boolean> => forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME);
+    if (!(await deliver())) {
+      holdUndeliveredClassifierUsage(sessionId, requestId, event, { deliver });
+    }
   }
 
   /**
@@ -410,12 +419,21 @@ class ClaudeClassifierUsageInterceptor implements ProxyInterceptor {
    * here, not resolved and left unused: this session-proxy path never needs cwd for the gate,
    * exactly like the main usage write this same session proxy already makes unconditionally.
    */
-  private async deliverThroughSessionProxy(event: Record<string, unknown>, sessionProxy: ClassifierSessionProxy): Promise<void> {
+  private async deliverThroughSessionProxy(
+    sessionId: string,
+    requestId: string,
+    event: Record<string, unknown>,
+    sessionProxy: ClassifierSessionProxy
+  ): Promise<void> {
     const decision = await evaluateClaudeAnalyticsGate(undefined, new SessionProxyPolicy());
     if (!decision.tracked) {
       return;
     }
     const destination: AnalyticsDestination = { ...sessionProxy.destination, source: 'session-proxy' };
-    await forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME, { destination, intake: sessionProxy.intake });
+    const deliver = (): Promise<boolean> =>
+      forwardOtlpEventsToSpool([event], CLAUDE_CODE_OTLP_AGENT_NAME, { destination, intake: sessionProxy.intake });
+    if (!(await deliver())) {
+      holdUndeliveredClassifierUsage(sessionId, requestId, event, { deliver, destination: sessionProxy.destination });
+    }
   }
 }

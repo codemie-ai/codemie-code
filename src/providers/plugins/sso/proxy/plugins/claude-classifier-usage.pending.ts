@@ -1,5 +1,6 @@
 /**
- * In-memory pending queue for classifier-usage records awaiting a resolvable `cwd`.
+ * In-memory pending queue for classifier-usage records awaiting a resolvable `cwd`, or a
+ * redelivery after a failed one.
  *
  * A detected auto-mode classifier call can only be emitted once its session's `cwd` is known
  * (the consent/allowlist gate needs it), but `cwd` isn't always resolvable the instant the call
@@ -18,8 +19,10 @@
 import { resolveSessionCwd, invalidateSessionHookFieldsCache } from './claude-classifier-usage.cwd.js';
 import { isClassifierUsageRecorded } from './claude-classifier-usage.record.js';
 import { listHookRecords } from './otlp-spool/copilot-usage-spool.js';
+import { logger } from '../../../../../utils/logger.js';
 import { evaluateClaudeAnalyticsGate } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.gate.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
+import type { SessionAnalyticsDestination } from '../proxy-types.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 
 /**
@@ -29,9 +32,17 @@ import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/c
  */
 export const PENDING_MAX_AGE_MS = 10 * 60 * 1000;
 
+/** A record that already passed the gate and whose delivery failed. */
+interface Redelivery {
+  deliver: () => Promise<boolean>;
+  /** The session proxy's spool segment to check; the root spool when absent. */
+  destination?: SessionAnalyticsDestination;
+}
+
 interface PendingEntry {
   event: Record<string, unknown>;
   heldAt: number;
+  redelivery?: Redelivery;
 }
 
 const pending = new Map<string, PendingEntry>();
@@ -43,6 +54,16 @@ function pendingKey(sessionId: string, requestId: string): string {
 /** Holds a classifier-usage event pending a resolvable `cwd`, keyed by session + request id. */
 export function holdPendingClassifierUsage(sessionId: string, requestId: string, event: Record<string, unknown>): void {
   pending.set(pendingKey(sessionId, requestId), { event, heldAt: Date.now() });
+}
+
+/** Holds a classifier-usage event whose delivery failed, to be retried on the session's next request. */
+export function holdUndeliveredClassifierUsage(
+  sessionId: string,
+  requestId: string,
+  event: Record<string, unknown>,
+  redelivery: Redelivery
+): void {
+  pending.set(pendingKey(sessionId, requestId), { event, heldAt: Date.now(), redelivery });
 }
 
 /** Cheap existence check (no disk I/O, no await) — true iff at least one entry is currently held for this sessionId. */
@@ -67,20 +88,8 @@ export function expirePendingClassifierUsageAtSessionEnd(sessionId: string): voi
 }
 
 /**
- * Attempts to resolve every pending entry held for this session. Each entry is resolved
- * independently — one entry resolving/dropping has no effect on another entry of the same
- * session.
- *
- * For every pending entry of this session:
- * 1. Invalidates the cwd/hook-fields cache for this session, then re-reads fresh: the raw hook
- *    records (to check for a session-end event) and the resolved cwd.
- * 2. Drops the entry (fail-closed, no record) if the fresh records include an
- *    `agent.session.end` event for this session, or if the entry is older than
- *    `PENDING_MAX_AGE_MS` — regardless of whether cwd resolved.
- * 3. Otherwise, if cwd is still absent/not a non-empty string: leaves the entry queued.
- * 4. If cwd is present: evaluates the gate fresh. Tracked + not already recorded forwards the
- *    event and removes the entry. Untracked, or already recorded, drops the entry without
- *    forwarding (idempotency applies here exactly as it does on the immediate path).
+ * Attempts to resolve every pending entry held for this session, each independently: an entry
+ * that throws or fails delivery stays queued and does not affect the others.
  */
 export async function resolvePendingClassifierUsageForSession(sessionId: string): Promise<void> {
   const prefix = `${sessionId}:`;
@@ -94,42 +103,56 @@ export async function resolvePendingClassifierUsageForSession(sessionId: string)
 
     // Claim the entry synchronously, before any `await` below: this runs to completion in the
     // same microtask as the `pending.get` above, so a concurrent resolution attempt for the same
-    // key can never observe it here and race past the idempotency check together (AR-5/AC3).
+    // key can never deliver it a second time (AR-5/AC3).
     pending.delete(key);
 
-    invalidateSessionHookFieldsCache(sessionId);
-
-    const rawRecords = await listHookRecords(sessionId);
-    const hasSessionEnd = rawRecords.some((record) => record.type === 'agent.session.end');
-    const isTooOld = Date.now() - entry.heldAt > PENDING_MAX_AGE_MS;
-
-    if (hasSessionEnd || isTooOld) {
-      continue; // fail-closed drop — already removed above
-    }
-
-    const cwd = await resolveSessionCwd(sessionId);
-    if (typeof cwd !== 'string' || cwd.length === 0) {
-      // Still unresolved — put the claimed entry back for a future resolution attempt.
+    try {
+      const keep = await attemptPendingEntry(sessionId, key.slice(prefix.length), entry);
+      if (keep) {
+        pending.set(key, keep);
+      }
+    } catch (error) {
       pending.set(key, entry);
-      continue;
+      logger.debug(`[claude-classifier-usage] pending entry failed, kept: ${error}`);
     }
-
-    const gateDecision = await evaluateClaudeAnalyticsGate(cwd);
-    if (!gateDecision.tracked) {
-      continue; // dropped — already removed above
-    }
-
-    const [, requestId] = splitPendingKey(key);
-    const alreadyRecorded = await isClassifierUsageRecorded(sessionId, requestId);
-    if (alreadyRecorded) {
-      continue; // dropped — already removed above
-    }
-
-    await forwardOtlpEventsToSpool([entry.event], CLAUDE_CODE_OTLP_AGENT_NAME);
   }
 }
 
-function splitPendingKey(key: string): [sessionId: string, requestId: string] {
-  const separatorIndex = key.indexOf(':');
-  return [key.slice(0, separatorIndex), key.slice(separatorIndex + 1)];
+/**
+ * One attempt at a claimed entry. Returns the entry to keep queued, or `undefined` once it is
+ * delivered or dropped (fail-closed: too old, session ended before a cwd was known, untracked).
+ * A redelivery first checks the spool, since a timed-out attempt may still have been written.
+ */
+async function attemptPendingEntry(sessionId: string, requestId: string, entry: PendingEntry): Promise<PendingEntry | undefined> {
+  if (Date.now() - entry.heldAt > PENDING_MAX_AGE_MS) {
+    return undefined;
+  }
+
+  const { redelivery } = entry;
+  if (redelivery) {
+    if (await isClassifierUsageRecorded(sessionId, requestId, redelivery.destination)) {
+      return undefined;
+    }
+    return (await redelivery.deliver()) ? undefined : entry;
+  }
+
+  invalidateSessionHookFieldsCache(sessionId);
+
+  const rawRecords = await listHookRecords(sessionId);
+  if (rawRecords.some((record) => record.type === 'agent.session.end')) {
+    return undefined;
+  }
+
+  const cwd = await resolveSessionCwd(sessionId);
+  if (typeof cwd !== 'string' || cwd.length === 0) {
+    return entry;
+  }
+
+  const gateDecision = await evaluateClaudeAnalyticsGate(cwd);
+  if (!gateDecision.tracked) {
+    return undefined;
+  }
+
+  const deliver = (): Promise<boolean> => forwardOtlpEventsToSpool([entry.event], CLAUDE_CODE_OTLP_AGENT_NAME);
+  return (await deliver()) ? undefined : { ...entry, redelivery: { deliver } };
 }

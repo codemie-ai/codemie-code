@@ -15,6 +15,11 @@ describe('mergeHookRecordFields', () => {
     expect(result.cwd).toBe('/b');
   });
 
+  it('keeps new_cwd over the same event cwd, and ignores an empty cwd', () => {
+    expect(mergeHookRecordFields([{ cwd: '/a', new_cwd: '/b' }]).cwd).toBe('/b');
+    expect(mergeHookRecordFields([{ cwd: '/a' }, { cwd: '' }]).cwd).toBe('/a');
+  });
+
   it('includes TEMPLATE_FIELDS in the result', () => {
     const result = mergeHookRecordFields([
       { user_email: 'a@b.com', identity_source: 'jwt', schema_version: 2 },
