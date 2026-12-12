@@ -28,6 +28,7 @@ import { parsePromptFields } from '@/agents/core/ticket-parser.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
 import { resolveEnvFields } from '@/agents/core/event-fields/env-fields.js';
+import { resolveFloorFields } from '@/agents/core/event-fields/floor-fields.js';
 import { resolveIdentityCandidateFields, resolveProjectAtCwd } from '@/agents/core/event-fields/identity-fields.js';
 import {
   resolveGitCommitFields,
@@ -532,7 +533,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     }
     return {
       decision: 'forward',
-      payload: [{ ...hookInput, ...gitHeadEnd }, ...pass.events],
+      payload: [{ ...hookInput, ...gitHeadEnd, ...resolveFloorFields() }, ...pass.events],
       finalize: pass.finalize,
     };
   }
@@ -612,7 +613,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     // No later hook retries a failed SessionEnd batch, so it gets one in-process resend.
     return {
       decision: 'forward',
-      payload: [{ ...hookInput, ...gitHeadEnd }, gitSnapshotEvent, ...pass.events],
+      payload: [{ ...hookInput, ...gitHeadEnd, ...resolveFloorFields() }, gitSnapshotEvent, ...pass.events],
       finalize: pass.finalize,
       retryOnce: true,
     };

@@ -383,6 +383,54 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
     expect(forwarded).not.toHaveProperty('git_head_end');
   });
 
+  describe('factory-floor counts (SDLC_ANALYTICS_FLOOR)', () => {
+    const floorValue = { v: 1, repo: 'org/repo', counts: { flows: { hold: 1 } }, cli: { gh: 'signed-in' } };
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each(['Stop', 'SessionEnd'])('stamps the floor counts on %s', async (hookEventName) => {
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify(floorValue));
+
+      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: hookEventName })), {
+        policy: backendPolicy,
+        ensureOtlpProxy,
+        forwardOtlpEventsToSpool,
+      });
+
+      const [forwarded] = forwardedEvents();
+      expect(forwarded.floor).toEqual({ ...floorValue, found: {} });
+    });
+
+    it('does not stamp the floor counts on other events (PreCompact)', async () => {
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify(floorValue));
+
+      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: 'PreCompact' })), {
+        policy: backendPolicy,
+        ensureOtlpProxy,
+        forwardOtlpEventsToSpool,
+      });
+
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).not.toHaveProperty('floor');
+    });
+
+    it('sends Stop without a floor field when the floor set no counts', async () => {
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', '');
+
+      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: 'Stop' })), {
+        policy: backendPolicy,
+        ensureOtlpProxy,
+        forwardOtlpEventsToSpool,
+      });
+
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).not.toHaveProperty('floor');
+      expect(forwarded.git_head_end).toBe('abc123def456');
+    });
+  });
+
   it('preserves agent_id/agent_type already present on the raw event (SubagentStop)', async () => {
     const rawEvent = JSON.stringify(
       hookEvent({

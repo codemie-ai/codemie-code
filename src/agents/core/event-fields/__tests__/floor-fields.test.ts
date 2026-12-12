@@ -1,0 +1,78 @@
+import { describe, it, expect } from 'vitest';
+import { FLOOR_ENV_VAR, resolveFloorFields } from '../floor-fields.js';
+
+const envWith = (value: string | undefined): NodeJS.ProcessEnv => (value === undefined ? {} : { [FLOOR_ENV_VAR]: value });
+
+describe('resolveFloorFields', () => {
+  it('passes the floor counts, CLI states and found tickets through', () => {
+    const value = {
+      v: 1,
+      repo: 'acme/app',
+      counts: { flows: { hold: 2, skip: 1 }, prompts: { ask: 3 }, compact: { error: 1 } },
+      cli: { glab: 'signed-in', gh: 'missing' },
+      found: { typed: { billed: 1, replaced: 0 }, mr: { billed: 2, replaced: 1 } },
+    };
+
+    expect(resolveFloorFields(envWith(JSON.stringify(value)))).toEqual({
+      floor: {
+        v: 1,
+        repo: 'acme/app',
+        counts: { flows: { hold: 2, skip: 1 }, prompts: { ask: 3 }, compact: { error: 1 } },
+        cli: { glab: 'signed-in', gh: 'missing' },
+        found: { typed: { billed: 1, replaced: 0 }, mr: { billed: 2, replaced: 1 } },
+      },
+    });
+  });
+
+  it('fills the optional parts with empty values when the floor wrote only the start shape', () => {
+    expect(resolveFloorFields(envWith('{"v":1,"repo":"acme/app","counts":{}}'))).toEqual({
+      floor: { v: 1, repo: 'acme/app', counts: {}, cli: {}, found: {} },
+    });
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+    ['not JSON', '{v:1'],
+    ['an array', '[1]'],
+    ['another version', '{"v":2,"repo":"acme/app","counts":{}}'],
+    ['no version', '{"repo":"acme/app","counts":{}}'],
+    ['oversized', JSON.stringify({ v: 1, repo: 'acme/app', counts: {}, pad: 'x'.repeat(5000) })],
+  ])('adds no field when the value is %s', (_label, value) => {
+    expect(resolveFloorFields(envWith(value))).toEqual({});
+  });
+
+  it('drops what is not the floor shape: odd keys, outcomes, counts and CLI states', () => {
+    const value = {
+      v: 1,
+      repo: 42,
+      counts: {
+        flows: { hold: 1, held: 5, skip: -1, ask: 1.5, error: '2' },
+        'Bad Key': { hold: 1 },
+        reviews: 'many',
+        skills: { hold: 0 },
+      },
+      cli: { glab: 'signed-in', gh: 'token=abc', 'GH CLI': 'missing' },
+      found: { typed: { billed: 1, extra: 9 }, read: { replaced: Number.MAX_VALUE } },
+      secret: 'drop me',
+    };
+
+    expect(resolveFloorFields(envWith(JSON.stringify(value)))).toEqual({
+      floor: {
+        v: 1,
+        repo: '',
+        counts: { flows: { hold: 1 }, skills: { hold: 0 } },
+        cli: { glab: 'signed-in' },
+        found: { typed: { billed: 1 } },
+      },
+    });
+  });
+
+  it('caps the repository name and the number of keys', () => {
+    const counts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, { hold: 1 }]));
+    const fields = resolveFloorFields(envWith(JSON.stringify({ v: 1, repo: 'r'.repeat(300), counts })));
+
+    expect(fields.floor?.repo).toHaveLength(200);
+    expect(Object.keys(fields.floor?.counts ?? {})).toHaveLength(20);
+  });
+});
