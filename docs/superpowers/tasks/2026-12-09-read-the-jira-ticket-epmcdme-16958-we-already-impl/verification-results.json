@@ -1,0 +1,21 @@
+{"schema":1,"head":"20a87fdd903a00fbc6001071f8eb982060d9f096",
+ "app":{"started_by_step":false,"start_command":null,"base_url":"http://localhost:51055","pid":null,"pgid":null,
+        "port":51055,"compose_services":[],"stopped":true},
+ "services":[],
+ "guide_gates":[],
+ "over_cap_reason":null,
+ "uncovered_criteria":[],
+ "results":[
+  {"id":"read-the-jira-ticket-we_TC_001","layer":"e2e_cli","result":"passed",
+   "observed":"exit 0; 'SSO authentication successful' and 'Credentials stored securely' printed after one valid pasted token",
+   "evidence":["evidence.local/read-the-jira-ticket-we_TC_001/transcript.txt"],"screenshot":null},
+  {"id":"read-the-jira-ticket-we_TC_002","layer":"e2e_cli","result":"passed",
+   "observed":"exit 1 after three undecodable pastes; each attempt printed the invalid-token message, final 'SSO authentication failed'",
+   "evidence":["evidence.local/read-the-jira-ticket-we_TC_002/transcript.txt"],"screenshot":null},
+  {"id":"read-the-jira-ticket-we_TC_003","layer":"e2e_cli","result":"passed",
+   "observed":"exit 1 after three cookie-less pastes; each attempt printed 'Token missing cookies and authorization fields', final 'SSO authentication failed'",
+   "evidence":["evidence.local/read-the-jira-ticket-we_TC_003/transcript.txt"],"screenshot":null},
+  {"id":"read-the-jira-ticket-we_TC_004","layer":"e2e_cli","result":"not_run",
+   "reason":"no executor for this surface: opens a real browser window on this machine",
+   "evidence":[],"screenshot":null}
+ ]}

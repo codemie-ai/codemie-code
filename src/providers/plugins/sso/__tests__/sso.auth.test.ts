@@ -40,9 +40,20 @@ vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/providers/core/codemie-auth-helpers.js')>()),
   fetchCodeMieUserInfo,
 }));
-vi.mock('open', () => ({ default: vi.fn() }));
+vi.mock('open', () => ({ default: (...a: unknown[]) => openMock(...a) }));
 vi.mock('@/utils/analytics-auth-status.js', () => ({ clearAnalyticsAuthStatus: vi.fn() }));
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn() }));
+
+const { promptForPastedToken, openMock } = vi.hoisted(() => ({
+  promptForPastedToken: vi.fn(),
+  openMock: vi.fn(),
+}));
+const { confirmPastedLogin } = vi.hoisted(() => ({ confirmPastedLogin: vi.fn() }));
+vi.mock('../sso.owner-confirm.js', () => ({
+  confirmPastedLogin,
+  NOT_CONFIRMED_MESSAGE: 'Login not confirmed. No credentials were stored.',
+}));
+vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken, ABORT_MESSAGE: 'Authentication cancelled by user' }));
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
 import { resolveSSOAuthForUrl } from '../auth/index.js';
@@ -287,5 +298,205 @@ describe('CodeMieSSO callback parsing', () => {
 
     expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CodeMieSSO.authenticate headless', () => {
+  const validToken = Buffer.from(JSON.stringify({ cookies: { _oauth2_proxy: 'x' } })).toString('base64');
+  beforeEach(() => {
+    storeSSOCredentials.mockReset();
+    promptForPastedToken.mockReset();
+    confirmPastedLogin.mockReset().mockResolvedValue(true);
+    openMock.mockReset();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  it('stores credentials from a pasted token without starting a server or opening a browser', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    const sso = new CodeMieSSO();
+    const server = vi.spyOn(sso as never, 'startLocalServer');
+
+    const result = await sso.authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(result.success).toBe(true);
+    expect(server).not.toHaveBeenCalled();
+    expect(openMock).not.toHaveBeenCalled();
+    expect(storeSSOCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for confirmation before storing and stores nothing when it is declined', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    confirmPastedLogin.mockResolvedValue(false);
+
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(confirmPastedLogin).toHaveBeenCalledTimes(1);
+    expect(confirmPastedLogin.mock.calls[0][0]).toMatchObject({ cookies: { _oauth2_proxy: 'x' } });
+    expect(confirmPastedLogin.mock.calls[0][1]).toBe('https://codemie.example.com');
+    expect(result).toMatchObject({ success: false, error: 'Login not confirmed. No credentials were stored.' });
+    expect(promptForPastedToken).toHaveBeenCalledTimes(1);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('does not print the login URL under quiet: headless is rejected before any output', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    (console.log as unknown as ReturnType<typeof vi.fn>).mockClear();
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true, quiet: true });
+    expect(result.success).toBe(false);
+    const out = (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0])).join('\n');
+    expect(out).not.toContain('https://codemie.example.com/code-assistant-api/v1/auth/login/');
+  });
+
+  it('retries bad pastes up to 3 times, then fails with nothing stored and no input echoed', async () => {
+    promptForPastedToken.mockResolvedValue('garbage-input');
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(result.success).toBe(false);
+    expect(promptForPastedToken).toHaveBeenCalledTimes(3);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+    expect(result.error).not.toContain('garbage-input');
+  });
+
+  it('rejects a pasted URL on a non-local host and stores nothing', async () => {
+    promptForPastedToken.mockResolvedValue(`https://evil.example.org/?token=${encodeURIComponent(validToken)}`);
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(result.success).toBe(false);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation when the prompt aborts', async () => {
+    promptForPastedToken.mockRejectedValue(Object.assign(new Error('x'), { name: 'AbortError' }));
+    const result = await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(result).toEqual({ success: false, error: 'Authentication cancelled by user' });
+  });
+});
+
+describe('CodeMieSSO browser callback', () => {
+  const BASE = 'https://codemie.example.com';
+  const cookies = { _oauth2_proxy: 'x' };
+  const token = Buffer.from(JSON.stringify({ cookies })).toString('base64');
+  type CallbackHandler = { codeMieUrl: string; handleCallback(url: URL): Promise<Record<string, unknown>> };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves a ?token= callback URL into apiUrl and cookies', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(token)}`));
+    expect(result).toEqual({ success: true, apiUrl: `${BASE}/code-assistant-api`, cookies });
+  });
+
+  it('keeps the original missing-token text on the browser callback', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const result = await sso.handleCallback(new URL('http://localhost:1234/?foo=bar'));
+    expect(result).toEqual({ success: false, error: 'Missing token parameter in OAuth callback' });
+  });
+
+  it('keeps the original missing-cookies text on the browser callback', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const noCookies = Buffer.from(JSON.stringify({ a: 1 })).toString('base64');
+    const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(noCookies)}`));
+    expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
+  });
+
+  it('rejects a callback cookie whose value is not a string', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const nested = Buffer.from(JSON.stringify({ cookies: { a: { nested: 1 } } })).toString('base64');
+    const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(nested)}`));
+    expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
+  });
+
+  it('restores a + in a base64 callback token passed without encoding', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const plusCookies = { _oauth2_proxy: '~~~~' };
+    const plusToken = Buffer.from(JSON.stringify({ cookies: plusCookies })).toString('base64');
+    expect(plusToken).toContain('+');
+    const result = await sso.handleCallback(new URL(`http://localhost:1234/?token=${plusToken}`));
+    expect(result).toEqual({ success: true, apiUrl: `${BASE}/code-assistant-api`, cookies: plusCookies });
+  });
+
+  it('reports a callback without a token as a failure', async () => {
+    const sso = new CodeMieSSO() as unknown as CallbackHandler;
+    sso.codeMieUrl = BASE;
+    const result = await sso.handleCallback(new URL('http://localhost:1234/?foo=bar'));
+    expect(result.success).toBe(false);
+    expect(typeof result.error).toBe('string');
+  });
+});
+
+describe('CodeMieSSO headless hardening', () => {
+  const validToken = Buffer.from(JSON.stringify({ cookies: { _oauth2_proxy: 'x' } })).toString('base64');
+  beforeEach(() => {
+    storeSSOCredentials.mockReset();
+    promptForPastedToken.mockReset();
+    confirmPastedLogin.mockReset().mockResolvedValue(true);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('stores the VITE_API_URL from config.js, not the default API base', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => 'VITE_API_URL: "https://api.override.example.com/v2/"',
+    }));
+    promptForPastedToken.mockResolvedValue(validToken);
+
+    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(storeSSOCredentials).toHaveBeenCalledTimes(1);
+    const [stored] = storeSSOCredentials.mock.calls[0];
+    expect(stored.apiUrl).toBe('https://api.override.example.com/v2');
+  });
+
+  it('rejects headless combined with quiet and never prompts', async () => {
+    const result = await new CodeMieSSO().authenticate({
+      codeMieUrl: 'https://codemie.example.com',
+      headless: true,
+      quiet: true,
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('quiet');
+    expect(promptForPastedToken).not.toHaveBeenCalled();
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('ends the login at once when the user cancels during the token parse, without prompting again', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    const sso = new CodeMieSSO();
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      (sso as unknown as { abortController: AbortController }).abortController.abort();
+      throw new Error('network down');
+    }));
+
+    const result = await sso.authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+
+    expect(result.success).toBe(false);
+    expect(promptForPastedToken).toHaveBeenCalledTimes(1);
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('gives a headless paste more than the 2-minute browser deadline by default, and honors an explicit timeout', async () => {
+    promptForPastedToken.mockResolvedValue(validToken);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+
+    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true });
+    expect(promptForPastedToken.mock.calls[0][0].deadlineMs).toBeGreaterThan(120000);
+    expect(promptForPastedToken.mock.calls[0][0].deadlineMs).toBeLessThanOrEqual(300000);
+
+    promptForPastedToken.mockClear();
+    await new CodeMieSSO().authenticate({ codeMieUrl: 'https://codemie.example.com', headless: true, timeout: 60000 });
+    expect(promptForPastedToken.mock.calls[0][0].deadlineMs).toBeLessThanOrEqual(60000);
   });
 });

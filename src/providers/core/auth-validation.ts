@@ -7,16 +7,17 @@
 import chalk from 'chalk';
 import type { AuthValidationResult, ProviderSetupSteps } from './types.js';
 import type { CodeMieConfigOptions } from '../../env/types.js';
-import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
+import { hasInteractiveTerminal } from '../../utils/interactive.js';
 
 /**
  * Handle authentication validation failure
  *
- * Prompts for re-authentication if available and an interactive TTY is
- * attached. In a non-interactive environment (no TTY — CI, automation,
- * piped input) the interactive prompt is skipped entirely to avoid hanging
- * or crashing (ERR_USE_AFTER_CLOSE); the provider is treated the same way
- * as one with no promptForReauth implementation at all.
+ * Prompts for re-authentication if available and both stdin and stdout are
+ * terminals. In a non-interactive environment (CI, automation, piped input,
+ * or stdout redirected to a file or pipe) the interactive prompt is skipped
+ * entirely to avoid hanging or crashing (ERR_USE_AFTER_CLOSE); the provider is
+ * treated the same way as one with no promptForReauth implementation at all.
+ * The paste-token option needs both TTYs, so the menu is not offered without them.
  *
  * Returns true if re-authentication succeeded, false otherwise.
  *
@@ -31,7 +32,7 @@ export async function handleAuthValidationFailure(
   config: CodeMieConfigOptions
 ): Promise<boolean> {
   // Prompt for re-auth if the provider supports it AND we can actually prompt
-  if (setupSteps?.promptForReauth && !isNonInteractiveEnvironment()) {
+  if (setupSteps?.promptForReauth && hasInteractiveTerminal()) {
     return await setupSteps.promptForReauth(config);
   }
 
