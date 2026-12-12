@@ -177,6 +177,8 @@ If npm reports `EACCES` on macOS, use the bootstrap installer or configure npm t
 
 If npm reports `404 Not Found`, verify that you are installing `@codemieai/code`, not `codemie`, and that your enterprise npm virtual registry exposes the `@codemieai` scope.
 
+If an agent fails with `426 Unsupported CodeMie CLI version`, the gateway is rejecting the CLI the proxy runs with — with CodeMie Connect installed, `npm install -g` will not change it. See the [426 runbook](docs/ARCHITECTURE-RUNTIME.md#7-troubleshooting-426-unsupported-cli-version) for what is actually gated and the fix per install type.
+
 If the installer says `@codemieai/code` is not visible in the registry, ask IT to expose the package through the approved virtual npm repository.
 
 On Windows, run the read-only diagnostic script to collect system requirements, user rights, PATH and installation state, and network reachability in one report:
@@ -940,6 +942,7 @@ Comprehensive guides are available in the `docs/` directory:
 - **[Examples](docs/EXAMPLES.md)** - Common workflows, multi-provider examples, CI/CD integration
 - **[Configuration Architecture](docs/ARCHITECTURE-CONFIGURATION.md)** - How configuration flows through the system from CLI to proxy plugins
 - **[Proxy Architecture](docs/ARCHITECTURE-PROXY.md)** - Proxy plugin system, MCP authorization flow
+- **[Runtime Architecture](docs/ARCHITECTURE-RUNTIME.md)** - How CodeMie Connect manages the CLI runtime, and a runbook for the gateway's 426 version gate
 - **[Claude Code Plugin](src/agents/plugins/claude/plugin/README.md)** - Built-in commands, hooks system, and plugin architecture
 
 ## Contributing
