@@ -45,9 +45,10 @@ describe('msgraph.js calendar timezone and all-day formatting', () => {
     expect(out).toContain('2026-11-23 (all day)');
   }, MSGRAPH_RUN_TIMEOUT_MS + 5_000);
 
-  it('shows the inclusive last day for all-day events in the busy view', async () => {
+  it('shows the inclusive last day for all-day events in the busy view, a one-day event once', async () => {
     const out = await run('Asia/Tbilisi', ['--availability', '--start', '2026-11-23T00:00:00', '--end', '2026-11-30T00:00:00']);
-    expect(out).toContain('2026-11-23 (all day) — 2026-11-23 (all day): OneDay');
+    expect(out).toContain('  2026-11-23 (all day): OneDay');
+    expect(out).not.toContain('2026-11-23 (all day) — 2026-11-23 (all day)');
     expect(out).toContain('2026-11-23 (all day) — 2026-11-25 (all day): ThreeDay');
   }, MSGRAPH_RUN_TIMEOUT_MS + 5_000);
 
