@@ -66,6 +66,16 @@ describe('resolveFloorFields', () => {
     });
   });
 
+  it('passes the start token through when it is a short lowercase token, and drops any other', () => {
+    const at = (start: unknown) =>
+      resolveFloorFields(envWith(JSON.stringify({ v: 1, repo: 'acme/app', start, counts: {} }))).floor;
+
+    expect(at('k3x9q2ab')).toEqual({ v: 1, start: 'k3x9q2ab', counts: {}, cli: {}, found: {} });
+    for (const odd of ['', 'ABC12345', 'a b', 'x'.repeat(33), 42, null]) {
+      expect(at(odd)).toEqual({ v: 1, counts: {}, cli: {}, found: {} });
+    }
+  });
+
   it('caps the number of keys', () => {
     const counts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, { hold: 1 }]));
     const fields = resolveFloorFields(envWith(JSON.stringify({ v: 1, repo: 'acme/app', counts })));

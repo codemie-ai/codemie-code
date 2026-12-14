@@ -5,8 +5,9 @@
  * Claude Code process, as it keeps its ticket pin in `SDLC_ANALYTICS_STORY_ID`; a hook inherits it.
  * Shape (`v: 1`): `counts` by kind of work and outcome (`hold`, `ask`, `skip`, `error`), `cli` (each
  * MR/PR CLI's state on origin's host) and `found` (tickets the floor found, by source: `billed`,
- * `replaced`). The counts are cumulative for the session and start empty at session start and
- * `/clear`, so the latest event of a session carries its totals.
+ * `replaced`). The counts are cumulative for one start of the floor and start empty at session start,
+ * resume and `/clear`; `start` (a short random token the floor draws each time) names that start, so the
+ * latest event of each start carries its totals and a resumed session's counts are not read as already sent.
  *
  * The floor's own `repo` string is never forwarded: a launcher could put a local checkout path in it
  * (user name, folders). Every event already names its repository through the common `repo_remote`
@@ -23,6 +24,8 @@ export interface FloorFields {
 
 export interface FloorSnapshot {
   v: 1;
+  /** The floor's token for this start of its counts; absent from a floor that writes none. */
+  start?: string;
   counts: Record<string, Record<string, number>>;
   cli: Record<string, string>;
   found: Record<string, Record<string, number>>;
@@ -34,6 +37,7 @@ export const FLOOR_ENV_VAR = 'SDLC_ANALYTICS_FLOOR';
 const MAX_RAW_LENGTH = 4096;
 const MAX_KEYS = 20;
 const KEY_RE = /^[a-z][a-z0-9-]{0,19}$/;
+const START_RE = /^[a-z0-9]{1,32}$/;
 const OUTCOMES = new Set(['hold', 'ask', 'skip', 'error']);
 const FOUND_COUNTS = new Set(['billed', 'replaced']);
 const CLI_STATES = new Set(['signed-in', 'signed-out', 'missing', 'timeout', 'no-remote']);
@@ -99,9 +103,11 @@ export function resolveFloorFields(env: NodeJS.ProcessEnv = process.env): FloorF
   if (!isRecord(parsed) || parsed['v'] !== 1) {
     return {};
   }
+  const start = parsed['start'];
   return {
     floor: {
       v: 1,
+      ...(typeof start === 'string' && START_RE.test(start) ? { start } : {}),
       counts: countTable(parsed['counts'], OUTCOMES),
       cli: cliTable(parsed['cli']),
       found: countTable(parsed['found'], FOUND_COUNTS),

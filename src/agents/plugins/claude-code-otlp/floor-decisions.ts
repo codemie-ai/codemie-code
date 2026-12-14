@@ -8,6 +8,12 @@
  * ask or skip, and one `agent.floor.cli` record (`cli`) per session once the floor knows the MR/PR CLI
  * state. The hook time is the record's timestamp: the first hook that sees a decision reports it.
  *
+ * The floor's counts start again at every start of the floor (a resumed session runs in a new process,
+ * and `/clear` empties them), so they can come back at or above what was sent. The floor names each
+ * start with its `start` token: a token other than the cursor's starts every count from zero, while the
+ * occurrence numbers go on, so a record keeps its id within a start and never takes an earlier one's.
+ * A floor that writes no token is diffed as before, a count below the one last seen being a new start.
+ *
  * The cursor, `~/.codemie/analytics/state/<sessionId>.floor.json`, sits beside (and independent of) the
  * transcript parse state and is saved only after the batch was accepted, as the Cowork cursor is. It
  * takes no lock: two hooks that read the same cursor send the same occurrences, and the record's id is
@@ -33,6 +39,8 @@ interface FloorCursor {
   /** Per `<kind>:<outcome>`: the floor's count last seen, and the occurrences sent so far. */
   decisions: Record<string, { seen: number; sent: number }>;
   cliSent: boolean;
+  /** The floor's `start` token the `seen` counts belong to; absent until a floor wrote one. */
+  start?: string;
 }
 
 export interface FloorDecisionCheck {
@@ -75,6 +83,9 @@ async function loadFloorCursor(sessionId: string): Promise<FloorCursor> {
     }
   }
   cursor.cliSent = parsed['cliSent'] === true;
+  if (typeof parsed['start'] === 'string') {
+    cursor.start = parsed['start'];
+  }
   return cursor;
 }
 
@@ -101,7 +112,16 @@ export async function openFloorDecisionCheck(
   }
   try {
     const cursor = await loadFloorCursor(sessionId);
-    const next: FloorCursor = { decisions: { ...cursor.decisions }, cliSent: cursor.cliSent };
+    // Another start of the floor: none of its counts was seen yet. A cursor with no token takes the floor's over.
+    const restarted = floor.start !== undefined && cursor.start !== undefined && floor.start !== cursor.start;
+    const seenBefore = (key: string) => (restarted ? 0 : (cursor.decisions[key]?.seen ?? 0));
+    const next: FloorCursor = {
+      decisions: Object.fromEntries(
+        Object.entries(cursor.decisions).map(([key, entry]) => [key, { seen: seenBefore(key), sent: entry.sent }])
+      ),
+      cliSent: cursor.cliSent,
+      ...((floor.start ?? cursor.start) !== undefined ? { start: floor.start ?? cursor.start } : {}),
+    };
     const events: Record<string, unknown>[] = [];
 
     for (const [kind, row] of Object.entries(floor.counts)) {
@@ -111,14 +131,15 @@ export async function openFloorDecisionCheck(
           continue;
         }
         const key = `${kind}:${outcome}`;
-        const last = cursor.decisions[key] ?? { seen: 0, sent: 0 };
-        // A count below the one last seen: the floor started its counts again (a new start of the session).
-        const base = count >= last.seen ? last.seen : 0;
+        const sent = cursor.decisions[key]?.sent ?? 0;
+        const seen = seenBefore(key);
+        // A count below the one last seen: the floor started its counts again (a floor that writes no token).
+        const base = count >= seen ? seen : 0;
         const added = Math.min(count - base, MAX_RECORDS_PER_CHECK - events.length);
         for (let i = 1; i <= added; i++) {
-          events.push({ type: FLOOR_DECISION_EVENT_TYPE, session_id: sessionId, kind, outcome, occurrence: last.sent + i });
+          events.push({ type: FLOOR_DECISION_EVENT_TYPE, session_id: sessionId, kind, outcome, occurrence: sent + i });
         }
-        next.decisions[key] = { seen: base + added, sent: last.sent + added };
+        next.decisions[key] = { seen: base + added, sent: sent + added };
       }
     }
 
@@ -128,6 +149,10 @@ export async function openFloorDecisionCheck(
     }
 
     if (events.length === 0) {
+      // Nothing to send, so nothing waits on a send: a new token (or zeroed counts) is kept at once.
+      if (next.start !== cursor.start) {
+        await saveFloorCursor(sessionId, next);
+      }
       return EMPTY_CHECK;
     }
     return {

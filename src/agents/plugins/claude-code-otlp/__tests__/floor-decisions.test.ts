@@ -86,6 +86,44 @@ describe('openFloorDecisionCheck', () => {
     expect(await check(floorEnv({ counts: { flows: { hold: 1 } } }))).toEqual([decision('flows', 'hold', 3)]);
   });
 
+  // A resumed session runs in a new process: the floor starts its counts again with a new start token, and
+  // they can already be back at (or past) what was sent, so a falling count alone does not show the restart.
+  it('sends the decisions of a new start of the floor even when its counts are not below the ones sent', async () => {
+    await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }));
+
+    expect(await check(floorEnv({ start: 'bbbb2222', counts: { flows: { hold: 3 } } }))).toEqual([
+      decision('flows', 'hold', 3),
+      decision('flows', 'hold', 4),
+      decision('flows', 'hold', 5),
+    ]);
+  });
+
+  it('sends the decisions of a new start of the floor for a kind the earlier start had at the same count', async () => {
+    await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 1 }, prompts: { ask: 1 } } }));
+
+    expect(await check(floorEnv({ start: 'bbbb2222', counts: { prompts: { ask: 1 } } }))).toEqual([
+      decision('prompts', 'ask', 2),
+    ]);
+  });
+
+  it('diffs within one start of the floor as before', async () => {
+    await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }));
+
+    expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 3 } } }))).toEqual([
+      decision('flows', 'hold', 3),
+    ]);
+    expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 3 } } }))).toEqual([]);
+  });
+
+  it('takes the start token over from a cursor written before the floor sent one, without sending again', async () => {
+    await check(floorEnv({ counts: { flows: { hold: 2 } } }));
+
+    expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }))).toEqual([]);
+    expect(await check(floorEnv({ start: 'bbbb2222', counts: { flows: { hold: 1 } } }))).toEqual([
+      decision('flows', 'hold', 3),
+    ]);
+  });
+
   it('caps the records of one check and sends the rest with the next one', async () => {
     const first = await check(floorEnv({ counts: { flows: { hold: 120 } } }));
     const second = await check(floorEnv({ counts: { flows: { hold: 120 } } }));
