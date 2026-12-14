@@ -82,7 +82,7 @@ With reduction off, `event_id` is unchanged. With reduction on, the content part
 
 ## Decisions
 
-- D10: The project choice is saved in `.codemie/codemie-cli.config.json`, and only "on" is offered at project level. — user, answers AR-2
+- D10: The project choice is saved in `.codemie/codemie-cli.config.json`, and only "on" is offered at project level. Setup's Off removes the project's `promptReduction` key and never writes `false`, so a committed file cannot turn reduction off for the team. — user, answers AR-2
 - D11: Placeholders are unbracketed `REDACTED:<KIND>`.
 - The setup step is a new step in the general `codemie setup` flow for every provider, over adding it to the subscription providers' step only. — user
 - Envelope identifiers are kept unchanged: session id, event id, timestamp, schema version, platform, client version, CodeMie project name, entrypoint, story marker, prompt source, `analytics_reduction`, and their native OTLP names (`session.id`, `event.name`, `event.timestamp`, `service.name`, `service.version`). This is chosen over redacting them. — user

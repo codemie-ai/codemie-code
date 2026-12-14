@@ -9,8 +9,10 @@ const writeGlobalReductionFlag = vi.fn();
 const addOptedInProject = vi.fn();
 const readOptedInProjects = vi.fn();
 const removeOptedInProject = vi.fn();
+const removeProjectReductionFlag = vi.fn();
 vi.mock('../../../utils/analytics-reduction-setting.js', () => ({
   readReductionFlag, writeProjectReductionFlag, writeGlobalReductionFlag, addOptedInProject, readOptedInProjects, removeOptedInProject,
+  removeProjectReductionFlag,
 }));
 const isProtobuf = vi.fn();
 vi.mock('../proxy/connectors/claude-code-otlp.js', () => ({ isClaudeCodeOtlpOnProtobuf: isProtobuf }));
@@ -94,16 +96,17 @@ describe('runAnalyticsReductionStep', () => {
     expect(out).not.toContain('old-project');
   });
 
-  it('Off with global off and this project on turns the project flag off and drops it from the opted-in list', async () => {
+  it('Off with global off and this project on removes the project setting (never a committed false) and drops it from the opted-in list', async () => {
     readReductionFlag.mockImplementation(async (file: string) => (file.includes('.codemie') && !file.includes('/home') ? 'on' : 'off'));
     readReductionFlag.mockResolvedValueOnce('off').mockResolvedValueOnce('on');
     prompt.mockResolvedValueOnce({ reduction: 'off' });
     await runAnalyticsReductionStep();
     expect(writeGlobalReductionFlag).not.toHaveBeenCalled();
-    expect(writeProjectReductionFlag).toHaveBeenCalledTimes(1);
-    const [dir, on] = writeProjectReductionFlag.mock.calls[0] as [string, boolean];
-    expect(on).toBe(false);
+    expect(writeProjectReductionFlag).not.toHaveBeenCalled();
+    expect(removeProjectReductionFlag).toHaveBeenCalledTimes(1);
+    const [dir] = removeProjectReductionFlag.mock.calls[0] as [string];
     expect(removeOptedInProject).toHaveBeenCalledWith(dir);
+    expect(out).toContain('Removed the setting');
     expect(out).toContain('Turned off for');
   });
 
@@ -112,6 +115,7 @@ describe('runAnalyticsReductionStep', () => {
     await runAnalyticsReductionStep();
     expect(writeGlobalReductionFlag).not.toHaveBeenCalled();
     expect(writeProjectReductionFlag).not.toHaveBeenCalled();
+    expect(removeProjectReductionFlag).not.toHaveBeenCalled();
     expect(removeOptedInProject).not.toHaveBeenCalled();
     expect(out).toContain('Already off');
   });

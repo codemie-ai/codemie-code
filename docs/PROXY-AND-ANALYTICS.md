@@ -159,7 +159,7 @@ Look-alikes are not kept: `/usr/bin/node`, `#fff` and `# Plan` are not read as a
 - *Off*, *On for all projects*, or *On for this project only (<project>)*.
 - With "all projects" already on you can *Keep on*, turn it *Off*, or choose *Turn off globally, on for the current project only*.
 - "On for this project only" saves the flag in `.codemie/codemie-cli.config.json`; commit it to apply it to your team. Repositories that ignore `.codemie` need that file force-added.
-- *Off* turns off the current project too, and lists any other project that stays on.
+- *Off* turns off the current project too, and lists any other project that stays on. For the project it removes `promptReduction` from `.codemie/codemie-cli.config.json` rather than writing `false`, so a committed file never turns reduction off for the rest of the team; commit the change only if the team agrees.
 
 You can also set `analytics.promptReduction` yourself; see [CONFIGURATION.md](CONFIGURATION.md#analytics-privacy-prompt-reduction). Reduction is on if the global **or** the project setting is on.
 

@@ -108,9 +108,31 @@ async function writeFlag(file: string, value: boolean): Promise<void> {
   await writeFileAtomic(file, JSON.stringify(next, null, indent) + trailing);
 }
 
-/** Turns reduction on (default) or off (explicit `false`) for one project; touches only `analytics.promptReduction`. */
-export async function writeProjectReductionFlag(projectDir: string, on: boolean = true): Promise<void> {
-  await writeFlag(projectConfigFile(projectDir), on);
+/** Turns reduction on for one project; touches only `analytics.promptReduction`. Off is `removeProjectReductionFlag`. */
+export async function writeProjectReductionFlag(projectDir: string): Promise<void> {
+  await writeFlag(projectConfigFile(projectDir), true);
+}
+
+/**
+ * Removes `analytics.promptReduction` from one project's config (and `analytics` when that leaves it empty), keeping
+ * every other key, the indentation and the trailing newline; a missing file or key changes nothing. The project config
+ * is often committed for the whole team, so turning a project off never writes `false` into it: the global setting
+ * applies again. An unreadable file is left untouched and an error thrown.
+ */
+export async function removeProjectReductionFlag(projectDir: string): Promise<void> {
+  const file = projectConfigFile(projectDir);
+  const parsed = await readConfigObject(file);
+  if (parsed.kind === 'missing') return;
+  if (parsed.kind === 'unreadable') {
+    throw new ConfigurationError(`Config file at ${file} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
+  }
+  const analytics = parsed.value['analytics'];
+  if (!isRecord(analytics) || !('promptReduction' in analytics)) return;
+  const { promptReduction: _removed, ...restAnalytics } = analytics;
+  const { analytics: _analytics, ...rest } = parsed.value;
+  const next = Object.keys(restAnalytics).length > 0 ? { ...parsed.value, analytics: restAnalytics } : rest;
+  const trailing = /\r?\n$/.test(parsed.raw) ? '\n' : '';
+  await writeFileAtomic(file, JSON.stringify(next, null, detectIndent(parsed.raw)) + trailing);
 }
 
 /** Sets reduction on or off globally (off stores an explicit `false`). */

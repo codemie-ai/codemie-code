@@ -222,12 +222,30 @@ describe('analytics reduction setting', () => {
       expect(await fs.readFile(f, 'utf-8')).toBe('<<<<<<<');
     });
 
-    it('turns a project flag off with an explicit false and keeps every other key', async () => {
-      const { readReductionFlag, writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
-      const file = await put(path.join(project, CONFIG), JSON.stringify({ version: 2, profiles: {}, analytics: { promptReduction: true } }));
-      await writeProjectReductionFlag(project, false);
+    it('turns a project flag off by removing it, never writing false, and keeps every other key and the format', async () => {
+      const { readReductionFlag, removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), JSON.stringify({ version: 2, profiles: {}, analytics: { promptReduction: true } }, null, 4) + '\n');
+      await removeProjectReductionFlag(project);
       expect(await readReductionFlag(file)).toBe('off');
-      expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toMatchObject({ version: 2, analytics: { promptReduction: false } });
+      const raw = await fs.readFile(file, 'utf-8');
+      expect(raw).toBe(JSON.stringify({ version: 2, profiles: {} }, null, 4) + '\n');
+      expect(raw).not.toContain('promptReduction');
+    });
+
+    it('keeps other analytics keys when removing the project flag, and changes nothing without one', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), JSON.stringify({ analytics: { promptReduction: true, other: 1 } }));
+      await removeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ analytics: { other: 1 } });
+      await removeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ analytics: { other: 1 } });
+    });
+
+    it('does not destroy an unreadable project config when removing the flag', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{broken');
+      await expect(removeProjectReductionFlag(project)).rejects.toThrow();
+      expect(await fs.readFile(file, 'utf-8')).toBe('{broken');
     });
 
     it('rejects a relative path', async () => {

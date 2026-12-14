@@ -26,6 +26,7 @@ import {
   readOptedInProjects,
   readReductionFlag,
   removeOptedInProject,
+  removeProjectReductionFlag,
   writeGlobalReductionFlag,
   writeProjectReductionFlag,
 } from '../../utils/analytics-reduction-setting.js';
@@ -624,12 +625,13 @@ async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgre
     console.log(chalk.green('✓ Turned off for all projects'));
   }
   if (ctx.projectState === 'on' && !ctx.projectIsGlobal) {
-    await writeProjectReductionFlag(ctx.projectDir, false);
+    // The project config is often committed: the setting is removed, never set to false for the whole team.
+    await removeProjectReductionFlag(ctx.projectDir);
     progress.flagWritten = true;
     progress.flagTurnedOff = true;
     await removeOptedInProject(ctx.projectDir);
     console.log(chalk.green(`✓ Turned off for ${ctx.projectName}`));
-    console.log(chalk.dim('  Saved in .codemie/codemie-cli.config.json'));
+    console.log(chalk.dim('  Removed the setting from .codemie/codemie-cli.config.json'));
   } else if (ctx.projectState === 'unreadable' && !ctx.projectIsGlobal) {
     // An unreadable file is treated as on by every reader, so it is not "already off".
     console.log(chalk.yellow(`! The project config (${ctx.projectConfig}) is not valid JSON, so prompts stay hidden.`));
