@@ -767,6 +767,11 @@ describe('ProxyCheck', () => {
     expect((await new ProxyCheck().run()).success).toBe(true);
     h.composeMock.mockResolvedValue({ sections: [{ id: 'auth', status: 'error', message: 'e' }], nothingConnected: false });
     expect((await new ProxyCheck().run()).success).toBe(false);
+    h.composeMock.mockResolvedValue({
+      sections: [{ id: 'daemon', status: 'error', message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: [proxy-daemon] Invalid --port value: abc. Log: /l' }],
+      nothingConnected: false,
+    });
+    expect((await new ProxyCheck().run()).success).toBe(false);
   });
 
   it('reports a single info line when nothing is connected', async () => {

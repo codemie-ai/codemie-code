@@ -796,6 +796,12 @@ export interface CollectionPolicy {
    * the event's project is resolved as for any hook.
    */
   eventProject?(): string;
+  /**
+   * What an enforced event does when the analytics intake did not take its batch: `'block'` stops the prompt or the
+   * tool call, `'pass'` lets it go on with the event dropped. The mode's answer, chosen at the hook's entry with the
+   * policy. Absent means `'block'`.
+   */
+  onBatchNotTaken?(): 'block' | 'pass';
 }
 
 export interface OtlpAdapterDeps {

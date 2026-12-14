@@ -44,7 +44,7 @@ The dashboard reads every AI session CodeMie has tracked — Claude Code, Codex,
 
 Discovered sessions that CodeMie did not launch are **excluded by default**; see [Session provenance](#session-provenance).
 
-**Which CodeMie sessions the report and the export include.** Every tracked session record under `~/.codemie/sessions/` is read: a live `<id>.json`, a delivered `completed_<id>.json`, and each `/clear` [generation](#terms) `completed_<id>-<gen>.json` as its own session. A session is counted once it has recorded at least one metric delta (a turn, a tool call or a file change) — still running, completed, or completed but not yet delivered to CodeMie alike; a session with no delta yet is left out unless its transcript carries token cost. `--export json` writes the same sessions as the HTML report. A [stranded session](#terms) shows as running until the next CodeMie start finalizes it.
+**Which CodeMie sessions the report and the export include.** Every tracked session record under `~/.codemie/sessions/` is read: a live `<id>.json`, a delivered `completed_<id>.json`, and each `/clear` [generation](#terms) `completed_<id>-<gen>.json` as its own session. A session is counted once it has recorded at least one metric delta (a turn, a tool call or a file change) — still running, completed, or completed but not yet delivered to CodeMie alike; a session with no delta yet is left out unless its transcript carries token cost. `--export json` writes the same sessions as the HTML report. A [stranded session](#terms) shows as running until the next CodeMie start finalizes it. A `~/.codemie/sessions/` that does not exist reads as no sessions; one that cannot be listed (`EACCES`, not a folder) fails the report with that error and exits 1.
 
 ---
 
@@ -643,6 +643,11 @@ redacted:
 <ISO> fail <setup|export|send> <redacted detail>
 ```
 
+A run whose sync email differs from the one the email marker holds also logs, once, before
+its targets' lines, `<ISO> warn sync email changed from <old> to <new>: the sessions of the
+lookback go out under <new> too`; `status` reads no outcome from it and prints the same sentence
+while the email it resolves now differs from the one of the last delivery.
+
 `setup` covers missing/invalid settings and identity errors; `export` covers a report-build
 failure or the 70 MB ceiling (the detail carries the size) — when the other part of the run
 was delivered, the detail carries `(sent …)`; `send` covers any other webhook
@@ -694,6 +699,7 @@ All paths resolve via `getCodemiePath()` under `~/.codemie`:
 | Settings (webhook, git target, run time, lookback, policy) | `analytics-sync.json` (mode `600`, re-applied on every write); after an uninstall the OS refused, `taskName` / `taskNames` alone — the names of the jobs left or not checked |
 | Last-sent marker (webhook) | `analytics-last-sent` (ISO timestamp; a collector-written marker is honoured as-is) |
 | Last-sent marker (git) | `analytics-last-sent-git` (ISO timestamp; tracked independently of the webhook marker) |
+| Email marker | `analytics-sync-email` (mode `600`; the sync email of the last delivery; one per machine, written after the run's first delivery; kept by `uninstall`) |
 | Git working copy | `analytics-sync-repo` (one shared shallow clone of the configured `--git-repo`, refreshed/re-cloned each run; removed and re-cloned if its remote no longer matches the settings, or by install when a test push fails) |
 | Run log | `logs/analytics-sync.log` (log directory mode `700`, log file mode `600`) |
 | macOS launchd stdout/stderr | `logs/analytics-sync.launchd.log` (kept apart from the run log so each run writes its outcome line once) |

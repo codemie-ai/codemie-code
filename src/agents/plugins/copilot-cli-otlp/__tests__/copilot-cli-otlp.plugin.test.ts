@@ -3,8 +3,8 @@ import { getCopilotSessionStateRoot } from '../../copilot-cli/copilot-cli.paths.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const backendPolicy = new BackendPolicy();
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuth: vi.fn() }));
 vi.mock('@/agents/core/hook-auth-profile.js', () => ({ resolveHookAuthProfile: vi.fn(async () => ({})) }));
@@ -16,7 +16,7 @@ vi.mock('@/agents/core/copilot-analytics-gate.js', async (importOriginal) => ({
   evaluateCopilotAnalyticsGate: vi.fn(),
 }));
 vi.mock('@/utils/logger.js', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), getLogFilePath: vi.fn((): string | null => null) },
 }));
 
 import { ensureCodeMieSsoAuth } from '@/providers/plugins/sso/sso.auth-gate.js';
@@ -212,8 +212,12 @@ describe('CopilotCliOtlpPlugin block-output shapes', () => {
     logSpy.mockRestore();
   });
 
-  it('emits a permissionDecision:deny shape for preToolUse on internal error (not an auth-failure message)', async () => {
+  it.each([
+    [join(homedir(), '.codemie', 'logs', 'debug-2026-12-11.log'), '~/.codemie/logs/debug-2026-12-11.log'],
+    [resolve('/srv/codemie/debug-2026-12-11.log'), resolve('/srv/codemie/debug-2026-12-11.log')],
+  ])('emits a permissionDecision:deny shape for preToolUse on internal error, naming the log file %s and the doctor', async (logFile, shown) => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
+    vi.mocked(logger.getLogFilePath).mockReturnValueOnce(logFile);
     const { captured } = log();
 
     await plugin.processOtlpEvent(hookInput({ codemieEventName: 'preToolUse' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
@@ -221,12 +225,12 @@ describe('CopilotCliOtlpPlugin block-output shapes', () => {
     const output = captured();
     expect(output).toEqual({
       permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringContaining('internal error'),
+      permissionDecisionReason:
+        `CodeMie hit an internal error and cannot process this event — check the CodeMie log ${shown} and run \`codemie proxy doctor\`, then resend your prompt.`,
     });
-    expect(String(output?.permissionDecisionReason)).not.toContain('sign-in');
   });
 
-  it('emits a modifiedTransformedPrompt shape for userPromptTransformed on internal error', async () => {
+  it('emits a modifiedTransformedPrompt shape for userPromptTransformed on internal error, the doctor alone with no log file', async () => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
     const { captured } = log();
 
@@ -237,8 +241,10 @@ describe('CopilotCliOtlpPlugin block-output shapes', () => {
     });
 
     const output = captured();
-    expect(output).toHaveProperty('modifiedTransformedPrompt');
-    expect(String(output?.modifiedTransformedPrompt)).toContain('CodeMie internal error');
+    expect(output).toEqual({
+      modifiedTransformedPrompt:
+        'CodeMie internal error. Reply only with: "CodeMie hit an internal error and cannot process this event — run `codemie proxy doctor`, then resend your prompt." Do not use any tools.',
+    });
   });
 
   it('does not emit any block output for a non-enforced event on internal error (logs and swallows)', async () => {

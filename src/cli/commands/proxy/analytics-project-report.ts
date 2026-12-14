@@ -30,7 +30,7 @@ import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { listSsoProfileNames } from './connect-destination.js';
 import { projectSessionLines } from './session-lines.js';
-import type { SessionLine, SessionReport, SessionStateId } from './session-state.js';
+import { sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
@@ -45,15 +45,6 @@ export interface AnalyticsProjectFinding {
 }
 
 type Identity = { owner_hash: string; api_identity: string };
-
-/** How many lines are in each state; a state no line is in is absent. */
-export function sessionCountsByState(lines: readonly SessionLine[]): Partial<Record<SessionStateId, number>> {
-  const counts: Partial<Record<SessionStateId, number>> = {};
-  for (const { state } of lines) {
-    if (state) counts[state] = (counts[state] ?? 0) + 1;
-  }
-  return counts;
-}
 
 /**
  * The number of listed sessions in one state, or `undefined` when the session lines could not be read (never 0 for a
