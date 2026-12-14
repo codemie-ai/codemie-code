@@ -53,6 +53,7 @@ function makeDeps(overrides: Partial<StatusDeps> = {}): Harness {
     readSettingsRaw: async () => null,
     readLog: async () => null,
     readMarker: async () => null,
+    reductionStatus: async () => 'off globally',
     readEmailMarker: async () => null,
     resolveIdentity: async () => 'new@example.com',
     now: () => NOW,
