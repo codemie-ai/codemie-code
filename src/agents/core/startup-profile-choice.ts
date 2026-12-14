@@ -53,7 +53,7 @@ export async function chooseStartupProfile(
   const localNames = localRows.map(row => sanitizeDisplayText(row.name)).join(', ');
   const message =
     `Local profile(s) available in this project: ${localNames}. ` +
-    `The global profile is "${sanitizeDisplayText(globalName)}"; a local active profile in this project may take precedence.`;
+    `The global profile is "${sanitizeDisplayText(globalName)}"; a local profile in this project may be used instead.`;
   const writeStderr = deps.writeStderr ?? ((text: string) => { process.stderr.write(text); });
   try {
     writeStderr(chalk.yellow(`⚠️  ${message}`) + '\n');
