@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { renderHint } from '../hint.js';
+import { renderHint, shellArg } from '../hint.js';
 
 describe('renderHint', () => {
   it('renders the command variant', () => {
@@ -20,5 +20,20 @@ describe('renderHint', () => {
 
   it('returns the reason unchanged when there is no command or action', () => {
     expect(renderHint({ reason: 'Nothing to do' })).toBe('Nothing to do');
+  });
+});
+
+describe('shellArg', () => {
+  it('prints a plain value as is on every platform', () => {
+    expect(shellArg('https://host.example/path', 'linux')).toBe('https://host.example/path');
+    expect(shellArg('https://host.example/path', 'win32')).toBe('https://host.example/path');
+  });
+
+  it('single-quotes a value with metacharacters on POSIX, closing and reopening around an embedded quote', () => {
+    expect(shellArg("https://h.example/a b?x=1&y='z'", 'darwin')).toBe(`'https://h.example/a b?x=1&y='\\''z'\\'''`);
+  });
+
+  it('double-quotes a value with metacharacters on Windows, doubling an embedded double quote', () => {
+    expect(shellArg('https://h.example/a b?x=1&y="z"', 'win32')).toBe('"https://h.example/a b?x=1&y=""z"""');
   });
 });

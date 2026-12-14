@@ -210,6 +210,35 @@ describe('projectSessionLines', () => {
     expect(line.action).toContain('deleted 30m after');
   });
 
+  it('a hold for another destination the session record names gives that environment\'s sign-in, not the deletion notice', async () => {
+    const { projectSessionLines, renderSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await writeFile(join(base, 'proxy-held.destination.json'), JSON.stringify(OTHER));
+    await pending('proxy-held', spoolSegment(OTHER));
+    const report = await projectSessionLines();
+    const [line] = report.lines;
+    expect(line).toMatchObject({
+      state: 'not_sent',
+      reason: 'other_destination',
+      command: `codemie profile login --url ${OTHER.environmentUrl}`,
+      environment: OTHER.environmentUrl,
+    });
+    expect(line.action).toBeUndefined();
+    expect(line.environmentIsCurrent).toBeUndefined();
+    expect(renderSessionLines(report, { doctor: false })[0]).toContain(`Not sent yet — run: codemie profile login --url ${OTHER.environmentUrl}`);
+    expect(renderSessionLines(report, { doctor: true })[0]).toContain('sent by a CodeMie launch or proxy of that destination once signed in as its owner');
+  });
+
+  it('a session held under an earlier destination and the stored one shows the stored destination\'s sign-in', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('both-holds', spoolSegment(OTHER));
+    await pending('both-holds', spoolSegment(STORED));
+    const report = await projectSessionLines();
+    expect(report.lines).toHaveLength(1);
+    expect(report.lines[0]).toMatchObject({ state: 'waiting_login', command: `codemie profile login --url ${STORED.loginUrl}` });
+  });
+
   it('a pending entry bound to a login fingerprint keeps the connect command', async () => {
     const { projectSessionLines, renderSessionLines } = await mod();
     await storeDestination();

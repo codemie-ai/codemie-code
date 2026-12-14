@@ -18,7 +18,9 @@ import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spoo
 import { NO_DESTINATION_HOLD, isSpoolSegmentBinding, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isOlderVersionDaemon, readDaemonStatus } from './daemon-manager.js';
-import { isoTime, sessionState, type SessionFacts, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
+import { resolveLoginUrl } from '@/providers/core/login-url.js';
+import type { SessionAnalyticsDestination } from '@/providers/plugins/sso/proxy/proxy-types.js';
+import { isoTime, sessionState, type PendingBinding, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
 
 /** Text output prints at most this many session lines, then how many more there are. */
 export const SESSION_LINE_LIMIT = 50;
@@ -88,12 +90,52 @@ async function daemonFacts(): Promise<DaemonFacts> {
   }
 }
 
-function bindingOf(entry: { binding: string }, storedSegment: string | undefined): NonNullable<SessionFacts['pending']>['binding'] {
+type HeldEntry = PendingOwnerEntry & { binding: string };
+
+function bindingOf(
+  entry: { binding: string },
+  storedSegment: string | undefined,
+  record: SessionAnalyticsDestination | null
+): PendingBinding {
   if (entry.binding === fpDirName(NO_DESTINATION_HOLD)) return 'no_destination';
   if (storedSegment !== undefined && entry.binding === fpDirName(storedSegment)) return 'stored_segment';
-  // Only with a readable stored destination: an unreadable one must not mislabel its own segment as an earlier one.
-  if (storedSegment !== undefined && isSpoolSegmentBinding(entry.binding)) return 'earlier_destination';
-  return 'other';
+  // Only with a readable stored destination: an unreadable one must not mislabel its own segment as another one.
+  if (storedSegment === undefined || !isSpoolSegmentBinding(entry.binding)) return 'other';
+  // A proxy that holds a batch for its destination's owner records that destination for the session first: a segment
+  // the record names is that destination's (a running launch's session proxy sends it once signed in as its owner).
+  return record && entry.binding === fpDirName(spoolSegment(record)) ? 'other_destination' : 'earlier_destination';
+}
+
+/** Which binding a session with batches held under several shows: the one a step of the user releases first. */
+const BINDING_RANK: Record<PendingBinding, number> = {
+  stored_segment: 0,
+  no_destination: 1,
+  other: 2,
+  other_destination: 3,
+  earlier_destination: 4,
+};
+
+/** The session's held entry to report, with its binding: the best-ranked of them, the first in queue order on a tie. */
+function reportedHold(
+  entries: readonly HeldEntry[] | undefined,
+  storedSegment: string | undefined,
+  record: SessionAnalyticsDestination | null
+): { entry: HeldEntry; binding: PendingBinding } | undefined {
+  let best: { entry: HeldEntry; binding: PendingBinding } | undefined;
+  for (const entry of entries ?? []) {
+    const binding = bindingOf(entry, storedSegment, record);
+    if (!best || BINDING_RANK[binding] < BINDING_RANK[best.binding]) best = { entry, binding };
+  }
+  return best;
+}
+
+/** The login address of an environment, for `codemie profile login --url`; none for an address that is not a URL. */
+function loginUrlOf(environmentUrl: string): string | undefined {
+  try {
+    return resolveLoginUrl(environmentUrl.trim());
+  } catch {
+    return undefined;
+  }
 }
 
 /** A name read from a file: a non-blank string, else nothing (a damaged file may carry any JSON value). */
@@ -112,7 +154,7 @@ async function evidenceProject(key: string | undefined): Promise<string | undefi
 interface LineInputs {
   id: string;
   spool?: SpoolSession;
-  pending?: PendingOwnerEntry & { binding: string };
+  pending?: readonly HeldEntry[];
   stored?: StoredDestination;
   storedSegment?: string;
   identity: Identity | null;
@@ -126,15 +168,16 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const record = await readSessionDestination(id);
   const key = identity ? recordKey(identity.api_identity, identity.owner_hash, id) : undefined;
   const stopCode = facts?.holdReason === 'publication_stopped' && key ? await stopReason(key).catch(() => undefined) : undefined;
+  const hold = reportedHold(pending, storedSegment, record);
   const project =
-    named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(pending?.fields.project) ?? null;
+    named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(hold?.entry.fields.project) ?? null;
 
-  const pendingBinding = pending ? bindingOf(pending, storedSegment) : undefined;
+  const pendingBinding = hold?.binding;
   const atRoot = spool !== undefined && spool.segment === undefined;
   let environment: string | null = record?.environmentUrl ?? null;
   let environmentIsCurrent = false;
   // An earlier destination's environment is unknown without a record: never borrow the current one, root data or not.
-  const heldForEarlier = pendingBinding === 'earlier_destination';
+  const heldForEarlier = pendingBinding === 'earlier_destination' || pendingBinding === 'other_destination';
   if (!environment && stored && !heldForEarlier) {
     if (atRoot) {
       environment = stored.environmentUrl;
@@ -156,6 +199,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     hasUnsent: (facts?.unsentBytes ?? 0) > 0,
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
+    ...(pendingBinding === 'other_destination' && record && { otherLoginUrl: loginUrlOf(record.environmentUrl) }),
     heldRetentionMs: input.heldRetentionMs,
   });
   const lastDeliveryAt = (!input.olderDaemon && facts?.lastDeliveryAt !== undefined ? isoTime(facts.lastDeliveryAt) : undefined) ?? null;
@@ -206,8 +250,9 @@ async function collect(): Promise<SessionReport> {
     spoolSessions(),
     listPendingOwnerEntries(),
   ]);
-  const pending = new Map<string, PendingOwnerEntry & { binding: string }>();
-  for (const entry of entries) if (!pending.has(entry.session_id)) pending.set(entry.session_id, entry);
+  // Every held entry of a session: one held under several bindings reports the one the user can release first.
+  const pending = new Map<string, HeldEntry[]>();
+  for (const entry of entries) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
 
   const lines: SessionLine[] = [];
   const doctorDetails: Record<string, string> = {};

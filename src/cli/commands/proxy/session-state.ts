@@ -9,9 +9,16 @@ import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/pro
 /** The states a queued session can be in; a session with nothing unsent has none. */
 export type SessionStateId = 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent';
 
+/** The binding of a held batch as the session lines classify it. */
+export type PendingBinding = 'no_destination' | 'stored_segment' | 'other_destination' | 'earlier_destination' | 'other';
+
 /** What is known about one queued session, the input of {@link sessionState}. */
 export interface SessionFacts {
-  pending?: { binding: 'no_destination' | 'stored_segment' | 'earlier_destination' | 'other' };
+  /**
+   * Where a held batch is bound: `other_destination` is another destination's segment whose destination the session's
+   * record names (a session proxy's, or an earlier background destination's); `earlier_destination` is one no record names.
+   */
+  pending?: { binding: PendingBinding };
   holdReason?: HoldReason;
   stopCode?: StopReason; // undefined = marker unreadable
   endingDiscardReason?: string;
@@ -19,6 +26,7 @@ export interface SessionFacts {
   hasUnsent: boolean;
   project: string | null;
   storedLoginUrl?: string;
+  otherLoginUrl?: string; // the login address of an `other_destination` binding's environment
   heldRetentionMs?: number; // how long a held batch is kept before it is deleted
 }
 
@@ -151,9 +159,19 @@ export function sessionState(facts: SessionFacts): SessionVerdict {
     if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
       return { state: 'waiting_login', command: `codemie profile login --url ${shellArg(facts.storedLoginUrl)}` };
     }
+    const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+    // A session proxy of that destination (a running launch) or a later proxy of it sends the batch once signed in as its
+    // owner. Not counted as waiting for the current destination's login: that login does not release it.
+    if (facts.pending.binding === 'other_destination' && facts.otherLoginUrl) {
+      return {
+        state: 'not_sent',
+        reason: 'other_destination',
+        command: `codemie profile login --url ${shellArg(facts.otherLoginUrl)}`,
+        doctorDetail: `held for another destination's owner: sent by a CodeMie launch or proxy of that destination once signed in as its owner; deleted ${retention} after it was held otherwise`,
+      };
+    }
     // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
-    if (facts.pending.binding === 'earlier_destination') {
-      const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+    if (facts.pending.binding === 'earlier_destination' || facts.pending.binding === 'other_destination') {
       return {
         state: 'not_sent',
         reason: 'earlier_destination',

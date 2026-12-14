@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { HOLD_REASONS, DELIVERY_LOSS_REASONS, type HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 import { sessionState, type SessionFacts } from '../session-state.js';
+import { shellArg } from '@/utils/hint.js';
 
 const base: SessionFacts = { hasUnsent: true, project: 'proj' };
 const CONNECT = 'codemie proxy connect';
@@ -51,7 +52,22 @@ describe('sessionState', () => {
 
   it('pending, stored segment: a login address with a space or shell metacharacter is quoted as one word', () => {
     const v = sessionState({ ...base, pending: { binding: 'stored_segment' }, storedLoginUrl: "https://x.example/a b;c'd" });
-    expect(v.command).toBe(`codemie profile login --url 'https://x.example/a b;c'\\''d'`);
+    // Quoted for this platform's shell; the quoting itself is covered in hint.test.ts.
+    expect(v.command).toBe(`codemie profile login --url ${shellArg("https://x.example/a b;c'd")}`);
+    expect(v.command).not.toBe("codemie profile login --url https://x.example/a b;c'd");
+  });
+
+  it('pending, other destination: not sent, that environment\'s sign-in, the retention in the doctor detail', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other_destination' }, otherLoginUrl: 'https://o.example', heldRetentionMs: 86_400_000 });
+    expect(v).toMatchObject({ state: 'not_sent', reason: 'other_destination', command: 'codemie profile login --url https://o.example' });
+    expect(v.doctorDetail).toContain('deleted 24h after it was held otherwise');
+    expect(v.action).toBeUndefined();
+  });
+
+  it('pending, other destination without a login address reads as an earlier destination', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other_destination' }, heldRetentionMs: 86_400_000 });
+    expect(v).toMatchObject({ state: 'not_sent', reason: 'earlier_destination' });
+    expect(v.command).toBeUndefined();
   });
 
   it('pending, other binding keeps connect and carries no action', () => {

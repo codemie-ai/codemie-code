@@ -6,6 +6,7 @@
  * @group unit
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { shellArg } from '@/utils/hint.js';
 
 const mocks = vi.hoisted(() => ({
   coldStartTarget: vi.fn(),
@@ -257,7 +258,8 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: { ...STORED, loginUrl: 'https://codemie.example.com/\u001b[31mx' } });
     const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
-    expect(held?.fix?.command).toBe("codemie profile login --url 'https://codemie.example.com/[31mx'");
+    // Quoted for this platform's shell; the quoting itself is covered in hint.test.ts.
+    expect(held?.fix?.command).toBe(`codemie profile login --url ${shellArg('https://codemie.example.com/[31mx')}`);
   });
 
   it('sessions waiting for consent after a stored yes are pointed at resend, not at grant (AC9)', async () => {

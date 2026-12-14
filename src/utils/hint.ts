@@ -19,9 +19,12 @@ export function renderHint(advice: HintAdvice): string {
 const PLAIN_SHELL_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
 
 /**
- * One value as a single shell word for a printed, copy-pasteable command: as is when plain, else single-quoted
- * (an embedded `'` closed, escaped and reopened). A value read from a file may carry spaces or shell metacharacters.
+ * One value as a single shell word for a printed, copy-pasteable command: as is when plain, else quoted for the shell
+ * of the platform — single quotes on POSIX (an embedded `'` closed, escaped and reopened), double quotes on Windows,
+ * where cmd.exe keeps single quotes as part of the value (an embedded `"` doubled). A value read from a file may carry
+ * spaces or shell metacharacters.
  */
-export function shellArg(value: string): string {
-  return PLAIN_SHELL_WORD.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+export function shellArg(value: string, platform: NodeJS.Platform = process.platform): string {
+  if (PLAIN_SHELL_WORD.test(value)) return value;
+  return platform === 'win32' ? `"${value.replace(/"/g, '""')}"` : `'${value.replace(/'/g, `'\\''`)}'`;
 }
