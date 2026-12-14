@@ -1012,7 +1012,7 @@ The daemon and the record change inside one hold of that lock (`proxy-daemon.loc
 - Final sync operations complete
 - Force-drain keep-alive sockets, then close the HTTP server
 
-**Self-Healing (daemon mode)**: `ProxyWatcher` (`src/cli/commands/proxy/watcher.ts`) deep-checks the daemon every 30s via `/health`; on failure it restarts the proxy in-process on the same pinned port (up to 3 attempts) before giving up and recording `health: 'unhealthy'` in the daemon state file. See §9.1.
+**Self-Healing (daemon mode)**: `ProxyWatcher` (`src/cli/commands/proxy/watcher.ts`) deep-checks the daemon every 30s via `/health`; on failure it restarts the proxy in-process on the same pinned port (up to 3 attempts) before giving up and recording `health: 'unhealthy'` in the daemon state file. The daemon also records `health: 'unhealthy'` with a `healthReason` while an in-process restart runs (`the in-process restart is in progress`) and when one ends with no listener (`the in-process restart failed: …`); a successful start clears it. See §9.1.
 
 **Error Recovery**: Structured error responses
 
@@ -1184,18 +1184,28 @@ src/providers/plugins/sso/session/
    │   reads the daemon alive when its pid runs and started within 60 s of the
    │   state's `startedAt` (Windows: the pid alone), or, failing that start check,
    │   when the shallow `/health` on the state's port answers with that port and
-   │   the state's pid
+   │   the state's pid. On Windows a stop signals only a daemon its `/health`
+   │   proves, asked before each signal (5 s deadline): a pid that is not the
+   │   daemon is a stale state, cleared with no signal; one not proven (no
+   │   answer, or the port refusing while the state records a restart in
+   │   progress or a failed restart, or refusing after the SIGTERM) gets no
+   │   signal, keeps its state and makes the stop fail with an error naming the
+   │   pid and the cause; a hook repeats such a failure for 30 s from
+   │   `proxy-daemon-unproven.json` instead of asking again
    ├─ Start DesktopTelemetryRuntime, which also runs the Cowork event producer
    │   (§6.12.3); it takes sessions while Claude Desktop's applied config points at
    │   this daemon and finishes the ones it is collecting either way. A daemon started anew asks for the port the clients were connected
    │   with; the restart of a running daemon keeps the port that daemon holds. A
    │   daemon of an older CLI is replaced on its port by connect, start, restart
-   │   and a hook's cold start. A daemon whose state lacks the consent protocol
-   │   marker (`consentProtocol`), or has a lower one, counts as older even at
-   │   the same version
+   │   and a hook's cold start (on Windows only once its `/health` proves it; a
+   │   daemon not proven is not replaced and the command fails). A daemon whose
+   │   state lacks the consent protocol marker (`consentProtocol`), or has a
+   │   lower one, counts as older even at the same version
    ├─ Start ProxyWatcher: deep-checks /health every 30s, restarts the proxy
    │   in-process on the SAME pinned port (up to 3 attempts) on failure,
-   │   records health: 'unhealthy' in the state file if it gives up
+   │   records health: 'unhealthy' in the state file if it gives up (the
+   │   daemon also records it while a restart runs and when one leaves no
+   │   listener)
    └─ Register SIGTERM/SIGINT handlers that stop the watcher, telemetry
        runtime, and proxy, then delete the state file
 
@@ -1327,7 +1337,7 @@ src/providers/plugins/sso/session/
 
 **Problem**: Daemon restarts repeatedly / marked unhealthy
 **Diagnosis**: Check `ProxyWatcher` log lines and the daemon state file's `healthReason`
-**Solution**: After 3 failed restarts the watcher gives up rather than looping forever — investigate the underlying upstream/auth failure before forcing another daemon start
+**Solution**: After 3 failed restarts the watcher gives up rather than looping forever — investigate the underlying upstream/auth failure before forcing another daemon start. A `healthReason` of `the in-process restart failed: …` is written at the first restart that leaves no listener; on Windows such a daemon is not stopped by `proxy stop` / `restart` (its identity is not proven): end its `node.exe` in Task Manager or restart Windows, then run the command again
 
 **Problem**: Plugin error breaking proxy
 **Diagnosis**: Check logs for plugin name

@@ -100,11 +100,12 @@ async function closeStartLog(log: Awaited<ReturnType<typeof openStartLog>>): Pro
  * key of the state left behind, else the shared one, then points Claude Code's OTLP endpoint at it. Writes no
  * connection record. Its stderr goes to the start log; a start that does not come up writes the failed-start record
  * (naming the start log only when it was opened) and rethrows its own error. A start log that does not close changes
- * neither outcome: the failure is logged. Called under the daemon lock.
+ * neither outcome: the failure is logged. `unprovenPause` (the hook's start) is passed to the stop. Called under the
+ * daemon lock.
  */
-export async function spawnLocalDaemon(port: number): Promise<DaemonState> {
+export async function spawnLocalDaemon(port: number, { unprovenPause }: { unprovenPause?: boolean } = {}): Promise<DaemonState> {
   const gatewayKey = (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
-  await stopDaemon();
+  await stopDaemon({ unprovenPause });
   const log = await openStartLog();
   let state: DaemonState;
   try {
@@ -162,7 +163,7 @@ export async function ensureLocalOtlpProxy(stillLocal: () => Promise<boolean>): 
     }
     if (!(await stillLocal())) return;
     if (await startFailedRecently()) return;
-    await spawnLocalDaemon(await requestedDaemonPort());
+    await spawnLocalDaemon(await requestedDaemonPort(), { unprovenPause: true });
   });
 }
 

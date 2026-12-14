@@ -3,9 +3,9 @@
  * @group unit
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { tmpdir } from 'os';
+import os, { tmpdir } from 'os';
 import { join, basename } from 'path';
-import { writeFile, readFile, readdir, unlink, mkdir, rm, rmdir } from 'fs/promises';
+import { writeFile, readFile, readdir, unlink, mkdir, rm, rmdir, stat } from 'fs/promises';
 import { existsSync } from 'fs';
 import { createServer } from 'http';
 import type { AddressInfo } from 'net';
@@ -68,18 +68,40 @@ import {
   seedConnectionRecord,
   type DaemonState,
 } from '../daemon-manager.js';
-import { SHALLOW_TIMEOUT_MS } from '../health-check.js';
+import { STOP_IDENTITY_TIMEOUT_MS } from '../daemon-stop-identity.js';
+import { RESTART_IN_PROGRESS_REASON } from '../health-reasons.js';
+import { fetchProxyHealth, SHALLOW_TIMEOUT_MS } from '../health-check.js';
 
+/** `/health` answers that are no JSON body: a refused connection, no answer within the deadline, a 502, an HTML page. */
+const REFUSED = Symbol('refused');
+const NO_ANSWER = Symbol('no answer');
+const NOT_OK = Symbol('502');
+const NOT_JSON = Symbol('not JSON');
 /** What `/health` answers per port; a port missing here refuses the connection, as no proxy listens on it. */
 const healthAnswers = new Map<number, unknown>();
+/** Answers given first, one per request, before `healthAnswers`. */
+const healthQueue = new Map<number, unknown[]>();
 const healthRequests: string[] = [];
+/** `Date.now()` at each request. */
+const healthRequestedAt: number[] = [];
 const realFetch = globalThis.fetch;
 // Never a real request: a proxy on this machine (the user's daemon on 4001) must not answer a test
 vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
   healthRequests.push(String(url));
+  healthRequestedAt.push(Date.now());
   const port = Number(new URL(String(url)).port);
-  if (!healthAnswers.has(port)) throw new TypeError('fetch failed: ECONNREFUSED');
-  return new Response(JSON.stringify(healthAnswers.get(port)), { status: 200, headers: { 'content-type': 'application/json' } });
+  const queued = healthQueue.get(port);
+  const answer = queued?.length ? queued.shift() : healthAnswers.has(port) ? healthAnswers.get(port) : REFUSED;
+  // The shapes Node's `fetch` rejects with: a refused loopback connection, and the deadline's abort.
+  if (answer === REFUSED) {
+    throw Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error(`connect ECONNREFUSED 127.0.0.1:${port}`), { code: 'ECONNREFUSED' }),
+    });
+  }
+  if (answer === NO_ANSWER) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  if (answer === NOT_OK) return new Response('Bad Gateway', { status: 502 });
+  if (answer === NOT_JSON) return new Response('<html>a web app</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } });
 }));
 
 const actualProcesses = await vi.importActual<typeof import('../../../../utils/processes.js')>('../../../../utils/processes.js');
@@ -455,6 +477,463 @@ describe('stopDaemon', () => {
 
   it('answers true with no daemon state', async () => {
     await expect(stopDaemon()).resolves.toBe(true);
+  });
+});
+
+describe('stopDaemon on Windows', () => {
+  const PORT = 47125;
+  const OTHER_PORT = 47126;
+  const RECORD = join(tmpdir(), 'proxy-daemon-unproven.json');
+  const STATE: DaemonState = { ...SAMPLE_STATE, pid: 4242, port: PORT, version: '0.17.8' };
+  const PROVEN = { status: 'ok', port: PORT, pid: 4242 };
+  const NO_ANSWER_ERROR =
+    `Tool proxy-daemon failed: the process at pid 4242 could not be confirmed as the proxy daemon (no answer on port ${PORT} within 5 s), ` +
+    'so it was not stopped; if Task Manager shows it as node.exe running CodeMie, end it, else restart Windows; then run the command again';
+  const REFUSED_CAUSE = `port ${PORT} refuses connections and the daemon's state records a failed restart`;
+
+  beforeEach(() => {
+    setPlatform('win32');
+    healthAnswers.clear();
+    healthQueue.clear();
+    healthRequests.length = 0;
+    healthRequestedAt.length = 0;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    setPlatform(HOST_PLATFORM);
+    vi.restoreAllMocks();
+    vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    healthAnswers.clear();
+    healthQueue.clear();
+    for (const file of [DEFAULT_TEST_STATE_FILE, RECORD]) {
+      try { await unlink(file); } catch { /* ignore */ }
+    }
+  });
+
+  /** Pid 4242 answers `kill(pid, 0)` until one of `diesOn` was sent to it; SIGTERM / SIGKILL are recorded. */
+  function livePid(diesOn: string[] = ['SIGTERM', 'SIGKILL']): string[] {
+    const signals: string[] = [];
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        signals.push(signal);
+        return true;
+      }
+      if (signals.some(sent => diesOn.includes(sent))) throw killError('ESRCH');
+      return true;
+    });
+    return signals;
+  }
+
+  /** Runs the stop to its end, advancing the faked timers. */
+  async function runStop(options?: Parameters<typeof stopDaemon>[0]): Promise<{ result?: boolean; error?: Error }> {
+    let done = false;
+    const stopping = stopDaemon(options).finally(() => { done = true; });
+    stopping.catch(() => undefined);
+    while (!done) {
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    return stopping.then(result => ({ result }), (error: Error) => ({ error }));
+  }
+
+  async function arrange(state: Partial<DaemonState> & Record<string, unknown> = {}): Promise<void> {
+    await writeState({ ...STATE, ...state } as DaemonState, DEFAULT_TEST_STATE_FILE);
+  }
+
+  it('the pid and port answered: SIGTERM, true once the pid is gone, one request', async () => {
+    healthAnswers.set(PORT, PROVEN);
+    const signals = livePid();
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual(['SIGTERM']);
+    expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it.each([
+    ['0.16.4', ['SIGTERM']],
+    ['0.17.8', []],
+    [undefined, ['SIGTERM']],
+  ])('an answer with no pid over a state of version %s: signals %j', async (version, expected) => {
+    healthAnswers.set(PORT, { status: 'ok', port: PORT });
+    const signals = livePid();
+    await arrange({ version });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual(expected);
+    expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('a version that is not a string and an answer with no pid: no signal, true, the state removed', async () => {
+    healthAnswers.set(PORT, { status: 'ok', port: PORT });
+    const signals = livePid();
+    await arrange({ version: 42 });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('refused twice: no signal, true, the state removed, two requests 1500 ms apart', async () => {
+    const signals = livePid();
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+    expect(healthRequests).toHaveLength(2);
+    expect(healthRequestedAt[1] - healthRequestedAt[0]).toBe(1500);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('refused, then the pid and port answered: SIGTERM', async () => {
+    healthQueue.set(PORT, [REFUSED]);
+    healthAnswers.set(PORT, PROVEN);
+    const signals = livePid();
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual(['SIGTERM']);
+    expect(healthRequests).toHaveLength(2);
+    expect(healthRequestedAt[1] - healthRequestedAt[0]).toBe(1500);
+  });
+
+  it.each([
+    ['the in-process restart failed: x', REFUSED_CAUSE],
+    ['Proxy did not recover after 3 restart attempts. Run codemie proxy restart', REFUSED_CAUSE],
+    ['the in-process restart is in progress', `port ${PORT} refuses connections while the daemon's state records a restart in progress`],
+  ])('refused twice over a state whose healthReason is %j: the throw, no signal, the state kept, the record written', async (healthReason, cause) => {
+    const signals = livePid();
+    await arrange({ health: 'unhealthy', healthReason });
+
+    const { error } = await runStop();
+
+    expect(error?.message).toContain(`(${cause})`);
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+    expect(JSON.parse(await readFile(RECORD, 'utf-8'))).toMatchObject({ pid: 4242, port: PORT, startedAt: STATE.startedAt, cause });
+  });
+
+  /** The first `/health` of the stop runs `change` on the state file, then refuses as the stub does. */
+  function changeStateAtFirstAsk(change: () => Promise<void>): void {
+    const refuse = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementationOnce(async (url) => {
+      await change();
+      return refuse(url);
+    });
+  }
+
+  it('a restart mark written after the stop read the state, inside the first ask: the in-progress throw, no signal, the state kept, the record written', async () => {
+    changeStateAtFirstAsk(() => arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON }));
+    const signals = livePid();
+    await arrange();
+
+    const { error } = await runStop();
+
+    const cause = `port ${PORT} refuses connections while the daemon's state records a restart in progress`;
+    expect(error?.message).toContain(`(${cause})`);
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+    expect(JSON.parse(await readFile(RECORD, 'utf-8'))).toMatchObject({ pid: 4242, port: PORT, startedAt: STATE.startedAt, cause });
+  });
+
+  it.each([
+    ['another pid', { pid: 5151 }],
+    ['the same pid and another startedAt', { startedAt: '2020-01-01T00:00:00.000Z' }],
+  ])('the state rewritten during the asks with %s and the in-progress reason: no signal, true', async (_case, other) => {
+    changeStateAtFirstAsk(() => arrange({ ...other, health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON }));
+    const signals = livePid();
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+  });
+
+  it('the state file removed during the asks: no signal, true', async () => {
+    changeStateAtFirstAsk(() => unlink(DEFAULT_TEST_STATE_FILE));
+    const signals = livePid();
+    await arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+  });
+
+  it('the state begins with the in-progress reason and is rewritten with none during the asks: no signal, true', async () => {
+    changeStateAtFirstAsk(() => arrange());
+    const signals = livePid();
+    await arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+  });
+
+  it.each([
+    [{ health: 'unhealthy', healthReason: 'SSO credentials not found; run codemie profile login' }],
+    [{ health: 'ok' }],
+    [{}],
+  ])('refused twice over a state %j: no signal, true, the state removed', async (health) => {
+    const signals = livePid();
+    await arrange(health as Partial<DaemonState>);
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('a state started before the machine\'s boot and no answer: no signal, true, the state removed', async () => {
+    vi.spyOn(os, 'uptime').mockReturnValue(60);
+    healthAnswers.set(PORT, NO_ANSWER);
+    const signals = livePid();
+    await arrange({ startedAt: new Date(Date.now() - 3_600_000).toISOString() });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it.each([
+    ['another pid', { status: 'ok', port: PORT, pid: 5151 }],
+    ['another port', { status: 'ok', port: OTHER_PORT, pid: 4242 }],
+    ['a non-200 answer', NOT_OK],
+    ['a body that is not JSON', NOT_JSON],
+  ])('%s: no signal, true, the state removed', async (_case, answer) => {
+    healthAnswers.set(PORT, answer);
+    const signals = livePid();
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('no answer: rejects with the not-proven message, no signal, the state file kept', async () => {
+    healthAnswers.set(PORT, NO_ANSWER);
+    const signals = livePid();
+    await arrange();
+
+    const { error } = await runStop();
+
+    expect(error?.message).toBe(NO_ANSWER_ERROR);
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('edge: a second stop after the throw asks again, with the same outcome', async () => {
+    healthAnswers.set(PORT, NO_ANSWER);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+    expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+    expect(healthRequests).toHaveLength(2);
+    expect(signals).toEqual([]);
+  });
+
+  it('edge: the pid dies between the liveness check and the ask, refused twice: no signal, the state cleared', async () => {
+    const signals: string[] = [];
+    let checks = 0;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        signals.push(signal);
+        return true;
+      }
+      if (++checks > 1) throw killError('ESRCH');
+      return true;
+    });
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  describe('graceful, the pid alive through the 5 s wait', () => {
+    it('proven at the first ask, refused twice at the second: SIGTERM only, the throw, the state kept, the record written', async () => {
+      const cause = `port ${PORT} refuses connections after SIGTERM`;
+      healthQueue.set(PORT, [PROVEN, REFUSED, REFUSED]);
+      const signals = livePid(['SIGKILL']);
+      await arrange();
+
+      expect((await runStop()).error?.message).toContain(`(${cause})`);
+      expect(signals).toEqual(['SIGTERM']);
+      expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+      expect(JSON.parse(await readFile(RECORD, 'utf-8'))).toMatchObject({ pid: 4242, port: PORT, startedAt: STATE.startedAt, cause });
+    });
+
+    it('proven at both asks: SIGTERM, then SIGKILL', async () => {
+      healthAnswers.set(PORT, PROVEN);
+      const signals = livePid(['SIGKILL']);
+      await arrange();
+
+      expect(await runStop()).toEqual({ result: true });
+      expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(healthRequests).toHaveLength(2);
+    });
+
+    it('proven, then no answer: SIGTERM, then the throw, the state kept', async () => {
+      healthQueue.set(PORT, [PROVEN, NO_ANSWER]);
+      const signals = livePid(['SIGKILL']);
+      await arrange();
+
+      expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+      expect(signals).toEqual(['SIGTERM']);
+      expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+    });
+  });
+
+  describe('graceful: false', () => {
+    it('refused twice: no signal, true', async () => {
+      const signals = livePid();
+      await arrange();
+
+      expect(await runStop({ graceful: false })).toEqual({ result: true });
+      expect(signals).toEqual([]);
+    });
+
+    it('proven: SIGKILL after one request', async () => {
+      healthAnswers.set(PORT, PROVEN);
+      const signals = livePid();
+      await arrange();
+
+      expect(await runStop({ graceful: false })).toEqual({ result: true });
+      expect(signals).toEqual(['SIGKILL']);
+      expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+    });
+
+    it('no answer: the throw, no signal', async () => {
+      healthAnswers.set(PORT, NO_ANSWER);
+      const signals = livePid();
+      await arrange();
+
+      expect((await runStop({ graceful: false })).error?.message).toBe(NO_ANSWER_ERROR);
+      expect(signals).toEqual([]);
+    });
+  });
+
+  it('off Windows a stop asks no /health', async () => {
+    setPlatform('linux');
+    const signals = livePid();
+    await arrange();
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual(['SIGTERM']);
+    expect(healthRequests).toEqual([]);
+  });
+
+  describe('the record of a not-proven stop', () => {
+    async function unprovenOnce(): Promise<Record<string, unknown>> {
+      healthAnswers.set(PORT, NO_ANSWER);
+      await arrange();
+      expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+      healthRequests.length = 0;
+      return JSON.parse(await readFile(RECORD, 'utf-8')) as Record<string, unknown>;
+    }
+
+    it('no answer: the record written with the state\'s pid, port, startedAt, the time and the cause', async () => {
+      livePid();
+      const record = await unprovenOnce();
+
+      expect(record).toEqual({
+        pid: 4242, port: PORT, startedAt: STATE.startedAt, at: expect.any(String), cause: `no answer on port ${PORT} within 5 s`,
+      });
+      if (HOST_PLATFORM !== 'win32') expect((await stat(RECORD)).mode & 0o777).toBe(0o600);
+    });
+
+    it('a hook\'s stop within 30 s throws from the record with no request; a stop with no option asks again', async () => {
+      const signals = livePid();
+      const record = await unprovenOnce();
+
+      const replay = await runStop({ unprovenPause: true });
+      expect(replay.error?.message).toBe(NO_ANSWER_ERROR.replace('within 5 s)', `within 5 s, at ${record.at})`));
+      expect(healthRequests).toEqual([]);
+
+      expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+      expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+      expect(signals).toEqual([]);
+    });
+
+    it('a hook\'s stop after 30 s asks again', async () => {
+      livePid();
+      await unprovenOnce();
+      vi.setSystemTime(Date.now() + 30_001);
+
+      expect((await runStop({ unprovenPause: true })).error?.message).toBe(NO_ANSWER_ERROR);
+      expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+    });
+
+    it.each([
+      ['another pid', { pid: 5151 }],
+      ['another startedAt', { startedAt: '2020-01-01T00:00:00.000Z' }],
+    ])('a record of %s: a hook\'s stop asks', async (_case, other) => {
+      livePid();
+      const record = await unprovenOnce();
+      await writeFile(RECORD, JSON.stringify({ ...record, ...other }));
+
+      expect((await runStop({ unprovenPause: true })).error?.message).toBe(NO_ANSWER_ERROR);
+      expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+    });
+
+    it('an unreadable record: a hook\'s stop asks, and the record throws nothing', async () => {
+      const signals = livePid();
+      await writeFile(RECORD, '{ not json');
+      healthAnswers.set(PORT, PROVEN);
+      await arrange();
+
+      expect(await runStop({ unprovenPause: true })).toEqual({ result: true });
+      expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
+      expect(signals).toEqual(['SIGTERM']);
+    });
+
+    it('a stop that proves the daemon removes the record', async () => {
+      livePid();
+      await unprovenOnce();
+      healthAnswers.set(PORT, PROVEN);
+
+      expect(await runStop()).toEqual({ result: true });
+      expect(existsSync(RECORD)).toBe(false);
+    });
+
+    it('a stop with no state removes the record', async () => {
+      livePid();
+      await unprovenOnce();
+      await unlink(DEFAULT_TEST_STATE_FILE);
+
+      expect(await runStop()).toEqual({ result: true });
+      expect(existsSync(RECORD)).toBe(false);
+    });
+
+    it('a stop that finds a stale state removes the record', async () => {
+      livePid();
+      await unprovenOnce();
+      healthAnswers.delete(PORT);
+
+      expect(await runStop()).toEqual({ result: true });
+      expect(existsSync(RECORD)).toBe(false);
+    });
+  });
+
+  // A real `fetch` on Windows: the refusal of a closed loopback port is the shape and within the time the stop relies on.
+  it.runIf(HOST_PLATFORM === 'win32')('a closed loopback port refuses with ECONNREFUSED within the stop\'s deadline', async () => {
+    vi.useRealTimers();
+    const stub = globalThis.fetch;
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    vi.stubGlobal('fetch', realFetch);
+    try {
+      const started = Date.now();
+      const error = await fetchProxyHealth(port, undefined, STOP_IDENTITY_TIMEOUT_MS).catch((e: unknown) => e);
+      const elapsed = Date.now() - started;
+
+      expect((error as { cause?: { code?: unknown } }).cause?.code).toBe('ECONNREFUSED');
+      expect(elapsed, `refused after ${elapsed} ms`).toBeLessThan(STOP_IDENTITY_TIMEOUT_MS);
+    } finally {
+      vi.stubGlobal('fetch', stub);
+    }
   });
 });
 

@@ -399,7 +399,7 @@ async function holdLock(opts: LocalPlanOptions): Promise<{ step: Step; daemon?: 
     const connection = await readRaw(CONNECTION_FILE);
     const port = await requestedDaemonPort();
     const gatewayKey = (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
-    let started = opts.replace;
+    let started = false;
     let made: string | undefined;
     // Run as it is inside this hold; the plan's caller runs it later under the lock, which is not re-entrant. Every
     // part runs whatever the others did.
@@ -416,6 +416,8 @@ async function holdLock(opts: LocalPlanOptions): Promise<{ step: Step; daemon?: 
       made = await ensureAnalyticsFolder();
       if (opts.replace) {
         await stopDaemon();
+        // Only once the stop returned: a stop that throws is not asked again by the undo.
+        started = true;
         await rm(CONNECTION_FILE, { force: true });
       }
       if (opts.startDaemon && !(await isLiveLocal(await readState()))) {

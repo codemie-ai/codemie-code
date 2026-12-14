@@ -73,7 +73,9 @@ OtlpAgentAdapter.processOtlpEvent(rawEvent, deps)   (base class, fixed flow)
         │    starts the local daemon (--mode local) and posts only to it;
         │    the port is the one the clients were connected with — the record's,
         │    else the port Claude Desktop points at; the daemon has no client
-        │    identity; a daemon of an older CLI is replaced on its port, except
+        │    identity; a daemon of an older CLI is replaced on its port (on
+        │    Windows only once its /health proves it; one not proven is kept
+        │    and the hook goes on without a daemon), except
         │    on UserPromptSubmit and PostCompact, which adopt it as it is;
         │    project comes from the loaded config;
         │    missing SSO credentials only warn: the daemon starts, holds the port
