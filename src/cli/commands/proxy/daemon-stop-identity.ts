@@ -142,6 +142,7 @@ async function writeUnprovenStop(state: Pick<DaemonState, 'pid' | 'port' | 'star
   }
 }
 
+/** Deletes the not-proven stop record; a missing record is no error, any other failure is logged at debug. */
 export async function removeUnprovenStop(): Promise<void> {
   try {
     await unlink(UNPROVEN_STOP_FILE);
