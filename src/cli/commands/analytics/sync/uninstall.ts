@@ -6,7 +6,8 @@
  * job, the settings go but the file keeps the names of the jobs left or not checked alone, so
  * running the uninstall again finds them; the summary names each such job with the OS's reason.
  * Both last-sent markers (`~/.codemie/analytics-last-sent` for the webhook target,
- * `~/.codemie/analytics-last-sent-git` for the git target) and the run log are never touched —
+ * `~/.codemie/analytics-last-sent-git` for the git target), the sync email marker
+ * (`~/.codemie/analytics-sync-email`) and the run log are never touched —
  * removing delivery is not the same as forgetting history, and a later re-install should not re-send
  * or duplicate what was already sent. Every side effect is injected via {@link UninstallDeps} so
  * tests run without touching the real scheduler or filesystem. The job and settings removal runs
@@ -164,7 +165,7 @@ function printSummary(deps: UninstallDeps, result: UninstallResult): number {
   const settings = settingsLine(result);
   if (settings !== undefined) deps.print(settings);
   if (workingCopyRemoved) deps.print('  The local git working copy was removed.');
-  deps.print('  The last-sent markers (webhook and git) and the run log were kept.');
+  deps.print('  The last-sent markers (webhook and git), the sync email marker and the run log were kept.');
   return jobsLeft.length > 0 || result.settingsFailure !== undefined ? 1 : 0;
 }
 

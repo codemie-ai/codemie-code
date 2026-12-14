@@ -13,6 +13,12 @@ import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 // The real daemon-manager resolves its state file at load and the real cold start writes Claude Code's settings:
 // both land under a home of this file's own.
 const backendPolicy = new BackendPolicy();
+/** The backend's steps with the local mode's answer for a batch the intake did not take. */
+class PassPolicy extends BackendPolicy {
+  override onBatchNotTaken(): 'block' | 'pass' {
+    return 'pass';
+  }
+}
 const isolatedHome = await vi.hoisted(async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -1049,6 +1055,37 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       await expect(run()).resolves.toBeUndefined();
     });
 
+    it("under a policy answering 'pass', an enforced event the intake did not take goes on: no throw, one warn line, finalize(false)", async () => {
+      adapter.enforced = true;
+      const finalize = vi.fn(async () => {});
+      vi.spyOn(adapter as any, 'evaluate').mockResolvedValue({ decision: 'forward', payload: [{ a: 1 }], finalize });
+      const onHookError = vi.spyOn(adapter as any, 'onHookError');
+      forwardToSpool.mockResolvedValue(false);
+      const { logger } = await import('@/utils/logger.js');
+
+      await expect(
+        adapter.processOtlpEvent(JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }] }), { ...deps, policy: new PassPolicy() })
+      ).resolves.toBeUndefined();
+
+      expect(onHookError).not.toHaveBeenCalled();
+      expect(finalize).toHaveBeenCalledWith(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[fake] the analytics intake did not take the fake.event event; it is dropped and the hook goes on. Run `codemie proxy doctor`'
+      );
+    });
+
+    it("under the local mode's policy, which answers 'pass', an enforced event the intake took logs no warn line", async () => {
+      adapter.enforced = true;
+      forwardToSpool.mockResolvedValue(true);
+      const { logger } = await import('@/utils/logger.js');
+      const { LocalPolicy } = await import('@/cli/commands/shared/analytics-collection/local-policy.js');
+
+      await adapter.processOtlpEvent(JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }] }), { ...deps, policy: new LocalPolicy(async () => true) });
+
+      expect(forwardToSpool).toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('the analytics intake did not take'));
+    });
+
     it('honors a successful retry for an enforced event, without throwing', async () => {
       adapter.enforced = true;
       vi.spyOn(adapter as any, 'evaluate').mockResolvedValue({
@@ -1152,6 +1189,16 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(forwardToSpool).toHaveBeenCalledWith([], 'fake', {
         evidenceLoss: { sessionId: 's1', reason: 'no_credentials', events: 1 },
       });
+    });
+
+    it("a failed stamp on an enforced hook throws under a policy answering 'pass' too", async () => {
+      adapter.enforced = true;
+      resolveHookCredentialsMock.mockResolvedValue(null);
+      vi.spyOn(adapter as any, 'evaluate').mockResolvedValue({ decision: 'forward', payload: [{ a: 1 }] });
+
+      await expect(
+        adapter.processOtlpEvent(JSON.stringify({ cwd: '/repo', sessionId: 's1', payload: [{ a: 1 }] }), { ...deps, policy: new PassPolicy() })
+      ).rejects.toThrow(AnalyticsSourceError);
     });
 
     it('stamps a record, marks the envelope with evidence_v 1 and adds no event field', async () => {

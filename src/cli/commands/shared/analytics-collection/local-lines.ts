@@ -10,14 +10,16 @@ import { isAbsolute, join } from 'node:path';
 import {
   analyticsFolderRoot,
   folderSessionIdOf,
-  localSpoolRoot,
   MOVING_SUFFIX,
 } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { markedSessionIds } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
-import { listSessionIdsIn } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
+import { listSessionIdsStrict } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
 import { getErrorMessage } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { parseHookCommandHead, resolveCodemieBinary } from '@/utils/hook-command.js';
 import { isSamePath } from '@/utils/paths.js';
+import { DEFAULT_LOOKBACK_DAYS } from '../../analytics/sync/config-store.js';
 import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveJobCommand, resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
 import { lastRunText, parseLastRun, type StatusDeps } from '../../analytics/sync/status.js';
@@ -28,7 +30,16 @@ import { readCopilotCliHookCommand } from '../../proxy/connectors/copilot-cli-ot
 import { cliEntryScript } from '../../proxy/connectors/hook-runtime.js';
 import { clientsNotSetUp, localModeText } from './local-plan.js';
 import { LEAD_INSTALL_LINE } from './local-hint.js';
-import type { CollectionDoctorRow, CollectionDoctorSection, CollectionStatusContext } from './types.js';
+import { withLocalSpool } from './local-spool.js';
+import { sessionCountsByState } from '../../proxy/session-state.js';
+import type {
+  CollectionDoctorRow,
+  CollectionDoctorSection,
+  CollectionStatusContext,
+  LocalSessionLine,
+  LocalSessions,
+  LocalSessionState,
+} from './types.js';
 
 const INSTALL_HINT = `Run ${LEAD_INSTALL_LINE}.`;
 const STATUS_HINT = 'Run `codemie analytics sync status`.';
@@ -212,42 +223,98 @@ export async function localDoctorSections(
 }
 
 /**
- * One line per session of the local spool, of the folder inside the lookback and with a move marker in the folder,
- * newest first, at most 50 and then `… and N more`:
- * `<id> · local folder · moved <ISO> | not moved yet | move not finished · last delivery <target>: <ISO> | not delivered yet`;
- * a session is delivered to a target when its newest folder file is not newer than that target's marker. A session
- * with a move marker reads `move not finished` and not delivered to any target: the daily run leaves it out while the
- * marker is there. `folder` is the listing of the analytics folder, shared with `localDoctorSections` in one
- * composition.
+ * Every session of the local spool, of the folder inside the lookback and with a move marker in the folder, newest
+ * first: a session is delivered to a target when its newest folder file is not newer than that target's marker. A
+ * session with a move marker is `move_unfinished` and not delivered to any target: the daily run leaves it out while
+ * the marker is there. A part that cannot be read — the settings, a marker, the folder's listing, the spool, the move
+ * markers — is read as empty and the answer is `unread`, with the first such error's message. `folder` is the listing of the analytics folder, shared with
+ * `localDoctorSections` in one composition.
  */
 export async function localSessionLines(
   status: StatusDeps,
   folder: Promise<Map<string, number> | null> = folderSessions()
-): Promise<string[]> {
+): Promise<LocalSessions> {
   // As in `localDoctorSections`: the running listing is handled before the first await.
   folder.catch(() => undefined);
-  const settings = await status.loadSettings().catch(() => null);
+  let unread = false;
+  let unreadMessage: string | null = null;
+  const orEmpty = <T>(empty: T) => (error: unknown): T => {
+    unread = true;
+    unreadMessage ??= getErrorMessage(error);
+    logger.debug('[local-lines] a part of the local sessions was not read', ...sanitizeLogArgs({ err: getErrorMessage(error) }));
+    return empty;
+  };
+  const settings = await status.loadSettings().catch(orEmpty(null));
   const now = status.now();
-  const since = now.getTime() - (settings?.lookbackDays ?? 7) * 24 * 60 * 60 * 1000;
-  const moved = (await folder) ?? new Map<string, number>();
+  const lookbackDays = settings?.lookbackDays ?? DEFAULT_LOOKBACK_DAYS;
+  const since = now.getTime() - lookbackDays * 24 * 60 * 60 * 1000;
+  const moved = (await folder.catch(orEmpty(null))) ?? new Map<string, number>();
   const sessions = new Map<string, number | undefined>();
   for (const [id, time] of moved) if (time >= since) sessions.set(id, time);
-  for (const id of await listSessionIdsIn(localSpoolRoot())) if (!sessions.has(id)) sessions.set(id, undefined);
-  const marked = new Set(await markedSessionIds());
+  const spooled = await withLocalSpool(listSessionIdsStrict).catch(orEmpty<string[]>([]));
+  for (const id of spooled) if (!sessions.has(id)) sessions.set(id, undefined);
+  const marked = new Set(await markedSessionIds().catch(orEmpty<string[]>([])));
   for (const id of marked) if (!sessions.has(id)) sessions.set(id, moved.get(id));
   const markers = await Promise.all(
-    targetsOf(settings).map(async (target) => ({ target, at: await status.readMarker(target, now).catch(() => null) }))
+    targetsOf(settings).map(async (target) => ({ target, at: await status.readMarker(target, now).catch(orEmpty(null)) }))
   );
   const ordered = [...sessions].sort(([a, ta], [b, tb]) => (tb ?? Infinity) - (ta ?? Infinity) || (a < b ? -1 : 1));
-  const lines = ordered.slice(0, SESSION_LINE_LIMIT).map(([id, time]) => {
+  const lines = ordered.map(([id, time]): LocalSessionLine => {
     const moving = marked.has(id);
-    const delivery = markers.length === 0
-      ? ['not delivered yet']
-      : markers.map(({ target, at }) =>
-        `last delivery ${target}: ${!moving && time !== undefined && at !== null && time <= at.getTime() ? at.toISOString() : 'not delivered yet'}`);
-    const move = moving ? 'move not finished' : time !== undefined ? `moved ${new Date(time).toISOString()}` : 'not moved yet';
-    return [id, 'local folder', move, ...delivery].join(' · ');
+    const deliveries = markers.map(({ target, at }) => ({
+      target,
+      at: !moving && time !== undefined && at !== null && time <= at.getTime() ? at.toISOString() : null,
+    }));
+    const state: LocalSessionState = moving
+      ? 'move_unfinished'
+      : time === undefined
+        ? 'not_moved'
+        : deliveries.length > 0 && deliveries.every(({ at }) => at !== null) ? 'moved_delivered' : 'moved_not_delivered';
+    return { id, move: time === undefined ? null : new Date(time).toISOString(), deliveries, state };
   });
-  if (ordered.length > SESSION_LINE_LIMIT) lines.push(`… and ${ordered.length - SESSION_LINE_LIMIT} more`);
-  return lines;
+  return { lines, lookbackDays, unread, unreadMessage };
+}
+
+/**
+ * The text rows of the local sessions, at most 50 and then `… and N more`:
+ * `<id> · local folder · moved <ISO> | not moved yet | move not finished · last delivery <target>: <ISO> | not delivered yet`.
+ */
+export function renderLocalSessionLines(lines: readonly LocalSessionLine[]): string[] {
+  const rows = lines.slice(0, SESSION_LINE_LIMIT).map(({ id, move, deliveries, state }) => {
+    const delivery = deliveries.length === 0
+      ? ['not delivered yet']
+      : deliveries.map(({ target, at }) => `last delivery ${target}: ${at ?? 'not delivered yet'}`);
+    const moveText = state === 'move_unfinished' ? 'move not finished' : move !== null ? `moved ${move}` : 'not moved yet';
+    return [id, 'local folder', moveText, ...delivery].join(' · ');
+  });
+  if (lines.length > SESSION_LINE_LIMIT) rows.push(`… and ${lines.length - SESSION_LINE_LIMIT} more`);
+  return rows;
+}
+
+/**
+ * The one row that counts the local sessions by state, the states with sessions only:
+ * `Sessions of the last <N> days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`;
+ * a part that could not be read gives `Sessions of the last <N> days could not be counted`, never a count, its hint
+ * pointing to `codemie proxy analytics status`, which names the part it cannot read; no session, no row.
+ */
+export function localSessionCountRow({ lines, lookbackDays, unread }: LocalSessions): CollectionDoctorRow | null {
+  const head = `Sessions of the last ${lookbackDays} day${lookbackDays === 1 ? '' : 's'}`;
+  if (unread) {
+    return { status: 'info', message: `${head} could not be counted`, hint: 'Run `codemie proxy analytics status` to see which part cannot be read.' };
+  }
+  const hint = 'Run `codemie proxy analytics status` for the list.';
+  if (lines.length === 0) return null;
+  const counts = sessionCountsByState(lines);
+  const delivered = counts.moved_delivered ?? 0;
+  const notDelivered = counts.moved_not_delivered ?? 0;
+  const movedParts = [
+    ...(delivered > 0 ? [`${delivered} delivered`] : []),
+    ...(notDelivered > 0 ? [`${notDelivered} not delivered yet`] : []),
+  ];
+  const parts = [
+    ...(counts.not_moved ? [`${counts.not_moved} not moved yet`] : []),
+    ...(counts.move_unfinished ? [`${counts.move_unfinished} move not finished`] : []),
+    ...(movedParts.length > 0 ? [`${delivered + notDelivered} moved — ${movedParts.join(', ')}`] : []),
+  ];
+  return { status: 'info', message: `${head}: ${parts.join(', ')}`, hint };
 }
