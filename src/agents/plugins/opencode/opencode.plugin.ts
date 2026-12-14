@@ -20,7 +20,7 @@ import { getHooksPluginDirUrl, cleanupHooksPluginDir } from '../codemie-code-hoo
 import type { HookProcessingConfig } from '../../../cli/commands/hook.js';
 import { sendPathApiUrl } from '../../core/session/send-path.js';
 import { toBedrockModelId } from '../../../providers/plugins/bedrock/bedrock.utils.js';
-import { runOpenCodeBeforeRun, DIVERGENCE_FOLLOW_UP, type OpenCodeConfigProfile } from '../../core/opencode-config-builder.js';
+import { runOpenCodeBeforeRun, type OpenCodeConfigProfile } from '../../core/opencode-config-builder.js';
 import { ensureSessionFile } from '../../core/session/ensure-session.js';
 
 /**
@@ -267,11 +267,12 @@ const OPENCODE_CONFIG_PROFILE: OpenCodeConfigProfile = {
   divergences: [
     { aspect: 'hooks registered before the base-URL early return', kind: 'intentional', note: 'hooks are independent of the proxy and feed telemetry turn boundaries' },
     { aspect: 'profile hooks appended per event', kind: 'intentional', note: 'a replacing profile would zero active_duration_ms', },
-    { aspect: 'provider set and ids', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'codemie-openai group with @ai-sdk/openai, no litellm block (litellm goes through the proxy)' },
-    { aspect: 'small_model, #variant, Responses-aware active provider, run model env', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'opencode only' },
-    { aspect: 'plugins', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'hooks plugin dir URL only, no reasoning sanitizer' },
-    { aspect: 'hook command and timeouts', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'literal `codemie hook`' },
-    { aspect: 'directories', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'no XDG redirect; sets CODEMIE_OPENCODE_TRANSCRIPT' },
+    { aspect: 'provider set and ids', kind: 'unexplained', note: 'codemie-openai group with @ai-sdk/openai, no litellm block (litellm goes through the proxy)' },
+    { aspect: 'small_model, #variant, Responses-aware active provider, run model env', kind: 'unexplained', note: 'opencode only' },
+    { aspect: 'Responses provider base URL', kind: 'unexplained', note: 'proxy URL only; codemie-code falls back to the profile base URL under litellm' },
+    { aspect: 'plugins', kind: 'unexplained', note: 'hooks plugin dir URL only, no reasoning sanitizer' },
+    { aspect: 'hook command and timeouts', kind: 'unexplained', note: 'literal `codemie hook`' },
+    { aspect: 'directories', kind: 'unexplained', note: 'no XDG redirect; sets CODEMIE_OPENCODE_TRANSCRIPT' },
   ],
 };
 

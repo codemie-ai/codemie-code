@@ -99,6 +99,17 @@ describe.each([
     ).toMatchSnapshot();
   });
 
+  it('routes litellm through the codemie-proxy provider, with no litellm block', async () => {
+    const snap = await run({ CODEMIE_BASE_URL: BASE_URL, CODEMIE_PROVIDER: 'litellm', CODEMIE_MODEL: CHAT_MODEL });
+    const config = snap.OPENCODE_CONFIG_CONTENT as {
+      model: string;
+      provider: Record<string, { options?: { baseURL?: string } }>;
+    };
+    expect(config.provider['codemie-proxy'].options?.baseURL).toBe(`${BASE_URL}/`);
+    expect(config.provider).not.toHaveProperty('litellm');
+    expect(config.model.startsWith('codemie-proxy/')).toBe(true);
+  });
+
   it('routes bedrock through the built-in provider', async () => {
     expect(
       await run({ CODEMIE_BASE_URL: BASE_URL, CODEMIE_PROVIDER: 'bedrock', CODEMIE_MODEL: CHAT_MODEL, AWS_REGION: 'us-east-1' })
