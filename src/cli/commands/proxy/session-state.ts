@@ -2,6 +2,7 @@
  * The state of one queued session and the command that fixes it: the reason-to-state table `proxy analytics status`,
  * `proxy doctor` and the held totals share, and the shapes of the per-session lines (the `sessions` of `--json`).
  */
+import { shellArg } from '@/utils/hint.js';
 import type { StopReason } from '@/agents/core/evidence/stop-marker.js';
 import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 
@@ -77,10 +78,16 @@ export function isoTime(ms: number): string | undefined {
   return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
 }
 
-/** A retention window as whole hours (`24h`), else minutes (`90m`). */
+/**
+ * A retention window as whole hours (`24h`), else minutes (`90m`, a fraction to one decimal: `1.5m`), else under a
+ * minute seconds (`15s`). The window's env knob takes fractional minutes, so a debug override is named as set.
+ */
 function retentionText(ms: number): string {
   const HOUR_MS = 3_600_000;
-  return ms % HOUR_MS === 0 ? `${ms / HOUR_MS}h` : `${Math.round(ms / 60_000)}m`;
+  const MINUTE_MS = 60_000;
+  if (ms % HOUR_MS === 0) return `${ms / HOUR_MS}h`;
+  if (ms < MINUTE_MS) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  return `${Math.round((ms / MINUTE_MS) * 10) / 10}m`;
 }
 
 /** The held-retention window when the caller names none: the spool's default, 24 hours. */
@@ -142,7 +149,7 @@ const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
 export function sessionState(facts: SessionFacts): SessionVerdict {
   if (facts.pending) {
     if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
-      return { state: 'waiting_login', command: `codemie profile login --url ${facts.storedLoginUrl}` };
+      return { state: 'waiting_login', command: `codemie profile login --url ${shellArg(facts.storedLoginUrl)}` };
     }
     // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
     if (facts.pending.binding === 'earlier_destination') {

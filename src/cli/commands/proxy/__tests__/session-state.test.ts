@@ -43,6 +43,17 @@ describe('sessionState', () => {
     expect(v.action).toContain('90m');
   });
 
+  it('pending, earlier destination: a fractional-minute retention reads to one decimal, under a minute in seconds', () => {
+    const at = (ms: number) => sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldRetentionMs: ms }).action;
+    expect(at(1.5 * 60_000)).toContain('deleted 1.5m after');
+    expect(at(0.25 * 60_000)).toContain('deleted 15s after');
+  });
+
+  it('pending, stored segment: a login address with a space or shell metacharacter is quoted as one word', () => {
+    const v = sessionState({ ...base, pending: { binding: 'stored_segment' }, storedLoginUrl: "https://x.example/a b;c'd" });
+    expect(v.command).toBe(`codemie profile login --url 'https://x.example/a b;c'\\''d'`);
+  });
+
   it('pending, other binding keeps connect and carries no action', () => {
     const v = sessionState({ ...base, pending: { binding: 'other' }, heldRetentionMs: 86_400_000 });
     expect(v).toEqual({ state: 'waiting_login', command: CONNECT });

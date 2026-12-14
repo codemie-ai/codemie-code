@@ -253,11 +253,11 @@ describe('analyticsProjectFindings: a stored destination', () => {
     expect(findings.find((f) => /waiting for consent$/.test(f.message))?.message).toBe('2 governed session(s) waiting for consent');
   });
 
-  it('the held-sessions fix strips control characters from the stored login address', async () => {
+  it('the held-sessions fix strips control characters from the stored login address and quotes it as one shell word', async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: { ...STORED, loginUrl: 'https://codemie.example.com/\u001b[31mx' } });
     const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
-    expect(held?.fix?.command).toBe('codemie profile login --url https://codemie.example.com/[31mx');
+    expect(held?.fix?.command).toBe("codemie profile login --url 'https://codemie.example.com/[31mx'");
   });
 
   it('sessions waiting for consent after a stored yes are pointed at resend, not at grant (AC9)', async () => {

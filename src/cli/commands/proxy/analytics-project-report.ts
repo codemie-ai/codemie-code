@@ -10,7 +10,7 @@
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
-import { renderHint } from '@/utils/hint.js';
+import { renderHint, shellArg } from '@/utils/hint.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
@@ -124,8 +124,9 @@ async function storedFindings(stored: StoredDestination, held: HeldCount): Promi
     findings.push({
       level: 'warn',
       message: `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
-      // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
-      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${sanitizeDisplayText(stored.loginUrl)}` },
+      // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here,
+      // and it is quoted as one shell word so a copied command never splits on a space or a metacharacter.
+      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${shellArg(sanitizeDisplayText(stored.loginUrl))}` },
     });
   }
   let identity: Identity | null = null;

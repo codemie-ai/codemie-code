@@ -62,16 +62,29 @@ async function spoolSessions(): Promise<Map<string, SpoolSession>> {
   return sessions;
 }
 
-/**
- * Whether the running daemon is of an older CLI version, whose delivery times this CLI does not read. By version only:
- * a same-version daemon without the consent protocol marker records deliveries as this CLI reads them.
- */
-async function olderDaemonRunning(): Promise<boolean> {
+/** What the running daemon tells the session lines. */
+interface DaemonFacts {
+  /**
+   * The daemon is of an older CLI version, whose delivery times this CLI does not read. By version only: a same-version
+   * daemon without the consent protocol marker records deliveries as this CLI reads them.
+   */
+  olderDaemon: boolean;
+  /** The held-retention window the daemon enforces; this shell's own setting when no running daemon reports one. */
+  heldRetentionMs: number;
+}
+
+const reportedWindow = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+async function daemonFacts(): Promise<DaemonFacts> {
   try {
     const { running, state } = await readDaemonStatus();
-    return Boolean(running && state && (await isOlderVersionDaemon(state)));
+    if (!running || !state) return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
+    return {
+      olderDaemon: await isOlderVersionDaemon(state),
+      heldRetentionMs: reportedWindow(state.heldRetentionMs) ? state.heldRetentionMs : heldRetentionMs(),
+    };
   } catch {
-    return false;
+    return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
   }
 }
 
@@ -104,6 +117,7 @@ interface LineInputs {
   storedSegment?: string;
   identity: Identity | null;
   olderDaemon: boolean;
+  heldRetentionMs: number;
 }
 
 async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDetail?: string }> {
@@ -119,13 +133,14 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const atRoot = spool !== undefined && spool.segment === undefined;
   let environment: string | null = record?.environmentUrl ?? null;
   let environmentIsCurrent = false;
-  if (!environment && stored) {
+  // An earlier destination's environment is unknown without a record: never borrow the current one, root data or not.
+  const heldForEarlier = pendingBinding === 'earlier_destination';
+  if (!environment && stored && !heldForEarlier) {
     if (atRoot) {
       environment = stored.environmentUrl;
       environmentIsCurrent = true;
     } else if (
-      // An earlier destination's environment is unknown without a record: never borrow the current one.
-      (pendingBinding !== undefined && pendingBinding !== 'earlier_destination') ||
+      pendingBinding !== undefined ||
       (spool?.segment !== undefined && spool.segment === storedSegment)
     ) {
       environment = stored.environmentUrl;
@@ -141,7 +156,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     hasUnsent: (facts?.unsentBytes ?? 0) > 0,
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
-    heldRetentionMs: heldRetentionMs(),
+    heldRetentionMs: input.heldRetentionMs,
   });
   const lastDeliveryAt = (!input.olderDaemon && facts?.lastDeliveryAt !== undefined ? isoTime(facts.lastDeliveryAt) : undefined) ?? null;
   const line: SessionLine = {
@@ -185,9 +200,9 @@ async function collect(): Promise<SessionReport> {
   const storedRead = await readStoredDestination();
   const stored = storedRead.kind === 'stored' ? storedRead.value : undefined;
   const storedSegment = stored ? spoolSegment(stored) : undefined;
-  const [identity, olderDaemon, spool, entries] = await Promise.all([
+  const [identity, daemon, spool, entries] = await Promise.all([
     currentEvidenceIdentity(null, { recordedProfile: true }).catch(() => null),
-    olderDaemonRunning(),
+    daemonFacts(),
     spoolSessions(),
     listPendingOwnerEntries(),
   ]);
@@ -197,12 +212,12 @@ async function collect(): Promise<SessionReport> {
   const lines: SessionLine[] = [];
   const doctorDetails: Record<string, string> = {};
   for (const id of new Set([...pending.keys(), ...spool.keys()])) {
-    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, olderDaemon });
+    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, ...daemon });
     lines.push(line);
     if (doctorDetail !== undefined) doctorDetails[id] = doctorDetail;
   }
   lines.sort(byWaitingThenId);
-  return { lines, olderDaemon, ...(Object.keys(doctorDetails).length > 0 && { doctorDetails }) };
+  return { lines, olderDaemon: daemon.olderDaemon, ...(Object.keys(doctorDetails).length > 0 && { doctorDetails }) };
 }
 
 /**

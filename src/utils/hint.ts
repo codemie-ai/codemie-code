@@ -14,3 +14,14 @@ export function renderHint(advice: HintAdvice): string {
   if (advice.action) return `${advice.reason} — ${advice.action}`;
   return advice.reason;
 }
+
+/** Characters a POSIX shell reads as part of a plain word: a value made only of them is printed as is. */
+const PLAIN_SHELL_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
+
+/**
+ * One value as a single shell word for a printed, copy-pasteable command: as is when plain, else single-quoted
+ * (an embedded `'` closed, escaped and reopened). A value read from a file may carry spaces or shell metacharacters.
+ */
+export function shellArg(value: string): string {
+  return PLAIN_SHELL_WORD.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}

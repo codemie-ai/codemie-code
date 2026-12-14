@@ -181,6 +181,35 @@ describe('projectSessionLines', () => {
     expect(line.environmentIsCurrent).toBeUndefined();
   });
 
+  it('root spool data held for an earlier destination is not labelled as the current destination', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await spoolSession('earlier-root');
+    await pending('earlier-root', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination', environment: null });
+    expect(line.environmentIsCurrent).toBeUndefined();
+  });
+
+  it('names the retention window the running daemon reports, not this shell\'s setting', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '30');
+    m.daemon = { running: true, state: { version: '1', heldRetentionMs: 90 * 60_000 } as never };
+    await storeDestination();
+    await pending('earlier-window', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line.action).toContain('deleted 90m after');
+  });
+
+  it('names this shell\'s retention window when no running daemon reports one', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '30');
+    await storeDestination();
+    await pending('earlier-local', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line.action).toContain('deleted 30m after');
+  });
+
   it('a pending entry bound to a login fingerprint keeps the connect command', async () => {
     const { projectSessionLines, renderSessionLines } = await mod();
     await storeDestination();
