@@ -561,6 +561,28 @@ codemie setup
 codemie analytics --agent opencode
 ```
 
+### Shared config builder (opencode, opencode-acp, codemie-code)
+
+All three launch paths build their generated OpenCode config through one function, `runOpenCodeBeforeRun` in `src/agents/core/opencode-config-builder.ts`. Each agent passes a profile (`OPENCODE_CONFIG_PROFILE` in `opencode.plugin.ts`, `CODEMIE_CODE_CONFIG_PROFILE` in `codemie-code.plugin.ts`) and the builder ends in `applyOpenCodeSessionConfig`, which stays the only owner of `experimental.subagent_depth`. The builder holds no depth logic and imports nothing from `agents/plugins/`. Output is pinned by the baseline snapshots (`opencode-config-baseline*.test.ts`, `codemie-code-config-baseline.test.ts`); a refactor must not change them.
+
+The agents still differ in the places below. Every difference is a profile option, and the `divergences` list in each profile names it. "Unexplained" means no code comment gives a reason; those are preserved as they were and owned by follow-up ticket TBD (to be filed, then replace TBD here and in `DIVERGENCE_FOLLOW_UP`).
+
+| Aspect | opencode / opencode-acp | codemie-code | Status |
+|---|---|---|---|
+| Hook registration vs the base-URL early return | registered before it | after it, on the base-URL path only | opencode intentional (telemetry turn boundaries); codemie-code unexplained |
+| Profile hooks vs defaults | appended per event | replace per event (append-vs-replace, listed once) | opencode intentional (a replacing profile zeroes `active_duration_ms`); codemie-code unexplained |
+| Plugin-system hook merge | none | merged under profile hooks | unexplained |
+| Hook command, timeouts, events | literal `codemie hook`; UserPromptSubmit and Stop | resolved binary path; SessionStart and SessionEnd | unexplained |
+| Providers | `codemie-proxy`, `codemie-openai` (`@ai-sdk/openai`), `ollama`, `amazon-bedrock`; litellm goes through the proxy | adds a `litellm` block; Responses group is built-in `openai` with a whitelist and no `npm`; `OPENAI_API_KEY=proxy-handled` | unexplained |
+| Active provider | starts on the Responses provider for a Responses model | always `codemie-proxy` (or ollama, amazon-bedrock, litellm) | unexplained |
+| `small_model`, `#variant`, `CODEMIE_OPENCODE_RUN_MODEL` | yes | no | unexplained |
+| Injected plugins | hooks plugin dir URL | hooks plugin file URL and reasoning sanitizer | unexplained |
+| Directories | no XDG redirect; sets `CODEMIE_OPENCODE_TRANSCRIPT` | `XDG_CONFIG_HOME` before the early returns, `XDG_DATA_HOME` only on the base-URL path; the user's `XDG_CONFIG_HOME` is restored in `enrichArgs` | unexplained |
+
+**Without a base URL** (or with a non-http one) both agents call `applyOpenCodeSessionConfig(env, undefined)`, so only the inline `experimental` block is emitted. opencode has by then set `OPENCODE_HOOKS` and the transcript env; codemie-code has set `XDG_CONFIG_HOME` and nothing else (no hooks, no `XDG_DATA_HOME`).
+
+**Whitelabel build (OpenCode 1.2.10).** The `@codemieai/codemie-opencode` build is reported as OpenCode 1.2.10 in the ticket (no source for it in this repository). It has no `subagent_depth` key, it is below the version the SDLC Factory plugin supports, and no CLI-supplied config can give it a working depth: `experimental.subagent_depth` is written for an OpenCode that reads it, and a 1.x build either ignores it or does not honour it. This is documented, not worked around; the CLI adds no 1.x-specific depth setting. The version-by-version findings are in the depth investigation record linked from the OpenCode section once it is run (EPMCDME-16953).
+
 ## OpenCode ACP
 
 OpenCode adapter for IDE integration via ACP (Agent Communication Protocol).
