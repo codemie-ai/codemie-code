@@ -35,6 +35,8 @@ const routes = JSON.parse(process.env.MSGRAPH_ROUTES);
 https.request = (options, onResponse) => {
   const req = new EventEmitter();
   req.write = () => {};
+  req.setTimeout = () => req;
+  req.destroy = () => {};
   req.end = () => {
     fs.appendFileSync(process.env.MSGRAPH_LOG, options.path + '\\n');
     const route = routes.find(r => options.path.includes(r.match));
@@ -239,4 +241,41 @@ describe('msgraph.js teams --teams-list', () => {
       expect(result.stderr).not.toBe('');
     }, RUN_TIMEOUT_MS + 5_000);
   });
+
+  describe.each([
+    ['outside the Graph base URL', 'https://evil.example.com/v1.0/me/memberOf?$skiptoken=p2'],
+    ['repeating itself', `${GRAPH}/me/memberOf?$skiptoken=loop`],
+  ])('memberOf nextLink %s', (_label, nextLink) => {
+    it('stops with an error instead of following it', async () => {
+      const result = await runTeamsList([
+        JOINED_403,
+        {
+          match: '/me/memberOf',
+          status: 200,
+          body: { value: [team('77777777-7777-7777-7777-777777777777', 'Team Echo')], '@odata.nextLink': nextLink },
+        },
+      ]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Unexpected @odata.nextLink from /me/memberOf');
+      expect(result.paths.some(p => p.includes('evil.example.com'))).toBe(false);
+      expect(memberOfPaths(result.paths).length).toBeLessThanOrEqual(2);
+    }, RUN_TIMEOUT_MS + 5_000);
+  });
+
+  it('follows @odata.nextLink on /me/joinedTeams and never falls back', async () => {
+    const result = await runTeamsList([
+      { match: 'skiptoken=J2', status: 200, body: { value: [{ id: 't2', displayName: 'Second', description: '' }] } },
+      {
+        match: '/me/joinedTeams',
+        status: 200,
+        body: { value: [{ id: 't1', displayName: 'First', description: '' }], '@odata.nextLink': `${GRAPH}/me/joinedTeams?$skiptoken=J2` },
+      },
+    ], ['--json']);
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).map((t: { id: string }) => t.id)).toEqual(['t1', 't2']);
+    expect(memberOfPaths(result.paths)).toHaveLength(0);
+  }, RUN_TIMEOUT_MS + 5_000);
 });
