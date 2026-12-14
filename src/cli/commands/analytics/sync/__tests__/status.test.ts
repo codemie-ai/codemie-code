@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { SyncIdentityMissingError } from '@/utils/errors.js';
+
 import { formatLogLine } from '../run-sync.js';
 import { parseLastFailure, parseLastRun, runStatus } from '../status.js';
 import type { StatusDeps } from '../status.js';
@@ -565,5 +567,17 @@ describe('runStatus — a change of the sync email', () => {
 
     expect(await runStatus(deps)).toBe(0);
     expect(printed.some((line) => line.includes('sync email changed'))).toBe(false);
+  });
+
+  it('no sync email resolves now → no note, status still answers 0', async () => {
+    const { deps, printed } = makeDeps({
+      readEmailMarker: deliveredUnderOld,
+      resolveIdentity: async () => {
+        throw new SyncIdentityMissingError();
+      },
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.some((line) => line.includes('Note:') || line.includes('sync email changed'))).toBe(false);
   });
 });

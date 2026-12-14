@@ -318,7 +318,7 @@ describe('the lines of the local folder', () => {
       expect(localSessionCountRow({ lines: [line('a', 'not_moved')], lookbackDays: 7, unread: true, unreadMessage: 'EACCES' })).toEqual({
         status: 'info',
         message: 'Sessions of the last 7 days could not be counted',
-        hint: 'Run `codemie proxy analytics status` for the list.',
+        hint: 'Run `codemie proxy analytics status` to see which part cannot be read.',
       });
     });
 

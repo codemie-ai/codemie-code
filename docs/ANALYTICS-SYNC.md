@@ -227,7 +227,8 @@ read nothing is gathered, and `sync status` and `sync uninstall` stop until it i
   does not come up leaves a record of when and why (the proxy's own error output goes to
   `~/.codemie/logs/proxy-daemon-start.log`); for 30 seconds after it no client event tries
   another start, and `codemie proxy doctor` prints `Proxy failed to start at <time>: <reason>`
-  as an error. While the local proxy cannot take an event, a Copilot CLI or Copilot Chat prompt
+  as an error, ending with `; set up to use it: <clients>` when a connected client needs the
+  running proxy. While the local proxy cannot take an event, a Copilot CLI or Copilot Chat prompt
   or tool call goes on and that event is lost, with one line in the CodeMie log. Copilot CLI's
   usage, summaries and ends are rebuilt from its transcript once the proxy runs again only for
   a session of which the proxy took at least one event; a session whose every event was lost

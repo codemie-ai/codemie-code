@@ -52,14 +52,19 @@ export function startLogPath(): string {
   return getCodemiePath('logs', 'proxy-daemon-start.log');
 }
 
-/** The start log opened for writing from its start, mode `0o600`; `undefined` (logged) when it cannot be. */
+/**
+ * The start log opened for writing from its start, mode `0o600`; `undefined` (logged) when it cannot be. A handle
+ * opened before its `chmod` failed is closed first.
+ */
 async function openStartLog(): Promise<Awaited<ReturnType<typeof open>> | undefined> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     await mkdir(dirname(startLogPath()), { recursive: true, mode: 0o700 });
-    const handle = await open(startLogPath(), 'w', 0o600);
+    handle = await open(startLogPath(), 'w', 0o600);
     await chmod(startLogPath(), 0o600);
     return handle;
   } catch (err) {
+    await closeStartLog(handle);
     logger.debug('[proxy-daemon] the start log was not opened; the daemon\'s stderr is not kept', ...sanitizeLogArgs({ err: getErrorMessage(err) }));
     return undefined;
   }

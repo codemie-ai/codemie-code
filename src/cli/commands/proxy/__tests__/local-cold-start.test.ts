@@ -59,6 +59,29 @@ function startLogCloseFails(): void {
   });
 }
 
+/** The start log opens, but its `chmod` fails with EPERM; every handle opened for the start log is kept in `opened`. */
+function startLogChmodFails(): { opened: Array<{ fd: number }> } {
+  const seen: { opened: Array<{ fd: number }> } = { opened: [] };
+  vi.doMock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+      ...actual,
+      open: async (...args: Parameters<typeof actual.open>) => {
+        const handle = await actual.open(...args);
+        if (String(args[0]).endsWith('proxy-daemon-start.log')) seen.opened.push(handle);
+        return handle;
+      },
+      chmod: async (...args: Parameters<typeof actual.chmod>) => {
+        if (String(args[0]).endsWith('proxy-daemon-start.log')) {
+          throw Object.assign(new Error('EPERM: operation not permitted, chmod'), { code: 'EPERM' });
+        }
+        return actual.chmod(...args);
+      },
+    };
+  });
+  return seen;
+}
+
 beforeEach(async () => {
   vi.resetModules();
   home = mkdtempSync(join(tmpdir(), 'local-cold-start-'));
@@ -221,6 +244,34 @@ describe('a failed local start', () => {
       at: expect.any(String),
       reason: 'Tool proxy-daemon failed: Daemon failed to start within 5 seconds. Check logs: ~/.codemie/logs/',
     });
+  });
+
+  it('a start log whose chmod fails → its handle is closed, the daemon starts without it and the record names no log', async () => {
+    const seen = startLogChmodFails();
+    try {
+      const { spawnDetached } = await import('@/utils/processes.js');
+      const stdio: unknown[] = [];
+      vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[], options?: { stdio?: unknown }) => {
+        spawned.push(args.slice(1));
+        stdio.push(options?.stdio);
+        return -1;
+      }) as unknown as typeof spawnDetached);
+      const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
+
+      await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow('Daemon failed to start within 5 seconds');
+
+      expect(seen.opened).toHaveLength(1);
+      // A closed FileHandle answers fd -1.
+      expect(seen.opened[0].fd).toBe(-1);
+      expect(spawned).toHaveLength(1);
+      expect(stdio).toEqual([undefined]);
+      expect(record()).toEqual({
+        at: expect.any(String),
+        reason: 'Tool proxy-daemon failed: Daemon failed to start within 5 seconds. Check logs: ~/.codemie/logs/',
+      });
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
   });
 
   it('a start log that does not close → the record is written and the start\'s own error is rethrown', async () => {

@@ -541,7 +541,11 @@ describe('composeProxyDoctor', () => {
 
       const report = await compose();
 
-      expect(report.sections).toContainEqual({ ...COUNT, message: 'Sessions of the last 7 days could not be counted' });
+      expect(report.sections).toContainEqual({
+        ...COUNT,
+        message: 'Sessions of the last 7 days could not be counted',
+        hint: 'Run `codemie proxy analytics status` to see which part cannot be read.',
+      });
     });
   });
 
@@ -750,6 +754,21 @@ describe('composeProxyDoctor', () => {
           id: 'daemon',
           status: 'error',
           message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: [proxy-daemon] Invalid --port value: abc. Log: /home/.codemie/logs/proxy-daemon-start.log',
+          hint: 'the local proxy did not come up — run: codemie proxy start to try again, or codemie analytics sync uninstall to remove the local analytics',
+        }]);
+      });
+
+      it('a record and a connected client that needs the proxy → the one error row also names that client', async () => {
+        readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+        clientConnected.mockResolvedValue(true);
+        await writeRecord(RECORD);
+
+        const report = await compose();
+
+        expect(report.sections.filter((s) => s.id === 'daemon')).toEqual([{
+          id: 'daemon',
+          status: 'error',
+          message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: [proxy-daemon] Invalid --port value: abc. Log: /home/.codemie/logs/proxy-daemon-start.log; set up to use it: VS Code Claude Code extension',
           hint: 'the local proxy did not come up — run: codemie proxy start to try again, or codemie analytics sync uninstall to remove the local analytics',
         }]);
       });

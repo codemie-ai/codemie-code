@@ -294,13 +294,15 @@ export function renderLocalSessionLines(lines: readonly LocalSessionLine[]): str
 /**
  * The one row that counts the local sessions by state, the states with sessions only:
  * `Sessions of the last <N> days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`;
- * a part that could not be read gives `Sessions of the last <N> days could not be counted`, never a count; no session,
- * no row.
+ * a part that could not be read gives `Sessions of the last <N> days could not be counted`, never a count, its hint
+ * pointing to `codemie proxy analytics status`, which names the part it cannot read; no session, no row.
  */
 export function localSessionCountRow({ lines, lookbackDays, unread }: LocalSessions): CollectionDoctorRow | null {
   const head = `Sessions of the last ${lookbackDays} day${lookbackDays === 1 ? '' : 's'}`;
+  if (unread) {
+    return { status: 'info', message: `${head} could not be counted`, hint: 'Run `codemie proxy analytics status` to see which part cannot be read.' };
+  }
   const hint = 'Run `codemie proxy analytics status` for the list.';
-  if (unread) return { status: 'info', message: `${head} could not be counted`, hint };
   if (lines.length === 0) return null;
   const counts = sessionCountsByState(lines);
   const delivered = counts.moved_delivered ?? 0;
