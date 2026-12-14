@@ -35,6 +35,7 @@ import { reductionStatusText } from './reduction-status.js';
 import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
 import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
+import { QUERY_TIMEOUT_MS } from './scheduler/exec.js';
 import type { JobState, Scheduler, TaskPresence } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
@@ -218,11 +219,11 @@ async function printTargets(deps: StatusDeps, settings: SyncSettings, log: strin
   }
 }
 
-/** The presence of each job a name-only settings file keeps for this home. */
+/** The presence of each job a name-only settings file keeps for this home; every probe bounded by `QUERY_TIMEOUT_MS`. */
 async function keptPresences(deps: StatusDeps, raw: string | null): Promise<Array<[string, TaskPresence]>> {
   const presences: Array<[string, TaskPresence]> = [];
-  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command())) {
-    presences.push([name, await deps.schedulerFor(name).exists()]);
+  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command(QUERY_TIMEOUT_MS))) {
+    presences.push([name, await deps.schedulerFor(name).exists(QUERY_TIMEOUT_MS)]);
   }
   return presences;
 }
@@ -282,6 +283,10 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   if (enabled === 'disabled') {
     deps.print('  The OS job is missing or disabled outside the CLI. Run install again (the command your team lead shared):');
     deps.print('  codemie analytics sync install --webhook-b64 <value> | --webhook <url> | --git-repo <url>');
+  }
+  if (enabled === 'unchecked') {
+    deps.print('  The OS job state could not be checked: the scheduler did not answer (no user session bus, or it timed out).');
+    deps.print('  Run `codemie analytics sync status` again from a login session.');
   }
   deps.print(`  Run time:              ${settings.at} local`);
   deps.print(`  Lookback window:       ${lookbackText(settings)}`);

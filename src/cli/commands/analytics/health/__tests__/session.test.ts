@@ -114,6 +114,21 @@ describe('sessionCollectionState: not collected on purpose', () => {
   });
 });
 
+describe('sessionCollectionState: a gate fault is not an opt-out (CR-007)', () => {
+  it.each(['preferences-corrupt', 'scope-corrupt', 'allowlist-unresolved'])('%s is not collected, reason other, no fix', async (reason) => {
+    const r = await sessionCollectionState(input(), deps({ gate: vi.fn(async () => ({ tracked: false, reason })) }));
+    expect(r).toEqual({ scope: 'session', state: 'not-collected', reason: 'other' });
+  });
+
+  it('at machine scope too', async () => {
+    const r = await sessionCollectionState(
+      input({ sessionId: undefined, connector: undefined }),
+      deps({ connectedConnectors: vi.fn(async () => [CLAUDE]), gate: vi.fn(async () => ({ tracked: false, reason: 'allowlist-unresolved' })) })
+    );
+    expect(r).toEqual({ scope: 'machine', state: 'not-collected', reason: 'other', connector: CLAUDE });
+  });
+});
+
 describe('sessionCollectionState: machine scope', () => {
   const machine = (extra: Partial<SessionStateInput> = {}) => input({ sessionId: undefined, connector: undefined, ...extra });
 
@@ -132,7 +147,14 @@ describe('sessionCollectionState: machine scope', () => {
       machine(),
       deps({ connectedConnectors: vi.fn(async () => [CLAUDE, COPILOT_CHAT_OTLP_AGENT_NAME]), gate })
     );
-    expect(r).toEqual({ scope: 'machine', state: 'not-collected', reason: 'project_excluded' });
+    expect(r).toEqual({ scope: 'machine', state: 'not-collected', reason: 'project_excluded', connector: CLAUDE });
+  });
+  it('carries the connector whose hooks are missing, so its connect fix can be printed', async () => {
+    const r = await sessionCollectionState(
+      machine(),
+      deps({ connectedConnectors: vi.fn(async () => [CLAUDE]), isConnected: vi.fn(async () => false) })
+    );
+    expect(r).toEqual({ scope: 'machine', state: 'not-collected', reason: 'hooks_not_installed', fix: HOOKS_FIX[CLAUDE], connector: CLAUDE });
   });
   it('is never held: there is no session to read a funding route for', async () => {
     const d = deps();

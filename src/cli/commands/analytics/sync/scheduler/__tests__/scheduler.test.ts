@@ -363,6 +363,18 @@ describe('query', () => {
     expect(seen[0]).toMatchObject({ timeout: 3000, closeStdin: true });
   });
 
+  it('linux: is-enabled printing "not-found" (newer systemd) is disabled, not unchecked', async () => {
+    const { exec } = fakeExec([{ code: 4, stdout: 'not-found\n', stderr: '' }]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
+    await expect(scheduler.query()).resolves.toBe('disabled');
+  });
+
+  it('linux: "not-found" on stdout counts even beside other stderr text', async () => {
+    const { exec } = fakeExec([{ code: 4, stdout: 'not-found', stderr: 'warning: something else' }]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
+    await expect(scheduler.query()).resolves.toBe('disabled');
+  });
+
   it('win32: maps a schtasks "Status: Disabled" line to disabled', async () => {
     const { exec } = fakeExec([{ code: 0, stdout: 'TaskName: X\r\nStatus:               Disabled\r\n', stderr: '' }]);
     const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
@@ -734,6 +746,11 @@ describe('exists', () => {
       expect(calls[1]).toEqual({ command: 'systemctl', args: ['--user', 'is-active', `${NAME}.timer`] });
     });
 
+    it('is absent when is-enabled prints "not-found" (newer systemd) and the timer is not active', async () => {
+      const { exec } = fakeExec([{ code: 4, stdout: 'not-found\n', stderr: '' }, FAIL]);
+      await expect(createScheduler(baseDeps('linux', exec, fakeFs()), NAME).exists()).resolves.toBe('absent');
+    });
+
     it('is unknown when the failure is not a not-found message', async () => {
       const { exec } = fakeExec([{ code: 1, stdout: '', stderr: 'Failed to connect to bus' }]);
       await expect(createScheduler(baseDeps('linux', exec, fakeFs()), NAME).exists()).resolves.toBe('unknown');
@@ -788,6 +805,50 @@ describe('exists', () => {
     const { exec } = fakeExec([]);
     await expect(createScheduler(baseDeps('freebsd' as NodeJS.Platform, exec, fakeFs()), NAME).exists()).resolves.toBe('unknown');
   });
+
+  describe('bounded', () => {
+    const recording = (responses: ExecResult[]) => {
+      const seen: Array<{ command: string; args: string[]; options: unknown }> = [];
+      const exec = (async (command: string, args: string[] = [], options?: unknown) => {
+        seen.push({ command, args, options });
+        return responses[seen.length - 1] ?? FAIL;
+      }) as never;
+      return { exec, seen };
+    };
+    const BOUND = { timeout: 3000, closeStdin: true };
+
+    it('darwin: launchctl print gets the timeout', async () => {
+      const { exec, seen } = recording([FAIL]);
+      await createScheduler(baseDeps('darwin', exec, fakeFs()), NAME).exists(3000);
+      expect(seen[0].options).toMatchObject(BOUND);
+    });
+
+    it('linux: is-enabled and is-active get the timeout', async () => {
+      const { exec, seen } = recording([{ code: 1, stdout: '', stderr: 'No such file or directory' }, FAIL]);
+      await createScheduler(baseDeps('linux', exec, fakeFs()), NAME).exists(3000);
+      expect(seen.map((c) => c.args[1])).toEqual(['is-enabled', 'is-active']);
+      for (const call of seen) expect(call.options).toMatchObject(BOUND);
+    });
+
+    it('win32: the listing gets the timeout', async () => {
+      const { exec, seen } = recording([{ code: 0, stdout: '', stderr: '' }]);
+      await createScheduler(baseDeps('win32', exec, fakeFs()), NAME).exists(3000);
+      expect(seen[0].options).toMatchObject(BOUND);
+    });
+
+    it('a probe that times out is unknown', async () => {
+      const exec = (async () => { throw new Error('Command timed out after 3000ms'); }) as never;
+      for (const platform of ['darwin', 'linux', 'win32'] as const) {
+        await expect(createScheduler(baseDeps(platform, exec, fakeFs()), NAME).exists(3000)).resolves.toBe('unknown');
+      }
+    });
+
+    it('without a bound the probes run as before, with no options', async () => {
+      const { exec, seen } = recording([FAIL]);
+      await createScheduler(baseDeps('darwin', exec, fakeFs()), NAME).exists();
+      expect(seen[0].options).toBeUndefined();
+    });
+  });
 });
 
 describe('command', () => {
@@ -819,6 +880,13 @@ describe('command', () => {
 
   it.each(['darwin', 'linux'] as const)('%s: answers null for an absent job', async (platform) => {
     await expect(createScheduler(baseDeps(platform, fakeExec([]).exec, fakeFs()), 'gone').command()).resolves.toBeNull();
+  });
+
+  it('win32: a bound reaches the schtasks query', async () => {
+    const seen: unknown[] = [];
+    const exec = (async (_c: string, _a: string[], options?: unknown) => { seen.push(options); return FAIL; }) as never;
+    await createScheduler(baseDeps('win32', exec, fakeFs()), 'My Task').command(3000);
+    expect(seen[0]).toMatchObject({ timeout: 3000, closeStdin: true });
   });
 
   it('win32: answers null for an absent task (schtasks exits non-zero)', async () => {

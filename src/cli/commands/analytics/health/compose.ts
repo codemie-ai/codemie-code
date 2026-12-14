@@ -13,6 +13,7 @@ import { collectionMode, type ResolvedCollection } from '../../shared/analytics-
 import { gradeJob } from '../sync/grade.js';
 import { createRealStatusDeps, gradeTargetOf, keptPresence, parseLastRun, type StatusDeps } from '../sync/status.js';
 import { resolveSchedulerName } from '../sync/scheduler/index.js';
+import { QUERY_TIMEOUT_MS } from '../sync/scheduler/exec.js';
 import type { TargetId } from '../sync/run-sync.js';
 import { sessionCollectionState, type SessionCollectionState, type SessionStateInput } from './session.js';
 import { fixFor, worstLevel, type Grade, type HealthResult, type SignalName, type SignalResult } from './contract.js';
@@ -160,12 +161,12 @@ function otelSignals(input: HealthInput, deps: HealthDeps, deadline: Deadline): 
   ];
 }
 
-/** The OS job's grade, or null when it is enabled; asked as doctor's job row asks it. */
+/** The OS job's grade, or null when it is enabled; asked as doctor's job row asks it, every OS call bounded. */
 async function jobGrade(status: StatusDeps, settings: Awaited<ReturnType<StatusDeps['loadSettings']>>): Promise<Grade | null> {
   const job = status.schedulerFor(resolveSchedulerName(settings ?? {}, process.platform));
   const jobState = settings === null ? 'disabled' : await job.query();
   const presence = jobState === 'disabled'
-    ? settings === null ? await keptPresence(status, await status.readSettingsRaw().catch(() => null)) : await job.exists()
+    ? settings === null ? await keptPresence(status, await status.readSettingsRaw().catch(() => null)) : await job.exists(QUERY_TIMEOUT_MS)
     : 'unknown';
   return gradeJob({ settings, jobState, keptPresence: presence });
 }
@@ -201,19 +202,27 @@ async function localSignals(status: StatusDeps, deadline: Deadline): Promise<Sig
   return [...targetSignals, ...(jobSignal ? [{ signal: 'local-sync' as const, ...jobSignal }] : [])];
 }
 
-/** The session state, raced too: unfinished or failed, the session is graded as collected at its own scope. */
-async function stateOf(input: HealthInput, mode: HealthResult['mode'], deps: HealthDeps, deadline: Deadline): Promise<SessionCollectionState> {
+/** A session state, and why it could not be read when it could not (`other`, or `timeout` at the deadline). */
+type StateAnswer = SessionCollectionState & { unread?: 'other' | 'timeout' };
+
+/**
+ * The session state, raced too: unfinished or failed, the session is graded as collected at its own scope, and `unread`
+ * says why, so the result is never `ok` on a state nobody read.
+ */
+async function stateOf(input: HealthInput, mode: HealthResult['mode'], deps: HealthDeps, deadline: Deadline): Promise<StateAnswer> {
   const scope = input.sessionId?.trim() ? 'session' : 'machine';
   if (mode === 'none') return { scope, state: 'not-collected', reason: 'collection_disabled' };
   const work = deps.sessionState({ mode, env: input.env, cwd: input.cwd, sessionId: input.sessionId, connector: input.connector });
+  work.catch(() => undefined);
+  let unread: StateAnswer['unread'] = 'other';
   try {
     const answer = await deadline.race(work);
     if (answer !== TIMEOUT) return answer;
+    unread = 'timeout';
   } catch {
     // Falls through: the signals still answer.
   }
-  work.catch(() => undefined);
-  return { scope, state: 'collected', reason: 'ok' };
+  return { scope, state: 'collected', reason: 'ok', unread };
 }
 
 /** The health of this session (or, without one, this machine and folder). Never rejects. */
@@ -228,7 +237,9 @@ export async function composeHealth(
     const session = await stateOf(input, mode, deps, deadline);
     const base = { schema: 1 as const, scope: session.scope, mode, state: session.state };
     if (session.state === 'not-collected') {
-      return { ...base, level: 'ok', reason: session.reason, ...(session.fix ? { fix: session.fix } : {}), signals: [] };
+      const connector = session.connector ? { connector: session.connector } : {};
+      // Off on purpose is ok; a gate that could not decide (`other`) is a fault to look at.
+      return { ...base, level: session.reason === 'other' ? 'warn' : 'ok', reason: session.reason, ...(session.fix ? { fix: session.fix } : {}), signals: [], ...connector };
     }
     const signals = mode === 'otel'
       ? await Promise.all(otelSignals(input, deps, deadline))
@@ -237,9 +248,11 @@ export async function composeHealth(
       const level = worstLevel(['warn', ...signals.map((s) => s.level)]);
       return { ...base, level, reason: session.reason, ...(session.fix ? { fix: session.fix } : {}), signals };
     }
-    const level = worstLevel(signals.map((s) => s.level));
+    // A state nobody read is at least unknown: its reason stands unless a signal is worse.
+    const level = worstLevel([...(session.unread ? ['unknown' as const] : []), ...signals.map((s) => s.level)]);
     const worst = level === 'ok' ? undefined : signals.find((s) => s.level === level);
-    return { ...base, level, reason: worst?.reason ?? 'ok', ...(worst?.fix ? { fix: worst.fix } : {}), signals };
+    const reason = worst?.reason ?? session.unread ?? 'ok';
+    return { ...base, level, reason, ...(worst?.fix ? { fix: worst.fix } : {}), signals };
   } finally {
     deadline.clear();
   }

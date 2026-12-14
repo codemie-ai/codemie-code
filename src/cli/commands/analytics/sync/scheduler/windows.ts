@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 
 import { SyncSchedulerRegisterError } from '@/utils/errors.js';
 
-import { QUERY_OPTIONS, attempt, commandOutput, isTimeout } from './exec.js';
+import { QUERY_OPTIONS, attempt, boundedOptions, commandOutput, isTimeout } from './exec.js';
 import { taskSchedulerXml, type JobCommand } from './generators.js';
 import type { JobState, RegisterResult, SchedulerDeps, TaskPresence, UnregisterResult } from './index.js';
 
@@ -81,10 +81,10 @@ export async function queryWindows(deps: SchedulerDeps, name: string): Promise<J
 const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
 
 /** Whether the top-level task `name` is in the user's task listing; a listing that fails answers `unknown`. Never throws. */
-export async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+export async function existsWindows(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<TaskPresence> {
   try {
     // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
-    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
+    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH'], boundedOptions(timeoutMs));
     if (result.code !== 0) {
       return 'unknown';
     }

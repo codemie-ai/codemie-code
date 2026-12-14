@@ -53,7 +53,7 @@ A signal has `signal` (`proxy`, `otel-delivery`, `local-sync`), `level`, `reason
 
 ## Levels
 
-Order, worst first: `error` > `warn` > `unknown` > `ok`. The top-level `level` is the worst of the signals, and its `reason` and `fix` are the first signal at that level. A held session is at least `warn`, with the consent reason and fix. When `state` is `not-collected` the level is `ok`, the reason says why (`collection_disabled`, `project_excluded`, `hooks_not_installed`, `not_configured`) and there are no signals.
+Order, worst first: `error` > `warn` > `unknown` > `ok`. The top-level `level` is the worst of the signals, and its `reason` and `fix` are the first signal at that level. A held session is at least `warn`, with the consent reason and fix; only a session-proxy launch can be held, since personal-subscription sessions run through the session proxy. When `state` is `not-collected` there are no signals and the level is `ok`, the reason saying why (`collection_disabled`, `project_excluded`, `hooks_not_installed`, `not_configured`); a gate that could not decide (a corrupt preferences or scope file, an allowlist that cannot be resolved) is `not-collected` at level `warn` with reason `other`.
 
 ## Signals and reasons
 

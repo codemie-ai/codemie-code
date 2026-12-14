@@ -233,6 +233,19 @@ describe('composeHealth — local (AC3, AC4)', () => {
     expect(r.signals.find((s) => s.signal === 'local-sync' && !s.target)).toMatchObject({ level: 'unknown', reason: 'unchecked' });
   });
 
+  it('bounds the exists() probe of a disabled job below the deadline', async () => {
+    const job = scheduler('disabled', 'present');
+    await composeHealth(local, deps({ syncStatus: () => status({ loadSettings: async () => settings, schedulerFor: () => job }) }));
+    expect(job.exists).toHaveBeenCalledWith(3000);
+  });
+
+  it('bounds the probes of the jobs a refused uninstall kept', async () => {
+    const job = scheduler('disabled', 'present');
+    const raw = JSON.stringify({ taskName: 'a-sync', taskNames: ['a-sync'] });
+    await composeHealth(local, deps({ syncStatus: () => status({ readSettingsRaw: async () => raw, schedulerFor: () => job }) }));
+    expect(job.command).toHaveBeenCalledWith(3000);
+  });
+
   it('an enabled job adds no job signal and the proxy is not probed', async () => {
     const readDaemon = vi.fn();
     const r = await composeHealth(local, deps({ readDaemon, syncStatus: () => status({ loadSettings: async () => settings }) }));
@@ -250,6 +263,15 @@ describe('composeHealth — not collected and held (AC5, AC6)', () => {
     expect(r).toMatchObject({ state: 'not-collected', reason: 'project_excluded', signals: [] });
     expect(r.level).not.toBe('error');
     expect(readDaemon).not.toHaveBeenCalled();
+  });
+
+  it('a gate fault (reason other) is not collected at level warn, kept as other by the serializer', async () => {
+    const r = await composeHealth(input(), deps({
+      sessionState: async () => ({ scope: 'session', state: 'not-collected', reason: 'other' }),
+    }));
+    expect(r).toMatchObject({ state: 'not-collected', level: 'warn', reason: 'other', signals: [] });
+    expect(r.fix).toBeUndefined();
+    expect(serializeHealth(r)).toMatchObject({ state: 'not-collected', level: 'warn', reason: 'other' });
   });
 
   it('a jwt launch (mode none) is not collected', async () => {
@@ -288,6 +310,36 @@ describe('composeHealth — not collected and held (AC5, AC6)', () => {
     const r = await composeHealth(input({ sessionId: undefined }), deps({ sessionState: async () => { throw new Error('boom'); } }));
     expect(r.scope).toBe('machine');
     expect(r.schema).toBe(1);
+  });
+
+  it('a session-state read that throws is never ok: at least unknown, reason other', async () => {
+    const r = await composeHealth(input(), deps({ sessionState: async () => { throw new Error('boom'); } }));
+    expect(r.signals.map((s) => s.level)).toEqual(['ok', 'ok']);
+    expect(r).toMatchObject({ level: 'unknown', reason: 'other' });
+  });
+
+  it('a session-state read that throws keeps a worse signal as the top level', async () => {
+    const r = await composeHealth(input(), deps({
+      sessionState: async () => { throw new Error('boom'); }, readDaemon: async () => ({ running: false, state: null }),
+    }));
+    expect(r).toMatchObject({ level: 'error', reason: 'down' });
+  });
+
+  it('a session-state read that runs out the deadline is unknown, reason timeout', async () => {
+    const r = await composeHealth(input(), deps({ sessionState: () => new Promise(() => undefined) }), 50);
+    expect(r).toMatchObject({ level: 'unknown', reason: 'timeout' });
+  });
+
+  it('machine scope: hooks_not_installed keeps its connect fix through the serializer (AC1)', async () => {
+    const r = await composeHealth(input({ sessionId: undefined }), deps({
+      sessionState: async () => ({
+        scope: 'machine', state: 'not-collected', reason: 'hooks_not_installed',
+        fix: HOOKS_FIX[CLAUDE_CODE_OTLP_AGENT_NAME], connector: CLAUDE_CODE_OTLP_AGENT_NAME,
+      }),
+    }));
+    const out = serializeHealth(r);
+    expect(out).toMatchObject({ scope: 'machine', reason: 'hooks_not_installed', fix: HOOKS_FIX[CLAUDE_CODE_OTLP_AGENT_NAME] });
+    expect(out).not.toHaveProperty('connector');
   });
 });
 

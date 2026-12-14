@@ -17,6 +17,8 @@ import type { AnalyticsConnectorId } from '../../proxy/analytics-targets.js';
 import { fixFor, type Fix, type HealthResult, type TOP_REASONS } from './contract.js';
 
 export type TopReason = (typeof TOP_REASONS)[number];
+/** A state's reason: a top reason, or `other` for a gate that could not decide (a fault, not an opt-out). */
+export type StateReason = TopReason | 'other';
 
 export interface SessionStateInput {
   mode: HealthResult['mode'];
@@ -31,8 +33,10 @@ export interface SessionStateInput {
 export interface SessionCollectionState {
   scope: HealthResult['scope'];
   state: HealthResult['state'];
-  reason: TopReason;
+  reason: StateReason;
   fix?: Fix;
+  /** The connector whose reason speaks for the folder at machine scope; its connect fix needs it when printed. */
+  connector?: AnalyticsConnectorId;
 }
 
 /** A connector gate's decision for a folder, as the Claude and Copilot gates answer it. */
@@ -77,14 +81,21 @@ export const defaultSessionStateDeps: SessionStateDeps = {
   consentFor: lookupConsent,
 };
 
-/** Gate reasons, Claude's and Copilot's, in the top vocabulary; any other untracked reason stops collection too. */
-const GATE_REASONS: Record<string, TopReason> = {
+/**
+ * Gate reasons, Claude's and Copilot's, in the top vocabulary; any other untracked reason stops collection too. A gate
+ * fault (a corrupt preferences or scope file, an allowlist that cannot be resolved) is `other`, graded warn: never read
+ * as an opt-out.
+ */
+const GATE_REASONS: Record<string, StateReason> = {
   disabled: 'collection_disabled',
   'analytics-disabled': 'collection_disabled',
   'project-excluded': 'project_excluded',
   'not-in-allowlist': 'project_excluded',
   'scope-untracked': 'project_excluded',
   'scope-disabled': 'hooks_not_installed',
+  'preferences-corrupt': 'other',
+  'scope-corrupt': 'other',
+  'allowlist-unresolved': 'other',
 };
 
 /** Stop-marker reasons that mean the session waits for work consent. */
@@ -93,7 +104,7 @@ const CONSENT_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(['work_consen
 const answer = (
   scope: SessionCollectionState['scope'],
   state: SessionCollectionState['state'],
-  reason: TopReason,
+  reason: StateReason,
   connector?: AnalyticsConnectorId
 ): SessionCollectionState => {
   const fix = fixFor(reason, connector);
@@ -101,7 +112,7 @@ const answer = (
 };
 
 /** Why `connector` does not collect for `cwd`, or undefined when it does. */
-async function connectorReason(connector: AnalyticsConnectorId, cwd: string, deps: SessionStateDeps): Promise<TopReason | undefined> {
+async function connectorReason(connector: AnalyticsConnectorId, cwd: string, deps: SessionStateDeps): Promise<StateReason | undefined> {
   const decision = await deps.gate(connector, cwd);
   if (!decision.tracked) return GATE_REASONS[decision.reason ?? ''] ?? 'collection_disabled';
   // The Claude gate models opt-outs only: with no CodeMie hooks nothing runs at all.
@@ -119,7 +130,11 @@ function sessionKey(env: NodeJS.ProcessEnv, sessionId: string): string | undefin
   }
 }
 
-/** Whether the session is held for work consent: its stop marker says so, else a subscription without consent in `cwd`. */
+/**
+ * Whether the session is held for work consent: its stop marker says so, else a subscription without consent in `cwd`.
+ * Only a session-proxy launch can be held (personal-subscription sessions run through the session proxy); any other
+ * launch has no record key and is never held.
+ */
 async function heldForConsent(input: SessionStateInput, sessionId: string, deps: SessionStateDeps): Promise<boolean> {
   const key = sessionKey(input.env, sessionId);
   if (!key) return false;
@@ -146,16 +161,17 @@ async function heldForConsent(input: SessionStateInput, sessionId: string, deps:
 async function machineState(input: SessionStateInput, deps: SessionStateDeps): Promise<SessionCollectionState> {
   const connected = await deps.connectedConnectors();
   if (connected.length === 0) return answer('machine', 'not-collected', 'not_configured');
-  const reasons: TopReason[] = [];
+  const reasons: StateReason[] = [];
   for (const connector of connected) {
     const reason = await connectorReason(connector, input.cwd, deps);
     if (!reason) return answer('machine', 'collected', 'ok');
     reasons.push(reason);
   }
   // None collects: the first connected connector's reason speaks for the folder.
-  return answer('machine', 'not-collected', reasons[0], connected[0]);
+  return { ...answer('machine', 'not-collected', reasons[0], connected[0]), connector: connected[0] };
 }
 
+/** Whether analytics is collected, not collected (with why) or held, for the session or, without one, the machine. */
 export async function sessionCollectionState(
   input: SessionStateInput,
   deps: SessionStateDeps = defaultSessionStateDeps

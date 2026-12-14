@@ -58,6 +58,8 @@ export interface HealthResult {
   reason: string;
   fix?: Fix;
   signals: SignalResult[];
+  /** Internal, never printed: the connector the composer graded, whose connect fix `hooks_not_installed` names. */
+  connector?: AnalyticsConnectorId;
 }
 
 const RESTART: Fix = { text: 'Restart the CodeMie proxy.', command: 'codemie proxy restart' };
@@ -103,6 +105,7 @@ export function connectorForAgent(agent: string | undefined): AnalyticsConnector
   return undefined;
 }
 
+/** The table fix of `reason` (the connector's connect fix for `hooks_not_installed`), or undefined when it has none. */
 export function fixFor(reason: string, connector?: AnalyticsConnectorId): Fix | undefined {
   if (reason === 'hooks_not_installed') return connector === undefined ? undefined : HOOKS_FIX[connector];
   return Object.hasOwn(FIX_TABLE, reason) ? FIX_TABLE[reason] : undefined;
@@ -110,6 +113,7 @@ export function fixFor(reason: string, connector?: AnalyticsConnectorId): Fix | 
 
 const RANK: Record<Level, number> = { ok: 0, unknown: 1, warn: 2, error: 3 };
 
+/** The worst of `levels` (error > warn > unknown > ok); `ok` for none. */
 export function worstLevel(levels: Level[]): Level {
   return levels.reduce<Level>((worst, level) => (RANK[level] > RANK[worst] ? level : worst), 'ok');
 }
@@ -129,8 +133,12 @@ function graded(reason: string, vocab: ReadonlySet<string> | readonly string[], 
   return { reason: closed, ...(fix ? { fix: { ...fix } } : {}) };
 }
 
-/** The result as printed: reasons closed to the vocabulary, fixes from the table, unknown fields dropped. */
-export function serializeHealth(r: HealthResult, connector?: AnalyticsConnectorId): HealthResult {
+/**
+ * The result as printed: reasons closed to the vocabulary, fixes from the table, unknown fields dropped. The connector
+ * of a fix is the one the composer graded (`r.connector`), else `connector`.
+ */
+export function serializeHealth(r: HealthResult, fallbackConnector?: AnalyticsConnectorId): HealthResult {
+  const connector = r.connector ?? fallbackConnector;
   return {
     schema: 1,
     scope: r.scope,

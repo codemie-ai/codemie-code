@@ -14,12 +14,16 @@ import type { HealthInput } from './compose.js';
  */
 export const COMMAND_DEADLINE_MS = 7000 + 500;
 
+/** What the command keeps for itself after the composer's budget: the serializer and the write. */
+const COMMAND_MARGIN_MS = 500;
+
 export interface HealthCommandDeps {
   env: NodeJS.ProcessEnv;
   cwd(): string;
   /** The collection `resolveCollection()` resolves, with its mode (`collectionMode`). */
   resolve(): Promise<{ collection: Pick<ResolvedCollection, 'kind' | 'launch'>; mode: HealthResult['mode'] }>;
-  compose(input: HealthInput): Promise<HealthResult>;
+  /** Composes within `budgetMs`, what is left of the command's deadline once the collection is resolved. */
+  compose(input: HealthInput, budgetMs?: number): Promise<HealthResult>;
   /** Writes `text` to stdout and resolves once it is flushed. */
   write(text: string): Promise<void>;
   exit(code: number): void;
@@ -36,7 +40,10 @@ function realDeps(): HealthCommandDeps {
       const collection = await resolveCollection();
       return { collection, mode: collectionMode(collection.kind, collection.launch) };
     },
-    compose: async (input) => (await import('./compose.js')).composeHealth(input),
+    compose: async (input, budgetMs) => {
+      const { composeHealth, defaultHealthDeps } = await import('./compose.js');
+      return composeHealth(input, defaultHealthDeps, budgetMs);
+    },
     write: (text) => new Promise<void>((resolve) => {
       process.stdout.write(text, () => resolve());
     }),
@@ -44,8 +51,8 @@ function realDeps(): HealthCommandDeps {
   };
 }
 
-const unknownResult = (scope: HealthResult['scope'], mode: HealthResult['mode']): HealthResult => ({
-  schema: 1, scope, mode, state: 'collected', level: 'unknown', reason: 'other', signals: [],
+const unknownResult = (scope: HealthResult['scope'], mode: HealthResult['mode'], reason = 'other'): HealthResult => ({
+  schema: 1, scope, mode, state: 'collected', level: 'unknown', reason, signals: [],
 });
 
 /** Builds the inputs, composes, prints the serialized result and exits 0; any failure prints an `unknown` result. */
@@ -55,15 +62,19 @@ export async function runHealth(deps: HealthCommandDeps = realDeps()): Promise<v
   const scope = sessionId ? 'session' : 'machine';
   let mode: HealthResult['mode'] = 'none';
   let timer: NodeJS.Timeout | undefined;
+  const deadlineMs = deps.deadlineMs ?? COMMAND_DEADLINE_MS;
+  const started = Date.now();
   const expired = new Promise<HealthResult>((resolve) => {
-    timer = setTimeout(() => resolve(unknownResult(scope, mode)), deps.deadlineMs ?? COMMAND_DEADLINE_MS);
+    timer = setTimeout(() => resolve(unknownResult(scope, mode, 'timeout')), deadlineMs);
     timer.unref?.();
   });
   const work = (async (): Promise<HealthResult> => {
     const resolved = await deps.resolve();
     mode = resolved.mode;
     const { collection } = resolved;
-    return deps.compose({ collection, env: deps.env, cwd: deps.cwd(), sessionId, connector });
+    // The composer's deadline ends inside the command's: a slow resolve shortens it, never the other way round.
+    const budgetMs = Math.max(1, deadlineMs - COMMAND_MARGIN_MS - (Date.now() - started));
+    return deps.compose({ collection, env: deps.env, cwd: deps.cwd(), sessionId, connector }, budgetMs);
   })();
   let result: HealthResult;
   try {
@@ -84,6 +95,7 @@ export async function runHealth(deps: HealthCommandDeps = realDeps()): Promise<v
   deps.exit(0);
 }
 
+/** The `codemie analytics health` command, registered next to `analytics sync`. */
 export function createHealthCommand(): Command {
   return new Command('health')
     .description(

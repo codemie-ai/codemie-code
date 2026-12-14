@@ -63,11 +63,32 @@ describe('runHealth', () => {
     expect(d.codes).toEqual([0]);
   });
 
-  it('a composer that never settles still prints within the deadline', async () => {
+  it('a composer that never settles still prints within the deadline, reason timeout', async () => {
     const d = deps({ compose: () => new Promise<HealthResult>(() => undefined), deadlineMs: 50 });
     await runHealth(d);
-    expect(JSON.parse(d.out.join(''))).toMatchObject({ level: 'unknown' });
+    expect(JSON.parse(d.out.join(''))).toMatchObject({ level: 'unknown', reason: 'timeout' });
     expect(d.codes).toEqual([0]);
+  });
+
+  it('a slow resolve shortens the composer budget, so its per-signal grades are printed, not discarded', async () => {
+    const TIMED_OUT: HealthResult = {
+      ...OK, level: 'unknown', reason: 'timeout',
+      signals: [{ signal: 'proxy', level: 'unknown', reason: 'timeout' }, { signal: 'otel-delivery', level: 'unknown', reason: 'timeout' }],
+    };
+    const budgets: number[] = [];
+    const d = deps({
+      deadlineMs: 900,
+      resolve: () => new Promise((resolve) => setTimeout(() => resolve({ collection: { kind: 'backend', launch: null }, mode: 'otel' }), 200)),
+      // A composer that runs to its whole budget, as composeHealth does on a slow upstream.
+      compose: (_input, budgetMs) => new Promise<HealthResult>((resolve) => {
+        budgets.push(budgetMs ?? Infinity);
+        setTimeout(() => resolve(TIMED_OUT), budgetMs ?? 60_000);
+      }),
+    });
+    await runHealth(d);
+    expect(budgets[0]).toBeGreaterThan(0);
+    expect(budgets[0]).toBeLessThanOrEqual(900 - 500 - 200 + 20);
+    expect(JSON.parse(d.out.join(''))).toEqual(TIMED_OUT);
   });
 
   it('closes reasons and fixes through the serializer', async () => {

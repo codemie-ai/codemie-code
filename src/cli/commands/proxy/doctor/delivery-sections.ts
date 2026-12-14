@@ -132,7 +132,8 @@ function deliveryDetails(health: DeliveryHealth, counts: StateCounts): Sections 
   return details;
 }
 
-function verdict(health: DeliveryHealth): Sections[number] {
+/** The doctor's delivery verdict row, rendered from `gradeDelivery`: `unknown` is drawn as info. */
+export function verdict(health: DeliveryHealth): Sections[number] {
   const grade = gradeDelivery(health);
   if (grade.level === 'ok') {
     return { id: 'delivery', status: 'ok', message: 'Analytics delivery: healthy' };

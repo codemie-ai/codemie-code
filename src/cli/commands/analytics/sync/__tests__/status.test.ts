@@ -357,6 +357,18 @@ describe('runStatus', () => {
     expect(output).toContain('--git-repo <url>');
   });
 
+  it('explains an "unchecked" OS job state instead of printing the bare word', async () => {
+    const { deps, printed } = makeDeps({ schedulerFor: () => schedulerStub('unchecked') });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(printed).toContain('Analytics sync: unchecked');
+    const output = printed.join('\n');
+    expect(output).toMatch(/could not be checked/i);
+    expect(output).not.toMatch(/install again/i);
+  });
+
   it('shows run time, lookback, policy, webhook host only, last run and last send when enabled', async () => {
     const { deps, printed } = makeDeps({
       readLog: async () => '2026-10-29T03:00:05.000Z ok sent report.json 1234',
@@ -630,5 +642,12 @@ describe('keptPresence', () => {
   });
   it('is absent when every kept job is absent', async () => {
     expect(await aggregate({ 'a-sync': 'absent', 'b-sync': 'absent' })).toBe('absent');
+  });
+  it('bounds every scheduler probe below the health deadline', async () => {
+    const exists = vi.fn(async () => 'absent' as const);
+    const command = vi.fn(async () => null);
+    await keptPresence(makeDeps({ schedulerFor: () => ({ ...schedulerStub('disabled'), exists, command }) }).deps, RAW);
+    expect(command).toHaveBeenCalledWith(3000);
+    expect(exists).toHaveBeenCalledWith(3000);
   });
 });
