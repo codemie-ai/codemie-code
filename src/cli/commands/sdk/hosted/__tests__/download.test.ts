@@ -357,7 +357,7 @@ describe('hosted-apps download command', () => {
   it('saves the download of a version and prints path and bytes under --json', async () => {
     svc.downloadOriginal.mockResolvedValue(download(['hello'], { content_length: 5 }));
     const out = await run(['download', 'app-1', '--version', 'v2', '--json']);
-    expect(svc.downloadOriginal).toHaveBeenCalledWith('app-1', 'v2');
+    expect(svc.downloadOriginal).toHaveBeenCalledWith('app-1', 'v2', { connect_timeout: 30 });
     expect(JSON.parse(out.join('\n'))).toEqual({
       app_id: 'app-1',
       version_id: 'v2',
