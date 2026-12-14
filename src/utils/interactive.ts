@@ -35,3 +35,15 @@ export function canPromptUser(): boolean {
   if (process.env.CODEMIE_NO_PROMPTS === '1') return false;
   return !process.env.CODEMIE_AGENT;
 }
+
+/** Name of the variable that makes `codemie msgraph` refuse `--yes` writes; the launcher and the msgraph command both use it. */
+export const MSGRAPH_HEADLESS_ENV = 'CODEMIE_MSGRAPH_HEADLESS';
+
+/**
+ * Whether a launch is one nobody can answer for msgraph writes: an explicit `--task`, an explicit `--silent`, or
+ * CODEMIE_NO_PROMPTS=1. Unlike the four other "cannot ask" rules this one ignores the auto-silent of a non-TTY or ACP
+ * launch, so interactive and ACP IDE sessions keep sending.
+ */
+export function isMsgraphHeadlessLaunch(options: { task?: unknown; silent?: unknown } = {}): boolean {
+  return Boolean(options.task) || Boolean(options.silent) || process.env.CODEMIE_NO_PROMPTS === '1';
+}

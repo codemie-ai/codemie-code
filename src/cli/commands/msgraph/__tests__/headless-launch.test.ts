@@ -1,0 +1,137 @@
+/**
+ * The launcher sets CODEMIE_MSGRAPH_HEADLESS for runs nobody can answer (AC30): an explicit --task,
+ * an explicit --silent, or CODEMIE_NO_PROMPTS=1; never for the auto-silent of a non-TTY or ACP launch,
+ * and never over a value the user already set.
+ * @group unit
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MSGRAPH_HEADLESS_ENV, isMsgraphHeadlessLaunch } from '@/utils/interactive.js';
+import { AgentCLI } from '@/agents/core/AgentCLI.js';
+import type { AgentAdapter } from '@/agents/core/types.js';
+import { ConfigLoader } from '@/utils/config.js';
+import { ProviderRegistry } from '@/providers/core/registry.js';
+
+describe('isMsgraphHeadlessLaunch', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('names the variable the msgraph command reads', () => {
+    expect(MSGRAPH_HEADLESS_ENV).toBe('CODEMIE_MSGRAPH_HEADLESS');
+  });
+
+  it('is true for --task', () => {
+    expect(isMsgraphHeadlessLaunch({ task: 'do it' })).toBe(true);
+  });
+
+  it('is true for the explicit --silent flag', () => {
+    expect(isMsgraphHeadlessLaunch({ silent: true })).toBe(true);
+  });
+
+  it('is true for CODEMIE_NO_PROMPTS=1', () => {
+    vi.stubEnv('CODEMIE_NO_PROMPTS', '1');
+    expect(isMsgraphHeadlessLaunch({})).toBe(true);
+  });
+
+  it('is false for a plain launch, and for CODEMIE_NO_PROMPTS other than 1', () => {
+    vi.stubEnv('CODEMIE_NO_PROMPTS', '0');
+    expect(isMsgraphHeadlessLaunch({})).toBe(false);
+    expect(isMsgraphHeadlessLaunch({ silent: false })).toBe(false);
+  });
+});
+
+type HandleRun = (args: string[], options: Record<string, unknown>) => Promise<void>;
+
+function adapter(run: AgentAdapter['run']): AgentAdapter {
+  return {
+    name: 'test-agent',
+    displayName: 'test-agent',
+    description: 'headless launch test adapter',
+    metadata: {
+      name: 'test-agent',
+      displayName: 'test-agent',
+      description: 'headless launch test adapter',
+      npmPackage: null,
+      cliCommand: 'test-agent',
+      envMapping: {},
+      supportedProviders: [],
+    },
+    install: async () => {},
+    uninstall: async () => {},
+    isInstalled: async () => true,
+    run,
+    getVersion: async () => null,
+    getMetricsConfig: () => undefined,
+    warnOnceIfUntested: async () => {},
+  };
+}
+
+describe('AgentCLI.handleRun - msgraph headless variable', () => {
+  let run: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    run = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(ConfigLoader, 'load').mockImplementation(
+      async () =>
+        ({
+          name: 'default',
+          provider: 'litellm',
+          model: 'gpt-5',
+          baseUrl: 'https://example.invalid',
+          apiKey: 'test-key',
+          timeout: 0,
+          debug: false,
+          allowedDirs: [],
+          ignorePatterns: ['node_modules'],
+        }) as Awaited<ReturnType<typeof ConfigLoader.load>>
+    );
+    vi.spyOn(ConfigLoader, 'exportProviderEnvVars').mockImplementation(() => ({ CODEMIE_API_KEY: 'test-key' }));
+    vi.spyOn(ProviderRegistry, 'getProvider').mockReturnValue({ requiresAuth: true } as never);
+    vi.spyOn(ProviderRegistry, 'getSetupSteps').mockReturnValue({
+      validateAuth: vi.fn(async () => ({ valid: true })),
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  async function launch(options: Record<string, unknown>): Promise<Record<string, string>> {
+    const cli = new AgentCLI(adapter(run)) as unknown as {
+      handleRun: HandleRun;
+      validateCompatibility: (config: unknown) => boolean;
+    };
+    vi.spyOn(cli, 'validateCompatibility').mockReturnValue(true);
+    await cli.handleRun([], options);
+    return run.mock.calls.at(-1)?.[1] as Record<string, string>;
+  }
+
+  it('sets the variable to 1 for --task', async () => {
+    expect((await launch({ task: 'x' }))[MSGRAPH_HEADLESS_ENV]).toBe('1');
+  });
+
+  it('sets it for the explicit --silent flag', async () => {
+    expect((await launch({ silent: true }))[MSGRAPH_HEADLESS_ENV]).toBe('1');
+  });
+
+  it('sets it for CODEMIE_NO_PROMPTS=1', async () => {
+    vi.stubEnv('CODEMIE_NO_PROMPTS', '1');
+    expect((await launch({}))[MSGRAPH_HEADLESS_ENV]).toBe('1');
+  });
+
+  it('does not set it for a launch that is only auto-silent (no TTY, ACP)', async () => {
+    const env = await launch({});
+    expect(env).not.toHaveProperty(MSGRAPH_HEADLESS_ENV);
+  });
+
+  it('keeps a value the user already set, 0 included', async () => {
+    vi.stubEnv(MSGRAPH_HEADLESS_ENV, '0');
+    const env = await launch({ task: 'x' });
+    expect(env).not.toHaveProperty(MSGRAPH_HEADLESS_ENV);
+  });
+
+  it('replaces an empty value', async () => {
+    vi.stubEnv(MSGRAPH_HEADLESS_ENV, '');
+    expect((await launch({ task: 'x' }))[MSGRAPH_HEADLESS_ENV]).toBe('1');
+  });
+});

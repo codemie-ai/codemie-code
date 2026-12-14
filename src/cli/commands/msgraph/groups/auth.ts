@@ -1,0 +1,119 @@
+/**
+ * Group `auth`: `login [--force]`, `logout`, `status`, `claims`. These are the only commands that do not need a
+ * Graph token to be valid: they read, write or remove the shared token cache directly.
+ */
+
+import type { Command } from 'commander';
+import { decodeJwtPayload, grantedScopes } from '../auth/scopes.js';
+import { clearTokenCache, defaultCachePath, readTokenCache, type CacheLookup } from '../auth/token-store.js';
+import { createTokenProvider, performLogin, type LoginDeps } from '../auth/login.js';
+import { getMsgraphEnv, type MsgraphEnv } from '../env.js';
+import { notSignedIn } from '../errors.js';
+import { processSink, runAction, writeJson, type OutputSink } from '../output.js';
+
+/** What a test replaces; production passes none. */
+export interface AuthGroupDeps {
+  env?: MsgraphEnv;
+  sink?: OutputSink;
+  fetch?: typeof fetch;
+  login?: LoginDeps;
+}
+
+function describeMissing(lookup: Extract<CacheLookup, { ok: false }>): string {
+  switch (lookup.reason) {
+    case 'client_mismatch':
+      return 'The saved sign-in belongs to a different Microsoft client id.';
+    case 'absent':
+      return 'Not signed in to Microsoft Graph.';
+    default:
+      return 'The saved sign-in could not be read.';
+  }
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null;
+}
+
+export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): void {
+  const sink = deps.sink ?? processSink;
+  const envOf = (): MsgraphEnv => deps.env ?? getMsgraphEnv();
+  const loginDeps = (): LoginDeps => ({ ...(deps.fetch ? { fetch: deps.fetch } : {}), ...deps.login });
+  const auth = parent.command('auth').description('Sign in to Microsoft 365 and inspect the saved sign-in');
+
+  auth
+    .command('login')
+    .description('Sign in through the browser and save the token cache')
+    .option('--force', 'Ask for a fresh login instead of the account picker')
+    .action(async (flags: { force?: boolean }) =>
+      runAction(false, async () => {
+        const cache = await performLogin(envOf(), { force: flags.force === true }, loginDeps());
+        sink.writeOut(`Signed in${cache.username ? ` as ${cache.username}` : ''}.\n`);
+      }, sink)
+    );
+
+  auth
+    .command('logout')
+    .description('Remove the saved sign-in')
+    .action(async () =>
+      runAction(false, async () => {
+        await clearTokenCache({ path: deps.login?.cachePath ?? defaultCachePath() });
+        sink.writeOut('Signed out.\n');
+      }, sink)
+    );
+
+  auth
+    .command('status')
+    .description('Show the saved sign-in: account, client id, tenant and expiry')
+    .option('--json', 'Print the stable JSON shape')
+    .action(async (flags: { json?: boolean }) =>
+      runAction(flags.json === true, async () => {
+        const env = envOf();
+        const lookup = await readTokenCache(env.clientId, { path: deps.login?.cachePath ?? defaultCachePath() });
+        if (!lookup.ok) throw notSignedIn(describeMissing(lookup));
+        const { cache } = lookup;
+        const expiresAt = new Date(cache.expires_at * 1000).toISOString();
+        const expired = cache.expires_at * 1000 <= Date.now();
+        if (flags.json) {
+          writeJson(sink, { account: cache.username ?? null, client_id: env.clientId, tenant: env.tenant, expires_at: expiresAt, expired });
+          return;
+        }
+        sink.writeOut(
+          `Account:   ${cache.username || '(unknown)'}\nClient ID: ${env.clientId}\nTenant:    ${env.tenant}\nExpires:   ${expiresAt}${expired ? ' (expired)' : ''}\n`
+        );
+      }, sink)
+    );
+
+  auth
+    .command('claims')
+    .description('Show the identity and device claims of the saved token')
+    .option('--json', 'Print the stable JSON shape')
+    .action(async (flags: { json?: boolean }) =>
+      runAction(flags.json === true, async () => {
+        const token = await createTokenProvider(envOf(), loginDeps()).getToken();
+        const payload = decodeJwtPayload(token) ?? {};
+        const amr = Array.isArray(payload.amr) ? payload.amr.filter((m): m is string => typeof m === 'string') : (text(payload.amr)?.split(',').map((m) => m.trim()) ?? []);
+        const claims = {
+          upn: text(payload.upn) ?? text(payload.preferred_username),
+          tenant: text(payload.tid),
+          oid: text(payload.oid),
+          deviceid: text(payload.deviceid),
+          amr,
+          scopes: grantedScopes(token) ?? [],
+        };
+        if (flags.json) {
+          writeJson(sink, claims);
+          return;
+        }
+        sink.writeOut(
+          [
+            `UPN:       ${claims.upn ?? '(not present)'}`,
+            `Tenant:    ${claims.tenant ?? '(not present)'}`,
+            `Object ID: ${claims.oid ?? '(not present)'}`,
+            `Device ID: ${claims.deviceid ?? '(not present)'}`,
+            `Auth:      ${claims.amr.join(', ') || '(not present)'}`,
+            `Scopes:    ${claims.scopes.join(' ') || '(not present)'}`,
+          ].join('\n') + '\n'
+        );
+      }, sink)
+    );
+}
