@@ -113,6 +113,22 @@ describe('buildClaudeEventId', () => {
     ).toBe('agent.session.compact.done:s1:compact-done:2026-10-01T00:10:00.000Z');
   });
 
+  it('keys a floor decision by its kind, outcome and occurrence, whenever and however often it is sent', () => {
+    const payload = { kind: 'flows', outcome: 'hold', occurrence: 2 };
+
+    expect(buildClaudeEventId(event('agent.floor.decision'), payload, 't1')).toBe(
+      'agent.floor.decision:s1:floor:flows:hold:2'
+    );
+    expect(buildClaudeEventId(event('agent.floor.decision'), payload, 't2')).toBe(
+      'agent.floor.decision:s1:floor:flows:hold:2'
+    );
+  });
+
+  it('keys the floor CLI state once per session', () => {
+    expect(buildClaudeEventId(event('agent.floor.cli'), { cli: { gh: 'signed-in' } }, 't1')).toBe('agent.floor.cli:s1:cli');
+    expect(buildClaudeEventId(event('agent.floor.cli'), { cli: { gh: 'missing' } }, 't2')).toBe('agent.floor.cli:s1:cli');
+  });
+
   it('content-hashes a native hook event: same payload + timestamp matches, a new hook time does not', () => {
     const payload = { tool_name: 'Read', tool_use_id: 'tu-1' };
 

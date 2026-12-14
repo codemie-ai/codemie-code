@@ -3,10 +3,14 @@
  *
  * The floor (codemie-public-skills `ai-packages/factory-floor`) keeps them in that variable of the
  * Claude Code process, as it keeps its ticket pin in `SDLC_ANALYTICS_STORY_ID`; a hook inherits it.
- * Shape (`v: 1`): `repo` (`owner/name`), `counts` by kind of work and outcome (`hold`, `ask`, `skip`,
- * `error`), `cli` (each MR/PR CLI's state on origin's host) and `found` (tickets the floor found, by
- * source: `billed`, `replaced`). The counts are cumulative for the session and start empty at
- * session start and `/clear`, so the latest event of a session carries its totals.
+ * Shape (`v: 1`): `counts` by kind of work and outcome (`hold`, `ask`, `skip`, `error`), `cli` (each
+ * MR/PR CLI's state on origin's host) and `found` (tickets the floor found, by source: `billed`,
+ * `replaced`). The counts are cumulative for the session and start empty at session start and
+ * `/clear`, so the latest event of a session carries its totals.
+ *
+ * The floor's own `repo` string is never forwarded: a launcher could put a local checkout path in it
+ * (user name, folders). Every event already names its repository through the common `repo_remote`
+ * (`resolveRepoFields`, origin's `owner/name`), the same identity the floor writes.
  *
  * The value comes from another program, so only that shape crosses: keys must be short lowercase
  * words, counts non-negative integers, a CLI state one of the floor's words; anything else is
@@ -19,7 +23,6 @@ export interface FloorFields {
 
 export interface FloorSnapshot {
   v: 1;
-  repo: string;
   counts: Record<string, Record<string, number>>;
   cli: Record<string, string>;
   found: Record<string, Record<string, number>>;
@@ -30,7 +33,6 @@ export const FLOOR_ENV_VAR = 'SDLC_ANALYTICS_FLOOR';
 /** Larger than any value the floor writes; a bigger one is not the floor's. */
 const MAX_RAW_LENGTH = 4096;
 const MAX_KEYS = 20;
-const MAX_REPO_LENGTH = 200;
 const KEY_RE = /^[a-z][a-z0-9-]{0,19}$/;
 const OUTCOMES = new Set(['hold', 'ask', 'skip', 'error']);
 const FOUND_COUNTS = new Set(['billed', 'replaced']);
@@ -97,11 +99,9 @@ export function resolveFloorFields(env: NodeJS.ProcessEnv = process.env): FloorF
   if (!isRecord(parsed) || parsed['v'] !== 1) {
     return {};
   }
-  const repo = typeof parsed['repo'] === 'string' ? parsed['repo'].slice(0, MAX_REPO_LENGTH) : '';
   return {
     floor: {
       v: 1,
-      repo,
       counts: countTable(parsed['counts'], OUTCOMES),
       cli: cliTable(parsed['cli']),
       found: countTable(parsed['found'], FOUND_COUNTS),

@@ -384,11 +384,29 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
   });
 
   describe('factory-floor counts (SDLC_ANALYTICS_FLOOR)', () => {
-    const floorValue = { v: 1, repo: 'org/repo', counts: { flows: { hold: 1 } }, cli: { gh: 'signed-in' } };
+    const floorValue = { v: 1, repo: '/home/jane/org/repo', counts: { flows: { hold: 1 } }, cli: { gh: 'signed-in' } };
+    let codemieHome: string;
+
+    beforeEach(() => {
+      // The decision cursor is a file under the CodeMie home: keep it out of the real one.
+      codemieHome = mkdtempSync(join(tmpdir(), 'codemie-home-'));
+      vi.stubEnv('CODEMIE_HOME', codemieHome);
+    });
 
     afterEach(() => {
       vi.unstubAllEnvs();
+      rmSync(codemieHome, { recursive: true, force: true });
     });
+
+    async function sendHook(hookEventName: string): Promise<Record<string, unknown>[]> {
+      forwardOtlpEventsToSpool.mockClear();
+      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: hookEventName, tool_name: 'Bash' })), {
+        policy: backendPolicy,
+        ensureOtlpProxy,
+        forwardOtlpEventsToSpool,
+      });
+      return forwardedEvents();
+    }
 
     it.each(['Stop', 'SessionEnd'])('stamps the floor counts on %s', async (hookEventName) => {
       vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify(floorValue));
@@ -400,7 +418,60 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
       });
 
       const [forwarded] = forwardedEvents();
-      expect(forwarded.floor).toEqual({ ...floorValue, found: {} });
+      // The repository is the event's own `repo_remote`; the producer's string (here a local path) never crosses.
+      expect(forwarded.floor).toEqual({ v: 1, counts: floorValue.counts, cli: floorValue.cli, found: {} });
+      expect(forwarded.repo_remote).toBe('org/repo');
+      expect(JSON.stringify(forwardedEvents())).not.toContain('/home/jane');
+    });
+
+    it('records each new decision on the hook where it is first visible, and the CLI state once per session', async () => {
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify(floorValue));
+
+      const first = await sendHook('PreToolUse');
+      expect(first.map((e) => e.type)).toEqual(['agent.tool.start', 'agent.floor.decision', 'agent.floor.cli']);
+      expect(first[1]).toMatchObject({
+        kind: 'flows',
+        outcome: 'hold',
+        occurrence: 1,
+        session_id: 'sid-1',
+        repo_remote: 'org/repo',
+        event_id: 'agent.floor.decision:sid-1:floor:flows:hold:1',
+      });
+      expect(typeof first[1].timestamp).toBe('string');
+      expect(first[2]).toMatchObject({ cli: { gh: 'signed-in' }, event_id: 'agent.floor.cli:sid-1:cli' });
+
+      expect((await sendHook('PostToolUse')).map((e) => e.type)).toEqual(['agent.tool.end']);
+
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify({ ...floorValue, counts: { flows: { hold: 1, skip: 1 } } }));
+      const third = await sendHook('PreToolUse');
+      expect(third.map((e) => e.type)).toEqual(['agent.tool.start', 'agent.floor.decision']);
+      expect(third[1]).toMatchObject({ kind: 'flows', outcome: 'skip', occurrence: 1 });
+    });
+
+    it('sends a decision again on the next hook when its batch was not taken', async () => {
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify(floorValue));
+      forwardOtlpEventsToSpool.mockResolvedValueOnce(false);
+      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: 'PostToolUse', tool_name: 'Bash' })), {
+        policy: backendPolicy,
+        ensureOtlpProxy,
+        forwardOtlpEventsToSpool,
+      });
+
+      const next = await sendHook('PostToolUse');
+      expect(next.map((e) => e.type)).toEqual(['agent.tool.end', 'agent.floor.decision', 'agent.floor.cli']);
+      expect(next[1]).toMatchObject({ event_id: 'agent.floor.decision:sid-1:floor:flows:hold:1' });
+    });
+
+    it('commits the decision cursor and the transcript pass together on Stop', async () => {
+      vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify(floorValue));
+      const pass = emptyPass();
+      openMainTranscriptPassMock.mockResolvedValue(pass);
+
+      const events = await sendHook('Stop');
+
+      expect(events.map((e) => e.type)).toEqual(['agent.session.stop', 'agent.floor.decision', 'agent.floor.cli']);
+      expect(pass.finalize).toHaveBeenCalledWith(true);
+      expect((await sendHook('Stop')).map((e) => e.type)).toEqual(['agent.session.stop']);
     });
 
     it('does not stamp the floor counts on other events (PreCompact)', async () => {

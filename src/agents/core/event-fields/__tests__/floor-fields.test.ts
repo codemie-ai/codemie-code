@@ -16,7 +16,6 @@ describe('resolveFloorFields', () => {
     expect(resolveFloorFields(envWith(JSON.stringify(value)))).toEqual({
       floor: {
         v: 1,
-        repo: 'acme/app',
         counts: { flows: { hold: 2, skip: 1 }, prompts: { ask: 3 }, compact: { error: 1 } },
         cli: { glab: 'signed-in', gh: 'missing' },
         found: { typed: { billed: 1, replaced: 0 }, mr: { billed: 2, replaced: 1 } },
@@ -26,7 +25,7 @@ describe('resolveFloorFields', () => {
 
   it('fills the optional parts with empty values when the floor wrote only the start shape', () => {
     expect(resolveFloorFields(envWith('{"v":1,"repo":"acme/app","counts":{}}'))).toEqual({
-      floor: { v: 1, repo: 'acme/app', counts: {}, cli: {}, found: {} },
+      floor: { v: 1, counts: {}, cli: {}, found: {} },
     });
   });
 
@@ -60,7 +59,6 @@ describe('resolveFloorFields', () => {
     expect(resolveFloorFields(envWith(JSON.stringify(value)))).toEqual({
       floor: {
         v: 1,
-        repo: '',
         counts: { flows: { hold: 1 }, skills: { hold: 0 } },
         cli: { glab: 'signed-in' },
         found: { typed: { billed: 1 } },
@@ -68,11 +66,26 @@ describe('resolveFloorFields', () => {
     });
   });
 
-  it('caps the repository name and the number of keys', () => {
+  it('caps the number of keys', () => {
     const counts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, { hold: 1 }]));
-    const fields = resolveFloorFields(envWith(JSON.stringify({ v: 1, repo: 'r'.repeat(300), counts })));
+    const fields = resolveFloorFields(envWith(JSON.stringify({ v: 1, repo: 'acme/app', counts })));
 
-    expect(fields.floor?.repo).toHaveLength(200);
     expect(Object.keys(fields.floor?.counts ?? {})).toHaveLength(20);
+  });
+
+  // The event already names its repository through the common `repo_remote` (resolveRepoFields), so the
+  // producer's own string never crosses: a launcher could put a local path (user name, folders) in it.
+  it.each([
+    ['a POSIX path', '/home/jane/work/app'],
+    ['a Windows path', 'C:\\Users\\jane\\app'],
+    ['a home path', '~/app'],
+    ['a URL', 'https://gitlab.example.com/acme/app.git'],
+    ['a repository name', 'acme/app'],
+  ])('never forwards the producer repo (%s)', (_label, repo) => {
+    const fields = resolveFloorFields(envWith(JSON.stringify({ v: 1, repo, counts: { flows: { hold: 1 } } })));
+
+    expect(fields.floor).toBeDefined();
+    expect(fields.floor).not.toHaveProperty('repo');
+    expect(JSON.stringify(fields)).not.toContain(JSON.stringify(repo).slice(1, -1));
   });
 });

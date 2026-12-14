@@ -38,6 +38,7 @@ import {
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from './claude-code-otlp.constants.js';
 import { type ClaudeForwardDecision, isClaudeCodeHookInput } from './claude-code-otlp.types.js';
 import { buildClaudeEventId } from './claude-code-otlp.event-id.js';
+import { openFloorDecisionCheck } from './floor-decisions.js';
 import { readPromptHookTimeoutSeconds } from './claude-code-otlp.allowlist.js';
 import { evaluateClaudeAnalyticsGate, type ClaudeAnalyticsGateReason } from './claude-code-otlp.gate.js';
 import { readClaudeAnalyticsPreferences } from './claude-code-otlp.preferences.js';
@@ -400,7 +401,35 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return buildClaudeEventId(event, payload, timestamp, options);
   }
 
+  /**
+   * Every hook also carries the factory-floor decisions it is the first to see (`floor-decisions.ts`), in
+   * the same batch and under the same commit-after-send. Only a batch that goes out anyway carries them: a
+   * blocked, suppressed or empty hook leaves them to the next one.
+   */
   protected async evaluate(hookInput: HookInput): Promise<ClaudeForwardDecision> {
+    const decision = await this.evaluateHook(hookInput);
+    if (decision.decision !== 'forward' || decision.payload.length === 0) {
+      return decision;
+    }
+    const floor = await openFloorDecisionCheck(hookInput.session_id);
+    if (floor.events.length === 0) {
+      return decision;
+    }
+    const { finalize } = decision;
+    return {
+      ...decision,
+      payload: [...decision.payload, ...floor.events],
+      finalize: async (accepted: boolean) => {
+        try {
+          await finalize?.(accepted);
+        } finally {
+          await floor.finalize(accepted);
+        }
+      },
+    };
+  }
+
+  private async evaluateHook(hookInput: HookInput): Promise<ClaudeForwardDecision> {
     if (hookInput.hook_event_name === 'SessionStart') {
       return await this.onSessionStart(hookInput);
     }

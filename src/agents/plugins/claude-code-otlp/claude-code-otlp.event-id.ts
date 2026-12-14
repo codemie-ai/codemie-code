@@ -12,7 +12,7 @@ export { resetEventKeyCache } from '@/agents/core/analytics-event-key.js';
  * so a record that can be sent again with *newer values* must get a new id, while an exact resend
  * must keep the old one. Templates therefore use a natural key only for records whose content is
  * immutable for that key (`agent.git.snapshot`'s head, the summary's phase + end time, the
- * compaction boundary). Records that grow between passes — `agent.usage.request` (more tokens as
+ * compaction boundary, a floor decision's occurrence, the session's floor CLI state). Records that grow between passes — `agent.usage.request` (more tokens as
  * the request streams), `agent.subagent.usage` (cumulative usage as the agent file grows) — include
  * their content in the id instead, so the backend stores the updated row and can max()/latest it.
  * Everything else (`agent.session.env`, native hook events) falls back to `contentKey(payload +
@@ -65,6 +65,17 @@ const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
       ...priceMetaPart(payload['price_meta'])
     ),
   'agent.session.compact.done': (payload) => keyed('compact-done', str(payload['timestamp'])),
+  // One record per floor decision: its occurrence number is the natural key, so a record re-sent by a
+  // sibling hook or after a lost cursor is the same row, never a second decision.
+  'agent.floor.decision': (payload) =>
+    keyed(
+      'floor',
+      str(payload['kind']),
+      str(payload['outcome']),
+      typeof payload['occurrence'] === 'number' ? String(payload['occurrence']) : ''
+    ),
+  // The MR/PR CLI state is reported once per session: the first record wins.
+  'agent.floor.cli': () => 'cli',
 };
 
 /**
