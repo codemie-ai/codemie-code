@@ -1,0 +1,137 @@
+{
+ "schema": 1,
+ "ticket": "EPMCDME-16953",
+ "generated": "2026-12-14T00:00:00Z",
+ "budget": {
+  "cap": 15,
+  "planned": 5,
+  "candidates": 5
+ },
+ "cases": [
+  {
+   "id": "EPMCDME-16953_TC_001",
+   "title": "opencode and opencode-acp env contract with base URL, inline config",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "mr-diff",
+   "ac_refs": [],
+   "preconditions": [
+    "built dist, sandboxed HOME/CODEMIE_HOME/XDG"
+   ],
+   "steps": [
+    {
+     "action": "run beforeRun with base URL and model",
+     "expected": "config inline, hooks and share-disable env set, no XDG redirect"
+    }
+   ],
+   "verification": {
+    "approach": "inspect env keys and OPENCODE_CONFIG_CONTENT",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-16953_TC_002",
+   "title": "opencode and opencode-acp without base URL keep hooks and depth",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "mr-diff",
+   "ac_refs": [],
+   "preconditions": [
+    "built dist, sandboxed HOME/CODEMIE_HOME/XDG"
+   ],
+   "steps": [
+    {
+     "action": "run beforeRun without base URL",
+     "expected": "only experimental in config, OPENCODE_HOOKS and transcript env set"
+    }
+   ],
+   "verification": {
+    "approach": "inspect env",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-16953_TC_003",
+   "title": "codemie-code env contract with and without base URL",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "mr-diff",
+   "ac_refs": [],
+   "preconditions": [
+    "built dist, sandboxed HOME/CODEMIE_HOME/XDG"
+   ],
+   "steps": [
+    {
+     "action": "run beforeRun",
+     "expected": "XDG_CONFIG_HOME always, XDG_DATA_HOME and hooks only with base URL, proxy-handled API key"
+    }
+   ],
+   "verification": {
+    "approach": "inspect env keys",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-16953_TC_004",
+   "title": "Over 32 KiB config goes to OPENCODE_CONFIG file for all three agents",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "mr-diff",
+   "ac_refs": [],
+   "preconditions": [
+    "built dist, sandboxed HOME/CODEMIE_HOME/XDG"
+   ],
+   "steps": [
+    {
+     "action": "run beforeRun with 40 KiB model id",
+     "expected": "file channel holds providers, inline holds experimental depth"
+    }
+   ],
+   "verification": {
+    "approach": "read temp file keys",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-16953_TC_005",
+   "title": "User profile hooks are merged for all three agents",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "mr-diff",
+   "ac_refs": [],
+   "preconditions": [
+    "built dist, sandboxed HOME/CODEMIE_HOME/XDG"
+   ],
+   "steps": [
+    {
+     "action": "run beforeRun with profile hooks",
+     "expected": "user Stop hook present in OPENCODE_HOOKS"
+    }
+   ],
+   "verification": {
+    "approach": "inspect OPENCODE_HOOKS",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  }
+ ]
+}
