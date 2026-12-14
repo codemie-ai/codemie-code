@@ -30,7 +30,8 @@ export interface GitSettings {
 
 /**
  * Persisted sync settings, `getSyncSettingsPath()` (collector-compatible
- * `~/.codemie/analytics-sync.json`). At least one of `webhookUrl` / `git` is present.
+ * `~/.codemie/analytics-sync.json`), as `install` writes them: at least one of `webhookUrl` /
+ * `git` is present. A file `uninstall` left with `taskName` / `taskNames` alone loads as `null`.
  * `lookbackDays` is present only when the install command was given `--lookback-days`
  * explicitly, so the default (7) tracks CLI updates instead of being baked into the file.
  */

@@ -254,8 +254,9 @@ function createSyncRunCommand(): Command {
 }
 
 /** `codemie analytics sync uninstall` — removes the OS job and the settings holding the
- * webhook and/or team git repository target. The last-sent marker(s), the run log and the
- * git target's working copy are kept. */
+ * webhook and/or team git repository target; a job the OS refuses to remove is named with the
+ * OS's message and only its name stays in the settings file for a retry. The last-sent
+ * marker(s), the run log and the git target's working copy are kept. */
 function createSyncUninstallCommand(): Command {
   return new Command('uninstall')
     .allowExcessArguments(false)
