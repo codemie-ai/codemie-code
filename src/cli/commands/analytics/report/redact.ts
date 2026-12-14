@@ -96,7 +96,8 @@ export async function redactPayloadPerSession(
     }
     modes.push(on ? 'reduce' : options.redact ? 'redact' : undefined);
   }
-  if (modes.every((mode) => mode === undefined)) {
+  // `--redact` masks the project filter even when no session matched, as `redactPayload` always did.
+  if (!options.redact && modes.every((mode) => mode === undefined)) {
     return payload;
   }
   const sessions = payload.sessions.map((session, index) => {

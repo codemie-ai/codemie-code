@@ -41,6 +41,17 @@ describe('reduceSession and the --redact mode', () => {
     expect(out.meta.projectFilter).toBe('<redacted>');
   });
 
+  it('redact mode masks the project filter when no session matched', async () => {
+    const out = await redactPayloadPerSession({ meta: payload().meta, sessions: [] }, { redact: true, unreduced: true });
+    expect(out.meta.projectFilter).toBe('<redacted>');
+    expect(out.sessions).toEqual([]);
+  });
+
+  it('leaves the payload untouched with no session, no --redact and no reduction', async () => {
+    const p = { meta: payload().meta, sessions: [] };
+    expect(await redactPayloadPerSession(p, { unreduced: true })).toBe(p);
+  });
+
   it('exposes the keep-list', () => {
     expect(REPORT_SESSION_KEEP_LIST.keep.has('sessionId')).toBe(true);
     expect(REPORT_SESSION_KEEP_LIST.keep.has('title')).toBe(false);

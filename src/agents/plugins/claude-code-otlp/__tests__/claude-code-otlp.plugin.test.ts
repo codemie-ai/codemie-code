@@ -2090,7 +2090,8 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     });
 
     it('leaves the event without analytics_reduction when the project is not flagged', async () => {
-      await plugin.processOtlpEvent(promptEvent('/review-pr !456 secret'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
+      // Its own session: the reduced session of the test above stays reduced in any folder.
+      await plugin.processOtlpEvent(promptEvent('/review-pr !456 secret', { session_id: 'unflagged-session' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
       const [forwarded] = forwardedEvents();
       expect(forwarded).not.toHaveProperty('analytics_reduction');
       expect(forwarded['prompt_body']).toBe('/review-pr !456 secret');

@@ -368,6 +368,10 @@ export async function appendSpool(
  * `heldRetentionMs()` with still no hook (hook not installed, failed or crashed) the decision is settled without one.
  * There is no project to read here, so it settles fail-closed: on when the global setting is on, any project opted in
  * or the opted-in list is unreadable; otherwise off, as on `main`. Caller holds the session lock.
+ *
+ * The hold applies even when nothing on this machine turns reduction on: a project's committed
+ * `.codemie/codemie-cli.config.json` can, and only the session's hook reads it (`docs/ARCHITECTURE-OTLP-PLUGIN.md`,
+ * "One decision per session"). Settling early would send a late-hooked session's native data unreduced.
  */
 async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
   if (status.reduction) return { reduction: 'on' };

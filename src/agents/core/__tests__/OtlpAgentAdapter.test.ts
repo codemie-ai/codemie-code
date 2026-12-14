@@ -1645,6 +1645,20 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(forwarded()[0]['git_branch']).toBe('REDACTED:BRANCH');
     });
 
+    it('keeps a session reduced after its cwd leaves the opted-in project, and leaves other sessions alone', async () => {
+      const on = makeRepo(true);
+      await run({ cwd: on.cwd, sessionId: 'sticky-session', prompt: '/review-pr !456 secret', payload: payload() });
+      const off = makeRepo(false);
+      await run({ cwd: off.cwd, sessionId: 'sticky-session', prompt: '/review-pr !456 secret', payload: payload() });
+      await run({ cwd: off.cwd, sessionId: 'other-session', prompt: '/review-pr !456 secret', payload: payload() });
+      const [first, later, other] = forwarded();
+      expect(first).toMatchObject({ analytics_reduction: true });
+      expect(later).toMatchObject({ analytics_reduction: true, prompt: 'REDACTED:PROMPT', tool_input: 'REDACTED:TOOL-INPUT' });
+      expect(JSON.stringify(later)).not.toContain('secret');
+      expect(other).not.toHaveProperty('analytics_reduction');
+      expect(other['prompt_body']).toBe('/review-pr !456 secret');
+    });
+
     it('the global setting alone turns reduction on', async () => {
       const { cwd } = makeRepo(false);
       mkdirSync(join(isolatedHome.dir, '.codemie'), { recursive: true });

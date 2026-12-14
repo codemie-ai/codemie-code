@@ -15,6 +15,7 @@ import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { reducePrompt } from './analytics-reduction.js';
 import { reduceHookEvent } from './hook-event-keep-list.js';
 import { isReductionOn } from '@/utils/analytics-reduction-setting.js';
+import { isReducedSession, markReducedSession } from './reduced-session.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readSessionDestination } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.js';
 import { isSafeSessionId } from './session-id.js';
@@ -335,7 +336,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       this.resolveCommonFields(context, record, stampedCredentials),
       this.resolveAgentFields(hookInput),
     ]);
-    const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(), commonFields, agentFields, reduced: await this.decideReduction(context.cwd) };
+    const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(), commonFields, agentFields, reduced: await this.decideReduction(context.cwd, context.sessionId) };
     const events = decision.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
     const heldStart = record ? await this.heldStartEvents(context, record, invocation.reduced, stampedCredentials) : [];
     return {
@@ -382,7 +383,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       commonFields,
       agentFields: held.agentFields,
       // Reduced when the releasing hook is, or when the start's own folder opted in: the held events never leave unreduced.
-      reduced: reducedNow || (await this.decideReduction(held.cwd)),
+      reduced: reducedNow || (await this.decideReduction(held.cwd, context.sessionId)),
     };
     return held.payload.map((hookEvent) => this.buildEvent(hookEvent, invocation));
   }
@@ -420,7 +421,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       const now = Date.now();
       const provisional: EvidenceRecord = { schema: 1, ...pending.fields, owner_hash: '', created: now, last_used: now };
       const [commonFields, agentFields] = await Promise.all([this.resolveCommonFields(context, provisional), this.resolveAgentFields(hookInput)]);
-      const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(now), commonFields, agentFields, reduced: await this.decideReduction(context.cwd) };
+      const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(now), commonFields, agentFields, reduced: await this.decideReduction(context.cwd, context.sessionId) };
       return {
         events: payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),
         ownerPending: {
@@ -449,7 +450,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       const now = Date.now();
       const provisional: EvidenceRecord = { schema: 1, ...pending.fields, owner_hash: '', created: now, last_used: now };
       const [commonFields, agentFields] = await Promise.all([this.resolveCommonFields(context, provisional), this.resolveAgentFields(hookInput)]);
-      const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(now), commonFields, agentFields, reduced: await this.decideReduction(context.cwd) };
+      const invocation: InvocationContext = { cwd: context.cwd, hookTime: new Date(now), commonFields, agentFields, reduced: await this.decideReduction(context.cwd, context.sessionId) };
       return await enqueuePendingOwner({
         fp: pending.fp,
         agentName: this.name,
@@ -582,9 +583,10 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   /**
    * Whether this hook invocation reduces its events: the global setting, the project found from the session pin
    * (`CLAUDE_PROJECT_DIR`) or the project found from the hook-time cwd. Never `ConfigLoader.load`. The setting
-   * itself reads fail-closed (unreadable is on); a project walk that fails falls back to the start dir.
+   * itself reads fail-closed (unreadable is on); a project walk that fails falls back to the start dir. Sticky per session:
+   * once a hook of the session reduced, every later one does too, so a cwd that leaves the project cannot turn it off.
    */
-  private async decideReduction(cwd: string): Promise<boolean> {
+  private async decideReduction(cwd: string, sessionId: string | undefined): Promise<boolean> {
     const allDirs = async (start: string | undefined): Promise<string[]> => {
       if (!start) return [];
       try {
@@ -595,7 +597,13 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
       }
     };
     const [pinnedDirs, cwdDirs] = await Promise.all([allDirs(process.env['CLAUDE_PROJECT_DIR']?.trim()), allDirs(cwd)]);
-    return await isReductionOn({ configDirs: [...pinnedDirs, ...cwdDirs] });
+    const on = await isReductionOn({ configDirs: [...pinnedDirs, ...cwdDirs] });
+    if (!sessionId) return on;
+    if (on) {
+      await markReducedSession(this.name, sessionId);
+      return true;
+    }
+    return await isReducedSession(this.name, sessionId);
   }
 
   /**
