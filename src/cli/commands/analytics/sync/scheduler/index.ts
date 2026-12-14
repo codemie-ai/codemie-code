@@ -23,7 +23,7 @@ import {
   systemdUnits,
   type JobCommand
 } from './generators.js';
-import { attempt, commandOutput, succeeded } from './exec.js';
+import { QUERY_OPTIONS, attempt, commandOutput, isTimeout, succeeded } from './exec.js';
 import {
   existsWindows,
   queryWindows,
@@ -94,7 +94,8 @@ export interface RegisterResult {
   envWarning?: string;
 }
 
-export type JobState = 'enabled' | 'disabled';
+/** `unchecked`: the OS could not be asked (no user bus, timeout), unlike `disabled`, which the OS answered. */
+export type JobState = 'enabled' | 'disabled' | 'unchecked';
 
 /** Whether a scheduler task with a name exists, enabled or not. `unknown` means the check
  * itself failed, so the task may or may not be there. */
@@ -252,15 +253,25 @@ async function register(deps: SchedulerDeps, name: string, cmd: JobCommand, at: 
 }
 
 async function queryDarwin(deps: SchedulerDeps, name: string): Promise<JobState> {
-  return (await succeeded(deps, 'launchctl', ['print', darwinDomainTarget(deps, name)])) ? 'enabled' : 'disabled';
+  try {
+    return (await deps.exec('launchctl', ['print', darwinDomainTarget(deps, name)], QUERY_OPTIONS)).code === 0 ? 'enabled' : 'disabled';
+  } catch (err) {
+    return isTimeout(err) ? 'unchecked' : 'disabled';
+  }
 }
+
+/** `is-enabled` printed no unit state and no "not found": the user bus or systemd could not be reached. */
+const SYSTEMD_NOT_FOUND = /no such file|not found|does not exist/i;
 
 async function queryLinux(deps: SchedulerDeps, name: string): Promise<JobState> {
   try {
-    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)]);
-    return result.stdout.trim() === 'enabled' ? 'enabled' : 'disabled';
+    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)], QUERY_OPTIONS);
+    const state = result.stdout.trim();
+    if (state === 'enabled') return 'enabled';
+    if (SYSTEMD_KNOWN_STATES.has(state) || SYSTEMD_NOT_FOUND.test(commandOutput(result))) return 'disabled';
+    return 'unchecked';
   } catch {
-    return 'disabled';
+    return 'unchecked';
   }
 }
 

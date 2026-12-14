@@ -128,7 +128,9 @@ async function folderRows(sessions: Map<string, number> | null): Promise<Collect
 async function jobRows(settings: SyncSettings | null, status: StatusDeps): Promise<CollectionDoctorRow[]> {
   const name = resolveSchedulerName(settings ?? {}, process.platform);
   const job: Scheduler = status.schedulerFor(name);
-  if (settings === null || (await job.query()) !== 'enabled') {
+  const state = settings === null ? 'disabled' : await job.query();
+  if (state === 'unchecked') return [{ status: 'warn', message: `Scheduled job ${name}: could not be checked`, hint: INSTALL_HINT }];
+  if (state !== 'enabled') {
     return [{ status: 'error', message: `Scheduled job ${name}: not registered or disabled`, hint: INSTALL_HINT }];
   }
   const rows: CollectionDoctorRow[] = [{ status: 'ok', message: `Scheduled job ${name}: enabled` }];

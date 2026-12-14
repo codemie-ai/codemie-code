@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 
 import { SyncSchedulerRegisterError } from '@/utils/errors.js';
 
-import { attempt, commandOutput } from './exec.js';
+import { QUERY_OPTIONS, attempt, commandOutput, isTimeout } from './exec.js';
 import { taskSchedulerXml, type JobCommand } from './generators.js';
 import type { JobState, RegisterResult, SchedulerDeps, TaskPresence, UnregisterResult } from './index.js';
 
@@ -67,13 +67,13 @@ export async function registerWindows(deps: SchedulerDeps, name: string, cmd: Jo
 /** Whether the task `name` is enabled; a task that is missing or a query that fails answers `disabled`. Never throws. */
 export async function queryWindows(deps: SchedulerDeps, name: string): Promise<JobState> {
   try {
-    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V']);
+    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V'], QUERY_OPTIONS);
     if (result.code !== 0) {
       return 'disabled';
     }
     return /Status:\s*Disabled/i.test(result.stdout) ? 'disabled' : 'enabled';
-  } catch {
-    return 'disabled';
+  } catch (err) {
+    return isTimeout(err) ? 'unchecked' : 'disabled';
   }
 }
 

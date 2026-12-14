@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SyncIdentityMissingError } from '@/utils/errors.js';
 
 import { formatLogLine } from '../run-sync.js';
-import { parseLastFailure, parseLastRun, runStatus } from '../status.js';
+import { keptPresence, parseLastFailure, parseLastRun, runStatus } from '../status.js';
 import type { StatusDeps } from '../status.js';
 import type { JobCommand, JobState, Scheduler } from '../scheduler/index.js';
 import type { SyncSettings } from '../types.js';
@@ -580,5 +580,27 @@ describe('runStatus — a change of the sync email', () => {
 
     expect(await runStatus(deps)).toBe(0);
     expect(printed.some((line) => line.includes('Note:') || line.includes('sync email changed'))).toBe(false);
+  });
+});
+
+describe('keptPresence', () => {
+  const RAW = JSON.stringify({ taskName: 'a-sync', taskNames: ['a-sync', 'b-sync'] });
+  const aggregate = (presence: Record<string, 'present' | 'absent' | 'unknown'>, raw: string | null = RAW) =>
+    keptPresence(
+      makeDeps({ schedulerFor: (name) => ({ ...schedulerStub('disabled'), exists: async () => presence[name], command: async () => null }) }).deps,
+      raw,
+    );
+
+  it('is absent when no name is kept', async () => {
+    expect(await aggregate({}, null)).toBe('absent');
+  });
+  it('is present when any kept job is present, even beside an unknown one', async () => {
+    expect(await aggregate({ 'a-sync': 'unknown', 'b-sync': 'present' })).toBe('present');
+  });
+  it('is unknown when none is present and any cannot be told', async () => {
+    expect(await aggregate({ 'a-sync': 'absent', 'b-sync': 'unknown' })).toBe('unknown');
+  });
+  it('is absent when every kept job is absent', async () => {
+    expect(await aggregate({ 'a-sync': 'absent', 'b-sync': 'absent' })).toBe('absent');
   });
 });

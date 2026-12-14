@@ -33,3 +33,12 @@ export async function attempt(deps: SchedulerDeps, command: string, args: string
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/** The bound of a job-state query: below the 7 s deadline of `codemie analytics health`. */
+export const QUERY_TIMEOUT_MS = 3000;
+export const QUERY_OPTIONS = { timeout: QUERY_TIMEOUT_MS, closeStdin: true, killGraceMs: 500 };
+
+/** Whether an `exec` rejection is the timeout of the call. */
+export function isTimeout(err: unknown): boolean {
+  return err instanceof Error && /timed out/i.test(err.message);
+}

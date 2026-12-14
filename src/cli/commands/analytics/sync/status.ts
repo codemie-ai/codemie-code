@@ -32,7 +32,7 @@ import { reductionStatusText } from './reduction-status.js';
 import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
 import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
-import type { JobState, Scheduler } from './scheduler/index.js';
+import type { JobState, Scheduler, TaskPresence } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
 import { realIdentityDeps, resolveSyncIdentity } from './identity.js';
@@ -200,16 +200,29 @@ async function printTargets(deps: StatusDeps, settings: SyncSettings, log: strin
   }
 }
 
+/** The presence of each job a name-only settings file keeps for this home. */
+async function keptPresences(deps: StatusDeps, raw: string | null): Promise<Array<[string, TaskPresence]>> {
+  const presences: Array<[string, TaskPresence]> = [];
+  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command())) {
+    presences.push([name, await deps.schedulerFor(name).exists()]);
+  }
+  return presences;
+}
+
+/** Whether a job kept by a refused uninstall is still there: `present` when any is, else `unknown` when any cannot be
+ * told, else `absent` (also when none is kept). */
+export async function keptPresence(deps: StatusDeps, raw: string | null): Promise<TaskPresence> {
+  const all = (await keptPresences(deps, raw)).map(([, presence]) => presence);
+  if (all.includes('present')) return 'present';
+  return all.includes('unknown') ? 'unknown' : 'absent';
+}
+
 /** Prints the status of a machine without settings: the jobs a name-only settings file keeps for this home that are
  * still there, and those whose presence cannot be told, else the install hint. */
 async function printNotInstalled(deps: StatusDeps, raw: string | null): Promise<void> {
-  const left: string[] = [];
-  const unchecked: string[] = [];
-  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command())) {
-    const presence = await deps.schedulerFor(name).exists();
-    if (presence === 'present') left.push(name);
-    else if (presence === 'unknown') unchecked.push(name);
-  }
+  const presences = await keptPresences(deps, raw);
+  const left = presences.filter(([, presence]) => presence === 'present').map(([name]) => name);
+  const unchecked = presences.filter(([, presence]) => presence === 'unknown').map(([name]) => name);
   deps.print('Analytics sync is not installed.');
   const again = 'run `codemie analytics sync uninstall` again.';
   if (left.length > 0) deps.print(`  The OS job ${left.join(', ')} was left by an uninstall the OS refused; ${again}`);

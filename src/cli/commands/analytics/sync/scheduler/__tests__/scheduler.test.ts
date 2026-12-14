@@ -331,6 +331,38 @@ describe('query', () => {
     await expect(scheduler.query()).resolves.toBe('disabled');
   });
 
+  it('linux: a systemctl that throws (no user bus) is unchecked, not disabled', async () => {
+    const { exec } = fakeExec([new Error('Failed to connect to bus: No medium found')]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
+    await expect(scheduler.query()).resolves.toBe('unchecked');
+  });
+
+  it('linux: is-enabled failing with a bus error and no state is unchecked', async () => {
+    const { exec } = fakeExec([{ code: 1, stdout: '', stderr: 'Failed to connect to bus: No medium found' }]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
+    await expect(scheduler.query()).resolves.toBe('unchecked');
+  });
+
+  it('linux: is-enabled saying the unit file is not found is disabled', async () => {
+    const { exec } = fakeExec([{ code: 1, stdout: '', stderr: 'Failed to get unit file state: No such file or directory' }]);
+    const scheduler = createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME);
+    await expect(scheduler.query()).resolves.toBe('disabled');
+  });
+
+  it('a query that times out is unchecked on every platform', async () => {
+    for (const [platform, name] of [['darwin', LAUNCHD_LABEL], ['linux', SYSTEMD_UNIT_NAME], ['win32', WINDOWS_TASK_NAME]] as const) {
+      const { exec } = fakeExec([new Error('Command timed out after 3000ms')]);
+      await expect(createScheduler(baseDeps(platform, exec, fakeFs()), name).query()).resolves.toBe('unchecked');
+    }
+  });
+
+  it('the query is bounded by a timeout below the health deadline', async () => {
+    const seen: unknown[] = [];
+    const exec = (async (_c: string, _a: string[], options?: unknown) => { seen.push(options); return { code: 0, stdout: 'enabled', stderr: '' }; }) as never;
+    await createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME).query();
+    expect(seen[0]).toMatchObject({ timeout: 3000, closeStdin: true });
+  });
+
   it('win32: maps a schtasks "Status: Disabled" line to disabled', async () => {
     const { exec } = fakeExec([{ code: 0, stdout: 'TaskName: X\r\nStatus:               Disabled\r\n', stderr: '' }]);
     const scheduler = createScheduler(baseDeps('win32', exec, fakeFs()), WINDOWS_TASK_NAME);
