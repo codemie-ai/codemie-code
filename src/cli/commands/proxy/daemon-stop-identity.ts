@@ -104,13 +104,14 @@ async function askStopHealth(state: Pick<DaemonState, 'pid' | 'port' | 'version'
  * daemon, unless the state `readCurrent` reads after the refusals, of the same pid and `startedAt`, has a
  * `healthReason` that records a restart in progress or a failed one (a daemon with no listener; it marks before closing
  * its listener), or the ask is the one before the SIGKILL (`pidAliveAfterSigterm` given, of a pid proven before its
- * SIGTERM): not proven. No answer within {@link STOP_IDENTITY_TIMEOUT_MS}, or any other failure of the ask, is not
- * proven. After the SIGTERM, a not-proven answer for a pid `pidAliveAfterSigterm` finds gone is not the daemon. A state
+ * SIGTERM): not proven. A state of the same pid and `startedAt` without that mark that differs from `state` in any field
+ * gets a third ask, whose answer is the outcome (refused again: not the daemon). No answer within
+ * {@link STOP_IDENTITY_TIMEOUT_MS}, or any other failure of the ask, is not proven. After the SIGTERM, a not-proven answer for a pid `pidAliveAfterSigterm` finds gone is not the daemon. A state
  * started over {@link BOOT_SKEW_MARGIN_MS} before the machine's boot is never not proven: its daemon cannot have survived the reboot. Unlike `answersOnOwnPort`, an answer with no `pid` proves a
  * daemon of a CLI before 0.16.5: a stop has to prove that daemon to replace it at an update, while liveness only reads.
  */
 async function windowsDaemonIdentity(
-  state: Pick<DaemonState, 'pid' | 'port' | 'version' | 'startedAt'>,
+  state: DaemonState,
   readCurrent: () => Promise<DaemonState | null>,
   pidAliveAfterSigterm: ((pid: number) => boolean) | undefined
 ): Promise<StopIdentity> {
@@ -128,13 +129,19 @@ async function windowsDaemonIdentity(
     if (answer.kind === 'refused') {
       if (pidAliveAfterSigterm) return notProven(`port ${state.port} refuses connections after SIGTERM`);
       const current = await readCurrent();
-      const reason = current?.pid === state.pid && current.startedAt === state.startedAt ? current.healthReason : undefined;
-      if (typeof reason !== 'string' || !NO_LISTENER_REASONS.some(prefix => reason.startsWith(prefix))) return { kind: 'not-daemon' };
-      return notProven(
-        reason.startsWith(RESTART_IN_PROGRESS_REASON)
-          ? `port ${state.port} refuses connections while the daemon's state records a restart in progress`
-          : `port ${state.port} refuses connections and the daemon's state records a failed restart`
-      );
+      const sameDaemon = current?.pid === state.pid && current.startedAt === state.startedAt;
+      const reason = sameDaemon ? current.healthReason : undefined;
+      if (typeof reason === 'string' && NO_LISTENER_REASONS.some(prefix => reason.startsWith(prefix))) {
+        return notProven(
+          reason.startsWith(RESTART_IN_PROGRESS_REASON)
+            ? `port ${state.port} refuses connections while the daemon's state records a restart in progress`
+            : `port ${state.port} refuses connections and the daemon's state records a failed restart`
+        );
+      }
+      // A dead daemon's state does not change: a rewritten one is a live daemon that may have finished a restart.
+      if (!sameDaemon || JSON.stringify(current) === JSON.stringify(state)) return { kind: 'not-daemon' };
+      answer = await askStopHealth(state);
+      if (answer.kind === 'refused') return { kind: 'not-daemon' };
     }
   }
   if (answer.kind === 'no-answer') return notProven(answer.cause);
@@ -149,8 +156,8 @@ function unprovenStopError(pid: number, cause: string): ToolExecutionError {
   );
 }
 
-/** The record of a not-proven stop of the state's daemon younger than {@link UNPROVEN_STOP_PAUSE_MS}, else null. */
-async function recentUnprovenStop(state: Pick<DaemonState, 'pid' | 'startedAt'>): Promise<UnprovenStop | null> {
+/** The record of a not-proven stop of the state's pid, `startedAt` and port younger than {@link UNPROVEN_STOP_PAUSE_MS}, else null. */
+async function recentUnprovenStop(state: Pick<DaemonState, 'pid' | 'port' | 'startedAt'>): Promise<UnprovenStop | null> {
   let record: UnprovenStop;
   try {
     record = JSON.parse(await readFile(UNPROVEN_STOP_FILE, 'utf-8')) as UnprovenStop;
@@ -160,7 +167,7 @@ async function recentUnprovenStop(state: Pick<DaemonState, 'pid' | 'startedAt'>)
     }
     return null;
   }
-  if (record?.pid !== state.pid || record.startedAt !== state.startedAt) return null;
+  if (record?.pid !== state.pid || record.startedAt !== state.startedAt || record.port !== state.port) return null;
   const age = Date.now() - Date.parse(record.at);
   return age >= 0 && age < UNPROVEN_STOP_PAUSE_MS ? record : null;
 }
@@ -188,7 +195,7 @@ export async function removeUnprovenStop(): Promise<void> {
 /**
  * On Windows, asked right before each signal: whether the state's pid is the daemon (`windowsDaemonIdentity`). A pid
  * not proven gets no signal: its record is written and the stop throws, the state kept. With `unprovenPause` a record
- * of the same pid and `startedAt` younger than {@link UNPROVEN_STOP_PAUSE_MS} throws at once, with no request. A pid
+ * of the same pid, `startedAt` and port younger than {@link UNPROVEN_STOP_PAUSE_MS} throws at once, with no request. A pid
  * proven the daemon removes the record of an earlier not-proven stop. `readCurrent` reads the state file as it is now.
  * `pidAliveAfterSigterm`, the stop's liveness check of the pid, is given only for the ask before the SIGKILL.
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon

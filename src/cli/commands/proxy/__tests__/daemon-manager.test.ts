@@ -680,13 +680,42 @@ describe('stopDaemon on Windows', () => {
     expect(signals).toEqual([]);
   });
 
-  it('the state begins with the in-progress reason and is rewritten with none during the asks: no signal, true', async () => {
+  it('the state begins with the in-progress reason and is rewritten with none during the asks, refused a third time: no signal, true', async () => {
     changeStateAtFirstAsk(() => arrange());
     const signals = livePid();
     await arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON });
 
     expect(await runStop()).toEqual({ result: true });
     expect(signals).toEqual([]);
+    expect(healthRequests).toHaveLength(3);
+  });
+
+  it('refused twice, the state rewritten during the asks with the same pid and startedAt and no mark, the third ask proves the daemon: SIGTERM', async () => {
+    healthQueue.set(PORT, [REFUSED, REFUSED]);
+    healthAnswers.set(PORT, PROVEN);
+    changeStateAtFirstAsk(() => arrange({ health: 'ok' }));
+    const signals = livePid();
+    await arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual(['SIGTERM']);
+    expect(healthRequests).toHaveLength(3);
+  });
+
+  it('refused twice, the state rewritten during the asks with the same pid and startedAt and no mark, no answer to the third ask: the throw, no signal, the state kept, the record written', async () => {
+    healthQueue.set(PORT, [REFUSED, REFUSED]);
+    healthAnswers.set(PORT, NO_ANSWER);
+    changeStateAtFirstAsk(() => arrange({ health: 'ok' }));
+    const signals = livePid();
+    await arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON });
+
+    expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+    expect(signals).toEqual([]);
+    expect(healthRequests).toHaveLength(3);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+    expect(JSON.parse(await readFile(RECORD, 'utf-8'))).toMatchObject({
+      pid: 4242, port: PORT, startedAt: STATE.startedAt, cause: `no answer on port ${PORT} within 5 s`,
+    });
   });
 
   it.each([
@@ -703,10 +732,12 @@ describe('stopDaemon on Windows', () => {
   });
 
   it('a state started 2 min before the machine\'s boot and no answer: no signal, true, the state removed', async () => {
-    vi.spyOn(os, 'uptime').mockReturnValue(60);
+    // The uptime runs with the faked clock, so the boot stays where it is however far the stop's real I/O moves that clock.
+    const boot = Date.now() - 60_000;
+    vi.spyOn(os, 'uptime').mockImplementation(() => (Date.now() - boot) / 1000);
     healthAnswers.set(PORT, NO_ANSWER);
     const signals = livePid();
-    await arrange({ startedAt: new Date(Date.now() - 60_000 - 120_000).toISOString() });
+    await arrange({ startedAt: new Date(boot - 120_000).toISOString() });
 
     expect(await runStop()).toEqual({ result: true });
     expect(signals).toEqual([]);
@@ -714,10 +745,12 @@ describe('stopDaemon on Windows', () => {
   });
 
   it('a state started 30 s before the machine\'s boot, within the clock margin, and no answer: the throw, the state kept', async () => {
-    vi.spyOn(os, 'uptime').mockReturnValue(60);
+    // The uptime runs with the faked clock, so the boot stays where it is however far the stop's real I/O moves that clock.
+    const boot = Date.now() - 60_000;
+    vi.spyOn(os, 'uptime').mockImplementation(() => (Date.now() - boot) / 1000);
     healthAnswers.set(PORT, NO_ANSWER);
     const signals = livePid();
-    await arrange({ startedAt: new Date(Date.now() - 60_000 - 30_000).toISOString() });
+    await arrange({ startedAt: new Date(boot - 30_000).toISOString() });
 
     expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
     expect(signals).toEqual([]);
@@ -983,7 +1016,10 @@ describe('stopDaemon on Windows', () => {
       const signals = livePid();
       const record = await unprovenOnce();
 
-      const replay = await runStop({ unprovenPause: true });
+      // The first stop's run advances the faked clock while its record is written: the clock is set back to the record's
+      // time, and no timer runs before the replay's throw, so the clock stands still and real I/O cannot age the record.
+      vi.setSystemTime(Date.parse(String(record.at)));
+      const replay = await stopDaemon({ unprovenPause: true }).then(result => ({ result }), (error: Error) => ({ error }));
       expect(replay.error?.message).toBe(NO_ANSWER_ERROR.replace('within 5 s)', `within 5 s, at ${record.at})`));
       expect(healthRequests).toEqual([]);
 
@@ -1004,12 +1040,16 @@ describe('stopDaemon on Windows', () => {
     it.each([
       ['another pid', { pid: 5151 }],
       ['another startedAt', { startedAt: '2020-01-01T00:00:00.000Z' }],
+      ['the same pid and startedAt and another port', { port: OTHER_PORT }],
     ])('a record of %s: a hook\'s stop asks', async (_case, other) => {
       livePid();
       const record = await unprovenOnce();
       await writeFile(RECORD, JSON.stringify({ ...record, ...other }));
 
-      expect((await runStop({ unprovenPause: true })).error?.message).toBe(NO_ANSWER_ERROR);
+      // The record's age is held at 0, as in the replay case above: only the mismatch can make the hook's stop ask.
+      vi.setSystemTime(Date.parse(String(record.at)));
+      const run = await stopDaemon({ unprovenPause: true }).then(result => ({ result }), (error: Error) => ({ error }));
+      expect(run.error?.message).toBe(NO_ANSWER_ERROR);
       expect(healthRequests).toEqual([`http://127.0.0.1:${PORT}/health`]);
     });
 
