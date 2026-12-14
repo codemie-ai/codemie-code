@@ -43,15 +43,12 @@ export interface BuildContext {
   timeout: number;
 }
 
-/** Follow-up ticket that owns the unexplained divergences. Replace once it is filed. */
-export const DIVERGENCE_FOLLOW_UP = 'TBD';
-
 export interface Divergence {
   aspect: string;
   kind: 'intentional' | 'unexplained';
   /** Where the agents differ, one line. */
   note: string;
-  /** Present on `unexplained` entries. */
+  /** Ticket key that owns an `unexplained` entry, once one is filed. */
   followUp?: string;
 }
 

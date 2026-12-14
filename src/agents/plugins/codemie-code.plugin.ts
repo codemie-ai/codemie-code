@@ -17,7 +17,7 @@ import { getReasoningSanitizerPluginUrl, cleanupReasoningSanitizerPlugin } from 
 import { resolveCodemieBinary, resolveHookCommand } from '../../utils/hook-command.js';
 import type { HookProcessingConfig } from '../../cli/commands/hook.js';
 import { toBedrockModelId } from '../../providers/plugins/bedrock/bedrock.utils.js';
-import { runOpenCodeBeforeRun, DIVERGENCE_FOLLOW_UP, type OpenCodeConfigProfile } from '../core/opencode-config-builder.js';
+import { runOpenCodeBeforeRun, type OpenCodeConfigProfile } from '../core/opencode-config-builder.js';
 import { ensureSessionFile } from '../core/session/ensure-session.js';
 
 /**
@@ -195,12 +195,13 @@ const CODEMIE_CODE_CONFIG_PROFILE: OpenCodeConfigProfile = {
   },
 
   divergences: [
-    { aspect: 'profile hooks replace per event', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'opencode appends; plugin-system hooks merge is codemie-code only' },
-    { aspect: 'provider set and ids', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'built-in openai group (no npm), litellm block, OPENAI_API_KEY=proxy-handled' },
-    { aspect: 'plugins', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'hooks file URL plus reasoning sanitizer' },
-    { aspect: 'hook command and timeouts', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'resolved binary, SessionStart/SessionEnd' },
-    { aspect: 'directories', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'XDG_CONFIG_HOME before the early returns, XDG_DATA_HOME only on the base-URL path; user XDG_CONFIG_HOME restored in enrichArgs' },
-    { aspect: 'early-return order', kind: 'unexplained', followUp: DIVERGENCE_FOLLOW_UP, note: 'no hooks and no data dir without a base URL' },
+    { aspect: 'profile hooks replace per event', kind: 'unexplained', note: 'opencode appends; plugin-system hooks merge is codemie-code only' },
+    { aspect: 'provider set and ids', kind: 'unexplained', note: 'built-in openai group (no npm), litellm block, OPENAI_API_KEY=proxy-handled' },
+    { aspect: 'Responses provider base URL', kind: 'unexplained', note: 'proxy URL, or the profile base URL under litellm (opencode: proxy URL only, litellm goes through the proxy)' },
+    { aspect: 'plugins', kind: 'unexplained', note: 'hooks file URL plus reasoning sanitizer' },
+    { aspect: 'hook command and timeouts', kind: 'unexplained', note: 'resolved binary, SessionStart/SessionEnd' },
+    { aspect: 'directories', kind: 'unexplained', note: 'XDG_CONFIG_HOME before the early returns, XDG_DATA_HOME only on the base-URL path; user XDG_CONFIG_HOME restored in enrichArgs' },
+    { aspect: 'early-return order', kind: 'unexplained', note: 'no hooks and no data dir without a base URL' },
   ],
 };
 
