@@ -1,0 +1,2 @@
+{"ts":"2026-12-14T10:43:08Z","gate_id":"story.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved story and XL estimate; asked to split into at most 2 subtasks under one parent story","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-14T11:09:51Z","gate_id":"breakdown.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved 2-subtask breakdown","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
