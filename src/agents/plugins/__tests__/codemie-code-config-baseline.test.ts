@@ -57,7 +57,8 @@ vi.mock('../../core/session/ensure-session.js', () => ({
   ensureSessionFile: vi.fn(() => Promise.resolve()),
 }));
 
-const { CodeMieCodePluginMetadata } = await import('../codemie-code.plugin.js');
+const { ensureSessionFile } = await import('../../core/session/ensure-session.js');
+const { CodeMieCodePluginMetadata, BUILTIN_AGENT_NAME } = await import('../codemie-code.plugin.js');
 
 const BASE_URL = 'http://localhost:3000';
 const LONG_MODEL = 'm'.repeat(40 * 1024);
@@ -153,5 +154,17 @@ describe('codemie-code beforeRun baseline', () => {
     ];
     const snap = await run({ CODEMIE_BASE_URL: BASE_URL, CODEMIE_MODEL: CHAT_MODEL, CODEMIE_PROFILE_CONFIG: USER_HOOKS_PROFILE });
     expect(snap.OPENCODE_HOOKS).toMatchSnapshot();
+  });
+
+  it('runs the ensureSessionFile safety net with the codemie-code agent name, also without a base URL', async () => {
+    vi.mocked(ensureSessionFile).mockClear();
+    await run({ CODEMIE_SESSION_ID: 'baseline-session' });
+    expect(ensureSessionFile).toHaveBeenCalledWith('baseline-session', expect.any(Object), BUILTIN_AGENT_NAME);
+  });
+
+  it('skips ensureSessionFile without a session id', async () => {
+    vi.mocked(ensureSessionFile).mockClear();
+    await run({});
+    expect(ensureSessionFile).not.toHaveBeenCalled();
   });
 });

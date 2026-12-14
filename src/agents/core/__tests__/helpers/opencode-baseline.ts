@@ -1,6 +1,10 @@
 /**
  * Shared fixture for the OpenCode config characterization tests (EPMCDME-16953).
  * Each test file keeps its own vi.mock calls; this holds the sandbox and the normalizer.
+ *
+ * The sandbox isolates only the variables in SANDBOX_VARS. The snapshots stay stable because the
+ * code under test reads the env object it is passed (plus those variables); a new read of another
+ * process.env key would need that key added here.
  */
 import { mkdtempSync, realpathSync, readFileSync, rmSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';

@@ -17,6 +17,7 @@ export interface BuilderModelConfig {
   providerOptions?: { headers?: Record<string, string>; timeout?: number };
 }
 
+/** The catalogue slice for the selected model: its entry plus the two provider model maps. */
 export interface ModelCatalogue {
   modelConfig: BuilderModelConfig;
   chatModels: Record<string, unknown>;
@@ -43,6 +44,7 @@ export interface BuildContext {
   timeout: number;
 }
 
+/** One documented difference between agents, tagged intentional or unexplained. */
 export interface Divergence {
   aspect: string;
   kind: 'intentional' | 'unexplained';
@@ -52,6 +54,7 @@ export interface Divergence {
   followUp?: string;
 }
 
+/** Everything one agent supplies to the shared builder: provider ids, catalogue, plugins, hooks, divergences. */
 export interface OpenCodeConfigProfile {
   /** Tags logs and the temp config file, and is the agent applyOpenCodeSessionConfig reports for. */
   agentTag: 'opencode' | 'codemie-code';
@@ -86,6 +89,7 @@ export interface OpenCodeConfigProfile {
   divergences: Divergence[];
 }
 
+/** Run-level switches that are not part of an agent's profile. */
 export interface BuilderRunOptions {
   silent: boolean;
 }
@@ -95,98 +99,113 @@ function ollamaBaseUrlFor(baseUrl: string, provider: string | undefined): string
   return baseUrl.endsWith('/v1') || baseUrl.includes('/v1/') ? baseUrl : `${baseUrl.replace(/\/$/, '')}/v1`;
 }
 
-function assembleConfig(profile: OpenCodeConfigProfile, ctx: BuildContext, activeProvider: string): Record<string, unknown> {
-  const { env, proxyBaseUrl, responsesBaseUrl, timeout, modelConfig } = ctx;
-  const headers = modelConfig.providerOptions?.headers;
-  const responses = profile.responsesProvider;
-  const hasResponsesApiModels = Object.keys(ctx.responsesApiModels).length > 0;
+/** Provider block for the CodeMie proxy, speaking chat completions. */
+function chatProviderBlock(profile: OpenCodeConfigProfile, ctx: BuildContext): Record<string, unknown> | undefined {
+  if (!ctx.proxyBaseUrl) return undefined;
+  const headers = ctx.modelConfig.providerOptions?.headers;
+  return {
+    [profile.chatProviderId]: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'CodeMie SSO',
+      options: {
+        baseURL: `${ctx.proxyBaseUrl}/`,
+        apiKey: 'proxy-handled',
+        timeout: ctx.timeout,
+        ...(headers && { headers })
+      },
+      models: ctx.chatModels
+    }
+  };
+}
 
+/** Provider block for the Responses API models, present only when the catalogue has some. */
+function responsesProviderBlock(profile: OpenCodeConfigProfile, ctx: BuildContext): Record<string, unknown> | undefined {
+  if (!ctx.responsesBaseUrl || Object.keys(ctx.responsesApiModels).length === 0) return undefined;
+  const headers = ctx.modelConfig.providerOptions?.headers;
+  const responses = profile.responsesProvider;
+  return {
+    [responses.id]: {
+      ...(responses.npm && { npm: responses.npm }),
+      // OpenCode orders provider groups by name; a distinct, longer name keeps this group below
+      // the 'CodeMie SSO' group that holds the routers (equal names left the order arbitrary).
+      name: 'CodeMie SSO (Responses API)',
+      ...(responses.whitelist && { whitelist: Object.keys(ctx.responsesApiModels) }),
+      options: {
+        baseURL: `${ctx.responsesBaseUrl}/`,
+        apiKey: 'proxy-handled',
+        timeout: ctx.timeout,
+        ...(headers && { headers })
+      },
+      models: ctx.responsesApiModels
+    }
+  };
+}
+
+/** Own `litellm` block, only for agents that do not route litellm through the proxy. */
+function litellmProviderBlock(profile: OpenCodeConfigProfile, ctx: BuildContext): Record<string, unknown> | undefined {
+  if (!profile.litellmBlock || !ctx.isLiteLLM) return undefined;
+  return {
+    litellm: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'LiteLLM',
+      options: {
+        baseURL: `${ctx.baseUrl.replace(/\/$/, '')}/`,
+        apiKey: ctx.env.CODEMIE_API_KEY || 'not-required',
+        timeout: ctx.timeout,
+      },
+      models: ctx.chatModels
+    }
+  };
+}
+
+function ollamaProviderBlock(ctx: BuildContext): Record<string, unknown> {
+  return {
+    ollama: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'Ollama',
+      options: {
+        baseURL: `${ollamaBaseUrlFor(ctx.baseUrl, ctx.provider)}/`,
+        apiKey: 'ollama',
+        timeout: ctx.timeout,
+      }
+    }
+  };
+}
+
+/** The provider blocks keep this order; it is part of the generated output. */
+function assembleConfig(profile: OpenCodeConfigProfile, ctx: BuildContext, activeProvider: string): Record<string, unknown> {
   return {
     enabled_providers: [...profile.enabledProviders],
     share: 'disabled',
     provider: {
-      ...(proxyBaseUrl && {
-        [profile.chatProviderId]: {
-          npm: '@ai-sdk/openai-compatible',
-          name: 'CodeMie SSO',
-          options: {
-            baseURL: `${proxyBaseUrl}/`,
-            apiKey: 'proxy-handled',
-            timeout,
-            ...(headers && { headers })
-          },
-          models: ctx.chatModels
-        }
-      }),
-      ...(responsesBaseUrl && hasResponsesApiModels && {
-        [responses.id]: {
-          ...(responses.npm && { npm: responses.npm }),
-          // OpenCode orders provider groups by name; a distinct, longer name keeps this group below
-          // the 'CodeMie SSO' group that holds the routers (equal names left the order arbitrary).
-          name: 'CodeMie SSO (Responses API)',
-          ...(responses.whitelist && { whitelist: Object.keys(ctx.responsesApiModels) }),
-          options: {
-            baseURL: `${responsesBaseUrl}/`,
-            apiKey: 'proxy-handled',
-            timeout,
-            ...(headers && { headers })
-          },
-          models: ctx.responsesApiModels
-        }
-      }),
-      ...(profile.litellmBlock && ctx.isLiteLLM && {
-        litellm: {
-          npm: '@ai-sdk/openai-compatible',
-          name: 'LiteLLM',
-          options: {
-            baseURL: `${ctx.baseUrl.replace(/\/$/, '')}/`,
-            apiKey: env.CODEMIE_API_KEY || 'not-required',
-            timeout,
-          },
-          models: ctx.chatModels
-        }
-      }),
-      ollama: {
-        npm: '@ai-sdk/openai-compatible',
-        name: 'Ollama',
-        options: {
-          baseURL: `${ollamaBaseUrlFor(ctx.baseUrl, ctx.provider)}/`,
-          apiKey: 'ollama',
-          timeout,
-        }
-      }
+      ...chatProviderBlock(profile, ctx),
+      ...responsesProviderBlock(profile, ctx),
+      ...litellmProviderBlock(profile, ctx),
+      ...ollamaProviderBlock(ctx)
     },
     model: `${activeProvider}/${ctx.modelId}`
   };
 }
 
-/**
- * The shared beforeRun body: agent env work, base-URL gating, model catalogue, provider
- * resolution, config assembly, plugin injection, then applyOpenCodeSessionConfig.
- */
-export async function runOpenCodeBeforeRun(
+/** The base URL when it is usable; undefined (with a warning when malformed) sends the run down the early return. */
+function usableBaseUrl(env: NodeJS.ProcessEnv, profile: OpenCodeConfigProfile): string | undefined {
+  const baseUrl = env.CODEMIE_BASE_URL;
+  if (!baseUrl) return undefined;
+  if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
+    logger.warn(`Invalid CODEMIE_BASE_URL format: ${baseUrl}`, { agent: profile.agentTag });
+    return undefined;
+  }
+  return baseUrl;
+}
+
+/** Resolve the model catalogue, provider routing and timeout into the context the assembly reads. */
+async function buildContext(
   env: NodeJS.ProcessEnv,
   config: AgentConfig | undefined,
   profile: OpenCodeConfigProfile,
-  run: BuilderRunOptions
-): Promise<NodeJS.ProcessEnv> {
-  await profile.beforeBaseUrlCheck(env);
-
-  const sessionOpts = { agentTag: profile.agentTag, silent: run.silent };
+  baseUrl: string
+): Promise<BuildContext> {
   const provider = env.CODEMIE_PROVIDER;
-  const baseUrl = env.CODEMIE_BASE_URL;
-
-  if (!baseUrl) {
-    applyOpenCodeSessionConfig(env, undefined, sessionOpts);
-    return env;
-  }
-
-  if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-    logger.warn(`Invalid CODEMIE_BASE_URL format: ${baseUrl}`, { agent: profile.agentTag });
-    applyOpenCodeSessionConfig(env, undefined, sessionOpts);
-    return env;
-  }
-
   // Model selection priority: env var > config > default
   const selectedModel = env.CODEMIE_MODEL || config?.model || 'gpt-5-2-2025-12-11';
   const { modelConfig, chatModels, responsesApiModels } = await profile.loadModels(baseUrl, env, selectedModel);
@@ -213,18 +232,39 @@ export async function runOpenCodeBeforeRun(
     timeout: modelConfig.providerOptions?.timeout ?? parseInt(env.CODEMIE_TIMEOUT || '600') * 1000,
   };
   ctx.responsesBaseUrl = profile.responsesProvider.baseUrl ? profile.responsesProvider.baseUrl(ctx) : proxyBaseUrl;
+  return ctx;
+}
 
+/**
+ * The shared beforeRun body: agent env work, base-URL gating, model catalogue, provider
+ * resolution, config assembly, plugin injection, then applyOpenCodeSessionConfig.
+ */
+export async function runOpenCodeBeforeRun(
+  env: NodeJS.ProcessEnv,
+  config: AgentConfig | undefined,
+  profile: OpenCodeConfigProfile,
+  run: BuilderRunOptions
+): Promise<NodeJS.ProcessEnv> {
+  await profile.beforeBaseUrlCheck(env);
+
+  const sessionOpts = { agentTag: profile.agentTag, silent: run.silent };
+  const baseUrl = usableBaseUrl(env, profile);
+  if (!baseUrl) {
+    applyOpenCodeSessionConfig(env, undefined, sessionOpts);
+    return env;
+  }
+
+  const ctx = await buildContext(env, config, profile, baseUrl);
   profile.onResolved?.(ctx);
 
   const activeProvider = profile.activeProvider(ctx);
   const openCodeConfig = assembleConfig(profile, ctx, activeProvider);
   profile.refine?.(ctx, openCodeConfig, activeProvider);
 
-  // The hooks plugin delivers OPENCODE_HOOKS to `codemie hook`; it only matters with a proxy config.
-  const plugins = (openCodeConfig.plugin as string[] | undefined) || [];
+  // Plugins are the profile's own list; the key is added after `refine` so it stays last in the output.
+  const plugins = profile.plugins();
   openCodeConfig.plugin = plugins;
-  for (const url of profile.plugins()) {
-    plugins.push(url);
+  for (const url of plugins) {
     logger.debug(`[${profile.agentTag}] Injected plugin: ${url}`);
   }
 

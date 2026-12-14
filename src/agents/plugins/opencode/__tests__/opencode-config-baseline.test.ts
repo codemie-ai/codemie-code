@@ -31,6 +31,7 @@ vi.mock('../../../core/session/ensure-session.js', () => ({
   ensureSessionFile: vi.fn(() => Promise.resolve()),
 }));
 
+const { ensureSessionFile } = await import('../../../core/session/ensure-session.js');
 const { OpenCodePluginMetadata } = await import('../opencode.plugin.js');
 const { OpenCodeAcpPluginMetadata } = await import('../opencode-acp.plugin.js');
 
@@ -120,5 +121,23 @@ describe.each([
     const snap = await run({ CODEMIE_BASE_URL: BASE_URL, CODEMIE_MODEL: CHAT_MODEL });
     expect(snap).not.toHaveProperty('XDG_DATA_HOME');
     expect(snap).not.toHaveProperty('XDG_CONFIG_HOME');
+  });
+
+  it('runs the ensureSessionFile safety net with the opencode agent name when a session id is set', async () => {
+    vi.mocked(ensureSessionFile).mockClear();
+    await run({ CODEMIE_SESSION_ID: 'baseline-session' });
+    expect(ensureSessionFile).toHaveBeenCalledWith('baseline-session', expect.any(Object), 'opencode');
+  });
+
+  it('skips ensureSessionFile without a session id', async () => {
+    vi.mocked(ensureSessionFile).mockClear();
+    await run({});
+    expect(ensureSessionFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps going and still registers the hooks when ensureSessionFile throws', async () => {
+    vi.mocked(ensureSessionFile).mockRejectedValueOnce(new Error('session file failed'));
+    const snap = await run({ CODEMIE_SESSION_ID: 'baseline-session' });
+    expect(snap.OPENCODE_HOOKS).toBeDefined();
   });
 });

@@ -197,6 +197,8 @@ const CODEMIE_CODE_CONFIG_PROFILE: OpenCodeConfigProfile = {
   divergences: [
     { aspect: 'profile hooks replace per event', kind: 'unexplained', note: 'opencode appends; plugin-system hooks merge is codemie-code only' },
     { aspect: 'provider set and ids', kind: 'unexplained', note: 'built-in openai group (no npm), litellm block, OPENAI_API_KEY=proxy-handled' },
+    { aspect: 'active provider', kind: 'unexplained', note: 'chosen from the provider alone; opencode also switches to the Responses group when the model starts there' },
+    { aspect: 'small_model, #variant, run model env', kind: 'unexplained', note: 'opencode only; codemie-code sets none of them' },
     { aspect: 'Responses provider base URL', kind: 'unexplained', note: 'proxy URL, or the profile base URL under litellm (opencode: proxy URL only, litellm goes through the proxy)' },
     { aspect: 'plugins', kind: 'unexplained', note: 'hooks file URL plus reasoning sanitizer' },
     { aspect: 'hook command and timeouts', kind: 'unexplained', note: 'resolved binary, SessionStart/SessionEnd' },
