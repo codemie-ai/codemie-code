@@ -1,0 +1,66 @@
+{
+ "schema": 1,
+ "head": "879db7f4ed93f885a9887050539a753969a0bdf5",
+ "app": null,
+ "services": [],
+ "guide_gates": [],
+ "over_cap_reason": null,
+ "uncovered_criteria": [
+  {
+   "item": "AC6 override finding",
+   "reason": "open requester decision, not verifiable at runtime"
+  }
+ ],
+ "results": [
+  {
+   "id": "EPMCDME-16953_TC_001",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "exit 0, env matches spec contract for opencode and acp",
+   "evidence": [
+    "evidence.local/matrix.json"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "EPMCDME-16953_TC_002",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "env matches",
+   "evidence": [
+    "evidence.local/matrix.json"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "EPMCDME-16953_TC_003",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "env matches",
+   "evidence": [
+    "evidence.local/matrix.json"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "EPMCDME-16953_TC_004",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "file channel used, depth 2 inline",
+   "evidence": [
+    "evidence.local/matrix.json"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "EPMCDME-16953_TC_005",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "user-stop present for all three",
+   "evidence": [
+    "evidence.local/matrix.json"
+   ],
+   "screenshot": null
+  }
+ ]
+}
