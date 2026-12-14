@@ -1,146 +1,107 @@
-# EPMCDME-18028 Rework: Startup Profile Choice Implementation Plan
+# Opt-in Startup Profile Choice Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Match the ticket exactly. At launch, when a global profile is configured and the nearest local `.codemie` config defines one or more profiles, warn that they are available; where prompting is possible, offer the global profile plus the local profiles in a list designed like the `codemie profile switch` list, and run with the pick.
+**Goal:** Gate the committed startup profile choice behind a global opt-in setting toggled by `codemie profile startup-profile-choice on|off`, default off.
 
-**Architecture:** One small helper (`startup-profile-choice.ts`, in `src/agents/core/`) lists local profiles via `ConfigLoader.listProfiles`, writes the warning, and (when allowed) prompts with its own small keypress loop that renders through the already-exported profile-list renderer. `AgentCLI.handleRun` feeds the pick into the existing `cliOverrides.name`. Picking the global profile adds one `ConfigLoader.load` option, `ignoreLocalProfile`, so a same-named local profile or the local `activeProfile` overlay cannot replace it. All other first-iteration machinery is reverted. `codemie profile switch` and everything under `src/cli/commands/profile/**` is NOT changed.
+**Architecture:** A top-level `startupProfileChoice` boolean in the global config, read and written by two `ConfigLoader` statics. A new `profile` subcommand toggles it. `AgentCLI.handleRun` reads it once and skips the choice and the env export when off.
 
-**Tech Stack:** TypeScript (ES modules, `@/` alias, `.js` imports), Vitest.
+**Tech Stack:** TypeScript (ES modules, `.js` import suffix), commander, chalk, Vitest.
 
-**Spec:** none (requirements inline; analysis at `docs/superpowers/tasks/2026-12-09-startup-profile-choice/technical-analysis.md`).
+**Spec:** `docs/superpowers/tasks/2026-12-09-startup-profile-choice/spec.md`
 
 Commit per task using the repository's existing convention.
 
-## Acceptance criteria
+## Global Constraints
 
-- With a global profile configured and one or more profiles defined in the nearest local `.codemie` config, startup writes a warning naming those local profile(s), on every launch without `--profile`, including launches that cannot prompt.
-- Where prompting is possible, a list styled like `codemie profile switch` is shown: first "Continue with <global profile name>" (tagged `[Global]`, preselected so Enter keeps the global profile), then each available local profile (tagged `[Local]`); the user can choose any of them.
-- The run uses the chosen profile (nothing is persisted).
-- Choosing global never loads a local profile (same name, or via the local `activeProfile`).
-- No local profiles (or no global profile): startup is unchanged, no new output or prompt.
-- `git diff upstream/main -- src/cli/commands/profile` is empty (profile switch untouched).
+- Flag is read from the global `~/.codemie/codemie-cli.config.json` only, never from a local `.codemie` config.
+- Absent setting, missing config, unreadable config all mean off; a read error is logged at debug level and never fails a launch.
+- Off means `CODEMIE_IGNORE_LOCAL_PROFILE` is not exported at all (not `''`), and `ConfigLoader.load` gets no pick-derived `name` or `loadOptions`.
+- No change to `chooseStartupProfile`, `ConfigLoader.load`, `identity-fields.ts` or `listProfiles`.
+- No env var or per-project override. No tests (not requested, AGENTS.md).
 
-## Decisions (ticket interpretation)
+## Code Style and Patterns
 
-- **"Available"** = every profile in the nearest local `.codemie` config (`listProfiles` rows with `source === 'local'`), not only the one a launch would use. A legacy single-provider local file is not listed by `listProfiles` and is out of scope.
-- **Warning is unconditional on prompt ability** (AC1): non-prompt launches (task, `CODEMIE_NO_PROMPTS`, non-TTY, `CODEMIE_AGENT`) get the warning on stderr only, no choice, and profile resolution continues exactly as today.
-- **Choice only where prompting is possible**: guards `canPromptForProject({ task })` and `!process.env.CODEMIE_AGENT`.
-- **`--profile`**: assumption: the user already chose explicitly, so neither warning nor offer is shown and startup is unchanged.
-- **Global profile offered** = the global `activeProfile`; exactly one global row, FIRST and preselected (Enter keeps global). Below it, the local profiles. List = that row + local profiles, nothing else.
-- **No global profile configured** (global `activeProfile` absent from global profiles): precondition unmet, no warning, no offer, startup unchanged.
-- **UI**: `profile switch` is only the visual reference. The helper owns a small prompt (cursor starts on the preselected row; Up/Down move, Enter confirms, Esc/Ctrl-C cancels) using `KEY`/`ANSI` from `src/cli/commands/shared/selection/constants.js`, and renders every frame with `renderProfileSelectionUI` (already exported from `src/cli/commands/profile/index.ts` on `upstream/main`, which `profile/__tests__/index.test.ts` imports) so rows look identical: name, `(provider)`, `[Local]`/`[Global]` tag, green marker on the preselected row. Importing is read-only; nothing in `profile/**` is edited or newly exported. Fallback only if `renderProfileSelectionUI` is not exported on `upstream/main`: build the rows locally with `buildSingleChoiceRow`/`buildTopLine` from `src/cli/commands/shared/selection/ui.js` (a few lines), still without touching `profile/**`. No new shared abstraction.
+Every implementation task must follow this note. Code must read easily for both human and AI engineers.
+
+- Avoid complex one-line ternaries and chained or compound statements. Use intermediate named variables.
+- Prefer early returns over nested conditionals.
+- Extract small named helpers when a block does more than one thing.
+- Follow the existing patterns in the files touched: `saveUserEmail`-style `ConfigLoader` statics, the existing profile subcommand structure (`createRenameCommand`), `canPromptForProject`-style gates.
+- Follow AGENTS.md conventions: `.js` import extensions, `@/` alias over deep relative imports, `logger.debug` instead of `console.log` for diagnostics, explicit return types on exports, no `any`.
 
 ## Review Focus
 
-- Local file with 2+ profiles and no usable `activeProfile`: warns and lists all of them.
-- Same name locally and globally: two rows distinguished by tag and position; choosing global must not load the local one. The result is decided by which row object is returned, never by parsing the "Continue with" label.
-- Esc/Ctrl-C in the prompt exits 130, no launch; stdin raw mode is restored on every exit path.
-- Known limit (assumption): hook and launch-identity processes reload by `CODEMIE_PROFILE_NAME` only, so in the same-name collision case they resolve the local profile; accepted rather than adding an env var.
+- Launch with config file missing or unparsable: treated as off, launch proceeds.
+- `startup-profile-choice` with no argument: prints state and must not write the config file.
+- Invalid argument (e.g. `maybe`, `ON`-style mismatches): exit non-zero, nothing written.
+- `--profile` given while setting is on: still skips the choice.
+- Legacy-format global config: `on|off` writes migrated v2 form (same as `saveUserEmail`).
 
 ---
 
-### Task 1: Revert first-iteration machinery
+### Task 1: Persisted setting in the config layer
 
-**Files:** restore to `upstream/main` with `git checkout upstream/main -- <path>`. Run `git status` first and leave the unrelated modified `.codemie/codemie-cli.config.json` alone; confirm with `git diff upstream/main -- <path>` that each diff is first-iteration work only (if a file also carries unrelated upstream changes, revert only the first-iteration hunks):
-- `src/utils/project-binding.ts`, `src/utils/__tests__/project-binding.test.ts`
-- `src/agents/core/launch-identity.ts`, `src/agents/core/__tests__/launch-identity.test.ts`
-- `src/agents/core/event-fields/identity-fields.ts`, `src/agents/core/event-fields/__tests__/identity-profile.test.ts`
-- the `OtlpAgentAdapter.test.ts` under `src/agents/plugins/claude-code-otlp/` (locate with Glob)
-- `src/utils/config.ts`, `src/utils/__tests__/config-partial-local.test.ts`, `src/utils/__tests__/config-project-override.test.ts`
-- `src/agents/core/AgentCLI.ts`, `src/agents/core/__tests__/AgentCLI-project-seam.test.ts`
-- `src/cli/commands/profile/index.ts` (and `src/cli/commands/profile/__tests__/index.test.ts` if it differs)
-- `.ai-run/guides/usage/project-config.md`
-- Delete: `src/cli/commands/profile/selection.ts` (first-iteration extraction; `upstream/main` has the renderer and key loop inside `profile/index.ts`), `src/agents/core/global-profile-offer.ts`, `src/agents/core/__tests__/global-profile-offer.test.ts`
-
-Do not touch `docs/superpowers/**`. `Grep` `src` for any remaining importer of `profile/selection` (only `global-profile-offer.ts` imported it; it is deleted) and re-point or remove it.
-
-**Interfaces:** Produces: a tree with no `ignoreLocalConfig`, `IGNORE_LOCAL_CONFIG_ENV`, `isLocalConfigIgnored`, `getLocalProfileInUse`, `offerGlobalProfileInsteadOfLocal`, `profile/selection`; no env var, identity or workspace/`.env` changes.
-
-**Test-first:** no — pure revert; verified by the commands below.
-
-- [ ] **Step 1:** Run the checkouts and deletions, then `Grep` `src` for `ignoreLocalConfig|IGNORE_LOCAL_CONFIG|isLocalConfigIgnored|getLocalProfileInUse|global-profile-offer|profile/selection` (expect no matches), `npm run typecheck`, and `npx vitest run src/utils/__tests__ src/agents/core src/cli/commands/profile` (expect PASS).
-- [ ] **Step 2 (verification):** `git diff upstream/main -- src/cli/commands/profile` must print nothing, and `git status` must list no path under `src/cli/commands/profile`.
-
-### Task 2: `ignoreLocalProfile` load option
+Follow "Code Style and Patterns".
 
 **Files:**
-- Modify: `src/utils/config.ts` (`load`/`resolveLayered`, around `:228-320`; interface near `:83`)
-- Test: `src/utils/__tests__/config-project-override.test.ts`
+- Modify: `src/env/types.ts:219` (add `startupProfileChoice?: boolean;` to `MultiProviderConfig` beside `userEmail`)
+- Modify: `src/utils/config.ts:955-959` (add two statics after `saveUserEmail`)
 
 **Interfaces:**
-- Produces: `export interface LocalConfigLoadOptions { ignoreLocalProfile?: boolean }` and `ConfigLoader.load(workingDir, cliOverrides, envDir, loadOptions?)`.
+- Produces: `ConfigLoader.isStartupProfileChoiceEnabled(): Promise<boolean>`, `ConfigLoader.setStartupProfileChoice(enabled: boolean): Promise<void>`
 
-**Test-first:** yes — local config with profile `work` and `activeProfile: 'work'`, plus a global profile `work`: `load(dir, { name: 'work' }, dir, { ignoreLocalProfile: true })` returns the global `work` values, and the same call without the option returns the local overlay. Second case: local `activeProfile: 'team'` with `{ name: 'work' }` and the option returns the global `work` values.
+- [ ] **Step 1: Add the optional field** with a one-line doc comment saying it is a user-wide, global-only opt-in.
+- [ ] **Step 2: Implement `isStartupProfileChoiceEnabled`.** Call `loadMultiProviderConfig()` in try/catch; return `config.startupProfileChoice === true`; on error `logger.debug(...)` and return false. Must not write the file.
+- [ ] **Step 3: Implement `setStartupProfileChoice(enabled)`** following `saveUserEmail`: load, set field, `saveMultiProviderConfig`.
 
-- [ ] **Step 1:** Write the failing tests above; run `npx vitest run src/utils/__tests__/config-project-override.test.ts -t ignoreLocalProfile` (expect FAIL).
-- [ ] **Step 2:** In `resolveLayered`, when `loadOptions?.ignoreLocalProfile` is true set `localProfileName = undefined` and `localConfig = {}`. Touch nothing else (local workspace, `.env`, identity layers unchanged).
-- [ ] **Step 3:** Re-run the test file (expect PASS).
+Test-first: no — tests not requested (AGENTS.md)
 
-### Task 3: Startup warning, choice and AgentCLI wiring
+### Task 2: `profile startup-profile-choice [state]` subcommand
+
+Follow "Code Style and Patterns".
 
 **Files:**
-- Create: `src/agents/core/startup-profile-choice.ts`
-- Modify: `src/agents/core/AgentCLI.ts` (the `ConfigLoader.load` call at `:270-294`)
-- Modify: `.ai-run/guides/usage/project-config.md` (one short paragraph: launch warns about local profiles and offers a per-run choice, nothing saved)
-- Test: `src/agents/core/__tests__/startup-profile-choice.test.ts`; `src/agents/core/__tests__/AgentCLI-project-seam.test.ts`
+- Modify: `src/cli/commands/profile/index.ts` (new `createStartupProfileChoiceCommand(): Command` after `createRenameCommand` at line ~500; register with `.addCommand(...)` after line 73)
 
 **Interfaces:**
-- Consumes: `ConfigLoader.listProfiles(dir)`, `ConfigLoader.loadMultiProviderConfig()`, `renderProfileSelectionUI` (from `@/cli/commands/profile/index.js`, read-only import) and the `ProfileInfo` type (from `@/cli/commands/profile/display.js`), `KEY`/`ANSI` (from `@/cli/commands/shared/selection/constants.js`), `sanitizeDisplayText` (from `@/utils/project-binding.js`).
-- Produces:
+- Consumes: Task 1 statics.
 
-```ts
-export interface StartupProfileChoice { name?: string; ignoreLocalProfile?: boolean }
-export async function chooseStartupProfile(
-  configDir: string,
-  opts: { canPrompt: boolean },
-  deps?: { prompt?: (message: string, rows: ProfileInfo[]) => Promise<ProfileInfo>; writeStderr?: (text: string) => void }
-): Promise<StartupProfileChoice>;
-```
+- [ ] **Step 1: Implement the command** named `startup-profile-choice` with optional `[state]` argument, same chalk and `logger.error` + `process.exit(1)` style as `createRenameCommand` (`index.ts:482-500`). Behavior:
+  - `on` / `off`: call `setStartupProfileChoice(true|false)`, print one line, e.g. `✓ Startup profile choice: on`.
+  - no argument: print `Startup profile choice: on|off` from `isStartupProfileChoiceEnabled()`; no write.
+  - anything else: print an error naming `on` and `off` (chalk.red), `process.exit(1)`, no write. Validate before any config call.
+- [ ] **Step 2: Register** the command in `createProfileCommand()` chain.
 
-Behavior: return `{}` silently when there are no local rows, or the global `activeProfile` is not among the global profiles. Otherwise write a yellow warning to stderr naming the local profile(s) (names through `sanitizeDisplayText`; swallow stderr write errors). If `!canPrompt` return `{}`. Else call the prompt (default: the helper's own private keypress loop, about 30 lines, rendering each frame with `renderProfileSelectionUI({ message, profiles: rows, cursorIndex })`; cursor starts on the `active` row) with the warning text as `message` and rows in this order:
-1. the global row: `{ name: 'Continue with <global activeProfile>', active: true, profile: <that global profile>, source: 'global' }` (preselected, so Enter remains on global);
-2. one row per local profile exactly as `listProfiles` returns it, with `active: false` and `source: 'local'`.
+Test-first: no — tests not requested (AGENTS.md)
 
-Result, decided by which row object comes back (never by the label): the global row gives `{ name: <global activeProfile>, ignoreLocalProfile: true }`; a local row gives `{ name: <local name> }`. Esc/Ctrl-C: restore stdin (raw mode off, pause, remove the data listener), write a newline and `process.exit(130)`.
+### Task 3: Gate the choice in `AgentCLI.handleRun`
 
-AgentCLI: `const choice = options.profile ? {} : await chooseStartupProfile(configDir, { canPrompt: canPromptForProject({ task: options.task }) && !process.env.CODEMIE_AGENT })`; pass `name: (options.profile as string | undefined) ?? choice.name` and, when set, `{ ignoreLocalProfile: true }` as the fourth `load` argument.
-
-**Test-first:** yes — helper tests (stubbed `prompt`/`writeStderr`, temp config dir or mocked `ConfigLoader`); none of them touches `profile switch`:
-(a) two local profiles, no `activeProfile`, global configured, can prompt: the warning names both; the rows passed to `prompt` are, in order, the global row (`name` `Continue with <global>`, `source: 'global'`, `active: true`, the only active row) then both local rows (`source: 'local'`, `active: false`); nothing else;
-(b) returning a local row gives `{ name: 'L' }` only;
-(c) returning the global row gives `{ name: G, ignoreLocalProfile: true }`, also when a local profile is named `G` (two rows, global wins by object identity);
-(d) `canPrompt: false`: warning written, prompt not called, `{}`;
-(e) no local profiles, or no global profile: `{}`, nothing written, prompt not called;
-(f) the default prompt with a fake stdin: Enter immediately returns the global row (preselected), Down then Enter returns the first local row, Esc exits 130, and raw mode is restored.
-Seam tests: `--profile` skips the helper; a pick reaches `ConfigLoader.load` as `name` (+ option for global); `canPrompt` is false for task mode, `CODEMIE_AGENT`, `CODEMIE_NO_PROMPTS` and non-TTY.
-
-- [ ] **Step 1:** Write the tests above.
-- [ ] **Step 2:** Run `npx vitest run src/agents/core/__tests__/startup-profile-choice.test.ts src/agents/core/__tests__/AgentCLI-project-seam.test.ts` (expect FAIL).
-- [ ] **Step 3:** Implement the helper, the AgentCLI wiring and the guide paragraph. Confirm first that `renderProfileSelectionUI` is exported from `src/cli/commands/profile/index.ts` on `upstream/main`; if not, use the local-rows fallback in Decisions.
-- [ ] **Step 4:** Re-run both files (expect PASS), then `npm run typecheck` and `npm run lint`.
-- [ ] **Step 5 (verification):** `git diff upstream/main -- src/cli/commands/profile` prints nothing.
-
-### Task 4: Hook reload and copilot launch resolve the chosen profile
+Follow "Code Style and Patterns".
 
 **Files:**
-- Test: `src/agents/core/event-fields/__tests__/identity-profile.test.ts`
-- Check, change only if needed: `src/agents/plugins/copilot-cli/copilot-cli.launch-env.ts:14` and its caller
+- Modify: `src/agents/core/AgentCLI.ts:275-291` and `:480`
 
-**Test-first:** yes — characterization, expected to pass with no source change (`identity-fields.ts:308-318` loads by name): in a managed launch env, `CODEMIE_PROFILE_NAME` set to a local-only profile makes `loadHookConfig` return that profile; set to a global profile with no local counterpart while the local `activeProfile` names another, it returns the global profile.
+**Interfaces:**
+- Consumes: `ConfigLoader.isStartupProfileChoiceEnabled()`.
 
-- [ ] **Step 1:** Add the two tests; run `npx vitest run src/agents/core/event-fields/__tests__/identity-profile.test.ts` (expect PASS; on FAIL make the smallest fix in `identity-fields.ts`).
-- [ ] **Step 2:** `Grep` callers of `loadCopilotLaunchEnv`; if its `overrides` lack the chosen `name`, pass `choice.name` (no new options); otherwise change nothing. Add a test only if a change was made.
-- [ ] **Step 3:** Run `npm run typecheck` and `npx vitest run src/agents` (expect PASS).
+- [ ] **Step 1: Read the setting once** before `startupChoice` (line 278): `const startupChoiceEnabled = !options.profile && await ConfigLoader.isStartupProfileChoiceEnabled();`. Do not use a ternary: declare `let startupChoice: StartupProfileChoice = {};` (use the existing result type), then `if (startupChoiceEnabled) { startupChoice = await chooseStartupProfile(...); }`, or move it into a small named helper with an early return, whichever reads clearest in the file. Keep `canPrompt` argument unchanged. Update the comment above to mention opt-in.
+- [ ] **Step 2: Gate the export at line 480.** Make the `CODEMIE_IGNORE_LOCAL_PROFILE` assignment run only when `startupChoiceEnabled`, so off leaves the variable unset. Keep the existing `'1' : ''` value logic when on. Ensure `startupChoiceEnabled` is in scope at line 480 (hoist if needed, same function).
 
-### Task 5: Remove the superseded first-iteration task directory (run last)
+Test-first: no — tests not requested (AGENTS.md)
 
-**Files:** delete `docs/superpowers/tasks/2026-12-04-prompt-local-vs-global-profile-at-startup/` (`git rm -r`, then commit). Do not touch `docs/superpowers/tasks/2026-12-09-startup-profile-choice/`.
+### Task 4: Docs
 
-**Test-first:** no — file removal.
+Follow "Code Style and Patterns" where it applies (match each file's existing format).
 
-- [ ] **Step 1:** After all code tasks pass, run `git rm -r docs/superpowers/tasks/2026-12-04-prompt-local-vs-global-profile-at-startup`, check `git status` shows only that directory staged, and commit.
+**Files:**
+- Modify: `.ai-run/guides/usage/project-config.md:65` ("Startup profile choice" paragraph: state it is opt-in, default off, enabled with `codemie profile startup-profile-choice on`, global config only)
+- Modify: `docs/COMMANDS.md` (both profile command lists, near lines 765 and 1704: add `codemie profile startup-profile-choice [on|off]` with one line: turns the local-profile warning and per-run profile prompt at agent launch on or off, no argument shows the state)
 
-## Notes (not tasks)
+- [ ] **Step 1: Edit both files** as above, matching each list's existing format.
 
-- `docs/superpowers/reviews/2026-12-09-profile-prompt-delta/` holds first-iteration review artifacts; the user decides whether to keep or remove it.
+Test-first: no — tests not requested (AGENTS.md)
+
+---
+
+negative-constraints: honored — local config never read (Task 1 uses global load only); export skipped not `''` (Task 3 step 2); no change to `chooseStartupProfile`/`ConfigLoader.load`/`identity-fields.ts` (no task touches them); no env/per-project override (none added); no tests or git tasks.

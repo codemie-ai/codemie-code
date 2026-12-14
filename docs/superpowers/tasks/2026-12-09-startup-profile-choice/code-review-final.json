@@ -1,169 +1,36 @@
 {
-  "schema": "sdlc-factory/code-review-final@1",
-  "passed": true,
   "decision": "request-changes",
-  "gate_decision": {
-    "gate": "code-review.final",
-    "decision": "approve",
-    "source": "hitl",
-    "rationale": "Fix-up for CR-001/004/005 approved; CR-002/003 deferred"
-  },
-  "gates": [
-    {
-      "gate": "code-review.final",
-      "decision": "request-changes",
-      "source": "hitl",
-      "rationale": "fix CR-001, CR-004, CR-005; CR-002/003 deferred"
-    },
-    {
-      "gate": "code-review.final",
-      "decision": "approve",
-      "source": "hitl",
-      "rationale": "Fix-up for CR-001/004/005 approved; CR-002/003 deferred"
-    }
-  ],
-  "reviewed_head": "e2224de7276a07d48dc7bba3dde0df7a2fb6d8e9",
-  "rounds": [
-    "final"
-  ],
-  "rationale": "",
-  "confidence": "low",
-  "check_confidence": null,
+  "rationale": "Acceptance criterion 5 is partial: with the toggle off, an inherited CODEMIE_IGNORE_LOCAL_PROFILE=1 is not cleared (AgentCLI.ts:484), so hooks still ignore the local profile. Blind and verification-gap lenses were not part of the compact profile; 2 candidates dismissed as intended per criterion 7, 0 deferred, 0 advisory.",
+  "confidence": "medium",
   "risk_flags": [],
-  "open": 0,
-  "closed": {
-    "fixed": 1,
-    "moot": 0,
-    "decided": 0,
-    "wont_fix": 0
-  },
+  "business_review": [
+    {"kind": "spec", "item": "1. on/off persists startupProfileChoice and confirms", "status": "pass", "notes": "setStartupProfileChoice plus confirmation line"},
+    {"kind": "spec", "item": "2. No-arg prints state, no write", "status": "pass", "notes": "Read path only"},
+    {"kind": "spec", "item": "3. Invalid arg exits non-zero, nothing written", "status": "pass", "notes": "exit(1) before the write"},
+    {"kind": "spec", "item": "4. Off: no warning, prompt, or load changes", "status": "pass", "notes": "chooseStartupProfile skipped when off"},
+    {"kind": "spec", "item": "5. Off: CODEMIE_IGNORE_LOCAL_PROFILE absent", "status": "partial", "notes": "Export skipped, but inherited value not cleared"},
+    {"kind": "spec", "item": "6. On: behavior as committed", "status": "pass", "notes": "Same call and guards"},
+    {"kind": "spec", "item": "7. Missing or unreadable config counts as off", "status": "pass", "notes": "try/catch returns false"},
+    {"kind": "spec", "item": "8. Docs updated", "status": "pass", "notes": "project-config.md and COMMANDS.md lists updated"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "na", "notes": "Standards audit not part of the compact profile"},
+    {"kind": "code-quality", "status": "na", "notes": "Standards audit not part of the compact profile"},
+    {"kind": "security", "status": "na", "notes": "Standards audit not part of the compact profile"}
+  ],
   "findings": [
     {
       "id": "CR-001",
       "kind": "code",
-      "severity": "major",
+      "severity": "critical",
       "triage": "patch",
-      "file": "src/agents/core/event-fields/identity-fields.ts",
-      "line": 312,
-      "title": "Hook reload ignores global pick with same-named local",
-      "problem": "When the user picks the global profile at startup, AgentCLI loads it with ignoreLocalProfile, but loadHookConfig reloads by name only via CODEMIE_PROFILE_NAME and calls ConfigLoader.load without loadOptions. If a local profile has the same name as the global one, hook-time config resolves from the local profile. The added tests use a global profile with no same-named local, so they pass either way.",
-      "impact": "Launch and hooks use different profiles (model, routing proof, project) when names collide. Trigger needs a same-named local and global profile, which is realistic for names such as 'default'.",
-      "recommendation": "Export a marker (e.g. CODEMIE_IGNORE_LOCAL_PROFILE) on a global pick and have loadHookConfig pass { ignoreLocalProfile: true } when it is set. Add a test with same-named global and local profiles with different models.",
-      "status": "fixed",
-      "fix": {
-        "change": "Global pick exports CODEMIE_IGNORE_LOCAL_PROFILE=1; loadHookConfig passes ignoreLocalProfile when set on a managed launch",
-        "test": "identity-profile.test.ts same-named global/local"
-      },
-      "disposition": {
-        "rationale": "recommended action accepted",
-        "source": "hitl",
-        "action": "fix-now"
-      }
-    },
-    {
-      "id": "CR-002",
-      "kind": "code",
-      "severity": "minor",
-      "triage": "advisory",
-      "file": "src/agents/core/startup-profile-choice.ts",
-      "line": 10,
-      "title": "Heavy import from profile command module",
-      "problem": "renderProfileSelectionUI is imported from the whole profile/index.js command module, from the agents layer, instead of a narrower module.",
-      "impact": "Layering and import-weight concern with no behavior consequence today; a circular import was not confirmed.",
-      "recommendation": "Import the renderer from a narrow shared module if one exists, without editing src/cli/commands/profile/**.",
-      "status": "wont-fix",
-      "disposition": {
-        "rationale": "recommended action accepted",
-        "source": "hitl",
-        "action": "fix-later"
-      }
-    },
-    {
-      "id": "CR-003",
-      "kind": "code",
-      "severity": "minor",
-      "triage": "advisory",
-      "file": "src/agents/core/startup-profile-choice.ts",
-      "line": 36,
-      "title": "Config reads on startup path are unguarded",
-      "problem": "ConfigLoader.listProfiles and loadMultiProviderConfig are awaited without try/catch before the normal load. The warning is advisory, so a config read failure here aborts launch earlier than before.",
-      "impact": "Only triggers on a malformed or unreadable config, which the subsequent ConfigLoader.load most likely rejects too; reachability of a new failure was not confirmed.",
-      "recommendation": "Wrap the choice in try/catch, log at debug, and return {} so the normal load decides.",
-      "status": "wont-fix",
-      "disposition": {
-        "rationale": "recommended action accepted",
-        "source": "hitl",
-        "action": "fix-later"
-      }
-    },
-    {
-      "id": "CR-004",
-      "kind": "code",
-      "severity": "minor",
-      "triage": "advisory",
-      "file": "src/agents/core/startup-profile-choice.ts",
-      "line": 47,
-      "title": "Warning claims global is used unconditionally",
-      "problem": "The text says the global profile is used unless you choose one. When the local config has its own activeProfile, the no-prompt path returns {} and the local overlay still applies.",
-      "impact": "Misleading warning in non-interactive runs with a local activeProfile; no behavior change.",
-      "recommendation": "Soften the wording or word it by whether a local activeProfile exists.",
-      "status": "fixed",
-      "fix": {
-        "change": "Warning no longer claims the global profile is used unconditionally",
-        "test": "n/a"
-      },
-      "disposition": {
-        "rationale": "user chose to fix",
-        "source": "hitl",
-        "action": "fix-now"
-      }
-    },
-    {
-      "id": "CR-005",
-      "kind": "code",
-      "severity": "minor",
-      "triage": "advisory",
-      "file": "src/agents/core/startup-profile-choice.ts",
-      "line": 58,
-      "title": "Row names not sanitized for terminal",
-      "problem": "The 'Continue with <global>' row and local row names go to renderProfileSelectionUI raw, while the warning text uses sanitizeDisplayText.",
-      "impact": "Profile names containing control or ESC sequences reach the terminal; needs a crafted profile name in a config the user already trusts.",
-      "recommendation": "Apply sanitizeDisplayText to the display names of rows, keeping the real name for selection.",
-      "status": "fixed",
-      "fix": {
-        "change": "Row names sanitized for display; real name kept for the selection",
-        "test": "startup-profile-choice.test.ts sanitized rows"
-      },
-      "disposition": {
-        "rationale": "user chose to fix",
-        "source": "hitl",
-        "action": "fix-now"
-      }
+      "file": "src/agents/core/AgentCLI.ts",
+      "line": 484,
+      "title": "Inherited ignore-local-profile marker not cleared when off",
+      "problem": "When startup profile choice is off, CODEMIE_IGNORE_LOCAL_PROFILE is only left unset in providerEnv. providerEnv is layered over process.env, so a value of 1 inherited from a parent agent env (set by an earlier launch with the toggle on) survives, and hooks read it at identity-fields.ts:315.",
+      "impact": "Required criterion 5 is partially unmet: with the feature off, hooks in a nested launch still ignore the local profile, so behavior changes for a user who has not enabled it. Needs a parent env carrying the marker.",
+      "recommendation": "When startupChoiceEnabled is false, clear the marker (set to empty string or delete it from the child env) so an inherited value never reaches hooks."
     }
   ],
-  "deferred": [],
-  "coverage_graded_at": "final",
-  "business_review": [],
-  "standards_review": [
-    {
-      "kind": "commit-format",
-      "status": "pass",
-      "notes": "All non-merge subjects in the range use allowed types and scopes and are under 100 chars."
-    },
-    {
-      "kind": "code-quality",
-      "status": "pass",
-      "notes": "Changed source uses .js import extensions, interfaces, explicit return types on exports, no console.log, no any; no guide rule violation found."
-    },
-    {
-      "kind": "security",
-      "status": "pass",
-      "notes": "No credential logging, path building from user input or attribution header changes. Nothing is persisted."
-    }
-  ],
-  "final_round": {
-    "decision": "request-changes",
-    "confidence": "low",
-    "risk_flags": []
-  }
+  "deferred": []
 }
