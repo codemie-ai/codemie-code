@@ -11,7 +11,7 @@ import { ensureApiBase, DEFAULT_CODEMIE_BASE_URL } from '../../providers/core/co
 import { AuthMethod, ProviderName } from '../../providers/core/types.js';
 import { JWTTemplate } from '../../providers/plugins/jwt/jwt.template.js';
 import { logger } from '../../utils/logger.js';
-import { chooseStartupProfile } from './startup-profile-choice.js';
+import { chooseStartupProfile, type StartupProfileChoice } from './startup-profile-choice.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
 import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
@@ -273,13 +273,16 @@ export class AgentCLI {
       const { findNearestConfigDir } = await import('./event-fields/identity-fields.js');
       const configDir = await findNearestConfigDir(process.cwd());
       // With a global profile and local profiles in this project, warn and (where prompting is possible)
-      // let the user pick for this run; an explicit --profile is already a choice.
+      // let the user pick for this run. Opt-in (`codemie profile startup-profile-choice on`);
+      // an explicit --profile is already a choice.
       const { canPromptForProject: canPromptForStartupChoice } = await import('../../utils/interactive.js');
-      const startupChoice = options.profile
-        ? {}
-        : await chooseStartupProfile(configDir, {
-            canPrompt: canPromptForStartupChoice({ task: options.task }) && !process.env.CODEMIE_AGENT
-          });
+      const startupChoiceEnabled = !options.profile && await ConfigLoader.isStartupProfileChoiceEnabled();
+      let startupChoice: StartupProfileChoice = {};
+      if (startupChoiceEnabled) {
+        startupChoice = await chooseStartupProfile(configDir, {
+          canPrompt: canPromptForStartupChoice({ task: options.task }) && !process.env.CODEMIE_AGENT
+        });
+      }
       const config = await ConfigLoader.load(configDir, {
         name: (options.profile as string | undefined) ?? startupChoice.name,  // Profile selection
         provider: options.provider as string | undefined,
@@ -477,7 +480,9 @@ export class AgentCLI {
       // Pass config info for welcome message display
       providerEnv.CODEMIE_PROFILE_NAME = config.name || 'default';
       // Hooks reload the profile by name; tell them a global pick must not resolve to a same-named local one.
-      providerEnv.CODEMIE_IGNORE_LOCAL_PROFILE = startupChoice.ignoreLocalProfile ? '1' : '';
+      // Always set (empty when the choice is off) so a value inherited from a parent launch never reaches hooks.
+      providerEnv.CODEMIE_IGNORE_LOCAL_PROFILE =
+        startupChoiceEnabled && startupChoice.ignoreLocalProfile ? '1' : '';
       // Binding state next to the profile name; clears inherited identity for own/none
       // and writes the one unowned warning (stderr) when no prompt was possible.
       finalizeLaunchIdentity(launchIdentity, providerEnv);

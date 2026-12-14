@@ -107,6 +107,7 @@ describe('AgentCLI.handleRun — project exported by a managed launch (no preset
     };
 
     beforeEach(() => {
+      vi.spyOn(ConfigLoader, 'isStartupProfileChoiceEnabled').mockResolvedValue(true);
       vi.mocked(chooseStartupProfile).mockReset();
       // Resolves to the complete global profile so the launch itself can finish.
       vi.mocked(chooseStartupProfile).mockResolvedValue({ name: 'g', ignoreLocalProfile: true });

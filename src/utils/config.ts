@@ -959,6 +959,26 @@ export class ConfigLoader {
   }
 
   /**
+   * Whether the user opted in to the startup profile choice. Reads the global config only;
+   * a missing or unreadable config means off and never fails a launch.
+   */
+  static async isStartupProfileChoiceEnabled(): Promise<boolean> {
+    try {
+      const config = await this.loadMultiProviderConfig();
+      return config.startupProfileChoice === true;
+    } catch (error: unknown) {
+      logger.debug('[ConfigLoader] Could not read startupProfileChoice, treating as off:', error);
+      return false;
+    }
+  }
+
+  static async setStartupProfileChoice(enabled: boolean): Promise<void> {
+    const config = await this.loadMultiProviderConfig();
+    config.startupProfileChoice = enabled;
+    await this.saveMultiProviderConfig(config);
+  }
+
+  /**
    * Workspace keys other than the CodeMie identity trio. saveProfile() routes only
    * these into the shared global workspace; identity stays on the profile.
    */

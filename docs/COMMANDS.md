@@ -766,6 +766,7 @@ codemie profile status               # Show active profile and authentication st
 codemie profile switch <name>        # Switch to a different profile
 codemie profile delete <name>        # Delete a profile
 codemie profile rename <old> <new>   # Rename a profile
+codemie profile startup-profile-choice [on|off]  # Turn the local-profile warning and per-run profile prompt at agent launch on or off; no argument shows the state
 codemie profile login [--url <url>]  # Authenticate with AI/Run CodeMie SSO
 codemie profile logout               # Clear SSO credentials
 codemie profile refresh              # Refresh SSO credentials
@@ -1705,6 +1706,7 @@ codemie profile status                  # Show active profile and authentication
 codemie profile switch [profile]        # Switch active profile
 codemie profile delete [profile]        # Delete a profile
 codemie profile rename <old> <new>      # Rename a profile
+codemie profile startup-profile-choice [on|off]  # Turn the local-profile warning and per-run profile prompt at agent launch on or off; no argument shows the state
 codemie profile login [--url <url>]     # Authenticate with AI/Run CodeMie SSO
 codemie profile logout                  # Clear SSO credentials and logout
 codemie profile refresh                 # Refresh SSO credentials
