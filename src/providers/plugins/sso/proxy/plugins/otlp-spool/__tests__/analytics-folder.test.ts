@@ -40,7 +40,7 @@ async function modules() {
     ...(await import('../analytics-folder.js')),
     ...(await import('../spool-io.js')),
     ...(await import('../session-status.js')),
-    ...(await import('../analytics-exclusion-mark.js')),
+    ...(await import('@/agents/core/analytics-exclusion-mark.js')),
   };
 }
 

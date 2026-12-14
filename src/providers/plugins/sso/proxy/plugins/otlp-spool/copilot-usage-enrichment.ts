@@ -282,6 +282,40 @@ export function lateSessionEndSkip(
   };
 }
 
+/**
+ * For the local intake, under the session lock: the end a batch made only of Copilot CLI `agent.session.end` events
+ * repeats — the earliest end, a hook end or a recovered one, of the batch's run among the spool's records followed by
+ * `moreRecords()` — and whether a final summary of that run is held too. The runs are the transcript's starts and
+ * resumes (a resume whose hook never came still opens a run) and the held start hooks; with none, the whole session is
+ * one run; an end belongs to the latest run start at or before it. `undefined` when the batch is not
+ * one of Copilot CLI ends, its events fall in more than one run, or its run holds no end.
+ */
+export async function repeatedRunEnd(
+  agentName: string,
+  sessionId: string,
+  events: Record<string, unknown>[],
+  moreRecords: MoreRecords
+): Promise<{ end: Record<string, unknown>; summarized: boolean } | undefined> {
+  if (agentName !== COPILOT_CLI_OTLP_AGENT || events.length === 0) return undefined;
+  if (!events.every((e) => typeof e === 'object' && e !== null && e['type'] === SESSION_END_TYPE)) return undefined;
+  const records = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
+  // The held starts join the transcript's: a resume hook can come before the transcript shows its resume.
+  const windows = [...records, ...transcriptStarts((await readEvents(sessionId)).events)];
+  const runOf = (ms: number): number => {
+    const start = runStartAt(windows, ms);
+    return Number.isFinite(start) ? start : -Infinity;
+  };
+  const runs = new Set(events.map((e) => runOf(timeOf(e))));
+  if (runs.size !== 1) return undefined;
+  const [run] = runs;
+  const ends = records
+    .filter((r) => r['type'] === SESSION_END_TYPE && runOf(timeOf(r)) === run)
+    .sort((a, b) => timeOf(a) - timeOf(b));
+  if (ends.length === 0) return undefined;
+  const summarized = records.some((r) => r['type'] === SUMMARY_TYPE && r['is_final'] === true && runOf(timeOf(r)) === run);
+  return { end: ends[0], summarized };
+}
+
 type HookRecord = Record<string, unknown>;
 type Shutdown = { timestamp: string; index: number };
 
@@ -329,13 +363,24 @@ async function recoverRun(
 
   const endedMs = Date.parse(shutdown.timestamp);
   const runTemplate = newestFirst.find((r) => timeOf(r) >= startMs && timeOf(r) <= endedMs) ?? template;
-  const end = existing ?? {
-    ...Object.fromEntries(TEMPLATE_FIELDS.filter((k) => runTemplate[k] !== undefined).map((k) => [k, runTemplate[k]])),
-    session_id: sessionId,
-    type: SESSION_END_TYPE,
-    timestamp: shutdown.timestamp,
-    event_id: recoveredEndId(sessionId, shutdown.timestamp),
-  };
+  const templateFields = () =>
+    Object.fromEntries(TEMPLATE_FIELDS.filter((k) => runTemplate[k] !== undefined).map((k) => [k, runTemplate[k]]));
+  // An end read back from the records kept elsewhere (the analytics folder) holds no session id or identity: the run's
+  // template gives them.
+  const filled = existing !== undefined && !records.includes(existing);
+  const end = filled
+    ? { ...templateFields(), session_id: runTemplate['session_id'], ...existing }
+    : existing ?? {
+      ...templateFields(),
+      session_id: sessionId,
+      type: SESSION_END_TYPE,
+      timestamp: shutdown.timestamp,
+      event_id: recoveredEndId(sessionId, shutdown.timestamp),
+    };
+  if (filled && !isSafeSessionId(String(end['session_id'] ?? ''))) {
+    logger.warn('[otlp-ingest] copilot usage recovery skipped: unsafe session id');
+    return;
+  }
   if (!existing) {
     const line = JSON.stringify({
       agentName: COPILOT_CLI_OTLP_AGENT,

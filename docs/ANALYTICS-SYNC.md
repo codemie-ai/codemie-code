@@ -223,7 +223,15 @@ read nothing is gathered, and `sync status` and `sync uninstall` stop until it i
 ### What runs by itself
 
 - **The local proxy.** `sync install` starts it; when it is not running, the next event of a
-  client starts it again. `codemie proxy start`, `restart` and `stop` work on it.
+  client starts it again. `codemie proxy start`, `restart` and `stop` work on it. A start that
+  does not come up leaves a record of when and why (the proxy's own error output goes to
+  `~/.codemie/logs/proxy-daemon-start.log`); for 30 seconds after it no client event tries
+  another start, and `codemie proxy doctor` prints `Proxy failed to start at <time>: <reason>`
+  as an error. While the local proxy cannot take an event, a Copilot CLI or Copilot Chat prompt
+  or tool call goes on and that event is lost, with one line in the CodeMie log. Copilot CLI's
+  usage, summaries and ends are rebuilt from its transcript once the proxy runs again only for
+  a session of which the proxy took at least one event; a session whose every event was lost
+  while the proxy was down is not rebuilt.
   `codemie proxy analytics consent grant` refuses, and `consent revoke`, `consent list` and
   `resend` do nothing — each saying that the background destination is the local folder.
 - **Storing a finished session.** A session is finished 15 minutes after its client reported
@@ -297,6 +305,24 @@ Claude Code's hook events also carry fields that Copilot CLI's and Copilot Chat'
 - `timezone` — the machine's IANA time zone, on `agent.session.start` and `agent.session.env`;
 - `hostname_hash` — an HMAC-SHA256 of the host name keyed by the machine's installation id,
   never the name itself, on `agent.session.env`.
+
+### When the sync email changes
+
+The sync email is the CLI config's `userEmail`, else `git config --global user.email`.
+`codemie setup` writes `userEmail` (the SSO login's email) at every setup; `codemie analytics`
+and `sync install` ask for it in a terminal when none is set. A run compares the sync email
+with the one its last delivery went out under (`analytics-sync-email`, trimmed and
+lowercased); when it differs, the run logs one line
+`warn sync email changed from <old> to <new>: the sessions of the lookback go out under <new> too`,
+and `sync status` prints the same sentence as a `Note:` while the email it resolves now differs
+from the one of the last delivery — until a run delivers under the new one. No session is split
+by email: every session of the run's window goes out under the new email — its files named
+after it, delivered into its folder of the git repository, every line's `user.email` the new
+one — so after a change the sessions of the lookback that went out under the old email go out
+under the new one too. The control plane maps the addresses of one person (a member's CodeMie
+email and its `former_emails`) before it removes repeated lines by `codemie.line_id`; a reader
+without that mapping counts those sessions for both emails. A machine whose last delivery came
+from an earlier CLI has no such record and is not flagged on its first change.
 
 ### Limitations
 
@@ -412,8 +438,14 @@ On a machine with the local folder it also prints `Mode: local — …`, the syn
 line when the scheduled job points at a Node or a script that is gone. `codemie proxy doctor`,
 `codemie proxy status` and `codemie proxy analytics status` show the rest of the local side:
 the stored sessions, the job, a hook whose recorded Node or script is gone or belongs to
-another CLI, a client that is on the machine and not set up, the last delivery per target,
-and one line per session (`<id> · local folder · moved <time> · last delivery <target>: <time>`).
+another CLI, a client that is on the machine and not set up, and the last delivery per target.
+`codemie proxy doctor` and `codemie proxy status` count the sessions of the lookback in one row,
+the states with sessions only — `Sessions of the last 7 days: 3 not moved yet, 1 move not
+finished, 12 moved — 10 delivered, 2 not delivered yet` (delivered: to every target) — or say
+they could not be counted when the settings, a marker, the folder or the spool cannot be read;
+`codemie proxy doctor --verbose` adds one line per session, and
+`codemie proxy analytics status` lists them
+(`<id> · local folder · moved <time> · last delivery <target>: <time>`, at most 50).
 A session whose move into the folder is not finished reads `move not finished` in place of
 `moved <time>` or `not moved yet`, and not delivered to any target: while its move marker is
 there the daily run leaves the session out. A marker that stays is cleared by
@@ -497,6 +529,8 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | `fail setup No sync target configured …` | This machine has nowhere to send to. | Run the install command again. |
 | `fail export OTLP files not built, … (sent …) … target=…` / `fail export JSON report not built, … (sent …) … target=…` | A whole part of the run could not be built. What was built was delivered, the marker stays, so the next run covers this period again, and the run exits non-zero. The same `(warning: …)` parts as on an `ok sent` line can follow `(sent …)`. | For the report, run `codemie analytics --last 1d` by hand to see why. For the OTLP files, check that `~/.codemie/analytics/sessions/` can be read. |
 | `fail export …` | The report could not be built, or it is above the 70 MB limit; or no file could be built at all, and the line names what was not built or the session that was not read. | For the report, run `codemie analytics --last 1d` by hand to see why; see [Export size limit](#export-size-limit). For a session, look at its files in `~/.codemie/analytics/sessions/`. |
+| `fail export JSON report not built, the marker stays and the next run tries it again: EACCES: permission denied, scandir '…/.codemie/sessions' (sent …) target=…` | `~/.codemie/sessions` cannot be listed. The OTLP files were delivered; the marker stays, so each run sends everything since the last full delivery again, and once that passes the [export size limit](#export-size-limit) the folder's delivery stops too, until `~/.codemie/sessions` can be read. `codemie analytics` fails on it as well. | Make `~/.codemie/sessions` readable for your user (`chmod u+rwx ~/.codemie/sessions`). |
+| `warn sync email changed from <old> to <new>: the sessions of the lookback go out under <new> too` | The sync email differs from the one the last delivery went out under ([When the sync email changes](#when-the-sync-email-changes)). | Nothing, if the new email is yours. Otherwise set `userEmail` back. |
 | `fail export The installation id in <path> is empty …` / `… cannot be read …` | The file the names of the delivered files rest on cannot be used. Nothing was sent and the marker stayed. | Remove the file named; the next run makes a new id. |
 | `ok local folder turned on: …` / `warn local folder not turned on: …` | A scheduled run tried, once, to switch an earlier install to [the local folder](#an-install-made-by-an-earlier-cli). | Nothing for `ok`. For `warn`, run the lead's `sync install` line in a terminal. |
 | `fail send … target=webhook` | The webhook refused the request, or the network failed. | The next run retries the whole gap. If it keeps failing, the flow may be off or its URL rotated; ask your team lead. |
@@ -724,6 +758,9 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 | `analytics-last-sent-git` | each successful git delivery | the same, for the git target |
 | `analytics-sync-repo/` | each git delivery | a shallow working copy of the team repository |
 | `logs/analytics-sync.log` | each run | one line per target per run |
+| `analytics-sync-email` | the first delivery of each run | the sync email the last delivery went out under (mode 600) |
+| `proxy-daemon-start-failure.json` | a local proxy start that did not come up | when, why, and the start log's path when that start could open it; removed once a proxy is found or started, and by `sync uninstall`, which leaves one it cannot remove with a warning in the log (mode 600) |
+| `logs/proxy-daemon-start.log` | each local proxy start | the local proxy's own error output of its last start; removed by `sync uninstall`, which leaves one it cannot remove with a warning in the log (mode 600) |
 | `logs/analytics-sync.launchd.log` | macOS only | launchd's own stdout/stderr |
 | `analytics-sync-bootstrap.json` | `sync bootstrap` (team leads only) | saved wizard answers: chosen targets, the webhook URL and the git repository, branch and path (mode 600) |
 | `background-destination.json` | `sync install`, `proxy connect` | where the background proxy sends: the local folder, or a CodeMie project |

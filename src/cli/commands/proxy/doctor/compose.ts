@@ -15,6 +15,7 @@ import { getClaudeSettingsPath } from '@/agents/plugins/claude-code-otlp/claude-
 import { getCopilotConnectorsConfigPath } from '@/agents/core/copilot-connector-scope.js';
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
 import { readDaemonStatus, type DaemonState } from '../daemon-manager.js';
+import { readStartFailure } from '../daemon-process.js';
 import {
   checkProxyHealth,
   DEEP_TIMEOUT_MS,
@@ -31,7 +32,6 @@ import {
   DEBUG_COMMAND,
   LOGIN_COMMAND,
   RESTART_COMMAND,
-  START_COMMAND,
   claudeOtlpSections,
   clientSections,
   cliPathSections,
@@ -46,6 +46,7 @@ import {
   type Sections,
 } from './sections.js';
 import { deliverySections } from './delivery-sections.js';
+import { stoppedSections } from './stopped-sections.js';
 import { PROXY_DOCTOR_GROUPS } from './groups.js';
 import { projectSessionLines } from '../session-lines.js';
 import { destinationFindings, guardedLocal, withLocalHints } from './destination-sections.js';
@@ -249,33 +250,6 @@ async function authSections(state: DaemonState, reply: AnalyticsHealthReply | un
   }];
 }
 
-function stoppedSections(nothingConnected: boolean, targets: ClientTargetState[] | null): Sections {
-  if (nothingConnected) {
-    return [{
-      id: 'daemon',
-      status: 'info',
-      message: 'Proxy is not running',
-      hint: renderHint({ reason: 'nothing is connected to the proxy', command: CONNECT_COMMAND }),
-    }];
-  }
-  // Hook-based connectors start the proxy on their next event; every other connected target needs it running.
-  const clients = connectedTargets(targets).filter((target) => !target.readHookInstall);
-  const startHint = renderHint({ reason: 'the proxy is stopped', command: START_COMMAND });
-  return clients.length > 0
-    ? [{
-      id: 'daemon',
-      status: 'error',
-      message: `Proxy is not running; set up to use it: ${clients.map((c) => c.label).join(', ')}`,
-      hint: startHint,
-    }]
-    : [{
-      id: 'daemon',
-      status: 'warn',
-      message: 'Proxy is not running; analytics hooks start it on their next event',
-      hint: startHint,
-    }];
-}
-
 async function collectVerbose(
   running: boolean,
   state: DaemonState | null,
@@ -454,7 +428,7 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
 
   if (!state) {
     if (!sections.some((s) => s.id === 'daemon')) {
-      sections.push(...stoppedSections(nothingConnected, targets));
+      sections.push(...stoppedSections(nothingConnected, targets, local ? await readStartFailure() : null));
     }
     sections.push(...connectorSections(connectors));
     sections.push(...(await guarded('cli-path', 'CLI path', cliPathSections)));
@@ -480,7 +454,7 @@ export async function composeProxyDoctor(opts: ProxyDoctorOptions): Promise<Prox
     ]);
     for (const group of rest) sections.push(...group);
   }
-  sections.push(...(await destinationFindings(local)));
+  sections.push(...(await destinationFindings(local, opts.verbose)));
 
   const report: ProxyDoctorReport = { sections: [], nothingConnected };
   if (opts.verbose) {

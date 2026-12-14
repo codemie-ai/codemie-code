@@ -149,19 +149,6 @@ export async function listSessionIdsStrict(): Promise<string[]> {
   return sessionIdsOf(spoolRoot());
 }
 
-/**
- * The session ids present in the spool directory `root`, named by path: for a reader of a spool that is not this
- * process's own (the local analytics spool, read by a CLI process), which must not rename the process's root to read
- * it. Empty when `root` is missing or unreadable.
- */
-export async function listSessionIdsIn(root: string): Promise<string[]> {
-  try {
-    return await sessionIdsOf(root);
-  } catch {
-    return [];
-  }
-}
-
 async function sessionIdsOf(root: string): Promise<string[]> {
   let entries: string[];
   try {

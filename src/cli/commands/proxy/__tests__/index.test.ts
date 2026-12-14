@@ -75,7 +75,8 @@ vi.mock('../daemon-manager.js', async (importOriginal) => {
   };
 });
 // The local daemon's process is never spawned: a test answers the state it would write.
-vi.mock('../daemon-process.js', () => ({
+vi.mock('../daemon-process.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../daemon-process.js')>()),
   launchDaemonProcess: vi.fn(),
   daemonEntry: vi.fn(),
 }));
@@ -964,7 +965,7 @@ describe('proxy start', () => {
 
       await createProxyCommand().parseAsync(['start'], { from: 'user' });
 
-      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']));
+      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']), expect.any(Number));
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(consoleLogSpy).toHaveBeenCalledWith('The local analytics proxy is running on http://127.0.0.1:4001.');
       expect(exitSpy).not.toHaveBeenCalled();
@@ -3302,7 +3303,7 @@ describe('proxy restart', () => {
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']));
+      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']), expect.any(Number));
       expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(loggedOutput()).toContain('The local analytics proxy is running on http://127.0.0.1:4001.');
       expect(exitSpy).not.toHaveBeenCalled();

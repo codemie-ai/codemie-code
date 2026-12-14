@@ -151,4 +151,16 @@ describe('SessionsSource', () => {
 
     expect(result.rawSessions.map((s) => s.sessionId)).toEqual(['tracked-1']);
   });
+
+  it('a sessions folder that cannot be listed fails the load with its error', async () => {
+    mockLoadSessions.mockImplementation(() => {
+      throw Object.assign(new Error("EACCES: permission denied, scandir '/home/u/.codemie/sessions'"), { code: 'EACCES' });
+    });
+
+    const { SessionsSource } = await import('../sessions-source.js');
+
+    await expect(new SessionsSource().load({ filter: {} })).rejects.toThrow(
+      "EACCES: permission denied, scandir '/home/u/.codemie/sessions'"
+    );
+  });
 });

@@ -232,7 +232,7 @@ describe('runUninstall — lost settings, the teardown', () => {
         'Analytics sync uninstalled, but the OS job stuck could not be removed.',
         '  launchctl: 5: Input/output error',
         "  The sync settings file keeps the job's name, so running the uninstall again finds it.",
-        '  The last-sent markers (webhook and git) and the run log were kept.',
+        '  The last-sent markers (webhook and git), the sync email marker and the run log were kept.',
       ]);
       expect(writeNameOnlySettings).toHaveBeenCalledWith('stuck', ['stuck']);
       expect(deleteSettings).not.toHaveBeenCalled();
@@ -307,7 +307,7 @@ describe('runUninstall — lost settings, the teardown', () => {
 
 describe('runUninstall — the summary names what was removed', () => {
   const DEFAULT = defaultSchedulerName(process.platform);
-  const MARKERS = '  The last-sent markers (webhook and git) and the run log were kept.';
+  const MARKERS = '  The last-sent markers (webhook and git), the sync email marker and the run log were kept.';
   const teamSettings = { format: 'json', includeExternal: 'include', at: '09:00', taskName: 'team-sync' } as unknown as SyncSettings;
   const foundJob = (name: string) => ({
     name,
@@ -506,7 +506,7 @@ describe('runUninstall — the summary names what was removed', () => {
 
 describe('runUninstall — the job names kept for a retry', () => {
   const DEFAULT = defaultSchedulerName(process.platform);
-  const MARKERS = '  The last-sent markers (webhook and git) and the run log were kept.';
+  const MARKERS = '  The last-sent markers (webhook and git), the sync email marker and the run log were kept.';
   const KEPT_FILE_LINE = "  The sync settings file keeps the job's name, so running the uninstall again finds it.";
   const teamSettings = { format: 'json', includeExternal: 'include', at: '09:00', taskName: 'team-sync' } as unknown as SyncSettings;
   const syncJob = (name: string, env: Record<string, string> = {}) => ({
