@@ -290,7 +290,7 @@ export function createProxyCommand(): Command {
   proxy
     .command('status')
     .description('Show proxy daemon status')
-    .option('--json', 'Emit status as JSON instead of formatted output')
+    .option('--json', 'Emit status as JSON instead of formatted output (output contract: docs/ANALYTICS-HEALTH.md)')
     .option('--show-key', 'Show the gateway key in full instead of masked')
     .addOption(deprecatedOption(STATUS_DEEP_DEPRECATION, '--deep', 'Also verify upstream/auth reachability (slower)'))
     .action(async (opts: StatusOptions) => {
