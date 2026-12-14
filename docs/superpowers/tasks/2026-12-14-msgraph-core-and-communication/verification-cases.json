@@ -1,0 +1,456 @@
+{
+ "schema": 1,
+ "ticket": "EPMCDME-19073",
+ "generated": "2026-12-14T00:00:00Z",
+ "budget": {
+  "cap": 15,
+  "planned": 15,
+  "candidates": 16
+ },
+ "cases": [
+  {
+   "id": "EPMCDME-19073_TC_001",
+   "title": "codemie msgraph --help and mail --help list groups and commands",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC1"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "codemie msgraph --help and mail --help list groups and commands"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC1)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_002",
+   "title": "graph get refuses unsafe paths with exit 1 and no request",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC13",
+    "AC24"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "graph get refuses unsafe paths with exit 1 and no request"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC13, AC24)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_003",
+   "title": "me --json has stable shape, unknown --fields exits 1, graph get prints raw JSON; cache without client_id works",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC3",
+    "AC9",
+    "AC10"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "me --json has stable shape, unknown --fields exits 1, graph get prints raw JSON; cache without client_id works"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC3, AC9, AC10)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_004",
+   "title": "no or partial token cache with prompts disabled exits 2 not_signed_in, no request",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC5",
+    "AC6"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "no or partial token cache with prompts disabled exits 2 not_signed_in, no request"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC5, AC6)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_005",
+   "title": "token without Mail.Read exits 2 scope_not_granted naming the scope and an admin",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC7"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "token without Mail.Read exits 2 scope_not_granted naming the scope and an admin"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC7)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_006",
+   "title": "unconfirmed writes print a dry run and send nothing; invalid input exits 1 before any request; --ai adds disclosure",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC16",
+    "AC18",
+    "AC19"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "unconfirmed writes print a dry run and send nothing; invalid input exits 1 before any request; --ai adds disclosure"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC16, AC18, AC19)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_007",
+   "title": "mail send --yes under CODEMIE_NO_PROMPTS exits 3 with no request; draft works",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC17"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "mail send --yes under CODEMIE_NO_PROMPTS exits 3 with no request; draft works"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC17)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_008",
+   "title": "send answered 503 is sent once and reports outcome_unknown with Sent Items hint",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC21",
+    "AC26"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "send answered 503 is sent once and reports outcome_unknown with Sent Items hint"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC21, AC26)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_009",
+   "title": "429 retried after Retry-After, persistent 503 read retried 3 times, over-budget wait fails at once stating the wait",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC20",
+    "AC27"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "429 retried after Retry-After, persistent 503 read retried 3 times, over-budget wait fails at once stating the wait"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC20, AC27)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_010",
+   "title": "search keeps hits of the other kind when one fails, errors reported, exit 0",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC12"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "search keeps hits of the other kind when one fails, errors reported, exit 0"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC12)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_011",
+   "title": "calendar respond dry run sends nothing; --yes posts accept once",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC14"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "calendar respond dry run sends nothing; --yes posts accept once"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC14)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_012",
+   "title": "mail read --thread oldest first, new text only, auth verdict; --full keeps quotes",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC11"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "mail read --thread oldest first, new text only, auth verdict; --full keeps quotes"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC11)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_013",
+   "title": "forged --page token exits 1 invalid_input, no request",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC25"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "forged --page token exits 1 invalid_input, no request"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC25)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_014",
+   "title": "non-loopback CODEMIE_MSGRAPH_TEST_GRAPH refused, token not in output or argv",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC22",
+    "AC23"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "non-loopback CODEMIE_MSGRAPH_TEST_GRAPH refused, token not in output or argv"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC22, AC23)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "EPMCDME-19073_TC_015",
+   "title": "meetings transcript names the missing scope; unmatched meeting explains external organiser",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC15"
+   ],
+   "preconditions": [
+    "built dist/",
+    "fake Graph on loopback",
+    "temp HOME with fake token cache"
+   ],
+   "steps": [
+    {
+     "action": "run the codemie msgraph command(s) against the fake Graph",
+     "expected": "meetings transcript names the missing scope; unmatched meeting explains external organiser"
+    }
+   ],
+   "verification": {
+    "approach": "assert exit code, output and recorded fake-Graph requests (spec acceptance criteria AC15)",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  }
+ ]
+}

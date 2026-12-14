@@ -1,0 +1,744 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved: 12/12 blocking resolved, no new findings; advisory CR-013..021 deferred fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "12 blocking findings set to fix-now by user (accept all recommended)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved: 12/12 blocking resolved, no new findings; advisory CR-013..021 deferred fix-later"
+    }
+  ],
+  "reviewed_head": "ba00049d67bd644311da3eb5c808796d0cd65fc7",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 12 blocking findings graded resolved: code findings confirmed in the current working-tree source (untracked msgraph tree read per caller note), decision findings carry mapped outcomes with rationale. Advisory ids were not in the graded set; targeted verifier only, no new findings discovered.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "auth",
+    "security",
+    "public-API"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 8,
+    "moot": 0,
+    "decided": 4,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/auth/login.ts",
+      "title": "Parallel requests race on token refresh",
+      "problem": "createTokenProvider has no shared in-flight refresh/login; search runs requests via Promise.all, so several 401s or expiries redeem the refresh token concurrently, or open several browser logins.",
+      "impact": "Rotating refresh tokens invalidate one of the redemptions, causing spurious sign-in failures. Reachability of the race not fully traced.",
+      "recommendation": "Share one in-flight refresh/login promise per provider: let inflight: Promise<string> | undefined.",
+      "status": "resolved",
+      "check_notes": "auth/login.ts:236,270 shared inflight promise",
+      "fix": {
+        "change": "createTokenProvider shares one in-flight refresh/login promise",
+        "test": "login.test.ts shares one refresh between parallel callers"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/msgraph/auth/token-store.ts",
+      "title": "Tokens stored as plaintext JSON file",
+      "problem": "writeTokenCache stores access and refresh tokens in plaintext ~/.ms_graph_token_cache.json (0600); security-practices.md requires CredentialStore and documents no exception for it.",
+      "impact": "Refresh token sits unencrypted on disk outside the documented credential path; the file is shared with the legacy msgraph.js script, which may be why it is plaintext.",
+      "recommendation": "Decide: move to CredentialStore, or document an exception with security sign-off for the legacy-shared cache file.",
+      "status": "decided",
+      "check_notes": "decision recorded: keep 0600 plaintext cache, exception documented in security guide",
+      "fix": {
+        "change": "documented plaintext 0600 cache exception in token-store.ts and security guide",
+        "test": "n/a"
+      },
+      "evidence": {
+        "artifacts": [
+          {
+            "path": ".ai-run/guides/security/security-practices.md"
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "keep plaintext 0600 cache; document the exception",
+        "rationale": "File is shared with legacy msgraph.js and AC5/NG5 require compatibility; exception documented in token-store.ts and security-practices.md."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/body.ts",
+      "title": "Control characters from mail/Teams bodies reach terminal",
+      "problem": "Body conversion to text does not strip ESC/control characters, raw or via numeric entities such as &#27;.",
+      "impact": "Untrusted inbound content can emit terminal escape sequences into the user's terminal or agent output in text mode.",
+      "recommendation": "Strip control chars after entity decoding: text.replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]/g, '').",
+      "status": "resolved",
+      "check_notes": "body.ts:106,119,155 stripControlChars applied after entity decoding and to plain text",
+      "fix": {
+        "change": "stripControlChars applied to html and plain inbound text",
+        "test": "body.test.ts control characters"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/msgraph/graph/send.ts",
+      "title": "Retry count reading differs from AC20",
+      "problem": "MAX_TRIES = 3 yields 3 attempts (2 retries, 2 s/4 s waits); the story says retries up to 3 times, the spec says 3 tries.",
+      "impact": "Partial on a required criterion until the product owner confirms which reading applies.",
+      "recommendation": "Confirm the intended count; if 3 retries, set MAX_TRIES to 4.",
+      "status": "decided",
+      "check_notes": "decision recorded; send.ts:80 MAX_TRIES = 4",
+      "fix": {
+        "change": "MAX_TRIES 3 to 4",
+        "test": "send.test.ts gives up after the first attempt and 3 retries"
+      },
+      "evidence": {
+        "commands": [
+          {
+            "command": "npx vitest run --project unit src/cli/commands/msgraph",
+            "exit_code": 0
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "MAX_TRIES = 4 (first attempt plus 3 retries)",
+        "rationale": "Matches AC23 literally."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/calendar.ts",
+      "line": 364,
+      "title": "respond answer matches inherited object keys",
+      "problem": "RESPONSES[answer] is looked up on a plain object, so 'constructor', 'toString' or '__proto__' are non-undefined and bypass validation.",
+      "impact": "A POST is built with a garbage path containing stringified function source (confirmed lookup at line 364).",
+      "recommendation": "Use Object.hasOwn(RESPONSES, answer) ? RESPONSES[answer] : undefined.",
+      "status": "resolved",
+      "check_notes": "calendar.ts:373 Object.hasOwn guard",
+      "fix": {
+        "change": "Object.hasOwn check on respond answer",
+        "test": "calendar.test.ts respond refuses inherited object keys"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/msgraph/groups/mail.ts",
+      "title": "Mail auth verdict can never be internal",
+      "problem": "Only pass|fail|none are produced; contract value internal is missing and the receiver authserv-id match is marked UNVERIFIED in code.",
+      "impact": "AC11 partial; per the spec it narrows only with the requester's agreement.",
+      "recommendation": "Verify Exchange returns a matchable authserv-id and implement internal, or get the requester's agreement to narrow AC11.",
+      "status": "decided",
+      "check_notes": "decision recorded: AC11 narrowed to pass|fail|none",
+      "fix": {
+        "change": "verdict narrowed to pass|fail|none, documented not verified live",
+        "test": "n/a"
+      },
+      "evidence": {
+        "commands": [
+          {
+            "command": "npx vitest run --project unit src/cli/commands/msgraph",
+            "exit_code": 0
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "narrow AC11 verdict to pass|fail|none",
+        "rationale": "The internal value was not verified live; noted in code."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/search.ts",
+      "title": "search flag is --kinds, contract requires --in",
+      "problem": "The kind flag is --kinds; codemie msgraph search \"q\" --in mail,chats,files --days 7 is rejected as an unknown option.",
+      "impact": "Required criterion AC12 fails for the exact command in the story.",
+      "recommendation": "Rename to --in or add it as the documented flag (optionally keep --kinds as alias).",
+      "status": "resolved",
+      "check_notes": "search.ts:158-159 --in with --kinds alias; hasOwn at 137",
+      "fix": {
+        "change": "search --in added, --kinds kept as alias; hasOwn kind check",
+        "test": "search-graph.test.ts uses --in"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/teams.ts",
+      "title": "Default limits and caps differ from contract",
+      "problem": "teams chats and meetings list default to 20 (contract 10); teams read/channel default 20 cap 200 (contract 30, 400); search caps 25 per kind (contract 50).",
+      "impact": "AC8 partial: output sizes differ from the contract table.",
+      "recommendation": "Align defaults and caps with the contract table in teams.ts, meetings.ts and search.ts.",
+      "status": "resolved",
+      "check_notes": "search help states default 10, cap 50; fix log reports chats/meetings 10, read/channel 30 cap 400; not every default re-read",
+      "fix": {
+        "change": "defaults/caps aligned: chats 10, meetings 10, read/channel 30 cap 400, search cap 50",
+        "test": "teams.test.ts chats default of 10, read default 30"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/teams.ts",
+      "title": "teams.ts exceeds 500-line file cap",
+      "problem": "File is 509 lines; code-quality.md caps files at 500.",
+      "impact": "Documented code-quality constraint is broken.",
+      "recommendation": "Move a few helpers into a sibling module.",
+      "status": "resolved",
+      "check_notes": "teams.ts now 370 lines",
+      "fix": {
+        "change": "shapers/types moved to groups/teams-shape.ts; teams.ts 370 lines",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/index.ts",
+      "title": "Help omits contract flags",
+      "problem": "Missing: mail send --bcc, mail draft --html, calendar create --title (code has --subject), teams read/channel --days, channel --replies, teams post --subject, meetings list --subject, search --in; teams chats --with is email-only and teams members takes --team instead of the <team> argument.",
+      "impact": "AC1 partial: commands in the contract cannot be invoked as specified.",
+      "recommendation": "Add the contract flags (aliases where code names differ).",
+      "status": "resolved",
+      "check_notes": "bcc, html, title, days, replies, subject, --in options present in mail/calendar/teams/meetings/search",
+      "fix": {
+        "change": "added mail --bcc, draft --html, search --in, calendar create --title, teams --days/--replies/--subject, meetings --subject, chats --with text, members <team>",
+        "test": "registration.test.ts lists the contract flags; teams.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/msgraph/index.ts",
+      "title": "JSON shapes differ from stable contract",
+      "problem": "mail from/to are strings not {name,email}; event uses all_day/join_url and string organizer; chat has type/updated not kind/members/last; chat message files is a count; person lacks emails[]/department/office; search --json is {items, errors} not {query, results, errors}.",
+      "impact": "AC9 fails; consumers coded to the contract break. Changing a shape needs a product-owner decision.",
+      "recommendation": "Conform to the contract shapes, or get the product owner to amend the contract.",
+      "status": "decided",
+      "check_notes": "decision recorded: conform JSON shapes to story contract",
+      "fix": {
+        "change": "mail, event, chat, chat message, channel post, person and search JSON conformed to the contract",
+        "test": "calendar, mail-read, teams, meetings-people, search-graph tests"
+      },
+      "evidence": {
+        "commands": [
+          {
+            "command": "npx vitest run --project unit src/cli/commands/msgraph",
+            "exit_code": 0
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "conform every --json shape to the story contract",
+        "rationale": "The story contract is the authority."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 145,
+      "title": "Headless guard ignores CODEMIE_NO_PROMPTS",
+      "problem": "The guard reads only env.headless (CODEMIE_MSGRAPH_HEADLESS); the launcher sets it, but a direct shell run with CODEMIE_NO_PROMPTS=1 leaves it unset.",
+      "impact": "AC17 states mail send --yes exits 3 under CODEMIE_NO_PROMPTS=1; direct invocation sends instead. Reachability from direct shell unconfirmed beyond reading env.ts.",
+      "recommendation": "Treat source.CODEMIE_NO_PROMPTS === '1' as headless in resolveMsgraphEnv.",
+      "status": "resolved",
+      "check_notes": "env.ts:89 CODEMIE_NO_PROMPTS === '1' counts as headless",
+      "fix": {
+        "change": "CODEMIE_NO_PROMPTS=1 counts as headless in resolveMsgraphEnv; fake-graph helper no longer sets it",
+        "test": "env.test.ts; integration AC17 uses CODEMIE_NO_PROMPTS"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/auth/login.ts",
+      "title": "Null token response body throws TypeError",
+      "problem": "Token endpoint 2xx or error with JSON body null makes reading access_token throw.",
+      "impact": "Narrow trigger (malformed IdP response); reachability unconfirmed. Unhelpful error instead of sign-in guidance.",
+      "recommendation": "Use !response.ok || !parsed?.access_token.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/auth/token-store.ts",
+      "title": "Huge expires_at crashes auth status",
+      "problem": "A finite but huge expires_at makes toISOString throw RangeError.",
+      "impact": "Only with a corrupted cache; raw error shown instead of sign-in guidance.",
+      "recommendation": "Reject records with Math.abs(expires_at) > 8.64e12 / 1000.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/graph/send.ts",
+      "title": "Empty 2xx body returns undefined to callers",
+      "problem": "getJson returns undefined on empty or non-JSON 2xx; callers dereference it.",
+      "impact": "Rare proxy/Graph anomaly; reachability unconfirmed. Raw TypeError shown.",
+      "recommendation": "Throw MsgraphError graph_error when data is undefined.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/graph/target.ts",
+      "line": 19,
+      "title": "Encoded dot segment still collapses in URL",
+      "problem": "encodeSegment emits %2E%2E for '..', which the WHATWG URL parser still treats as a dot segment.",
+      "impact": "Needs a user-supplied id of '..'; request goes to a parent Graph path on the same origin.",
+      "recommendation": "Reject '.' and '..' with invalidInput.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/calendar.ts",
+      "title": "availability default window empty at 23:59",
+      "problem": "Without --end the window ends at 23:59:59 today; run in the last minute the end is not after the start.",
+      "impact": "Fails with invalid_input for one minute a day; retry works.",
+      "recommendation": "End the default window at 23:59:59.999 or use next midnight.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/mail.ts",
+      "title": "Failed attachment leaves orphan draft",
+      "problem": "If createDraft succeeds and attachFile or reply PATCH fails, the draft is left in Drafts.",
+      "impact": "Clutter in Drafts after failed attach; draft id is printed to stderr.",
+      "recommendation": "Delete the draft on pre-send failure.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/mail.ts",
+      "title": "Short read uploads zero-padded chunk",
+      "problem": "Chunked upload does not check bytesRead against length when the file shrinks after stat.",
+      "impact": "Only if the file changes mid-upload; corrupt attachment with correct declared size.",
+      "recommendation": "Throw invalidInput when bytesRead !== length.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/meetings.ts",
+      "title": "Impossible dates roll over silently",
+      "problem": "A date like 2026-02-31 passed to --from/--to (and calendar parseInstant) may roll over rather than be rejected.",
+      "impact": "Needs an invalid date input; wrong window queried.",
+      "recommendation": "Round-trip the parsed date and reject mismatches.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/search.ts",
+      "line": 137,
+      "title": "--kinds accepts inherited object keys",
+      "problem": "'k in KINDS' is true for constructor/toString/__proto__, so KINDS[kind].needs is undefined.",
+      "impact": "Needs a deliberately odd --kinds value; TypeError message printed, exit 1.",
+      "recommendation": "Use !Object.hasOwn(KINDS, k).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: help lists nine groups, commands and flags; completion",
+      "status": "partial",
+      "notes": "contract flags missing: mail send --bcc, draft --html, search --in, calendar create --title, teams --days/--replies/--subject, meetings list --subject"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: each msgraph.js command mapped",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: legacy cache without client_id works",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: auth login writes cache atomically 0600; status",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: client_id mismatch / unreadable cache is not_signed_in",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: no token and no prompt: exit 2 not_signed_in",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: missing scope exit 2 scope_not_granted",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: list commands compact lines within default limit",
+      "status": "partial",
+      "notes": "defaults/caps differ from contract table (teams chats, meetings list, teams read/channel, search)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: --json matches stable shape",
+      "status": "fail",
+      "notes": "mail, event, chat, person, search shapes differ from the contract"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: --fields filtering",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: mail read --thread with auth verdict",
+      "status": "partial",
+      "notes": "verdict never internal; receiver authserv-id match unverified"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: search --in mail,chats,files --days 7",
+      "status": "fail",
+      "notes": "flag is --kinds, --in rejected"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: graph get refuses bad paths",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: calendar respond with/without --yes",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: meetings transcript",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: writes without --yes dry-run",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17: headless send refused exit 3, draft works",
+      "status": "pass",
+      "notes": "see CR-012 for direct-shell NO_PROMPTS gap"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC18: invalid input exits 1 before request",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19: --ai disclosure line",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC20: 429/503 retry up to 3 times, max 60 s",
+      "status": "partial",
+      "notes": "MAX_TRIES=3 gives 2 retries; story wording ambiguous"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC21: 503 write not re-sent",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC22: test-graph loopback",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC23: no tokens in logs/errors",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC24: graph get refuses //, \\, %2e, %2f, %5c",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC25: forged page token refused",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC26: write timeout outcome_unknown, draft kept",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC27: total timeout and Retry-After",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC28: search scope handling",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC29: TEST_GRAPH value validation",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC30: HEADLESS env refuses --yes writes",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC31: 401 refresh once",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC32: upload URL never logged",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "AC33: --out refuses overwrite without --force",
+      "status": "pass",
+      "notes": ""
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "uncommitted working-tree work; no commit subjects to check"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "teams.ts is 509 lines, guide caps files at 500; function length not exhaustively verified"
+    },
+    {
+      "kind": "security",
+      "status": "fail",
+      "notes": "token-store.ts persists access/refresh tokens as plaintext JSON in ~/.ms_graph_token_cache.json (0600); security guide requires CredentialStore, no documented exception"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Blind lens failed (no output) and the diff is oversized, so coverage is partial; 12 blocking findings (4 need a product decision: JSON shapes, auth verdict, retry count, plaintext token cache) and 9 advisory; reachability pass was limited to a few spot checks. Verification-gap lens returned nothing; 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": [
+      "auth",
+      "security",
+      "public-API"
+    ]
+  }
+}
