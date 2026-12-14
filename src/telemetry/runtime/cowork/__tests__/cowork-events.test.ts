@@ -1,11 +1,18 @@
 /**
  * The Cowork event builders: inner-transcript lines of the synthetic fixture session in, wire events out.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// A corrupt setting file warns; the real logger would open <CODEMIE_HOME>/logs/debug-*.log in the temp home and
+// hold it open, so removing the temp home fails with ENOTEMPTY on Windows.
+vi.mock('@/utils/logger.js', () => ({
+  logger: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() }
+}));
+
 import {
   buildCoworkEvents,
   emptyCoworkEventState,
