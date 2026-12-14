@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Changed
 
-- On a machine with the local folder, `codemie proxy doctor`, `codemie doctor` and `codemie proxy status` count the sessions of the lookback in one row (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`) in place of one row per session, in `proxy doctor --json` too; `proxy doctor --verbose` adds the rows per session and `codemie proxy analytics status` keeps its list
+- On a machine with the local folder, `codemie proxy doctor`, `codemie doctor` and `codemie proxy status` count the sessions of the lookback in one row (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`) in place of one row per session, in `proxy doctor --json` too; `proxy doctor --verbose` adds the rows per session and `codemie proxy analytics status` keeps its list; when a part of the local sessions cannot be read (the sync settings, a target's last-sent marker, the local spool or the move markers), `codemie proxy analytics status` fails with that error and exits 1, and `--json` prints no document (until now an unreadable settings file, marker or spool listing read as empty)
 - When the sync email changes, `codemie analytics sync run` logs `warn sync email changed from <old> to <new>: …` and `codemie analytics sync status` prints the same sentence until a run delivers under the new email; the sessions of the lookback go out under the new email
 
 ### Fixed
