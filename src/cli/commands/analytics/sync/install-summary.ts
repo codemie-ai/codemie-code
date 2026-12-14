@@ -14,6 +14,7 @@ export function printSummary(
   email: string,
   collectorPresent: boolean,
   registerResult: RegisterResult,
+  reduction: string,
   localSummary: string[]
 ): void {
   deps.print('Analytics sync installed.');
@@ -36,6 +37,7 @@ export function printSummary(
   for (const line of localSummary) {
     deps.print(line);
   }
+  deps.print(`  Prompt reduction: ${reduction}`);
   deps.print('');
   deps.print('Try it now:   codemie analytics sync run');
   deps.print('Check status: codemie analytics sync status');
