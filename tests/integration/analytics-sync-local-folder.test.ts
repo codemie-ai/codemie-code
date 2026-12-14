@@ -20,8 +20,8 @@ let standIns: string;
 
 /**
  * `launchctl`, `systemctl` and `loginctl` that do nothing and answer success, except to the question whether a job
- * exists (`launchctl print`, `systemctl is-enabled`): no job is registered, and an install asks before it replaces a
- * task it cannot read.
+ * exists (`launchctl print`, `systemctl is-enabled` and `is-active`): no job is registered, and an install asks before
+ * it replaces a task it cannot read.
  */
 function schedulerStandIns(dir: string): string {
   const shimDir = realDir(dir);
@@ -29,7 +29,8 @@ function schedulerStandIns(dir: string): string {
     launchctl: '#!/bin/sh\n[ "$1" = "print" ] && exit 113\nexit 0\n',
     systemctl:
       '#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "is-enabled" ]; then\n' +
-      '    echo "Failed to get unit file state: No such file or directory" >&2\n    exit 1\n  fi\ndone\nexit 0\n',
+      '    echo "Failed to get unit file state: No such file or directory" >&2\n    exit 1\n  fi\n' +
+      '  if [ "$arg" = "is-active" ]; then\n    echo "inactive"\n    exit 3\n  fi\ndone\nexit 0\n',
     loginctl: '#!/bin/sh\nexit 0\n',
   };
   for (const [name, script] of Object.entries(scripts)) {
