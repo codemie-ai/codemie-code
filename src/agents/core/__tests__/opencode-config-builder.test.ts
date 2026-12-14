@@ -110,4 +110,24 @@ describe('runOpenCodeBeforeRun', () => {
     await runOpenCodeBeforeRun(URL_ENV({ CODEMIE_PROVIDER: 'bedrock', AWS_REGION: 'eu-west-1' }), undefined, profile({ activeProvider: () => 'amazon-bedrock' }), { silent: false });
     expect(applySpy.mock.calls[0][1].model).toBe('amazon-bedrock/bedrock:eu-west-1:m1');
   });
+
+  it('keeps pre-check env work on the early returns and apply-time env work off them', async () => {
+    const p = profile({
+      beforeBaseUrlCheck: async (env) => {
+        env.XDG_CONFIG_HOME = '/cfg';
+      },
+      beforeApply: async (env) => {
+        env.XDG_DATA_HOME = '/data';
+      },
+    });
+    const early = {} as NodeJS.ProcessEnv;
+    await runOpenCodeBeforeRun(early, undefined, p, { silent: false });
+    expect(early.XDG_CONFIG_HOME).toBe('/cfg');
+    expect(early.XDG_DATA_HOME).toBeUndefined();
+
+    const full = URL_ENV();
+    await runOpenCodeBeforeRun(full, undefined, p, { silent: false });
+    expect(full.XDG_CONFIG_HOME).toBe('/cfg');
+    expect(full.XDG_DATA_HOME).toBe('/data');
+  });
 });
