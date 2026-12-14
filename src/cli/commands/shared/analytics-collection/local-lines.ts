@@ -22,7 +22,9 @@ import { isSamePath } from '@/utils/paths.js';
 import { DEFAULT_LOOKBACK_DAYS } from '../../analytics/sync/config-store.js';
 import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveJobCommand, resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
-import { lastRunText, parseLastRun, type StatusDeps } from '../../analytics/sync/status.js';
+import { gradeJob } from '../../analytics/sync/grade.js';
+import { gradeTargetOf, keptPresence, lastRunText, parseLastRun, type StatusDeps } from '../../analytics/sync/status.js';
+import type { Level } from '../../analytics/health/contract.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
 import { readClaudeCodeHookCommand } from '../../proxy/connectors/claude-code-otlp.js';
 import { readCopilotChatHookCommand } from '../../proxy/connectors/copilot-chat-otlp.js';
@@ -125,13 +127,23 @@ async function folderRows(sessions: Map<string, number> | null): Promise<Collect
   return [{ status: 'ok', message: `Local analytics folder: ${sessions.size} session${sessions.size === 1 ? '' : 's'}, newest ${newest}` }];
 }
 
+/** The doctor's row status of a grade level: `unknown` is drawn as `info`. */
+const rowStatus = (level: Level): CollectionDoctorRow['status'] => (level === 'unknown' ? 'info' : level);
+
 async function jobRows(settings: SyncSettings | null, status: StatusDeps): Promise<CollectionDoctorRow[]> {
   const name = resolveSchedulerName(settings ?? {}, process.platform);
   const job: Scheduler = status.schedulerFor(name);
   const state = settings === null ? 'disabled' : await job.query();
-  if (state === 'unchecked') return [{ status: 'warn', message: `Scheduled job ${name}: could not be checked`, hint: INSTALL_HINT }];
-  if (state !== 'enabled') {
-    return [{ status: 'error', message: `Scheduled job ${name}: not registered or disabled`, hint: INSTALL_HINT }];
+  // The OS is asked whether the job exists only when it reported it disabled, or when there are no settings.
+  const presence = state === 'disabled'
+    ? settings === null
+      ? await keptPresence(status, await status.readSettingsRaw().catch(() => null))
+      : await job.exists()
+    : 'unknown';
+  const grade = gradeJob({ settings, jobState: state, keptPresence: presence });
+  if (grade?.reason === 'unchecked') return [{ status: rowStatus(grade.level), message: `Scheduled job ${name}: could not be checked`, hint: INSTALL_HINT }];
+  if (grade !== null) {
+    return [{ status: rowStatus(grade.level), message: `Scheduled job ${name}: not registered or disabled`, hint: INSTALL_HINT }];
   }
   const rows: CollectionDoctorRow[] = [{ status: 'ok', message: `Scheduled job ${name}: enabled` }];
   const cmd = await job.command();
@@ -175,11 +187,12 @@ async function deliveryRows(settings: SyncSettings | null, status: StatusDeps): 
   const rows: CollectionDoctorRow[] = [];
   for (const target of targetsOf(settings)) {
     const lastRun = log === null ? null : parseLastRun(log, target);
-    const failed = lastRun !== null && lastRun.outcome.startsWith('fail');
+    const grade = settings === null ? null : await gradeTargetOf(status, settings, lastRun, status.now());
+    const level = grade === null ? 'unknown' : grade.level;
     rows.push({
-      status: failed ? 'warn' : 'info',
+      status: rowStatus(level),
       message: `Last run (${target}): ${lastRunText(lastRun)}`,
-      ...(failed ? { hint: STATUS_HINT } : {}),
+      ...(level === 'error' || level === 'warn' ? { hint: STATUS_HINT } : {}),
     });
     const marker = await status.readMarker(target, status.now()).catch(() => undefined);
     rows.push(

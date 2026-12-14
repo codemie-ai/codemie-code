@@ -506,6 +506,34 @@ describe('runStatus', () => {
     expect(lineStarting(printed, 'Last failure:')).toMatch(/2026-10-29T03:00:05\.000Z.*setup/);
   });
 
+  it('prints one level word per target, the same as the doctor row: a failed run is error, a fresh sent run ok', async () => {
+    const failed = makeDeps({
+      loadSettings: async () => ({ ...BASE_SETTINGS, git: GIT_SETTINGS.git }),
+      readLog: async () => '2026-10-29T03:00:05.000Z fail send HTTP 500 target=webhook\n2026-10-29T03:00:06.000Z ok sent r.json 9 target=git',
+    });
+    await runStatus(failed.deps);
+    expect(lineStarting(failed.printed, 'Webhook health:')).toMatch(/health:\s+error\b/);
+    expect(lineStarting(failed.printed, 'Repository health:')).toMatch(/health:\s+ok\b/);
+  });
+
+  it('grades git from its last run, not only its last failure: a skipped last run is warn', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => GIT_SETTINGS,
+      readLog: async () => '2026-10-29T03:00:06.000Z skip nothing new target=git',
+    });
+    await runStatus(deps);
+    expect(lineStarting(printed, 'Repository health:')).toMatch(/health:\s+warn\b/);
+  });
+
+  it('no run yet: unknown before the first scheduled run, warn after it', async () => {
+    const before = makeDeps({ settingsMtime: async () => new Date('2026-10-29T11:00:00.000Z') });
+    await runStatus(before.deps);
+    expect(lineStarting(before.printed, 'Webhook health:')).toMatch(/health:\s+unknown\b/);
+    const after = makeDeps({ settingsMtime: async () => new Date('2026-10-20T11:00:00.000Z') });
+    await runStatus(after.deps);
+    expect(lineStarting(after.printed, 'Webhook health:')).toMatch(/health:\s+warn\b/);
+  });
+
   it('omits the webhook lines when only the git target is configured', async () => {
     const { deps, printed } = makeDeps({ loadSettings: async () => GIT_SETTINGS });
 

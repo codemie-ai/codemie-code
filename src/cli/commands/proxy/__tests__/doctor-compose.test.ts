@@ -527,6 +527,19 @@ describe('composeProxyDoctor', () => {
       expect(sessionRows(report).map((s) => s.message.split(' · ')[0])).toEqual(['s-open', 's-moved']);
     });
 
+    it('a failed last run of a target is an error row, and the condensed doctor check fails', async () => {
+      const { mkdirSync, writeFileSync } = await import('node:fs');
+      mkdirSync(codemie('logs'), { recursive: true });
+      writeFileSync(codemie('logs', 'analytics-sync.log'), '2026-12-09T03:00:05.000Z fail send HTTP 500 target=webhook\n');
+
+      const report = await compose();
+      const { ProxyCheck } = await import('../../doctor/checks/ProxyCheck.js');
+      const check = await new ProxyCheck().run();
+
+      expect(report.sections.find((s) => s.id === 'local' && s.message.startsWith('Last run (webhook)'))).toMatchObject({ status: 'error' });
+      expect(check.success).toBe(false);
+    });
+
     it('no session → no count row', async () => {
       const report = await compose();
 

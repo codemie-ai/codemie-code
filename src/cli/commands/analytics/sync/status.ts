@@ -19,12 +19,15 @@
  * and the exit code is non-zero.
  */
 
-import { readFile } from 'fs/promises';
+import { readFile, stat } from 'fs/promises';
 
 import { getCodemiePath } from '@/utils/paths.js';
 import { SyncTargetMissingError } from '@/utils/errors.js';
 
-import { loadSyncSettings } from './config-store.js';
+import { getSyncSettingsPath, loadSyncSettings } from './config-store.js';
+import { firstDueAfter, GRACE_MS, gradeTarget } from './grade.js';
+import type { Grade } from '../health/contract.js';
+import { DAY_MS } from './window.js';
 import { lookbackText, webhookHost } from './format.js';
 import { readMarker, readSyncEmailMarker, sameSyncEmail, syncEmailChangeSentence, type SyncEmailMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
@@ -47,6 +50,9 @@ export interface StatusDeps {
   schedulerFor(name: string): Scheduler;
   /** The settings file as stored, or `null` when there is none; read for the job names a refused uninstall kept. */
   readSettingsRaw(): Promise<string | null>;
+  /** When the settings file was last written (the install time); `null` when it cannot be read. Without it a target
+   * with no run is never graded stale. */
+  settingsMtime?(): Promise<Date | null>;
   /** The run log's full contents, or `null` when the file does not exist (or cannot be
    * read) — status never fails over a missing/unreadable log; it just reports "never". */
   readLog(): Promise<string | null>;
@@ -180,21 +186,33 @@ function gitPathText(path: string | undefined): string {
   return path ?? '(repository root)';
 }
 
-/** Prints the block of each configured delivery target: its last run or failure and its last successful delivery. */
+/** The grade of `target` from its last run: the one level `sync status` prints and the doctor row draws. */
+export async function gradeTargetOf(deps: StatusDeps, settings: SyncSettings, lastRun: LastRun | null, now: Date): Promise<Grade> {
+  const mtime = await deps.settingsMtime?.().catch(() => null);
+  const firstDue = mtime ? new Date(firstDueAfter(settings.at, mtime).getTime() + GRACE_MS) : undefined;
+  return gradeTarget({ lastRun, now, period: DAY_MS, firstDue });
+}
+
+const gradeText = ({ level, reason }: Grade): string => (reason === 'ok' ? level : `${level} (${reason})`);
+
+/** Prints the block of each configured delivery target: its last run or failure, its health level and its last successful delivery. */
 async function printTargets(deps: StatusDeps, settings: SyncSettings, log: string | null, now: Date): Promise<void> {
   if (settings.webhookUrl !== undefined) {
     const lastRun = log === null ? null : parseLastRun(log, 'webhook');
     const lastSend = await lastMarkerText(deps, 'webhook', now);
     deps.print(`  Webhook:               ${webhookHost(settings.webhookUrl)}`);
     deps.print(`  Last run:              ${lastRunText(lastRun)}`);
+    deps.print(`  Webhook health:        ${gradeText(await gradeTargetOf(deps, settings, lastRun, now))}`);
     deps.print(`  Last successful send:  ${lastSend}`);
   }
   if (settings.git !== undefined) {
+    const lastRun = log === null ? null : parseLastRun(log, 'git');
     const lastFailure = log === null ? null : parseLastFailure(log, 'git');
     const lastPush = await lastMarkerText(deps, 'git', now);
     deps.print(`  Repository:            ${redactSecrets(settings.git.repoUrl)}`);
     deps.print(`  Branch:                ${settings.git.branch ?? 'default'}`);
     deps.print(`  Path:                  ${gitPathText(settings.git.path)}`);
+    deps.print(`  Repository health:     ${gradeText(await gradeTargetOf(deps, settings, lastRun, now))}`);
     deps.print(`  Last successful push:  ${lastPush}`);
     deps.print(`  Last failure:          ${lastRunText(lastFailure)}`);
   }
@@ -303,6 +321,7 @@ export function createRealStatusDeps(): StatusDeps {
     loadSettings: () => loadSyncSettings(),
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
     readSettingsRaw: () => readSyncSettingsRaw(),
+    settingsMtime: () => stat(getSyncSettingsPath()).then((st) => st.mtime, () => null),
     readLog: readSyncLog,
     readMarker: (target: TargetId, now: Date) => readMarker(now, target === 'git' ? gitMarkerPath() : undefined),
     reductionStatus: reductionStatusText,
