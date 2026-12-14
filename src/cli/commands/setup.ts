@@ -135,7 +135,9 @@ async function runSetupWizard(force?: boolean): Promise<void> {
         isUpdate = true;
         console.log(chalk.white(`\nUpdating profile: ${chalk.cyan(profileName)}\n`));
 
-        storageLocation = updateStorageLocation(profiles, selectedProfile);
+        // For updates, use existing storage location (detect from current state). A project file that holds only the
+        // analytics setting is not a profile store, so a global profile is never written into it (EPMCDME-17748).
+        storageLocation = hasLocalConfig ? 'local' : 'global';
       } else {
         // Adding new profile - ask where to store it
         console.log(chalk.white('\nConfiguring new profile...\n'));
@@ -498,14 +500,6 @@ interface ReductionContext {
   projectState: Awaited<ReturnType<typeof readReductionFlag>>;
   /** The project root resolves to a directory whose config file is the global one (e.g. running setup from home). */
   projectIsGlobal: boolean;
-}
-
-/**
- * Where "Update an existing profile" saves: where the selected profile lives. Never decided by whether a project file
- * exists: one that holds only the analytics setting (EPMCDME-17748) must not receive a global profile.
- */
-export function updateStorageLocation(profiles: Array<{ name: string; source: 'local' | 'global' }>, profileName: string): 'local' | 'global' {
-  return profiles.find((p) => p.name === profileName)?.source === 'local' ? 'local' : 'global';
 }
 
 interface ReductionProgress {

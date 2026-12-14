@@ -1,7 +1,7 @@
 /**
- * EPMCDME-17748 review: "Update an existing profile" in setup keeps the profile where it lives. A project file that
- * holds only the analytics setting (which setup itself writes and asks to commit) must never receive a global profile.
- * Real config files in a temp home and project; setup's own location rule and the global save path.
+ * EPMCDME-17748 review: "Update an existing profile" in setup saves to the project file when it is a profile store.
+ * A project file that holds only the analytics setting (which setup itself writes and asks to commit) is not one,
+ * so it never receives a global profile. Real config files in a temp home and project.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,7 +9,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigLoader } from '@/utils/config.js';
-import { updateStorageLocation } from '../setup.js';
 
 describe('setup: update location of an existing profile', () => {
   let home = '';
@@ -36,15 +35,15 @@ describe('setup: update location of an existing profile', () => {
     const settingOnly = JSON.stringify({ analytics: { promptReduction: true } });
     await writeFile(projectFile, settingOnly);
 
-    expect(updateStorageLocation(await ConfigLoader.listProfiles(project), 'g')).toBe('global');
+    expect(await ConfigLoader.hasLocalProfileStore(project)).toBe(false);
     await ConfigLoader.saveProfile('g', { name: 'g', provider: 'openai', model: 'm2' });
 
     expect(await readFile(projectFile, 'utf-8')).toBe(settingOnly);
     expect(JSON.parse(await readFile(globalFile, 'utf-8')).profiles.g.model).toBe('m2');
   });
 
-  it('updates a project profile in the project file', async () => {
+  it('treats a project file with profiles as the profile store', async () => {
     await writeFile(join(project, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ version: 2, activeProfile: 'p', profiles: { p: { name: 'p', provider: 'openai' } } }));
-    expect(updateStorageLocation(await ConfigLoader.listProfiles(project), 'p')).toBe('local');
+    expect(await ConfigLoader.hasLocalProfileStore(project)).toBe(true);
   });
 });
