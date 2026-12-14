@@ -7,8 +7,9 @@ import type { LatestDrop } from '@/providers/plugins/sso/proxy/plugins/otlp-spoo
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
 import type { DaemonState } from '../daemon-manager.js';
 import { collectDeliveryHealth, DELIVERY_REASONS, unknownHint, type DeliveryHealth } from '../delivery-health.js';
-import { sessionCountsByState, type SessionReport, type SessionStateId } from '../session-state.js';
+import { sessionCountsByState, WORK_CONSENT_FIX, type SessionReport, type SessionStateId } from '../session-state.js';
 import { DOCTOR_COMMAND, type Sections } from './sections.js';
+import { gradeDelivery } from './graders.js';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -45,7 +46,7 @@ export interface HoldReasonEntry {
 export const HOLD_REASONS: Record<string, HoldReasonEntry> = {
   work_consent_required: {
     text: 'personal Claude subscription sessions need work consent',
-    fix: 'codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands',
+    fix: WORK_CONSENT_FIX.text,
     state: 'waiting_consent',
   },
 };
@@ -132,22 +133,23 @@ function deliveryDetails(health: DeliveryHealth, counts: StateCounts): Sections 
 }
 
 function verdict(health: DeliveryHealth): Sections[number] {
-  if (health.status === 'healthy') {
+  const grade = gradeDelivery(health);
+  if (grade.level === 'ok') {
     return { id: 'delivery', status: 'ok', message: 'Analytics delivery: healthy' };
   }
-  if (health.status === 'unhealthy') {
-    const entry = health.reason ? DELIVERY_REASONS[health.reason] : undefined;
-    return {
-      id: 'delivery',
-      status: entry?.command ? 'error' : 'warn',
-      message: `Analytics delivery: unhealthy${entry ? ` (${entry.label})` : ''}`,
-      // Without a local fix the state clears on CodeMie's side: the hint is to check again.
-      hint: entry?.command
-        ? renderHint({ reason: entry.label, command: entry.command })
-        : renderHint({ reason: 'it clears once CodeMie accepts the data; check again later', command: DOCTOR_COMMAND }),
-    };
+  if (grade.level === 'unknown') {
+    return { id: 'delivery', status: 'info', message: `Analytics delivery: unknown (${unknownHint(health)})` };
   }
-  return { id: 'delivery', status: 'info', message: `Analytics delivery: unknown (${unknownHint(health)})` };
+  const entry = health.reason ? DELIVERY_REASONS[health.reason] : undefined;
+  return {
+    id: 'delivery',
+    status: grade.level,
+    message: `Analytics delivery: unhealthy${entry ? ` (${entry.label})` : ''}`,
+    // Without a local fix the state clears on CodeMie's side: the hint is to check again.
+    hint: entry?.command
+      ? renderHint({ reason: entry.label, command: entry.command })
+      : renderHint({ reason: 'it clears once CodeMie accepts the data; check again later', command: DOCTOR_COMMAND }),
+  };
 }
 
 /** Whether an `On hold` row with a remedy will print, so its session count is worth reading. */

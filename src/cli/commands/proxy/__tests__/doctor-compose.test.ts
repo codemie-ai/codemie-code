@@ -678,6 +678,38 @@ describe('composeProxyDoctor', () => {
     });
   });
 
+  describe('graded by the shared graders', () => {
+    it('a foreign pid on the proxy port renders a daemon error, never ok', async () => {
+      healthBody = { status: 'ok', pid: STATE.pid + 1 };
+
+      const report = await compose();
+
+      const daemon = report.sections.find((s) => s.id === 'daemon');
+      expect(daemon?.status).toBe('error');
+      expect(daemon?.message).toBe(`Port ${STATE.port} is answered by another process (pid ${STATE.pid + 1}), not the proxy (pid ${STATE.pid})`);
+      expect(daemon?.hint).toContain('— run: codemie proxy restart');
+    });
+
+    it('a daemon started by an older CLI renders a daemon warning', async () => {
+      readDaemonStatus.mockResolvedValue({ running: true, state: { ...STATE, version: undefined } });
+
+      const report = await compose();
+
+      const daemon = report.sections.find((s) => s.id === 'daemon');
+      expect(daemon?.status).toBe('warn');
+      expect(daemon?.message).toMatch(/started by an older CLI\)$/);
+    });
+
+    it('unknown delivery still renders info', async () => {
+      collectDeliveryHealth.mockResolvedValue({ status: 'unknown' });
+
+      const report = await compose();
+
+      const verdict = report.sections.find((s) => s.id === 'delivery' && s.message.startsWith('Analytics delivery:'));
+      expect(verdict).toEqual({ id: 'delivery', status: 'info', message: 'Analytics delivery: unknown (restart the proxy to enable all checks)' });
+    });
+  });
+
   describe('daemon stopped', () => {
     beforeEach(() => {
       readDaemonStatus.mockResolvedValue({ running: false, state: null });

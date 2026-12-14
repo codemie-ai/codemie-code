@@ -10,6 +10,7 @@ import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp
 import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
 import { COPILOT_CLI_AGENT_NAME } from '@/agents/plugins/copilot-cli/copilot-cli.constants.js';
 import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from '../../proxy/flag-list.js';
+import { WORK_CONSENT_FIX } from '../../proxy/session-state.js';
 
 export type Level = 'ok' | 'warn' | 'error' | 'unknown';
 export type SignalName = 'proxy' | 'otel-delivery' | 'local-sync';
@@ -80,6 +81,7 @@ export const FIX_TABLE: Record<string, Fix> = {
   failed: SYNC_STATUS,
   refused: SYNC_STATUS,
   not_installed: { text: 'Run the `codemie analytics sync install` line your team lead shared.' },
+  work_consent_required: WORK_CONSENT_FIX,
 };
 
 const hooksFix = (flag: string): Fix => ({
