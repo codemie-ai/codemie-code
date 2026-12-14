@@ -45,7 +45,9 @@ export function priceOtelEvent(hasReportedCost: boolean, reportedCost: unknown, 
   }
   const resolution = resolvePrice(rawModel);
   if (resolution) {
-    return { cost: costBreakdown(eventUsage, resolution.price).total, unpriced: false, estimated: resolution.estimated, tablePriced: true };
+    const breakdown = costBreakdown(eventUsage, resolution.price);
+    // A fallback rate that priced present tokens (partial) is an estimate, like a tier-estimate row.
+    return { cost: breakdown.total, unpriced: false, estimated: resolution.estimated || breakdown.status === 'partial', tablePriced: true };
   }
   return { cost: 0, unpriced: eventUsage.total > 0, estimated: false, tablePriced: false };
 }

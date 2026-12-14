@@ -2,6 +2,8 @@
  * Cost calculator unit tests
  */
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { emptyUsage, addUsage, costForUsage, costBreakdown } from '../cost-calculator.js';
 import { lookupPrice } from '@/utils/pricing.js';
@@ -85,19 +87,105 @@ describe('cost-calculator', () => {
     };
     const price = lookupPrice(model)!;
     const actual = costBreakdown(usage, price);
-    expect(actual.input).toBe(expected.input);
-    expect(actual.output).toBe(expected.output);
-    expect(actual.cacheRead).toBe(expected.cacheRead);
-    expect(actual.cacheCreation).toBe(expected.cacheCreation);
+    // Per-1M rates are derived from LiteLLM's per-token values, so allow float noise.
+    expect(actual.input).toBeCloseTo(expected.input, 12);
+    expect(actual.output).toBeCloseTo(expected.output, 12);
+    expect(actual.cacheRead).toBeCloseTo(expected.cacheRead, 12);
+    expect(actual.cacheCreation).toBeCloseTo(expected.cacheCreation, 12);
     expect(actual.total).toBeCloseTo(expected.total, 12);
     expect(costForUsage(usage, price)).toBeCloseTo(expected.total, 12);
   });
 
-  it('costBreakdown falls back to cacheCreation * 1.6 when cacheWrite1h is absent', () => {
-    // price entry has no cacheWrite1h; fallback = 6.25 * 1.6 = 10.0
-    const usage = { input: 0, output: 0, cacheRead: 0, cacheCreation: 1_000_000, cacheCreation1h: 1_000_000, total: 1_000_000 };
+  it('prices 1h writes at cacheCreation (not 1.6x) when cacheWrite1h is absent, and is partial', () => {
+    const usage = { input: 0, output: 0, cacheRead: 0, cacheCreation: 1000, cacheCreation1h: 1000, total: 1000 };
     const price = { input: 5, output: 25, cacheRead: 0.5, cacheCreation: 6.25 }; // no cacheWrite1h
     const b = costBreakdown(usage, price);
-    expect(b.cacheCreation).toBeCloseTo(10.0, 6);
+    expect(b.cacheCreation).toBeCloseTo((1000 * 6.25) / 1e6, 12);
+    expect(b.status).toBe('partial');
+  });
+
+  it('charges cache reads at the input rate when cacheRead is absent, and is partial', () => {
+    const usage = { input: 0, output: 0, cacheRead: 2000, cacheCreation: 0, cacheCreation1h: 0, total: 2000 };
+    const price = { input: 3, output: 15, cacheCreation: 3.75, cacheWrite1h: 6 }; // no cacheRead
+    const b = costBreakdown(usage, price);
+    expect(b.cacheRead).toBeCloseTo((2000 * 3) / 1e6, 12);
+    expect(b.status).toBe('partial');
+  });
+
+  it('leaves a fully priced row unchanged and priced', () => {
+    const usage = { input: 1000, output: 500, cacheRead: 2000, cacheCreation: 400, cacheCreation1h: 100, total: 3900 };
+    const price = { input: 3, output: 15, cacheRead: 0.3, cacheCreation: 3.75, cacheWrite1h: 6 };
+    const b = costBreakdown(usage, price);
+    expect(b.total).toBeCloseTo((1000 * 3 + 500 * 15 + 2000 * 0.3 + 300 * 3.75 + 100 * 6) / 1e6, 12);
+    expect(b.status).toBe('priced');
+  });
+});
+
+interface VectorRates { input?: number; output?: number; cache_read?: number; cache_write?: number; cache_write_1h?: number }
+interface CostVector {
+  name: string;
+  rates: VectorRates;
+  tokens: { input: number; output: number; cache_read: number; cache_write: number; cache_write_1h: number };
+  cost_usd: number | null;
+  status: 'priced' | 'partial' | 'unpriced';
+}
+
+const VECTORS_FILE = fileURLToPath(new URL('./fixtures/cost-vectors.json', import.meta.url));
+const COST_VECTORS = JSON.parse(readFileSync(VECTORS_FILE, 'utf-8')) as { vectors_version: number; vectors: CostVector[] };
+
+/** Fixture rates are USD per token; the CLI calculator takes per-1,000,000 rates. */
+const perMillion = (rate: number | undefined): number | undefined => (rate === undefined ? undefined : rate * 1_000_000);
+
+describe('shared cost vectors (fixtures/cost-vectors.json)', () => {
+  it('has a version and at least one vector', () => {
+    expect(COST_VECTORS.vectors_version).toBeGreaterThanOrEqual(1);
+    expect(COST_VECTORS.vectors.length).toBeGreaterThan(0);
+  });
+
+  it.each(COST_VECTORS.vectors.map((v) => [v.name, v] as const))('%s', (_name, vector) => {
+    const { tokens, rates } = vector;
+    const usage = {
+      input: tokens.input,
+      output: tokens.output,
+      cacheRead: tokens.cache_read,
+      cacheCreation: tokens.cache_write,
+      cacheCreation1h: tokens.cache_write_1h,
+      total: tokens.input + tokens.output + tokens.cache_read + tokens.cache_write,
+    };
+    const price = {
+      input: perMillion(rates.input),
+      output: perMillion(rates.output),
+      cacheRead: perMillion(rates.cache_read),
+      cacheCreation: perMillion(rates.cache_write),
+      cacheWrite1h: perMillion(rates.cache_write_1h),
+    };
+    const b = costBreakdown(usage, price);
+    expect(b.status).toBe(vector.status);
+    const cost = b.status === 'unpriced' ? null : b.total;
+    if (vector.cost_usd === null) {
+      expect(cost).toBeNull();
+    } else {
+      expect(cost).not.toBeNull();
+      expect(Math.abs((cost as number) - vector.cost_usd)).toBeLessThan(1e-12);
+    }
+  });
+});
+
+describe('layering', () => {
+  it('the Claude statusline prices through utils, never through the CLI command layer', () => {
+    // Architecture guide: CLI -> Registry -> Plugin -> Core -> Utils, never reversed. The standalone
+    // statusline bundle must not depend on a CLI analytics module.
+    const source = readFileSync(
+      fileURLToPath(new URL('../../agents/plugins/claude/plugin/statusline-cost.ts', import.meta.url)),
+      'utf-8'
+    );
+    expect(source).not.toMatch(/from\s+['"]@\/cli\//);
+    expect(source).toMatch(/from\s+'@\/utils\/cost-calculator\.js'/);
+  });
+
+  it('the report keeps its import path through the re-export, with the same functions', async () => {
+    const reexport = await import('../../cli/commands/analytics/cost/cost-calculator.js');
+    expect(reexport.costBreakdown).toBe(costBreakdown);
+    expect(reexport.emptyUsage).toBe(emptyUsage);
   });
 });

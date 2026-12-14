@@ -157,7 +157,8 @@ export interface NpxRunOptions extends NpmOptions {
 export interface DetachedSpawnOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  stdio?: 'ignore' | 'inherit';
+  /** `['ignore', 'ignore', <fd>]`: the child's stderr goes to the open file `<fd>`, the rest ignored. */
+  stdio?: 'ignore' | 'inherit' | ['ignore', 'ignore', number];
   windowsHide?: boolean;
 }
 

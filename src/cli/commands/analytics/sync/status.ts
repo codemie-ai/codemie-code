@@ -5,7 +5,8 @@
  * scheduler, the current settings (lookback, include-external policy), and a per-target
  * block for each configured delivery target (webhook host only / git repository, redacted)
  * with that target's own last run (or last failure, for git) parsed from the shared run log
- * and its own last successful send/push (its own marker). A run-log line with no
+ * and its own last successful send/push (its own marker), then, while the email of the last delivery (the email
+ * marker) differs from the sync email resolved now, the same sentence the run log's `warn` line carries. A run-log line with no
  * ` target=<id>` suffix is either a run-wide `fail setup` (resolved before any target was
  * chosen), which counts for every target, or a line written by the previous single-target
  * version, which is the webhook's. Every side effect is
@@ -25,14 +26,16 @@ import { SyncTargetMissingError } from '@/utils/errors.js';
 
 import { loadSyncSettings } from './config-store.js';
 import { lookbackText, webhookHost } from './format.js';
-import { readMarker } from './marker.js';
+import { readMarker, readSyncEmailMarker, sameSyncEmail, syncEmailChangeSentence, type SyncEmailMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
 import { reductionStatusText } from './reduction-status.js';
+import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
-import { createRealSchedulerDeps, createScheduler, resolveSchedulerName } from './scheduler/index.js';
+import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
 import type { JobState, Scheduler } from './scheduler/index.js';
 import { gitMarkerPath } from './targets/git-target.js';
 import type { SyncSettings } from './types.js';
+import { realIdentityDeps, resolveSyncIdentity } from './identity.js';
 
 /** Every side effect `runStatus` needs, injected so tests run without a real scheduler, fs
  * or clock. `createRealStatusDeps()` below wires the real ones. */
@@ -42,14 +45,22 @@ export interface StatusDeps {
   loadSettings(): Promise<SyncSettings | null>;
   /** A scheduler bound to the given OS job name (the resolved one). */
   schedulerFor(name: string): Scheduler;
+  /** The settings file as stored, or `null` when there is none; read for the job names a refused uninstall kept. */
+  readSettingsRaw(): Promise<string | null>;
   /** The run log's full contents, or `null` when the file does not exist (or cannot be
    * read) — status never fails over a missing/unreadable log; it just reports "never". */
   readLog(): Promise<string | null>;
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
   /** The `Prompt reduction:` text (`./reduction-status.ts`); never throws. */
   reductionStatus(): Promise<string>;
+  /** The email marker; `null` when there is none or it does not read. */
+  readEmailMarker(): Promise<SyncEmailMarker | null>;
+  /** The sync email the next run would deliver under; throws when none resolves. */
+  resolveIdentity(): Promise<string>;
   now(): Date;
   print(line: string): void;
+  /** The lines of the machine's collection, printed after the first line of an installed status; none when absent. */
+  collectionLines?(context: { job: Scheduler }): Promise<string[]>;
 }
 
 /** One parsed outcome line from the run log. */
@@ -61,7 +72,7 @@ export interface LastRun {
 // Matches a run-log line's `<ISO> <outcome> ...` prefix (see `run-sync.ts#formatLogLine`):
 // `ok sent <name> <bytes>` | `skip <reason>` | `fail <category> <detail>`, with an optional
 // trailing ` target=<id>` (single leading space, very end of line). Lines that don't start
-// this way (legacy collector lines, stack traces) are ignored.
+// this way (a `warn` line of a sync email change, legacy collector lines, stack traces) are ignored.
 const LAST_RUN_LINE = /^(\S+) ((?:ok sent|skip|fail \w+).*)$/;
 
 // Strips a trailing ` target=<id>` from an already-matched outcome so it never leaks into
@@ -147,7 +158,7 @@ function describeOutcome(outcome: string): string {
   return outcome;
 }
 
-function lastRunText(lastRun: LastRun | null): string {
+export function lastRunText(lastRun: LastRun | null): string {
   return lastRun === null ? 'never' : `${lastRun.at} — ${describeOutcome(lastRun.outcome)}`;
 }
 
@@ -169,18 +180,61 @@ function gitPathText(path: string | undefined): string {
   return path ?? '(repository root)';
 }
 
+/** Prints the block of each configured delivery target: its last run or failure and its last successful delivery. */
+async function printTargets(deps: StatusDeps, settings: SyncSettings, log: string | null, now: Date): Promise<void> {
+  if (settings.webhookUrl !== undefined) {
+    const lastRun = log === null ? null : parseLastRun(log, 'webhook');
+    const lastSend = await lastMarkerText(deps, 'webhook', now);
+    deps.print(`  Webhook:               ${webhookHost(settings.webhookUrl)}`);
+    deps.print(`  Last run:              ${lastRunText(lastRun)}`);
+    deps.print(`  Last successful send:  ${lastSend}`);
+  }
+  if (settings.git !== undefined) {
+    const lastFailure = log === null ? null : parseLastFailure(log, 'git');
+    const lastPush = await lastMarkerText(deps, 'git', now);
+    deps.print(`  Repository:            ${redactSecrets(settings.git.repoUrl)}`);
+    deps.print(`  Branch:                ${settings.git.branch ?? 'default'}`);
+    deps.print(`  Path:                  ${gitPathText(settings.git.path)}`);
+    deps.print(`  Last successful push:  ${lastPush}`);
+    deps.print(`  Last failure:          ${lastRunText(lastFailure)}`);
+  }
+}
+
+/** Prints the status of a machine without settings: the jobs a name-only settings file keeps for this home that are
+ * still there, and those whose presence cannot be told, else the install hint. */
+async function printNotInstalled(deps: StatusDeps, raw: string | null): Promise<void> {
+  const left: string[] = [];
+  const unchecked: string[] = [];
+  for (const name of await ownedKeptNames(raw, (job) => deps.schedulerFor(job).command())) {
+    const presence = await deps.schedulerFor(name).exists();
+    if (presence === 'present') left.push(name);
+    else if (presence === 'unknown') unchecked.push(name);
+  }
+  deps.print('Analytics sync is not installed.');
+  const again = 'run `codemie analytics sync uninstall` again.';
+  if (left.length > 0) deps.print(`  The OS job ${left.join(', ')} was left by an uninstall the OS refused; ${again}`);
+  if (unchecked.length > 0) deps.print(`  The OS job ${unchecked.join(', ')} could not be checked and may still be registered; ${again}`);
+  if (left.length === 0 && unchecked.length === 0) deps.print(`  ${new SyncTargetMissingError().message}`);
+}
+
+/**
+ * Prints whether analytics sync is installed and its job enabled, the settings and each target's last run; without
+ * settings, the jobs a refused uninstall left, else the install hint. Answers 1 when the settings file cannot be read
+ * or is invalid, else 0.
+ */
 export async function runStatus(deps: StatusDeps): Promise<number> {
   let settings: SyncSettings | null;
+  let raw: string | null = null;
   try {
     settings = await deps.loadSettings();
+    if (settings === null) raw = await deps.readSettingsRaw();
   } catch (err) {
     deps.print(`Status failed: ${errorMessage(err)}`);
     return 1;
   }
 
   if (settings === null) {
-    deps.print('Analytics sync is not installed.');
-    deps.print(`  ${new SyncTargetMissingError().message}`);
+    await printNotInstalled(deps, raw);
     return 0;
   }
 
@@ -190,6 +244,9 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   const log = await deps.readLog();
 
   deps.print(`Analytics sync: ${enabled}`);
+  for (const line of (await deps.collectionLines?.({ job: deps.schedulerFor(jobName) })) ?? []) {
+    deps.print(line);
+  }
   deps.print(`  OS job name:           ${jobName}`);
   if (enabled === 'disabled') {
     deps.print('  The OS job is missing or disabled outside the CLI. Run install again (the command your team lead shared):');
@@ -200,22 +257,13 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   deps.print(`  Include external:      ${settings.includeExternal}`);
   deps.print(`  Prompt reduction:      ${await deps.reductionStatus()}`);
 
-  if (settings.webhookUrl !== undefined) {
-    const lastRun = log === null ? null : parseLastRun(log, 'webhook');
-    const lastSend = await lastMarkerText(deps, 'webhook', now);
-    deps.print(`  Webhook:               ${webhookHost(settings.webhookUrl)}`);
-    deps.print(`  Last run:              ${lastRunText(lastRun)}`);
-    deps.print(`  Last successful send:  ${lastSend}`);
-  }
+  await printTargets(deps, settings, log, now);
 
-  if (settings.git !== undefined) {
-    const lastFailure = log === null ? null : parseLastFailure(log, 'git');
-    const lastPush = await lastMarkerText(deps, 'git', now);
-    deps.print(`  Repository:            ${redactSecrets(settings.git.repoUrl)}`);
-    deps.print(`  Branch:                ${settings.git.branch ?? 'default'}`);
-    deps.print(`  Path:                  ${gitPathText(settings.git.path)}`);
-    deps.print(`  Last successful push:  ${lastPush}`);
-    deps.print(`  Last failure:          ${lastRunText(lastFailure)}`);
+  // The next run has not delivered under the email resolved now yet: no email resolved, no note.
+  const delivered = await deps.readEmailMarker();
+  const current = await deps.resolveIdentity().catch(() => null);
+  if (delivered !== null && current !== null && !sameSyncEmail(delivered.email, current)) {
+    deps.print(`  Note: ${syncEmailChangeSentence(delivered.email, current)}`);
   }
 
   return 0;
@@ -231,14 +279,22 @@ async function readSyncLog(): Promise<string | null> {
 }
 
 /** Real dependencies for `runStatus`: the real settings store, scheduler query, run log read
- * and marker read, and `console.log`. */
+ * and marker read, `console.log`, and the status lines of the machine's collection. */
 export function createRealStatusDeps(): StatusDeps {
   return {
+    collectionLines: async ({ job }) => {
+      const { backgroundCollection } = await import('../../shared/analytics-collection/resolve.js');
+      const { statusLines } = await backgroundCollection();
+      return statusLines ? statusLines({ job, resolveIdentity: () => resolveSyncIdentity(realIdentityDeps) }) : [];
+    },
     loadSettings: () => loadSyncSettings(),
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
+    readSettingsRaw: () => readSyncSettingsRaw(),
     readLog: readSyncLog,
     readMarker: (target: TargetId, now: Date) => readMarker(now, target === 'git' ? gitMarkerPath() : undefined),
     reductionStatus: reductionStatusText,
+    readEmailMarker: () => readSyncEmailMarker(),
+    resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
     now: () => new Date(),
     print: (line: string): void => {
       console.log(line);

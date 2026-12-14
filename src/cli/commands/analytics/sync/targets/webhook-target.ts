@@ -15,10 +15,15 @@
  */
 
 import { ExportTooLargeError, SyncDeliveryError } from '../../../../../utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { errorMessage } from '../redact.js';
 import type { SyncReport } from '../types.js';
 
 export const MAX_EXPORT_BYTES = 70_000_000;
+
+/** The size a run builds each OTLP file to, gzipped: below {@link MAX_EXPORT_BYTES}, which a file is refused above. */
+export const OTLP_FILE_BUILD_BYTES = 50_000_000;
 
 /** Upper bound on one POST, so a webhook that accepts the connection but never answers cannot
  * keep the daily job (systemd oneshot / launchd, both without their own limit) running. */
@@ -52,7 +57,7 @@ export class WebhookTarget {
       type: 'message',
       attachments: [
         {
-          contentType: 'application/json',
+          contentType: report.contentType ?? 'application/json',
           name: report.fileName,
           contentBytes: report.bytes.toString('base64'),
         },
@@ -76,6 +81,24 @@ export class WebhookTarget {
       throw new SyncDeliveryError(`Webhook delivery failed with status ${response.status}`, response.status);
     }
   }
+}
+
+/**
+ * POSTs every one of `reports` to `url`, one request per file in order: a file that fails does not stop the ones after
+ * it, and once the last was attempted the first error met is thrown (each later one logged at debug level).
+ */
+export async function sendWebhookFiles(url: string, reports: SyncReport[], fetchImpl?: typeof fetch): Promise<void> {
+  const target = new WebhookTarget(url, fetchImpl);
+  let first: { error: unknown } | undefined;
+  for (const report of reports) {
+    try {
+      await target.deliver(report);
+    } catch (error) {
+      if (first) logger.debug('[sync:webhook] file not delivered', ...sanitizeLogArgs({ file: report.fileName, err: errorMessage(error) }));
+      else first = { error };
+    }
+  }
+  if (first) throw first.error;
 }
 
 /** Convenience wrapper matching `SyncDeps.send` in `run-sync.ts`: POST `report` to `url`. `timeoutMs`

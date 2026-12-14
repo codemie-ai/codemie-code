@@ -13,6 +13,7 @@ import {
 } from '@/agents/core/copilot-analytics-gate.js';
 import { readCopilotConnectorScope } from '@/agents/core/copilot-connector-scope.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
+import { whereToLook } from '@/agents/core/copilot-where-to-look.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from './copilot-chat-otlp.constants.js';
 import { type ChatBlockOutput, type ChatForwardDecision, type CopilotChatHookInput, isCopilotChatHookInput } from './copilot-chat-otlp.types.js';
 
@@ -29,6 +30,14 @@ const HOOK_EVENT_TYPE_MAP: Record<string, string> = {
 
 /** Enforcement points: block the session/prompt, deny tools as defense in depth. */
 const ENFORCED_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse']);
+
+/** The block reason of a hook that failed inside CodeMie. */
+const INTERNAL_ERROR = 'an internal CodeMie error';
+
+/** `text` with its first letter upper-cased, for the start of a sentence. */
+function capitalised(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 /**
  * The user turned analytics off (or excluded this project, or the opt-out file is unreadable).
@@ -197,7 +206,7 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
       ? loginOutcome === 'signed-in-recently'
         ? describeLogin(loginOutcome)
         : `CodeMie SSO authentication is invalid (${reason ?? 'unknown reason'}).\n${describeLogin(loginOutcome)}`
-      : `CodeMie cannot safely process this event (${reason ?? 'unknown reason'}). Fix the issue, then re-send your prompt.`;
+      : `CodeMie cannot safely process this event (${reason ?? 'unknown reason'}). ${reason === INTERNAL_ERROR ? `${capitalised(whereToLook())}, fix` : 'Fix'} the issue, then re-send your prompt.`;
 
     const hookSpecificOutput: ChatBlockOutput =
       eventName === 'PreToolUse'
@@ -215,7 +224,8 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
   /**
    * An internal failure (daemon start, forward) during an enforcement event must still produce
    * VS Code's block output — otherwise the hook exits with an uncaught error and the prompt
-   * goes through unblocked. On any other event, log and swallow: a sync failure on
+   * goes through unblocked. Under a policy that answers `'pass'` for a batch the intake did not
+   * take, such a batch never reaches here. On any other event, log and swallow: a sync failure on
    * `Stop`/`PostToolUse`/etc. must not surface as a host-visible hook failure.
    */
   protected async onHookError(err: unknown, input: CopilotChatHookInput): Promise<void> {
@@ -224,7 +234,7 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
     if (!ENFORCED_EVENTS.has(input.hook_event_name)) {
       return;
     }
-    this.emitBlock(this.buildBlock(input.hook_event_name, 'an internal CodeMie error', false));
+    this.emitBlock(this.buildBlock(input.hook_event_name, INTERNAL_ERROR, false));
   }
 
   private async ensureProxyAuth() {

@@ -121,11 +121,11 @@ vi.mock('../analytics-clients.js', async (importOriginal) => ({
   collectAnalyticsClients: (...args: unknown[]) => collectAnalyticsClients(...args),
 }));
 const ANALYTICS_ROWS = [
-  { client: 'claude-code', label: 'Claude Code', found: true, connected: true, flag: '--claude-otlp', otherGateway: false },
-  { client: 'vscode-claude-code', label: 'VS Code Claude Code extension', found: true, connected: false, flag: '--claude-otlp', otherGateway: false },
-  { client: 'claude-desktop', label: 'Claude Desktop', found: true, connected: true, flag: '--claude-otlp', otherGateway: false },
-  { client: 'copilot-chat', label: 'Copilot Chat', found: true, connected: false, flag: '--copilot-otlp', otherGateway: false },
-  { client: 'copilot-cli', label: 'Copilot CLI', found: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
+  { client: 'claude-code', label: 'Claude Code', found: true, installed: true, connected: true, flag: '--claude-otlp', otherGateway: false },
+  { client: 'vscode-claude-code', label: 'VS Code Claude Code extension', found: true, installed: true, connected: false, flag: '--claude-otlp', otherGateway: false },
+  { client: 'claude-desktop', label: 'Claude Desktop', found: true, installed: true, connected: true, flag: '--claude-otlp', otherGateway: false },
+  { client: 'copilot-chat', label: 'Copilot Chat', found: true, installed: true, connected: false, flag: '--copilot-otlp', otherGateway: false },
+  { client: 'copilot-cli', label: 'Copilot CLI', found: false, installed: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
 ];
 
 const removers = vi.hoisted(() => ({
@@ -320,7 +320,16 @@ describe('client-target table', () => {
     const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
 
     expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint)
-      .toBe('analytics on (uses your Claude login; model routing unchanged)');
+      .toBe('configured (uses your Claude login; model routing unchanged)');
+  });
+
+  it('says an extension with analytics on and no VS Code installed is not configured', async () => {
+    collectAnalyticsClients.mockResolvedValue(ANALYTICS_ROWS.map((row) =>
+      row.client === 'vscode-claude-code' ? { ...row, installed: false, connected: true, routed: false } : row));
+
+    const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
+
+    expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint).toBe('analytics on (VS Code not installed yet)');
   });
 
   it('names the proxy route and the disconnect command for a routed extension', async () => {
@@ -331,6 +340,27 @@ describe('client-target table', () => {
 
     expect(out).toContain('routed through the proxy');
     expect(out).toContain('codemie proxy disconnect --vscode-claude-code');
+  });
+
+  it('on a home whose record is the local folder: the hints name the lead\'s install line, none codemie proxy connect', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'clients-local-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+
+      const out = stripVTControlCharacters(await runClients([]));
+
+      expect(out).toMatch(/Copilot Chat\s+not connected — run the `codemie analytics sync install` line your team lead shared\n/);
+      expect(out).toMatch(/Copilot CLI\s+not found — run the `codemie analytics sync install` line your team lead shared\n/);
+      expect(out).not.toContain('codemie proxy connect');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('prints the hint on the not connected rows of the text output', async () => {

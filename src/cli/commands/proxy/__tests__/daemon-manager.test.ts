@@ -783,6 +783,15 @@ describe('spawnDaemon', () => {
       expect(record).not.toHaveProperty('telemetryMode');
     });
 
+    it('writes the profileDir it is given in its one record write', async () => {
+      arrangeDaemonState(WORK_STATE);
+      const repo = join(tmpdir(), 'repo-work');
+
+      await spawnDaemon({ ...WORK_SPAWN, profileDir: repo });
+
+      expect(JSON.parse(await readFile(DEFAULT_TEST_CONNECTION_FILE, 'utf-8'))).toMatchObject({ profile: 'work', port: 4001, profileDir: repo });
+    });
+
     it('records no port when the daemon came up on another port than it asked for', async () => {
       arrangeDaemonState({ ...WORK_STATE, port: 60122 });
 
@@ -947,6 +956,9 @@ describe('proxy connection record', () => {
       ['port', { port: '52311' }],
       ['port', { port: 0 }],
       ['port', { port: -1 }],
+      ['profileDir', { profileDir: 7 }],
+      ['profileDir', { profileDir: '' }],
+      ['profileDir', { profileDir: 'repo' }],
     ])('drops a wrongly typed %s with a warning naming the field', async (field, bad) => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       await writeFile(TEST_CONNECTION_FILE, JSON.stringify({ version: 1, profile: 'work', ...bad }), 'utf-8');
@@ -1013,6 +1025,28 @@ describe('proxy connection record', () => {
       expect(message).toContain('other');
     });
 
+    it('writes profileDir and reads it back; absent keeps it; null removes it', async () => {
+      const repo = join(tmpdir(), 'repo');
+      await writeConnectionRecord(RUNNING_STATE, 'work', { profileDir: repo }, TEST_CONNECTION_FILE);
+      expect((await readConnectionRecord(TEST_CONNECTION_FILE))?.profileDir).toBe(repo);
+
+      await writeConnectionRecord(RUNNING_STATE, 'work', { port: 4100 }, TEST_CONNECTION_FILE);
+      expect((await readConnectionRecord(TEST_CONNECTION_FILE))?.profileDir).toBe(repo);
+
+      await writeConnectionRecord(RUNNING_STATE, 'work', { profileDir: null }, TEST_CONNECTION_FILE);
+      expect(JSON.parse(await readFile(TEST_CONNECTION_FILE, 'utf-8'))).not.toHaveProperty('profileDir');
+    });
+
+    it('a write of another profile with no profileDir drops the one the record held; with one, writes it', async () => {
+      await writeFile(TEST_CONNECTION_FILE, JSON.stringify({ version: 1, profile: 'old', profileDir: join(tmpdir(), 'repo'), updatedAt: 'x' }), 'utf-8');
+
+      await writeConnectionRecord(RUNNING_STATE, 'work', {}, TEST_CONNECTION_FILE);
+      expect(JSON.parse(await readFile(TEST_CONNECTION_FILE, 'utf-8'))).not.toHaveProperty('profileDir');
+
+      await writeConnectionRecord({ ...RUNNING_STATE, profile: 'other' }, 'other', { profileDir: join(tmpdir(), 'other-repo') }, TEST_CONNECTION_FILE);
+      expect((await readConnectionRecord(TEST_CONNECTION_FILE))?.profileDir).toBe(join(tmpdir(), 'other-repo'));
+    });
+
     it('records a daemon whose state names another client type than the record', async () => {
       await writeFile(TEST_CONNECTION_FILE, JSON.stringify({ version: 1, profile: 'work', clientType: 'vscode-byok' }), 'utf-8');
 
@@ -1053,6 +1087,15 @@ describe('proxy connection record', () => {
 
     it('sets the port of an existing record and changes nothing else', async () => {
       const existing = { version: 1, profile: 'work', clientType: 'codex-desktop', updatedAt: 'x', custom: 1 };
+      await writeFile(TEST_CONNECTION_FILE, JSON.stringify(existing), 'utf-8');
+
+      expect(await writeConnectionPort(4100, TEST_CONNECTION_FILE)).toBe(true);
+
+      expect(JSON.parse(await readFile(TEST_CONNECTION_FILE, 'utf-8'))).toEqual({ ...existing, port: 4100 });
+    });
+
+    it('keeps the record\'s profileDir', async () => {
+      const existing = { version: 1, profile: 'work', profileDir: join(tmpdir(), 'repo'), updatedAt: 'x' };
       await writeFile(TEST_CONNECTION_FILE, JSON.stringify(existing), 'utf-8');
 
       expect(await writeConnectionPort(4100, TEST_CONNECTION_FILE)).toBe(true);

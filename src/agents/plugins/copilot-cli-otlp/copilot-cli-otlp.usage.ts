@@ -4,6 +4,8 @@ import { extractSlashCommand, isSubagentPrompt } from '@/agents/plugins/copilot-
 import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
 import { buildUsageRows, stableEventId, USAGE_REQUEST_EVENT_TYPE, type PendingMessage } from './copilot-cli-otlp.request-usage.js';
 import { buildUnhookedToolEvents } from './copilot-cli-otlp.unhooked-tools.js';
+import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
+import { attachFinalPassPriceMeta } from './copilot-cli-otlp.price-meta.js';
 
 export type { PendingMessage };
 
@@ -167,8 +169,12 @@ export function buildSessionSummaryEvent(input: {
   startedAt: string;
   endedAt: string;
   usagePartial: boolean;
+  /** Omitted (and the legacy id kept) when null or absent. */
+  priceMeta?: PriceMeta | null;
 }): Record<string, unknown> {
-  const { sessionId, phase, counters, details, startedAt, endedAt } = input;
+  const { sessionId, phase, counters, details, startedAt, endedAt, priceMeta } = input;
+  // A summary re-sent with a changed meta must be stored again, so the meta joins its id.
+  const idKey = priceMeta ? `${phase}:${endedAt}:${priceMetaDiscriminator(priceMeta)}` : `${phase}:${endedAt}`;
   const diff = startedAt && endedAt ? Date.parse(endedAt) - Date.parse(startedAt) : NaN;
   const ranked = Object.entries(counters.models).sort((a, b) => b[1] - a[1]).map(([model]) => model);
   const filesChanged = new Set([...details.filesWritten, ...details.filesEdited]);
@@ -176,7 +182,7 @@ export function buildSessionSummaryEvent(input: {
     type: SESSION_SUMMARY_EVENT_TYPE,
     session_id: sessionId,
     timestamp: endedAt || undefined,
-    event_id: stableEventId(SESSION_SUMMARY_EVENT_TYPE, sessionId, `${phase}:${endedAt}`),
+    event_id: stableEventId(SESSION_SUMMARY_EVENT_TYPE, sessionId, idKey),
     is_final: phase === 'final',
     started_at: startedAt,
     ended_at: endedAt || null,
@@ -197,6 +203,7 @@ export function buildSessionSummaryEvent(input: {
     files_written: details.filesWritten.length,
     files_edited: details.filesEdited.length,
     usage_partial: input.usagePartial,
+    ...(priceMeta ? { price_meta: priceMeta } : {}),
   };
 }
 
@@ -224,6 +231,12 @@ export interface DeferredUsageOptions {
    * hook-time decision of the session.
    */
   reduced?: boolean;
+  /**
+   * The session state's `priceMetaModels`: the models the stop pass already sent `price_meta` for. When
+   * given, a model of the final slice outside it gets its rates (on its first row and on the final
+   * summary); nothing is attached when it is absent or every model is covered.
+   */
+  coveredModels?: readonly string[];
 }
 
 /**
@@ -236,7 +249,7 @@ export function buildDeferredUsageEvents(
   fallbackClientVersion = '',
   options: DeferredUsageOptions = {}
 ): Record<string, unknown>[] {
-  const { truncated = false, withoutSummary = false } = options;
+  const { truncated = false, withoutSummary = false, coveredModels } = options;
   const reduced = options.reduced ?? template['analytics_reduction'] === true;
   const sessionId = String(template['session_id'] ?? '');
   const common: Record<string, unknown> = {};
@@ -246,6 +259,9 @@ export function buildDeferredUsageEvents(
   if (!common['client_version'] && fallbackClientVersion) common['client_version'] = fallbackClientVersion;
 
   const slice = summarizeSlice(sessionId, events, 'full', { isFinal: true });
+  const finalPriceMeta = coveredModels === undefined
+    ? null
+    : attachFinalPassPriceMeta(slice.rows, coveredModels, Object.keys(slice.counters.models));
   const start = events.find((e) => e.type === 'session.start')?.data as { startTime?: string } | undefined;
   const lastShutdown = [...events].reverse().find((e) => e.type === 'session.shutdown');
   const endedAt = lastShutdown?.timestamp ?? '';
@@ -261,6 +277,7 @@ export function buildDeferredUsageEvents(
       startedAt: start?.startTime ?? events[0]?.timestamp ?? endedAt,
       endedAt,
       usagePartial: slice.partial,
+      priceMeta: finalPriceMeta,
     }));
   }
 

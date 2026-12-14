@@ -209,7 +209,10 @@ export function getAnalyticsPlatformSource(
   };
 }
 
-/** A non-2xx answer of the user-info endpoint; `statusCode` lets callers tell a refused login (401/403/3xx) from the rest. */
+/**
+ * A user-info request that failed: a non-2xx answer, whose `statusCode` lets callers tell a refused login (401/403/3xx)
+ * from the rest, or a 2xx answer that is no user's record (`statusCode` undefined).
+ */
 export class CodeMieUserInfoError extends ConfigurationError {
   constructor(message: string, readonly statusCode: number | undefined) {
     super(message);
@@ -271,15 +274,19 @@ export async function fetchCodeMieUserInfo(
 
   const userInfo = JSON.parse(response.data) as CodeMieUserInfo;
 
-  if (options.emailOnly && userInfo && typeof userInfo === 'object') {
+  if (options.emailOnly && userInfo && typeof userInfo === 'object' && !Array.isArray(userInfo)) {
     return { ...userInfo, applications: userInfo.applications ?? [], applications_admin: userInfo.applications_admin ?? [] };
+  }
+
+  if (userInfo === null || typeof userInfo !== 'object' || Array.isArray(userInfo)) {
+    throw new CodeMieUserInfoError('Invalid user info response: not a user record', undefined);
   }
 
   if (!Array.isArray(userInfo.applications_admin) && Array.isArray(userInfo.applicationsAdmin)) {
     userInfo.applications_admin = userInfo.applicationsAdmin;
   }
 
-  if (!userInfo || !Array.isArray(userInfo.applications) || !Array.isArray(userInfo.applications_admin)) {
+  if (!Array.isArray(userInfo.applications) || !Array.isArray(userInfo.applications_admin)) {
     throw new ConfigurationError('Invalid user info response: missing applications arrays');
   }
 

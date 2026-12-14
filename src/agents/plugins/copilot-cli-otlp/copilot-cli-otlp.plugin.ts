@@ -4,6 +4,7 @@ import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
+import { whereToLook } from '@/agents/core/copilot-where-to-look.js';
 import { ensureCodeMieSsoAuth, type AuthGateResult } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin, type DetachedLoginOutcome } from '@/providers/plugins/sso/sso.detached-login.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
@@ -450,7 +451,7 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
 
     const userMessage = authenticationFailure
       ? describeLogin(loginOutcome).replace(/\n/g, ' ')
-      : 'CodeMie hit an internal error and cannot process this event — check the CodeMie logs, then resend your prompt.';
+      : `CodeMie hit an internal error and cannot process this event — ${whereToLook()}, then resend your prompt.`;
 
     const leadIn = signedInRecently
       ? ''
@@ -473,10 +474,10 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
   }
 
   /**
-   * An internal failure during an enforcement event must still produce the replacement/deny
-   * output — otherwise the hook exits with an uncaught error and, per GitHub's
-   * fail-open timeout behavior, the prompt or tool call could go through unblocked. On any
-   * other event, log and swallow: a sync failure on `postToolUse`/`notification`/etc. must not
+   * An internal failure during an enforcement event must still produce the replacement/deny output — otherwise the
+   * hook exits with an uncaught error and, per GitHub's fail-open timeout behavior, the prompt or tool call could go
+   * through unblocked. Under a policy that answers `'pass'` for a batch the intake did not take, such a batch never
+   * reaches here. On any other event, log and swallow: a sync failure on `postToolUse`/`notification`/etc. must not
    * surface as a host-visible hook failure.
    */
   protected async onHookError(err: unknown, input: CopilotCliHookInput): Promise<void> {

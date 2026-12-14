@@ -236,7 +236,13 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
           if (accepted && batch.releasesHeldStart) await clearUnresolvedStart(batch.releasesHeldStart);
         }
         if (!accepted && this.requiresSpoolAcceptance(hookInput)) {
-          throw new AnalyticsSourceError(batch.failure ?? 'Local analytics spool did not accept the hook event batch');
+          // Only an intake that did not take the batch is the policy's to let through; evidence and scope failures block.
+          if (!batch.failure && (this.policy.onBatchNotTaken?.() ?? 'block') === 'pass') {
+            const eventType = this.resolveEventType(hookInput as Record<string, unknown>);
+            logger.warn(`[${this.name}] the analytics intake did not take the ${eventType} event; it is dropped and the hook goes on. Run \`codemie proxy doctor\``);
+          } else {
+            throw new AnalyticsSourceError(batch.failure ?? 'Local analytics spool did not accept the hook event batch');
+          }
         }
       } finally {
         try {
@@ -682,9 +688,11 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   }
 
   private async resolveCommonFields(context: OtlpHookContext, record?: EvidenceRecord, stampedCredentials?: SSOAuth): Promise<CommonFields> {
+    // A collection that names every event's project answers here, before any lookup of the chain.
+    const eventProject = this.activePolicy?.eventProject?.();
     const [repoFields, identityFields] = await Promise.all([
       resolveRepoFields(context),
-      resolveIdentityFields(context, record, this.projectPolicy, stampedCredentials),
+      resolveIdentityFields(context, record, this.projectPolicy, stampedCredentials, eventProject),
     ]);
     return { ...repoFields, ...identityFields };
   }

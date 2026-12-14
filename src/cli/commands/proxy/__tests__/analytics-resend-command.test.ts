@@ -12,6 +12,7 @@ const releaseMock = vi.fn();
 const readStateMock = vi.fn();
 const aliveMock = vi.fn();
 const storedMock = vi.fn();
+const choiceMock = vi.fn();
 const promptMock = vi.fn();
 const nonInteractiveMock = vi.fn();
 
@@ -25,6 +26,7 @@ vi.mock('../daemon-manager.js', async (orig) => ({
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', async (orig) => ({
   ...(await orig<typeof import('@/cli/commands/shared/analytics-collection/stored-destination.js')>()),
   readStoredDestination: storedMock,
+  readBackgroundChoice: choiceMock,
 }));
 vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
 vi.mock('@/utils/interactive.js', async (orig) => ({
@@ -76,6 +78,7 @@ describe('proxy analytics resend', () => {
     releaseMock.mockReset().mockResolvedValue([]);
     backgroundDestinationMock.mockReset().mockResolvedValue(null);
     storedMock.mockReset().mockResolvedValue(STORED);
+    choiceMock.mockReset().mockResolvedValue({ kind: 'project', value: STORED.value });
     promptMock.mockReset().mockResolvedValue({ confirm: true });
     nonInteractiveMock.mockReset().mockReturnValue(false);
     readStateMock.mockReset().mockResolvedValue({ pid: 1, startedAt: '', port: 1 });
@@ -171,9 +174,23 @@ describe('proxy analytics resend', () => {
   it('no stored destination: says so and names codemie proxy connect', async () => {
     holding(() => TWO);
     storedMock.mockResolvedValue({ kind: 'none' });
+    choiceMock.mockResolvedValue({ kind: 'none' });
     await run();
     expect(said(out)).toContain('No background destination is stored');
     expect(said(out)).toContain('codemie proxy connect');
+  });
+
+  it('the local folder as the background destination and no login: says so and releases nothing, naming no proxy connect or sign-in', async () => {
+    holding(() => TWO);
+    choiceMock.mockResolvedValue({ kind: 'local-folder' });
+    storedMock.mockResolvedValue({ kind: 'none' });
+    identityMock.mockResolvedValue(null);
+    await run(['--yes']);
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(said(out)).toBe('The background destination is the local folder: the background proxy sends nothing to a CodeMie project. Nothing was released.');
+    const shown = said(out) + said(err) + said(stderr);
+    for (const step of ['codemie proxy connect', 'codemie profile login', 'Sign in']) expect(shown).not.toContain(step);
+    expect(releaseMock.mock.calls).toEqual([]);
   });
 
   it('with no stored destination the segment of the background destination lookup is still walked (as in 0.17.5)', async () => {
@@ -182,6 +199,7 @@ describe('proxy analytics resend', () => {
     const login = await identityOf(signedIn);
     identityMock.mockResolvedValue(login);
     storedMock.mockResolvedValue({ kind: 'none' });
+    choiceMock.mockResolvedValue({ kind: 'none' });
     backgroundDestinationMock.mockResolvedValue(signedIn);
     holding(() => TWO);
     nonInteractiveMock.mockReturnValue(true);
@@ -273,6 +291,7 @@ describe('proxy analytics resend', () => {
     // The legacy destination: built from the recorded profile, with that profile's login.
     readStateMock.mockResolvedValue(null);
     storedMock.mockResolvedValue({ kind: 'none' });
+    choiceMock.mockResolvedValue({ kind: 'none' });
     backgroundDestinationMock.mockResolvedValue(SIGNED_IN);
     identityMock.mockResolvedValue(await identityOf(SIGNED_IN));
     holding(() => [{ sessionId: 's1', reason: HELD, outcome: 'released' }]);

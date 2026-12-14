@@ -4,6 +4,52 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- On a machine with the local folder, `codemie proxy doctor`, `codemie doctor` and `codemie proxy status` count the sessions of the lookback in one row (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`) in place of one row per session, in `proxy doctor --json` too; `proxy doctor --verbose` adds the rows per session and `codemie proxy analytics status` keeps its list; when a part of the local sessions cannot be read (the sync settings, a target's last-sent marker, the local spool or the move markers), `codemie proxy analytics status` fails with that error and exits 1, and `--json` prints no document (until now an unreadable settings file, marker or spool listing read as empty)
+- When the sync email changes, `codemie analytics sync run` logs `warn sync email changed from <old> to <new>: …` and `codemie analytics sync status` prints the same sentence until a run delivers under the new email; the sessions of the lookback go out under the new email
+
+### Fixed
+
+- On a machine with the local folder, a repeated or late Copilot CLI session end is no longer stored a second time and adds no summary, and the usage rows and summary rebuilt from the folder carry the session id and the developer's identity
+- On a machine with the local folder, Copilot CLI and Copilot Chat no longer block a prompt or a tool call when the local proxy does not take the event: the event is dropped with one line in the CodeMie log; the block texts of an internal error name the log file and `codemie proxy doctor`, and `codemie proxy doctor` reports a local proxy that failed to start, with its reason and log, while hooks wait 30 s before starting it again
+- `codemie analytics` and `codemie analytics sync run` no longer read a `~/.codemie/sessions` that cannot be listed as empty: `codemie analytics` fails with the error, and the run's line is `fail export JSON report not built …` with the marker kept and exit 1
+
+## [0.17.8] - 2026-12-11
+
+### Added
+
+- A team with no CodeMie backend can gather the proxy's analytics with no login: `codemie analytics sync install` makes the local folder the destination of the machine's background proxy when it sets up at least one of Claude Code, Copilot CLI and Copilot Chat, a local proxy stores finished sessions under `~/.codemie/analytics/sessions/` as OTLP JSON lines, and the daily job delivers them as `codemie-analytics-<email slug>-<8 hex>-<UTC date>.otlp.jsonl.gz` — in parts of at most 50 MB — beside the JSON report. A CodeMie profile on the machine is no obstacle, and a launcher on a CodeMie profile goes on sending to its project ([docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#the-local-folder))
+- `codemie analytics sync install` asks in a terminal before the local folder replaces a CodeMie project the background proxy already sends to; `codemie proxy connect`, and `codemie proxy start | restart --profile`, ask before a project replaces the local folder (`--yes` answers yes)
+- `codemie proxy status`, `codemie proxy doctor` and `codemie proxy analytics status` show the local folder: the stored sessions, the scheduled job, the last delivery per target, one line per session, and a hook or a job whose recorded Node or script is gone; `codemie analytics sync status` prints the mode and the sync email, and `codemie doctor` says when a machine with no CLI profile sends to the local folder
+- `codemie proxy connect` offers to create an SSO profile when the machine has none, and takes the project of a profile that lives in a repository's config
+- On a machine with the local folder the scheduled job and the Copilot hooks record the `node` that `PATH` names when it is the Node the CLI runs on and its folder is not a link — a Homebrew upgrade of Node does not stop them — else the binary the CLI runs on
+
+### Changed
+
+- The JSON report `codemie analytics sync run` delivers is named `codemie-analytics-<email slug>-<8 hex>-<UTC date>.report.json`: the eight hex digits tell a developer's machines apart, so two machines of one developer, or two emails that give one slug, no longer write one report over the other. A reader that matches the earlier name must accept the new one
+- `codemie proxy connect` stops and saves nothing when the request that checks project access fails; an answer with no project lists still goes on with a notice
+- The CLI no longer downloads LiteLLM prices at run time, neither in the proxy daemon nor in `codemie analytics`: the prices bundled with the package are the only source, and a new price list arrives with a new release. The statusline prices every model, not only Claude, from the same bundled list
+
+### Fixed
+
+- One broken session record no longer stops `codemie analytics --export json` and the daily delivery: it is left out, the other sessions are delivered, and the run's log line names the file
+- An installation id file that cannot be read is no longer replaced by a new id, and a run whose id is empty or unreadable fails with the file's path instead of delivering under a name built without it
+- With a background destination saved, a stopped proxy is started again by the next hook after the profile the last connect recorded was deleted
+- `codemie proxy doctor` and `codemie proxy analytics status` name a Claude Code hook whose recorded command is gone, with the command to run
+- `codemie analytics sync uninstall` finds the scheduled job by its command when the sync settings are lost, whatever the job's name, and its summary names what it removed: each job, the settings, or that no job was found
+- `codemie analytics sync uninstall` no longer reports a scheduled job as removed when the OS refused to stop it: the summary names the job as not removed with the OS's message and the command exits 1; only the names of the jobs left or not checked stay in the sync settings file, so running the uninstall again finds them, and `codemie analytics sync install` over such a job stops and asks to run the uninstall again
+- `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
+- `npm install -g @codemieai/code` no longer prints `ERESOLVE overriding peer dependency` warnings for `quickjs-wasi`, and the PAC (system proxy auto-config) evaluation runs on the `quickjs-wasi` version `pac-resolver` asks for
+
+## [0.17.7] - 2026-12-09
+
+### Fixed
+
+- A request that carries tool history (Anthropic `tool_use`/`tool_result` blocks, OpenAI Chat tool messages or OpenAI Responses function calls) but no `tools` no longer fails on providers that reject it, such as Bedrock Converse: the proxy adds one inert placeholder tool and drops any `tool_choice` that would force a tool call. It applies to `codemie-code`, `codemie-claude`, `codemie-opencode`, `codemie-copilot`, Claude Desktop and the VS Code Claude Code extension; requests that already define `tools` are unchanged
+- `codemie assistants update` no longer sends a `null` `headroom_config` read back from an assistant that has none, which newer SDK releases reject
+- `codemie proxy analytics status` and `codemie proxy connect --claude-otlp` tell a VS Code Claude Code extension that is connected from one that is not installed yet, and `connect` leaves VS Code routing alone when VS Code is not installed
+
 ## [0.17.6] - 2026-12-07
 
 ### Added
@@ -50,8 +96,6 @@ All notable changes to this project are documented in this file, following [Keep
 - A session's destination record is written atomically, so an interrupted write no longer leaves a partial record that holds the session for good
 - Undelivered sessions in other destination segments keep their evidence records against eviction, and a running background daemon follows a re-login as another user to that user's segment
 - Closing the profile list at `codemie proxy connect` ends with "No profile was chosen. Nothing was changed."; a chosen profile with no address hints `codemie setup`; a `background-destination.json` with a blank project, environment, owner or login is treated as unreadable
-- `codemie proxy analytics status` on a local-mode machine no longer prints background destination lines from a leftover `background-destination.json`
-- `codemie proxy doctor` and `codemie analytics sync status` keep the local spool's session lines when the analytics folder cannot be read
 
 ### Deprecated
 
