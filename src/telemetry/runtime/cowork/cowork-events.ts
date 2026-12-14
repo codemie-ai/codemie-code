@@ -408,7 +408,11 @@ export function stampCoworkEvent(
   masked['analytics_reduction'] = true;
   // The prompt is reduced from the raw text, before the length cut, like the hook path.
   if (typeof own['prompt_body'] === 'string') {
-    masked['prompt_body'] = boundedText(maskAndBoundFields({ prompt: reducePrompt(stripInjectedContext(own['prompt_body']), { commandName: '' }) })['prompt'], TEXT_FIELD_LIMITS['prompt']);
+    // An empty prompt stays empty, as on the hook path: never the fixed phrase, which the backend would take as a prompt.
+    const typed = stripInjectedContext(own['prompt_body']);
+    masked['prompt_body'] = typed === ''
+      ? ''
+      : boundedText(maskAndBoundFields({ prompt: reducePrompt(typed, { commandName: '' }) })['prompt'], TEXT_FIELD_LIMITS['prompt']);
   }
   const reducedBranch = branch ? (reduceBranch(branch) ?? '') : '';
   masked['git_branch'] = reducedBranch;

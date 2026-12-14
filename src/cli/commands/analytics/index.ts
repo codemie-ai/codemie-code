@@ -353,7 +353,7 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
 
     // Display results
     const { resolveReportPrivacyMode } = await import('./report/redact.js');
-    const privacyMode = await resolveReportPrivacyMode(options);
+    const privacyMode = await resolveReportPrivacyMode(options, process.cwd(), analytics.projects.map((project) => project.projectPath));
     const formatter = new AnalyticsFormatter(options.verbose, privacyMode === 'reduce');
     formatter.displayRoot(analytics);
     formatter.displayProjects(analytics.projects);

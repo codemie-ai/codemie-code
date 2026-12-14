@@ -161,7 +161,8 @@ export function reduceBranch(branch: string | undefined): string | undefined {
   try {
     return reduceBranchUnsafe(branch);
   } catch (err) {
-    logger.debug(`[analytics-reduction] failed to reduce branch: ${err instanceof Error ? err.name : 'UnknownError'}`);
+    // AC15: the failure is logged outside debug mode too (the log file only), without content.
+    logger.warn(`[analytics-reduction] failed to reduce branch: ${err instanceof Error ? err.name : 'UnknownError'}`);
     return FAILED;
   }
 }
@@ -171,7 +172,7 @@ export function reducePrompt(raw: string, opts: ReducePromptOptions = {}): strin
   try {
     return reducePromptUnsafe(raw, opts);
   } catch (err) {
-    logger.debug(`[analytics-reduction] failed to reduce prompt: ${err instanceof Error ? err.name : 'UnknownError'}`);
+    logger.warn(`[analytics-reduction] failed to reduce prompt: ${err instanceof Error ? err.name : 'UnknownError'}`);
     return FAILED;
   }
 }
@@ -247,7 +248,8 @@ export function reduceRecord<T extends Record<string, unknown>>(record: T, keepL
       out[key] = reduceValue(key, record[key], keepList);
     } catch (err) {
       out[key] = FAILED;
-      logger.debug(
+      // AC15: the failure is logged outside debug mode too (the log file only), without content.
+      logger.warn(
         `[analytics-reduction] failed to reduce field "${key}": ${err instanceof Error ? err.name : 'UnknownError'}`
       );
     }

@@ -20,14 +20,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { detectGitBranch, detectGitRemoteRepo } from '@/utils/processes.js';
 import { getDirname } from '@/utils/paths.js';
 import { reduceBranch } from '@/agents/core/analytics-reduction.js';
-import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
+import { isReductionOnForDirectory } from '@/agents/core/reduction-decision.js';
 import { encodeAttributionHeader, rawProjectHeader } from '@/utils/header-value.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 
@@ -179,7 +179,11 @@ async function emit(
       detectGitBranch(session.workingDirectory),
       detectGitRemoteRepo(session.workingDirectory),
     ]);
-    const branch = await branchToSend(rawBranch, session.workingDirectory);
+    // Prompt reduction (EPMCDME-17748): the branch is cut to its ticket keys, and the skill source (a local path or a
+    // repository's organization and name) is not sent, so `skill_id` is the bare slug.
+    const reduced = await isReductionOnForDirectory(session.workingDirectory);
+    const branch = reduced && rawBranch ? reduceBranch(rawBranch) : rawBranch;
+    const sent: PartialAttributes = reduced ? { ...partial, source: undefined } : partial;
 
     const baseBody: Omit<SkillEventBody, 'skill_name' | 'skill_slug' | 'skill_id' | 'agent'> = {
       session_id: session.sessionId,
@@ -193,7 +197,7 @@ async function emit(
       ...(partial.target_agents && partial.target_agents.length > 0 && {
         target_agents: partial.target_agents,
       }),
-      ...(partial.source !== undefined && { source: partial.source }),
+      ...(sent.source !== undefined && { source: sent.source }),
       agent_version: session.agentVersion,
       ...(repository && { repository }),
       ...(branch && { branch }),
@@ -202,7 +206,7 @@ async function emit(
       }),
     };
 
-    const bodies = buildEventBodies(baseBody, partial);
+    const bodies = buildEventBodies(baseBody, sent);
 
     logger.debug('[skills] Emitting skill events', {
       command: session.command,
@@ -261,30 +265,6 @@ function buildEventBodies(
     }
   }
   return bodies;
-}
-
-/**
- * The branch as it is sent: cut to its ticket keys when prompt reduction is on for the working directory (read now,
- * never cached). A directory that is gone has no config to read, so it is reduced when any project opted in.
- */
-async function branchToSend(branch: string | undefined, workingDirectory: string): Promise<string | undefined> {
-  if (!branch) return branch;
-  let reduce: boolean;
-  if (existsSync(workingDirectory)) {
-    let configDirs = [workingDirectory];
-    try {
-      // Lazy: identity-fields pulls in ConfigLoader and the proxy graph
-      const { findAllConfigDirs } = await import('@/agents/core/event-fields/identity-fields.js');
-      configDirs = await findAllConfigDirs(workingDirectory);
-    } catch {
-      // an unreadable directory falls back to the start directory; the global flag still applies
-    }
-    reduce = await isReductionOn({ configDirs });
-  } else {
-    const optedIn = await readOptedInProjects();
-    reduce = (await isReductionOn({ configDirs: [] })) || optedIn === 'unreadable' || optedIn.length > 0;
-  }
-  return reduce ? reduceBranch(branch) : branch;
 }
 
 async function postOne(transport: SkillEventTransport, body: SkillEventBody): Promise<void> {

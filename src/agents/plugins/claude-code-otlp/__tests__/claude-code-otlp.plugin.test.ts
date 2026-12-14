@@ -2089,6 +2089,15 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       expect(forwarded['ticket_mentions']).toEqual([]);
     });
 
+    it('sends an empty prompt body for a prompt that is only injected context, never the fixed phrase', async () => {
+      await plugin.processOtlpEvent(
+        promptEvent('<ide_opened_file>The user opened /repo/ABC-777.ts in the IDE.</ide_opened_file>', { cwd: project, session_id: 'injected-only' }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).toMatchObject({ analytics_reduction: true, prompt_body: '' });
+    });
+
     it('leaves the event without analytics_reduction when the project is not flagged', async () => {
       // Its own session: the reduced session of the test above stays reduced in any folder.
       await plugin.processOtlpEvent(promptEvent('/review-pr !456 secret', { session_id: 'unflagged-session' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });

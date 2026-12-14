@@ -4,8 +4,8 @@
  *
  * Only these string fields leave a reduced event as written. Numbers and booleans always pass; every
  * other field, including one added later, becomes `REDACTED:<FIELD>`. `tool_input`, `tool_response`,
- * `description` and `error` are deliberately absent. `git_branch` is cut by `reduceBranch` before the
- * record reducer runs.
+ * `description` and `error` are deliberately absent. `git_branch` and `branch_dominant` are cut by `reduceBranch`
+ * before the record reducer runs.
  *
  * `tool_use_id`, `prompt_id`, `agent_id` and `fork_agent_id` are opaque runtime ids: they carry no user content and
  * are needed to pair tool start/end and subagent events. `codemie_cli_version` is the client version
@@ -57,9 +57,13 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'stop_reason',
     'scope_kind',
     'scope_name',
+    // The CLI's per-token model rates (`price_meta`) and a subagent's per-model token totals (`usage`): numbers and
+    // model names only, which the backend reads as an object and an array of objects to price and total them.
+    'price_meta',
+    'usage',
     // Session summary: timestamps, model names, and name lists/maps of tools, skills, agents and commands
     // (a kept container keeps scalars and identifier-like strings only). `title`, `compactions` and
-    // `branch_counts` / `branch_dominant` stay redacted.
+    // `branch_counts` stay redacted; `branch_dominant` is cut like `git_branch`.
     'started_at',
     'ended_at',
     'models',
@@ -80,17 +84,24 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'cwd',
     'repo_remote',
     'git_branch',
+    'branch_dominant',
   ]),
 };
 
+/** The branch fields the keep-list keeps on the promise that they were already cut to their ticket keys. */
+const BRANCH_FIELDS = ['git_branch', 'branch_dominant'] as const;
+
 /**
- * Reduce one hook-shaped event: cut `git_branch` first (the keep-list keeps that field on the promise that it
- * was already cut), then apply the keep-list. Every producer of a reduced hook event goes through this, so a
- * caller that only learned "reduced" from a session binding still never sends the full branch. Cutting twice
+ * Reduce one hook-shaped event: cut `git_branch` and `branch_dominant` first (the keep-list keeps them on the promise
+ * that they were already cut), then apply the keep-list. Every producer of a reduced hook event goes through this, so
+ * a caller that only learned "reduced" from a session binding still never sends the full branch. Cutting twice
  * is harmless.
  */
 export function reduceHookEvent<T extends Record<string, unknown>>(event: T): T {
-  const branch = event['git_branch'];
-  const cut = typeof branch === 'string' ? { ...event, git_branch: reduceBranch(branch) } : event;
-  return reduceRecord(cut, HOOK_EVENT_KEEP_LIST);
+  const cut: Record<string, unknown> = { ...event };
+  for (const field of BRANCH_FIELDS) {
+    const branch = cut[field];
+    if (typeof branch === 'string') cut[field] = reduceBranch(branch);
+  }
+  return reduceRecord(cut, HOOK_EVENT_KEEP_LIST) as T;
 }

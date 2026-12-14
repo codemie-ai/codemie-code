@@ -151,6 +151,23 @@ describe('report privacy decisions across projects (CR-012, CR-014)', () => {
     });
   });
 
+  it('reduces the console report when a shown project has its committed flag, though nothing opted in', async () => {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const plain = await mkdtemp(`${tmpdir()}/reduce-plain-`);
+    const flagged = await mkdtemp(`${tmpdir()}/reduce-flagged-`);
+    await mkdir(join(flagged, '.git'));
+    await mkdir(join(flagged, '.codemie'));
+    await writeFile(join(flagged, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+    await withHome(undefined, async () => {
+      const { resolveReportPrivacyMode } = await import('../redact.js');
+      expect(await resolveReportPrivacyMode({}, plain, [plain])).toBeUndefined();
+      expect(await resolveReportPrivacyMode({}, plain, [plain, flagged])).toBe('reduce');
+      expect(await resolveReportPrivacyMode({ unreduced: true }, plain, [flagged])).toBeUndefined();
+    });
+  });
+
   it('reduces a session whose project directory no longer exists when a project opted in', async () => {
     await withHome(['/work/other-project'], async () => {
       const { redactPayloadPerSession } = await import('../redact.js');

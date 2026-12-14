@@ -15,6 +15,9 @@ export const LOCAL_COMMAND_CAVEAT_PREFIX = 'Caveat: The messages below were gene
 /** The `/clear` command as Claude Code records it. Reduction-only marker. */
 export const CLEAR_COMMAND_PREFIX = '<command-name>/clear</command-name>';
 
+/** The `/resume` command as Claude Code records it; the backend's first-prompt filter skips it like `/clear`. Reduction-only marker. */
+export const RESUME_COMMAND_PREFIX = '<command-name>/resume</command-name>';
+
 /** Starts of an auto prompt: the tool injects it when a background task finishes or a message arrives. */
 export const AUTO_PROMPT_SOURCES: ReadonlyArray<readonly [prefix: string, source: PromptSource]> = [
   ['<task-notification>', 'task_notification'],
@@ -22,7 +25,7 @@ export const AUTO_PROMPT_SOURCES: ReadonlyArray<readonly [prefix: string, source
 ];
 
 /**
- * Markers reduction recognizes: the auto prompts above plus the injected non-prompts (session continuation, local-command caveat, `/clear`),
+ * Markers reduction recognizes: the auto prompts above plus the injected non-prompts (session continuation, local-command caveat, `/clear`, `/resume`),
  * which the backend's first-prompt filter skips only while they stay recognizable.
  * Kept apart from AUTO_PROMPT_SOURCES so `prompt_source` and session signals are unchanged with reduction off.
  */
@@ -31,6 +34,7 @@ export const REDUCTION_AUTO_MARKERS: readonly string[] = [
   SESSION_CONTINUATION_PREFIX,
   LOCAL_COMMAND_CAVEAT_PREFIX,
   CLEAR_COMMAND_PREFIX,
+  RESUME_COMMAND_PREFIX,
 ];
 
 /** The leading marker of an auto prompt for reduction (its fixed prefix), `undefined` for a prompt the user wrote. */

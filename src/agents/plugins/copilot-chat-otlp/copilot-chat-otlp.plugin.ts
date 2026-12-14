@@ -129,7 +129,8 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
   /** Copilot Chat has no slash command: only auto markers and ticket and MR refs are kept. */
   protected override reducePromptBody(hookEvent: Record<string, unknown>): string {
     const prompt = hookEvent['prompt'];
-    return typeof prompt === 'string' ? reducePrompt(prompt, { commandName: '' }) : '';
+    // No prompt is no prompt body, as in the base class: never the fixed phrase, which the backend would take as one.
+    return typeof prompt === 'string' && prompt !== '' ? reducePrompt(prompt, { commandName: '' }) : '';
   }
 
   protected resolveEventType(event: Record<string, unknown>): string {

@@ -373,11 +373,13 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   /** Reads the typed text, without the context Claude Code injects, like the other prompt-derived fields. */
   protected override reducePromptBody(hookEvent: Record<string, unknown>): string {
     const prompt = hookEvent['prompt'];
-    if (typeof prompt !== 'string') {
+    // No prompt is no prompt body, as in the base class: never the fixed phrase, which the backend would take as one.
+    const typed = typeof prompt === 'string' ? stripInjectedContext(prompt) : '';
+    if (typed === '') {
       return '';
     }
     const command = hookEvent['command_name'];
-    return reducePrompt(stripInjectedContext(prompt), {
+    return reducePrompt(typed, {
       commandName: typeof command === 'string' ? command : undefined,
       sessionId: String(hookEvent['session_id'] ?? ''),
     });

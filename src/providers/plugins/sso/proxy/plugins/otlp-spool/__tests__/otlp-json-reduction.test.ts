@@ -73,4 +73,15 @@ describe('native attributes keep the ids the backend joins on', () => {
     expect(out).not.toContain('REDACTED:PROMPT.ID');
     expect(out).not.toContain('private text');
   });
+
+  it('keeps the compaction source, speed, trigger and subagent id the backend reads', () => {
+    const attr = (key: string, v: string) => ({ key, value: { stringValue: v } });
+    const out = reduceOtlpJsonRecord(JSON.stringify({
+      logRecords: [{ attributes: [
+        attr('query_source_safe', 'compact'), attr('speed', 'fast'), attr('trigger', 'auto'), attr('agent_id', 'a1b2c3'),
+      ] }],
+    })) as string;
+    for (const kept of ['"compact"', '"fast"', '"auto"', '"a1b2c3"']) expect(out).toContain(kept);
+    expect(out).not.toContain('REDACTED');
+  });
 });

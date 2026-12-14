@@ -253,6 +253,26 @@ describe('skill events emitter (transport behavior)', () => {
     expect(JSON.parse(init.body).branch).toBe('EPMCDME-1');
   });
 
+  it('sends no skill source and a bare-slug skill_id when prompt reduction is on (AC10)', async () => {
+    mockConfigLoad.mockResolvedValue({ codeMieUrl: 'https://codemie.lab.epam.com' });
+    mockGetStoredCredentials.mockResolvedValue({
+      cookies: { session: 'abc' },
+      apiUrl: 'https://codemie.lab.epam.com/code-assistant-api',
+    });
+    mockIsReductionOn.mockResolvedValue(true);
+
+    const { startSkillMetric, emitStarted } = await importMetrics();
+    const session = await startSkillMetric('add');
+    await emitStarted(session, { scope: 'global', source: 'acme-bank/private-skills', skill_names: ['Ledger Review'] });
+
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const body = JSON.parse(init.body);
+    expect(body.source).toBeUndefined();
+    expect(body.skill_id).toBe('ledger-review');
+    expect(body.skill_name).toBe('Ledger Review');
+    expect(init.body).not.toContain('acme-bank');
+  });
+
   it('percent-encodes non-Latin-1 repository header', async () => {
     mockDetectGitRemote.mockResolvedValue('clients/репо-тест');
     mockConfigLoad.mockResolvedValue({ codeMieUrl: 'https://codemie.lab.epam.com' });

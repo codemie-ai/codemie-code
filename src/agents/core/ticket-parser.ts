@@ -358,7 +358,7 @@ const ISSUE_URL_RE = /\/(issues|work_items)\/(\d+)(?![A-Za-z0-9_])/g;
 
 /**
  * Ticket refs as written in raw text: Jira-style keys that pass the `extractTicketMentions` filters,
- * then `#24`, `org/repo#24`, `AB#123` and the path and number of an issue URL (`issues/24`). De-duplicated case-insensitively, first spelling wins,
+ * then `#24`, `org/repo#24` (as `repo#24`), `AB#123` and the path and number of an issue URL (`issues/24`). De-duplicated case-insensitively, first spelling wins,
  * capped. Linear in the length of `raw`.
  */
 export function findTicketRefs(raw: string): string[] {
@@ -376,9 +376,11 @@ export function findTicketRefs(raw: string): string[] {
     }
   }
   for (const match of raw.matchAll(HASH_REF_RE)) {
-    const key = match[0].toUpperCase();
+    // `org/repo#24` is kept as `repo#24`: the organization that holds the repository does not leave the machine.
+    const ref = match[0].replace(/^[A-Za-z0-9_-]+\/(?=[A-Za-z0-9_-]+#)/, '');
+    const key = ref.toUpperCase();
     if (!refs.has(key)) {
-      refs.set(key, match[0]);
+      refs.set(key, ref);
     }
   }
   for (const match of raw.matchAll(ISSUE_URL_RE)) {

@@ -64,6 +64,7 @@ import {
 } from './session/stale-session-reconciliation.js';
 import { noticeDeliveryAtExit } from './session/exit-notice.js';
 import { EXIT_NETWORK_BUDGET_MS, START_PASS_EXIT_BUDGET_MS, settleStartPass } from './session/start-pass.js';
+import { branchToSend } from './reduction-decision.js';
 
 const PATH_LOOKUP_TIMEOUT_MS = 5000;
 
@@ -1360,6 +1361,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     try {
       // Build proxy configuration
       const config = this.buildProxyConfig(env);
+      // Model requests carry the branch in `X-CodeMie-Branch`: cut to its ticket keys when the launch folder is reduced.
+      config.branch = await branchToSend(config.branch, process.cwd());
       if (config.analyticsDestination) {
         // The environment of a launch is the analytics API base of the login the proxy forwards with: the sync API URL
         // when the profile sets one, else that login's apiUrl (an ai-run-sso profile sets only CODEMIE_URL).

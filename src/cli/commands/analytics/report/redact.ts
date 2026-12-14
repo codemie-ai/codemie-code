@@ -16,9 +16,8 @@
  */
 
 import { reduceBranch, reducePrompt, reduceRecord } from '@/agents/core/analytics-reduction.js';
-import { existsSync } from 'node:fs';
 import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
-import { findAllConfigDirs } from '@/agents/core/event-fields/identity-fields.js';
+import { isReductionOnForDirectory } from '@/agents/core/reduction-decision.js';
 import type { KeepList } from '@/agents/core/analytics-reduction.js';
 import type { ReportPayload, ReportSessionRecord } from './types.js';
 
@@ -113,14 +112,24 @@ export async function redactPayloadPerSession(
 
 export async function resolveReportPrivacyMode(
   options: { redact?: boolean; unreduced?: boolean },
-  cwd: string = process.cwd()
+  cwd: string = process.cwd(),
+  projectPaths: readonly string[] = []
 ): Promise<ReportPrivacyMode | undefined> {
   // The console report mixes every project's sessions, so the current directory alone must not decide: it is
-  // reduced when this directory's project is on, or when any project on this machine opted in (fail closed).
-  if (!options.unreduced && ((await isReportReductionOn(cwd)) || (await anyProjectOptedIn()))) {
+  // reduced when this directory's project is on, when any project on this machine opted in (fail closed), or when
+  // any shown project is reduced by its own config, as `--output` decides per session (a committed project flag is
+  // not on the opted-in list of a developer who never ran setup).
+  if (!options.unreduced && ((await isReportReductionOn(cwd)) || (await anyProjectOptedIn()) || (await anyProjectReduced(projectPaths)))) {
     return 'reduce';
   }
   return options.redact ? 'redact' : undefined;
+}
+
+async function anyProjectReduced(projectPaths: readonly string[]): Promise<boolean> {
+  for (const projectPath of new Set(projectPaths)) {
+    if (projectPath && (await isReportReductionOn(projectPath))) return true;
+  }
+  return false;
 }
 
 /** Whether any project opted in; an unreadable list counts as yes. */
@@ -130,16 +139,6 @@ async function anyProjectOptedIn(): Promise<boolean> {
 }
 
 export async function isReportReductionOn(cwd: string = process.cwd()): Promise<boolean> {
-  // A session whose project directory is gone (moved or deleted) has no config to read: it is reduced when any
-  // project opted in, never sent unreduced by default.
-  if (!existsSync(cwd)) {
-    return (await isReductionOn({ configDirs: [] })) || (await anyProjectOptedIn());
-  }
-  let configDirs = [cwd];
-  try {
-    configDirs = await findAllConfigDirs(cwd);
-  } catch {
-    // an unreadable directory falls back to the start directory; the global flag still applies
-  }
-  return isReductionOn({ configDirs });
+  // A session whose project directory is gone has no config to read: it is reduced when any project opted in.
+  return isReductionOnForDirectory(cwd);
 }
