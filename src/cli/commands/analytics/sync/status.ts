@@ -28,6 +28,7 @@ import { loadSyncSettings } from './config-store.js';
 import { lookbackText, webhookHost } from './format.js';
 import { readMarker, readSyncEmailMarker, sameSyncEmail, syncEmailChangeSentence, type SyncEmailMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
+import { reductionStatusText } from './reduction-status.js';
 import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
 import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
@@ -50,6 +51,8 @@ export interface StatusDeps {
    * read) — status never fails over a missing/unreadable log; it just reports "never". */
   readLog(): Promise<string | null>;
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
+  /** The `Prompt reduction:` text (`./reduction-status.ts`); never throws. */
+  reductionStatus(): Promise<string>;
   /** The email marker; `null` when there is none or it does not read. */
   readEmailMarker(): Promise<SyncEmailMarker | null>;
   /** The sync email the next run would deliver under; throws when none resolves. */
@@ -252,6 +255,7 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   deps.print(`  Run time:              ${settings.at} local`);
   deps.print(`  Lookback window:       ${lookbackText(settings)}`);
   deps.print(`  Include external:      ${settings.includeExternal}`);
+  deps.print(`  Prompt reduction:      ${await deps.reductionStatus()}`);
 
   await printTargets(deps, settings, log, now);
 
@@ -288,6 +292,7 @@ export function createRealStatusDeps(): StatusDeps {
     readSettingsRaw: () => readSyncSettingsRaw(),
     readLog: readSyncLog,
     readMarker: (target: TargetId, now: Date) => readMarker(now, target === 'git' ? gitMarkerPath() : undefined),
+    reductionStatus: reductionStatusText,
     readEmailMarker: () => readSyncEmailMarker(),
     resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
     now: () => new Date(),
