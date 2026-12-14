@@ -1082,10 +1082,14 @@ without a terminal it uses the default. The name is saved as `taskName` in
 exists and does not run the CodeMie CLI (the default name included), install warns
 that it will be deleted and overwritten: it asks `y/N` (default No) when you typed the name
 at the prompt, and otherwise refuses unless `--force` is given. Ownership is decided by what
-the job runs, not by its name: CLI jobs under the chosen, saved or default name are replaced,
-and any other foreign job is kept with a notice. `status` prints the resolved
+the job runs, not by its name: CLI jobs of this CodeMie home under the chosen, saved or default
+name are replaced, and any other job is kept with a notice. An install over a job the last
+uninstall could not remove stops, names it with the OS's message, keeps its name and asks to
+run the uninstall again; any other old job the OS refuses to remove is named in a warning and
+the install goes on. `status` prints the resolved
 name as `OS job name`; `uninstall` and `status` resolve it from saved settings (an unreadable
-file is reported, not guessed). `bootstrap` asks for an optional name and prints `--task-name`
+file is reported, not guessed; a file holding only the job names, left by a refused uninstall,
+reads as not installed). `bootstrap` asks for an optional name and prints `--task-name`
 in the install command. Manual `launchctl`/`systemctl`/`schtasks` commands must use the
 resolved name.
 
@@ -1096,16 +1100,22 @@ output says the collector's clone folder, `~/.codemie/codemie-onboarding`, can b
 install under a custom `--task-name` leaves the collector's job running, and both jobs deliver.
 
 **State** (under `~/.codemie`, via `getCodemiePath()`): settings at `analytics-sync.json`
-(mode `600`), the last-sent marker at `analytics-last-sent`, and the run log at
+(mode `600`; after a refused uninstall it holds only the names of the jobs left or not checked), the last-sent marker at `analytics-last-sent`, and the run log at
 `logs/analytics-sync.log`.
 
 **`status`** reports enabled/disabled (whether the OS job is actually registered), the run
 time, lookback, policy, the webhook host, the last run's time and outcome (parsed from the
 log), and the last successful send (the marker) — or "not installed"/"never" where nothing
-has run yet. **`uninstall`** removes the OS job and the settings file; the last-sent marker
-and the run log are kept. The job is removed only when it runs the CodeMie CLI: a task under
-the saved or default name that runs something else is kept (an unreadable one too, unless the
-settings file names it), and the settings file is still removed.
+has run yet. **`uninstall`** removes the OS job and the settings file. The job is removed only
+when it runs the CodeMie CLI for this CodeMie home: a task under the saved or default name that
+does not is kept (an unreadable one too, unless the settings file names it), and the settings
+file is still removed. When the OS refuses to
+stop the job, it names it with the OS's message and exits 1, and the job still runs until it is
+removed; a job whose presence could not be checked is named as possibly still registered, with
+its reason, and alone leaves exit 0. The settings file keeps only the names of both kinds of job
+for a retry; when the names cannot be written, the settings are removed as before and the summary says the names
+could not be kept, exit 1 (when they cannot be removed either, they stay and the summary says so, exit 1). The
+last-sent marker and the run log are kept.
 
 See [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync) for the
 full per-platform scheduler detail, the run log line format, and the delivery contract.

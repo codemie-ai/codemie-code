@@ -387,9 +387,11 @@ treats it as a foreign job. The checks run before any existing job is removed, s
 leaves everything as it was.
 
 A job runs the CodeMie CLI when its entry script is `codemie.js` and its arguments are a
-scheduled `analytics sync run`. Install and uninstall use this same rule. On Windows the task
-is read through `schtasks /Query /XML`, which writes only characters of the console code page.
-A task whose command holds any other character, such as a profile folder like `C:\Users\René`,
+scheduled `analytics sync run`. A job that names another `CODEMIE_HOME` is that home's, not
+yours: it is kept, with the notice `Kept existing task "<name>": it is the sync job of another
+CodeMie home.` Install, uninstall and `sync status` use this same rule. On Windows the task is
+read through `schtasks /Query /XML`, which writes only characters of the console code page. A
+task whose command holds any other character, such as a profile folder like `C:\Users\René`,
 cannot be read, and it counts as CodeMie's only when the settings file names it.
 
 Before it asks, install tries to save the foreign task, so that it can put the task back if the
@@ -407,11 +409,23 @@ says so. A task that could not be saved, or that Windows will not import again (
 tied to a stored account or password), is lost then, and install prints that it was removed
 and could not be restored. A refusal changes nothing.
 
+An install over a job the last uninstall could not remove stops, names it with the OS's
+message, keeps its name and asks to run the uninstall again
+(`Install failed: the OS job <name> could not be removed (<message>); run
+\`codemie analytics sync uninstall\` again`), exit 1. When the job's presence cannot be checked,
+the line reads `could not be removed or checked` instead.
+
+When the OS refuses to remove any other old job, for example a Windows task created from an
+administrator terminal, the install goes on and prints `Warning: the OS job <name> could not be
+removed (<message>) and may keep running.` with the command that removes it by hand.
+
 Reinstalling under a new name replaces the CLI's old job (and its default-name job), so one CLI
-job remains; a kept foreign job stays where it is. `sync uninstall` removes the job under the saved
-name only when it runs the CodeMie CLI (see Uninstall). `sync uninstall` and `sync status` resolve the name from the saved
-settings; if the settings file can't be read, they report that instead of guessing a name.
-`sync status` prints the resolved name on an `OS job name` line.
+job remains; a kept foreign job stays where it is. `sync uninstall` removes the job under the
+saved name only when it runs the CodeMie CLI (see Uninstall). `sync uninstall` and `sync status`
+resolve the name from the saved settings; if the settings file can't be read, they report that
+instead of guessing a name. `sync status` prints the resolved name on an `OS job name` line. A
+settings file that holds only the job names, left by an uninstall the OS refused, reads as not
+installed: `sync status` names the left job, and the way out is running the uninstall again.
 
 ### See what it is doing
 
@@ -422,7 +436,9 @@ codemie analytics sync status
 It shows whether the OS job is actually registered and enabled, the run time, lookback,
 policy, the webhook host (signature masked), the git target, the last run's outcome, and
 the last successful send. "disabled" means the job was removed outside the CLI; run install
-again.
+again. "not installed" with `The OS job <name> was left by an uninstall the OS refused` means
+the job is still registered, and `The OS job <name> could not be checked and may still be
+registered` that its presence cannot be told; either way, run `codemie analytics sync uninstall` again.
 
 On a machine with the local folder it also prints `Mode: local — …`, the sync email, and a
 line when the scheduled job points at a Node or a script that is gone. `codemie proxy doctor`,
@@ -463,9 +479,20 @@ to run twice.
 
 The job under the saved (or default) name is removed only when it is CodeMie's, decided the way
 install decides it: by what the task runs, not by its name. A task under that name that runs
-something else is kept, with one line saying it is not a CodeMie job; the settings file and
+something else, or the sync of another CodeMie home, is kept, with one line saying so; the settings file and
 working copy are still removed. A task whose definition cannot be read is removed only when the
 settings file names it; otherwise it is kept and the command to remove it by hand is printed.
+
+When the OS refuses to stop the job, the uninstall names it with the OS's message
+(`launchctl: <message>`) and exits 1. How long the job keeps running depends on the OS: on macOS
+until logout (or, when its plist could not be removed, again at every login), on Linux until the
+user's systemd stops (with linger, until reboot), on Windows until the uninstall removes it. A job
+whose presence could not be checked is named as possibly still registered, with its reason;
+alone it leaves exit 0. Either way the settings are removed but the file keeps the names of
+those jobs, so running the uninstall again finds them. When the names cannot be written, the
+settings are removed as before and the summary says the names could not be kept, exit 1; when
+the settings cannot be removed either, the summary says so, the settings stay and the job keeps
+running with them until it is removed, exit 1.
 
 On a machine with the local folder it also stops the local proxy, removes the local-folder
 record, removes CodeMie's hooks and telemetry settings from every client that holds them
@@ -477,7 +504,9 @@ Copilot Chat, the Copilot connector config for Copilot Chat and Copilot CLI — 
 cannot be read stops the uninstall before anything is removed; mend the file it names and run
 the uninstall again. So does a sync settings file that does not parse — mend it, or run
 `sync install` again (with `--force` when the job has a name of its own). When the settings file is simply gone, the uninstall still finds the job by its
-command.
+command. After a refused removal the job is found by the name kept in `analytics-sync.json`;
+with that file deleted, only a job under the platform's default name is found (on Windows, any
+job by its command).
 
 What stays:
 
@@ -728,7 +757,7 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 
 | Path | Written by | Holds |
 | --- | --- | --- |
-| `analytics-sync.json` | `sync install` | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only) (mode 600) |
+| `analytics-sync.json` | `sync install`; `sync uninstall` when the OS refused to remove a job | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only) (mode 600); after a refused uninstall, `taskName` / `taskNames` alone — the names of the jobs left or not checked |
 | `analytics-last-sent` | each successful webhook delivery | the time of the last confirmed send |
 | `analytics-last-sent-git` | each successful git delivery | the same, for the git target |
 | `analytics-sync-repo/` | each git delivery | a shallow working copy of the team repository |

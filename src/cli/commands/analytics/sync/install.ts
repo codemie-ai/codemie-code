@@ -25,25 +25,19 @@ import { existsSync } from 'fs';
 import { rm } from 'fs/promises';
 
 import { ConfigLoader } from '@/utils/config.js';
-import { SyncGitError } from '@/utils/errors.js';
+import { SyncGitError, SyncSchedulerRegisterError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import {
-  DEFAULT_AT,
-  deleteSyncSettings,
-  readSyncSettingsRaw,
-  restoreSyncSettingsRaw,
-  validateAt,
-  validateInstallOptions,
-  writeSyncSettings
-} from './config-store.js';
+import { deleteSyncSettings, validateInstallOptions, writeSyncSettings } from './config-store.js';
 import { EMAIL_REGEX, realIdentityDeps, resolveSyncIdentity } from './identity.js';
-import { errorMessage } from './redact.js';
+import { restorePreviousInstall, sameClassification, snapshotPreviousInstall } from './install-previous.js';
+import type { PreviousInstall, ReplaceState } from './install-previous.js';
+import { errorMessage, firstReasonLine } from './redact.js';
+import { readSyncSettingsRaw, restoreSyncSettingsRaw } from './settings-raw.js';
 import {
   createRealSchedulerDeps,
   createScheduler,
   defaultSchedulerName,
-  candidateNames,
   manualRemoveCommand,
   resolveJobCommand,
   resolveSchedulerName,
@@ -52,8 +46,7 @@ import {
   validateSchedulerName
 } from './scheduler/index.js';
 import type { JobCommand, RegisterResult, SavedJobDefinition, Scheduler } from './scheduler/index.js';
-import { classifyScheduler, recordedCliName } from './scheduler/ownership.js';
-import type { JobClass } from './scheduler/ownership.js';
+import { keptJobNotice } from './scheduler/ownership.js';
 import {
   installLocalFolder,
   realLocalFolderDeps,
@@ -189,193 +182,31 @@ async function testGitTarget(deps: InstallDeps, settings: SyncSettings, email: s
   }
 }
 
-/** A candidate job that was enabled before install: its name and the run time it had. */
-interface PreviousJob {
-  name: string;
-  at: string;
-}
-
-/** A foreign candidate install leaves alone, and whether what it runs could be read. */
-interface KeptJob {
-  name: string;
-  readable: boolean;
-}
-
-/** What `install` is about to replace: the settings file as stored and the candidate jobs found. */
-interface PreviousInstall {
-  settingsRaw: string | null;
-  /** The classification of the chosen name. */
-  chosen: JobClass;
-  /** Every CLI candidate (the chosen name included) — the only names install may unregister. */
-  remove: string[];
-  /** The `remove` entries that were enabled — the only jobs a rollback registers again. */
-  jobs: PreviousJob[];
-  /** The non-chosen foreign candidates: kept untouched. */
-  kept: KeptJob[];
-}
-
-/** The saved name in the stored settings, or `undefined` when absent, invalid or unreadable
- * (then it is not a candidate, so no path is built from a bad value). */
-function previousTaskName(settingsRaw: string | null): string | undefined {
-  try {
-    const taskName = (JSON.parse(settingsRaw ?? '{}') as { taskName?: unknown }).taskName;
-    return typeof taskName === 'string' ? validateSchedulerName(taskName) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Classifies every candidate once and works out what install removes, what a rollback
- * registers again and what is kept. Never throws: a failed probe counts as unknown/unreadable. */
-async function snapshotPreviousInstall(deps: InstallDeps, chosenName: string): Promise<PreviousInstall> {
-  const platform = process.platform;
-  const settingsRaw = await deps.readSettingsRaw().catch(() => null);
-  const at = previousRunTime(settingsRaw);
-  const recorded = recordedCliName(settingsRaw, platform);
-  const names = candidateNames(chosenName, previousTaskName(settingsRaw), platform);
-
-  let chosen: JobClass = 'absent';
-  const remove: string[] = [];
-  const jobs: PreviousJob[] = [];
-  const kept: KeptJob[] = [];
-  for (const name of names) {
-    const scheduler = deps.schedulerFor(name);
-    const hasRecord = recorded !== undefined && sameSchedulerName(recorded, name, platform);
-    const jobClass = await classifyScheduler(scheduler, hasRecord);
-
-    if (sameSchedulerName(name, chosenName, platform)) {
-      chosen = jobClass;
-    }
-    if (jobClass === 'cli') {
-      remove.push(name);
-      if ((await scheduler.query().catch(() => 'disabled' as const)) === 'enabled') {
-        jobs.push({ name, at });
-      }
-    } else if (jobClass !== 'absent' && !sameSchedulerName(name, chosenName, platform)) {
-      kept.push({ name, readable: jobClass === 'foreign-readable' });
-    }
-  }
-  return { settingsRaw, chosen, remove, jobs, kept };
-}
-
-/** Whether two snapshots agree on what install acts on: the chosen job's class and the jobs it removes. */
-function sameClassification(a: PreviousInstall, b: PreviousInstall): boolean {
-  return a.chosen === b.chosen && a.remove.join('\n') === b.remove.join('\n');
-}
-
-function previousRunTime(settingsRaw: string | null): string {
-  try {
-    const at = (JSON.parse(settingsRaw ?? '{}') as { at?: unknown }).at;
-    return validateAt(typeof at === 'string' ? at : undefined);
-  } catch {
-    return DEFAULT_AT;
-  }
-}
-
-/** What a rollback needs to know about the name install was registering. */
-interface ReplaceState {
-  newName: string;
-  /** Whether a foreign task under `newName` was confirmed for overwrite. */
-  foreignConfirmed: boolean;
-  /** The copy of that foreign task, or `null` when there is none. */
-  overwritten: SavedJobDefinition | null;
-  /** Whether `register` was reached. Until then a foreign task under `newName` is untouched:
-   * only `previous.remove` (CLI jobs) is unregistered before it. */
-  registerStarted: boolean;
-}
-
-/** Undoes a `register` that was reached: removes what it left under the new name and puts back
- * the foreign task it replaced, when there is a copy. `register` can fail before it removes the
- * old job (writing the task XML or making directories), so a confirmed foreign task that still
- * reads as foreign was never replaced and is left as it is. */
-async function undoRegister(deps: InstallDeps, state: ReplaceState): Promise<void> {
-  const { newName, overwritten } = state;
-  if (state.foreignConfirmed && (await classifyScheduler(deps.schedulerFor(newName), false)) === 'foreign-readable') {
-    deps.print(`The task "${newName}" was not changed.`);
-    return;
-  }
-  await deps.schedulerFor(newName).unregister().catch(() => undefined);
-
-  if (overwritten !== null) {
-    try {
-      await deps.schedulerFor(newName).restoreDefinition(overwritten);
-      deps.print(`The task "${newName}" you chose to overwrite was restored.`);
-    } catch (err) {
-      deps.print(`The task "${newName}" you chose to overwrite could not be restored: ${errorMessage(err)}`);
-    }
-  } else if (state.foreignConfirmed) {
-    deps.print(`The task "${newName}" you chose to overwrite was removed and could not be restored.`);
-  }
-}
-
-/**
- * After a failed replace, undoes the registration when it was reached, puts back the settings
- * file as stored, and re-registers every CLI job that was enabled before — each under its own
- * name, with its own schedule — then tells the developer which state the machine is in. A
- * failure before `register` leaves the new name alone, so a foreign task the user confirmed
- * overwriting is still there. Foreign jobs that install kept are never in `previous.jobs`, so
- * they are never registered. The jobs are registered as the CLI's own, from the restored
- * settings: a standalone collector's settings are collector-compatible, so its daily delivery
- * carries on.
- */
-async function restorePreviousInstall(
-  deps: InstallDeps,
-  previous: PreviousInstall,
-  cmd: JobCommand,
-  state: ReplaceState
-): Promise<void> {
-  if (state.registerStarted) {
-    await undoRegister(deps, state);
-  } else if (state.foreignConfirmed) {
-    deps.print(`The task "${state.newName}" was not changed.`);
-  }
-
-  if (previous.settingsRaw === null) {
-    await deps.deleteSettings().catch(() => undefined);
-  } else {
-    try {
-      await deps.restoreSettingsRaw(previous.settingsRaw);
-    } catch (err) {
-      deps.print(`Your previous settings could not be restored: ${errorMessage(err)}`);
-      deps.print('Daily delivery is stopped on this machine until install succeeds.');
-      return;
-    }
-  }
-
-  if (previous.jobs.length === 0) {
-    // After an overwrite that was reached the task line above already says what happened.
-    if (previous.settingsRaw !== null) {
-      deps.print('Your previous settings were restored. No daily job was enabled before this install, so none is now.');
-    } else if (!state.foreignConfirmed || !state.registerStarted) {
-      deps.print('Nothing was installed.');
-    }
-    return;
-  }
-
-  let failed = false;
-  for (const job of previous.jobs) {
-    try {
-      await deps.schedulerFor(job.name).register(cmd, job.at);
-    } catch (err) {
-      failed = true;
-      deps.print(`Your previous daily job "${job.name}" could not be registered again: ${errorMessage(err)}`);
-    }
-  }
-
-  if (failed) {
-    deps.print('Your previous settings were restored. Daily delivery may be stopped on this machine until install succeeds.');
-  } else {
-    deps.print(
-      `Your previous settings and daily job${previous.jobs.length > 1 ? 's' : ''} ` +
-        `(${previous.jobs.map((job) => `${job.name} at ${job.at} local`).join(', ')}) were restored; delivery continues as before.`
-    );
-  }
-}
-
 /** A copy of the task under `name`, so a failed install can put it back; `null` when no copy
  * can be made (the definition cannot be read). Never throws. */
 async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<SavedJobDefinition | null> {
   return deps.schedulerFor(name).saveDefinition().catch(() => null);
+}
+
+/**
+ * Unregisters the old job `name`. When the OS refuses: a job a refused uninstall kept throws, so the install stops; any
+ * other one is named with the OS's reason, except under the new name, where `register` replaces it or fails itself.
+ */
+async function removeOldJob(deps: InstallDeps, name: string, previous: PreviousInstall, newName: string): Promise<void> {
+  const scheduler = deps.schedulerFor(name);
+  const result = await scheduler.unregister();
+  if (result.removed) return;
+  const kept = previous.kept.includes(name);
+  if (!kept && sameSchedulerName(name, newName, process.platform)) return;
+  const presence = await scheduler.exists();
+  if (presence === 'absent') return;
+  const shown = firstReasonLine(result.reason);
+  const what = presence === 'unknown' ? 'could not be removed or checked' : 'could not be removed';
+  const failure = `the OS job ${name} ${what}${shown === undefined ? '' : ` (${shown})`}`;
+  if (kept) {
+    throw new SyncSchedulerRegisterError(`${failure}; run \`codemie analytics sync uninstall\` again`, shown);
+  }
+  deps.print(`Warning: ${failure} and may keep running. Remove it by hand: ${manualRemoveCommand(name, process.platform)}`);
 }
 
 /**
@@ -387,6 +218,10 @@ async function saveOverwrittenTask(deps: InstallDeps, name: string): Promise<Sav
  * `previous.remove` is ever unregistered before `register`. `confirmed` is the guard's answer:
  * its copy of the foreign task predates the prompt and the test push, so a fresh one is taken
  * here and the earlier one is the fallback.
+ * Over a name-only file, a kept job not removed that is still there ("could not be removed") or
+ * cannot be checked ("could not be removed or checked") stops the install before the settings are
+ * written; a failure after every kept job was removed deletes the file. Any other old job the OS
+ * refuses to remove does not stop the install: it is named, with the command that removes it.
  */
 async function replaceJob(
   deps: InstallDeps,
@@ -395,13 +230,9 @@ async function replaceJob(
   confirmed: OverwriteDecision,
   cmd: JobCommand
 ): Promise<RegisterResult | null> {
-  for (const job of previous.kept) {
-    deps.print(
-      job.readable
-        ? `Kept existing task "${job.name}": it is not a CodeMie CLI job.`
-        : `Kept existing task "${job.name}": could not read what it runs. If it is CodeMie's, remove it by hand: ` +
-            manualRemoveCommand(job.name, process.platform)
-    );
+  for (const job of previous.foreign) {
+    const notice = keptJobNotice(job.name, job.jobClass, manualRemoveCommand(job.name, process.platform));
+    if (notice !== null) deps.print(notice);
   }
 
   const newName = resolveSchedulerName(settings, process.platform);
@@ -411,12 +242,12 @@ async function replaceJob(
     overwritten: confirmed.foreignConfirmed
       ? ((await saveOverwrittenTask(deps, newName)) ?? confirmed.overwritten)
       : null,
-    registerStarted: false
+    registerStarted: false,
+    keptRemoved: false
   };
   try {
-    for (const name of previous.remove) {
-      await deps.schedulerFor(name).unregister();
-    }
+    for (const name of previous.remove) await removeOldJob(deps, name, previous, newName);
+    state.keptRemoved = previous.kept.length > 0;
     await deps.writeSettings(settings);
     state.registerStarted = true;
     return await deps.schedulerFor(newName).register(cmd, settings.at);
@@ -496,7 +327,7 @@ async function confirmNameAvailable(
   const name = resolveSchedulerName(resolved.settings, process.platform);
   const overwritten = await saveOverwrittenTask(deps, name);
   const warning =
-    previous.chosen === 'foreign-readable'
+    previous.chosen === 'foreign-readable' || previous.chosen === 'other-home'
       ? `The following task already exists and will be deleted and overwritten by this one: ${name}`
       : `Could not check whether a scheduler task named "${name}" already exists; if it does, it will be deleted and overwritten by this one.`;
   deps.print(warning);

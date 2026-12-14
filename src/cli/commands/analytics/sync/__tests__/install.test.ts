@@ -26,7 +26,7 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
   return {
     preflight: vi.fn(async () => {}),
     register: vi.fn(async (): Promise<RegisterResult> => ({})),
-    unregister: vi.fn(async () => false),
+    unregister: vi.fn(async () => ({ removed: false })),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
     saveDefinition: vi.fn(async () => null),
@@ -660,7 +660,7 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
       ...CLI_JOB,
       unregister: vi.fn(async () => {
         calls.push(`unregister:${name}`);
-        return true;
+        return { removed: true };
       }),
       register: vi.fn(async (): Promise<RegisterResult> => {
         calls.push(`register:${name}`);
@@ -754,7 +754,7 @@ describe('runInstall — classifying jobs by what they run', () => {
       ...base,
       unregister: vi.fn(async () => {
         calls.push(`unregister:${name}`);
-        return true;
+        return { removed: true };
       })
     };
   }
@@ -831,6 +831,39 @@ describe('runInstall — classifying jobs by what they run', () => {
 
     expect(code).toBe(0);
     expect(calls).toEqual([`unregister:${DEFAULT_NAME}`]);
+  });
+
+  describe('a sync job and CodeMie homes', () => {
+    const syncOf = (env: Record<string, string>): JobCommand => ({ ...asCommand(CLI_ARGS)!, env });
+    const installCustom = async (name: string, command: JobCommand, raw: string | null): Promise<{ calls: string[]; output: string }> => {
+      const calls: string[] = [];
+      const job = trackUnregister(calls, name, foreignJob(null, { command: vi.fn(async () => command) }));
+      const harness = makeDeps({ schedulerFor: makeNamedSchedulers({ [name]: job }).schedulerFor, readSettingsRaw: async () => raw });
+      vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+      try {
+        expect(await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps)).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return { calls, output: harness.printed.join('\n') };
+    };
+
+    it("keeps another home's job under the default name and says whose it is", async () => {
+      const { calls, output } = await installCustom(DEFAULT_NAME, syncOf({ CODEMIE_HOME: '/homes/b/.codemie' }), recordRaw);
+      expect(calls).toEqual([]);
+      expect(output).toContain(`Kept existing task "${DEFAULT_NAME}": it is the sync job of another CodeMie home.`);
+    });
+
+    it("replaces this home's job", async () => {
+      const { calls } = await installCustom(DEFAULT_NAME, syncOf({ CODEMIE_HOME: '/homes/a/.codemie' }), null);
+      expect(calls).toEqual([`unregister:${DEFAULT_NAME}`]);
+    });
+
+    it('replaces a job that carries no CODEMIE_HOME when the settings of this home name it', async () => {
+      const raw = JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: OLD_CUSTOM_NAME });
+      const { calls } = await installCustom(OLD_CUSTOM_NAME, syncOf({}), raw);
+      expect(calls).toEqual([`unregister:${OLD_CUSTOM_NAME}`]);
+    });
   });
 
   it('keeps an unreadable default when there is no settings record', async () => {
@@ -1309,6 +1342,301 @@ describe('runInstall — restoring an overwritten foreign task', () => {
     const ok = makeNamedSchedulers({ [DEFAULT_NAME]: foreignJob(FOREIGN_ARGS, { saveDefinition: vi.fn(async () => SAVED) }) });
     expect(await runInstall({ ...VALID_OPTS, force: true }, makeDeps({ schedulerFor: ok.schedulerFor }).deps)).toBe(0);
     expect(ok.byName.get(DEFAULT_NAME)!.restoreDefinition).not.toHaveBeenCalled();
+  });
+});
+
+describe('runInstall — over a job a refused uninstall left', () => {
+  const KEPT = 'team-sync';
+  const nameOnlyRaw = JSON.stringify({ taskName: KEPT, taskNames: [KEPT] });
+  const refused = { removed: false, reason: 'Boot-out failed: 5: Input/output error\nmore', command: 'launchctl' };
+  const STOPPED =
+    'Install failed: the OS job team-sync could not be removed (Boot-out failed: 5: Input/output error); run `codemie analytics sync uninstall` again';
+  const STOPPED_UNCHECKED =
+    'Install failed: the OS job team-sync could not be removed or checked (Boot-out failed: 5: Input/output error); run `codemie analytics sync uninstall` again';
+  const KEPT_AGAIN = "The sync settings file keeps the job's name again; run `codemie analytics sync uninstall` to remove the job.";
+  const failingRegister = (): Partial<Scheduler> => ({
+    register: vi.fn(async () => {
+      throw new Error('launchctl bootstrap failed: boom');
+    })
+  });
+
+  it('a kept job the OS refuses again: stops before the settings are written, names it, puts the file back, exit 1', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+    expect(harness.printed).toContain(STOPPED);
+    expect(harness.printed).toContain(KEPT_AGAIN);
+    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+    expect(byName.get(KEPT)?.register).not.toHaveBeenCalled();
+  });
+
+  it('a kept job removed: the install as usual', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [KEPT]: { unregister: vi.fn(async () => ({ removed: true })) } });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect(byName.get(KEPT)?.unregister).toHaveBeenCalledTimes(1);
+    expect(harness.writeSettings).toHaveBeenCalledTimes(1);
+    expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('a kept job removed whose query answers enabled and a register that fails: the file deleted, nothing re-registered', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [KEPT]: { query: vi.fn(async () => 'enabled' as const), unregister: vi.fn(async () => ({ removed: true })) },
+      [DEFAULT_NAME]: {
+        register: vi.fn(async () => {
+          throw new Error('launchctl bootstrap failed: boom');
+        })
+      }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.deleteSettings).toHaveBeenCalled();
+    expect(harness.restoreSettingsRaw).not.toHaveBeenCalledWith(nameOnlyRaw);
+    expect(harness.printed).not.toContain(KEPT_AGAIN);
+    expect(harness.printed.join('\n')).not.toContain('No daily job was enabled before this install');
+    expect(byName.get(KEPT)?.register).not.toHaveBeenCalled();
+  });
+
+  it('a kept job the OS refuses whose presence cannot be checked: stops before the settings are written, the file back, exit 1', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'unknown' as const) }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+    expect(harness.printed).toContain(STOPPED_UNCHECKED);
+    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+  });
+
+  it('a kept job refused and then gone, and a register that fails: counted as removed, the file deleted, exit 1', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'absent' as const) },
+      [DEFAULT_NAME]: failingRegister()
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.deleteSettings).toHaveBeenCalled();
+    expect(harness.restoreSettingsRaw).not.toHaveBeenCalled();
+    expect(harness.printed).toContain('Install failed: launchctl bootstrap failed: boom');
+    expect(harness.printed).not.toContain(KEPT_AGAIN);
+  });
+
+  it('two kept jobs, the first removed and the second refused and still there: stops, the file back, exit 1', async () => {
+    const twoRaw = JSON.stringify({ taskName: CUSTOM_NAME, taskNames: [CUSTOM_NAME, OLD_CUSTOM_NAME] });
+    const { schedulerFor } = makeNamedSchedulers({
+      [CUSTOM_NAME]: { unregister: vi.fn(async () => ({ removed: true })) },
+      [OLD_CUSTOM_NAME]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => twoRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+    expect(harness.printed).toContain(
+      `Install failed: the OS job ${OLD_CUSTOM_NAME} could not be removed (Boot-out failed: 5: Input/output error); run \`codemie analytics sync uninstall\` again`
+    );
+    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(twoRaw);
+    expect(harness.printed).toContain(
+      "The sync settings file keeps the jobs' names again; run `codemie analytics sync uninstall` to remove the jobs."
+    );
+    expect(harness.deleteSettings).not.toHaveBeenCalled();
+  });
+
+  it('two kept jobs both removed and a register that fails: the file deleted', async () => {
+    const twoRaw = JSON.stringify({ taskName: CUSTOM_NAME, taskNames: [CUSTOM_NAME, OLD_CUSTOM_NAME] });
+    const { schedulerFor } = makeNamedSchedulers({
+      [CUSTOM_NAME]: { unregister: vi.fn(async () => ({ removed: true })) },
+      [OLD_CUSTOM_NAME]: { unregister: vi.fn(async () => ({ removed: true })) },
+      [DEFAULT_NAME]: failingRegister()
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => twoRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.deleteSettings).toHaveBeenCalled();
+    expect(harness.restoreSettingsRaw).not.toHaveBeenCalled();
+    expect(harness.printed).toContain('Install failed: launchctl bootstrap failed: boom');
+    expect(harness.printed).not.toContain(KEPT_AGAIN);
+  });
+
+  it("the default-named job running another home's sync over a name-only file: never unregistered", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor, byName } = makeNamedSchedulers({
+        [KEPT]: { unregister: vi.fn(async () => ({ removed: true })) },
+        [DEFAULT_NAME]: { command: vi.fn(async () => theirs) }
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps)).toBe(0);
+      expect(byName.get(KEPT)?.unregister).toHaveBeenCalledTimes(1);
+      expect(byName.get(DEFAULT_NAME)?.unregister).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("every kept name another home's and a register that fails: the file put back, not deleted", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor } = makeNamedSchedulers({
+        [KEPT]: { command: vi.fn(async () => theirs) },
+        [DEFAULT_NAME]: failingRegister()
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+      expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+      expect(harness.deleteSettings).not.toHaveBeenCalled();
+      expect(harness.printed).not.toContain(KEPT_AGAIN);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a name-only file that cannot be put back: one line about the kept names, none about the daily delivery', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => nameOnlyRaw,
+      restoreSettingsRaw: vi.fn(async () => {
+        throw new Error('EACCES: permission denied');
+      })
+    });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+    expect(harness.printed).toContain('The job names kept for the uninstall retry could not be put back: EACCES: permission denied');
+    expect(harness.printed.join('\n')).not.toContain('Daily delivery is stopped');
+  });
+
+  it('full settings with a refused removal: the install goes on and names the job left', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: KEPT })
+    });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.writeSettings).toHaveBeenCalledTimes(1);
+    expect(harness.printed).toContain(
+      `Warning: the OS job ${KEPT} could not be removed (Boot-out failed: 5: Input/output error) and may keep running. ` +
+        `Remove it by hand: ${manualRemoveCommand(KEPT, process.platform)}`
+    );
+  });
+
+  it('a refused removal of the job under the chosen name: no line of its own, register replaces it', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [DEFAULT_NAME]: { ...CLI_JOB, unregister: vi.fn(async () => refused) } });
+    const harness = makeDeps({ schedulerFor });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(0);
+    expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
+    expect(harness.printed.join('\n')).not.toContain('could not be removed');
+  });
+
+  it('an old job gone after a removal that answered not removed: no warning', async () => {
+    let gone = false;
+    const { schedulerFor } = makeNamedSchedulers({
+      [DEFAULT_NAME]: {
+        ...CLI_JOB,
+        exists: vi.fn(async () => (gone ? ('absent' as const) : ('present' as const))),
+        unregister: vi.fn(async () => {
+          gone = true;
+          return refused;
+        })
+      }
+    });
+    const harness = makeDeps({ schedulerFor });
+
+    expect(await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps)).toBe(0);
+    expect(harness.printed.join('\n')).not.toContain('could not be removed');
+  });
+
+  it('another home\'s job under a kept name: not unregistered, and --task-name equal to it gets the existing-task warning', async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor, byName } = makeNamedSchedulers({
+        [KEPT]: { command: vi.fn(async () => theirs), exists: vi.fn(async () => 'present' as const) }
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall(VALID_OPTS, harness.deps)).toBe(0);
+      expect(byName.get(KEPT)?.unregister).not.toHaveBeenCalled();
+
+      const second = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+      expect(await runInstall({ ...VALID_OPTS, taskName: KEPT }, second.deps)).toBe(1);
+      expect(second.printed).toContain(`The following task already exists and will be deleted and overwritten by this one: ${KEPT}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('--task-name equal to the second kept name: no existing-task warning', async () => {
+    const exists = vi.fn(async () => 'present' as const);
+    const { schedulerFor } = makeNamedSchedulers({ [CUSTOM_NAME]: { exists, unregister: vi.fn(async () => ({ removed: true })) } });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => JSON.stringify({ taskName: OLD_CUSTOM_NAME, taskNames: [OLD_CUSTOM_NAME, CUSTOM_NAME] })
+    });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed.join('\n')).not.toContain('already exists');
+  });
+
+  it('a malformed settings file: the install as today', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers();
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => '{not valid json' });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect([...byName.keys()]).toContain(DEFAULT_NAME);
+    expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
   });
 });
 

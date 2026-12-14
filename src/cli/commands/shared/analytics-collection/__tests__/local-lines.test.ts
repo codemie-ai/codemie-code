@@ -29,7 +29,7 @@ function job(command: Awaited<ReturnType<Scheduler['command']>>): Scheduler {
   return {
     preflight: async () => undefined,
     register: async () => ({}),
-    unregister: async () => false,
+    unregister: async () => ({ removed: false }),
     query: async () => 'enabled',
     exists: async () => 'present',
     command: async () => command,

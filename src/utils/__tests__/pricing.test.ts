@@ -42,6 +42,19 @@ const fixture = vi.hoisted((): LiteLlmPriceFile => ({
     'claude-opus-4-6': { input_cost_per_token: 5e-6, output_cost_per_token: 2.5e-5, mode: 'chat' },
     // Regional row keyed WITHOUT the Bedrock model-version suffix (`:0`), as LiteLLM ships some.
     'us.anthropic.claude-opus-4-6-v1': { input_cost_per_token: 5.5e-6, output_cost_per_token: 2.75e-5, mode: 'chat' },
+    // Sonnet 5 geography rows. Each carries its own input rate so a test can tell which row won:
+    // a swap of jp and apac, or a us. fallback given to GovCloud, changes the figure.
+    'claude-sonnet-5': { input_cost_per_token: 2e-6, output_cost_per_token: 1e-5, mode: 'chat' },
+    'us.anthropic.claude-sonnet-5': { input_cost_per_token: 2.2e-6, output_cost_per_token: 1.1e-5, mode: 'chat' },
+    'jp.anthropic.claude-sonnet-5': { input_cost_per_token: 2.21e-6, output_cost_per_token: 1.1e-5, mode: 'chat' },
+    'apac.anthropic.claude-sonnet-5': { input_cost_per_token: 2.22e-6, output_cost_per_token: 1.1e-5, mode: 'chat' },
+    'eu.anthropic.claude-sonnet-5': { input_cost_per_token: 2.23e-6, output_cost_per_token: 1.1e-5, mode: 'chat' },
+    'us-gov.anthropic.claude-sonnet-5': { input_cost_per_token: 2.64e-6, output_cost_per_token: 1.32e-5, mode: 'chat' },
+    // LiteLLM keys the GovCloud Haiku 4.5 rows under the literal region, in its route form.
+    'bedrock/us-gov-west-1/anthropic.claude-haiku-4-5-20251001-v1:0': { input_cost_per_token: 1.2e-6, output_cost_per_token: 6e-6, mode: 'chat' },
+    // Image models: one billing tokens both ways is priced, one with an input rate alone is not.
+    'gemini-3.1-flash-image': { input_cost_per_token: 5e-7, output_cost_per_token: 3e-6, mode: 'image_generation' },
+    'per-image-model': { input_cost_per_token: 5e-7, output_cost_per_image: 0.04, mode: 'image_generation' },
     'claude-3-5-sonnet': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, mode: 'chat' },
     'claude-3-7-sonnet-20250219': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, mode: 'chat' },
     'gpt-4o': { input_cost_per_token: 2.5e-6, output_cost_per_token: 1e-5, cache_read_input_token_cost: 1.25e-6, mode: 'chat' },
@@ -69,6 +82,7 @@ vi.mock('../logger.js', () => ({
 }));
 
 import { lookupPrice, resolvePrice, canonicalizeModelId, buildPriceTable, priceSourceDate } from '../pricing.js';
+import { costForUsage, emptyUsage } from '../cost-calculator.js';
 import { ConfigurationError } from '../errors.js';
 import { logger } from '../logger.js';
 
@@ -314,12 +328,72 @@ describe('resolvePrice', () => {
 
   it.each([
     'anthropic.claude-opus-4-6-v1:0',
-    'apac.anthropic.claude-opus-4-6-v1:0',
+    'global.anthropic.claude-opus-4-6-v1:0',
   ])('keeps %s on the global claude-opus-4-6 row when no regional row exists for it', (model) => {
     const resolution = resolvePrice(model);
     expect(resolution).not.toBeNull();
     expect(resolution!.key).toBe('claude-opus-4-6');
     expect(resolution!.perToken.input).toBe(5e-6);
+  });
+
+  it.each([
+    'apac.anthropic.claude-opus-4-6-v1:0',
+    'bedrock/converse/jp.anthropic.claude-opus-4-6-v1:0',
+    'bedrock/ap-southeast-1.anthropic.claude-opus-4-6-v1:0',
+  ])('prices %s, whose geography has no row for the model, at the us. regional rate', (model) => {
+    const resolution = resolvePrice(model);
+    expect(resolution!.key).toBe('us-anthropic-claude-opus-4-6-v1');
+    expect(resolution!.perToken.input).toBe(5.5e-6);
+  });
+
+  it('prices a literal us-east-1 id at the regional rate, not the global one', () => {
+    const resolution = resolvePrice('bedrock/us-east-1.anthropic.claude-sonnet-5');
+    expect(resolution!.key).toBe('us-anthropic-claude-sonnet-5');
+    expect(costForUsage({ ...emptyUsage(), input: 125_000 }, resolution!.price)).toBeCloseTo(0.275, 9);
+  });
+
+  it.each([
+    ['bedrock/ap-northeast-1.anthropic.claude-sonnet-5', 'jp-anthropic-claude-sonnet-5', 2.21e-6],
+    ['bedrock/ap-northeast-3/anthropic.claude-sonnet-5', 'jp-anthropic-claude-sonnet-5', 2.21e-6],
+    ['bedrock/ap-southeast-1.anthropic.claude-sonnet-5', 'apac-anthropic-claude-sonnet-5', 2.22e-6],
+    // Sydney is `au`, which has no Sonnet 5 row in the fixture: it falls to apac, not to us.
+    ['bedrock/ap-southeast-2.anthropic.claude-sonnet-5', 'apac-anthropic-claude-sonnet-5', 2.22e-6],
+    ['bedrock/ap-south-1.anthropic.claude-sonnet-5', 'apac-anthropic-claude-sonnet-5', 2.22e-6],
+    ['bedrock/eu-west-1/anthropic.claude-sonnet-5', 'eu-anthropic-claude-sonnet-5', 2.23e-6],
+    // ca. has no Sonnet 5 row; South America has no geography at all: both take the us. row.
+    ['bedrock/ca-central-1.anthropic.claude-sonnet-5', 'us-anthropic-claude-sonnet-5', 2.2e-6],
+    ['bedrock/sa-east-1.anthropic.claude-sonnet-5', 'us-anthropic-claude-sonnet-5', 2.2e-6],
+    ['bedrock/us-gov-west-1.anthropic.claude-sonnet-5', 'us-gov-anthropic-claude-sonnet-5', 2.64e-6],
+  ])('prices %s from the %s row of its region', (model, key, input) => {
+    const resolution = resolvePrice(model);
+    expect(resolution!.key).toBe(key);
+    expect(resolution!.perToken.input).toBe(input);
+  });
+
+  it('gives GovCloud no us. fallback: a model without a us-gov row stays on the global row', () => {
+    const resolution = resolvePrice('bedrock/us-gov-east-1.anthropic.claude-opus-4-6-v1:0');
+    expect(resolution!.key).toBe('claude-opus-4-6');
+    expect(resolution!.perToken.input).toBe(5e-6);
+  });
+
+  it.each([
+    'bedrock/us-gov-west-1/anthropic.claude-haiku-4-5-20251001-v1:0',
+    'bedrock/us-gov-west-1.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'us-gov-west-1.anthropic.claude-haiku-4-5-20251001-v1:0',
+  ])('prices %s from the row LiteLLM keys under the literal GovCloud region', (model) => {
+    const resolution = resolvePrice(model);
+    expect(resolution!.key).toBe('bedrock/us-gov-west-1/anthropic-claude-haiku-4-5-20251001-v1:0');
+    expect(resolution!.perToken.input).toBe(1.2e-6);
+  });
+
+  it('prices an image model that bills by the token from its own row', () => {
+    const resolution = resolvePrice('gemini-3.1-flash-image');
+    expect(resolution!.key).toBe('gemini-3-1-flash-image');
+    expect(costForUsage({ ...emptyUsage(), input: 100_000, output: 10_000 }, resolution!.price)).toBeCloseTo(0.08, 9);
+  });
+
+  it('leaves an image model with an input rate alone unpriced: its output is billed per image', () => {
+    expect(resolvePrice('per-image-model')).toBeNull();
   });
 
   it('prefers a row that literally carries the :0 suffix over the suffix-less fallback', () => {
