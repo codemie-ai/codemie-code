@@ -1,0 +1,257 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round; CR-002 deviation accepted."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen; 5 findings fixed inline."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round; CR-002 deviation accepted."
+    }
+  ],
+  "reviewed_head": "e58ef1d7c71bcfa0cf50fde49297970c74c8a402",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 2 blocking findings resolved: CR-001 via localAvailable filter in prompts plus headless assertLocalScopeAvailable; CR-002 via documented spec deviation (spec.md:48) and regression test, no local-path write reaches the global file. Advisory CR-003/004/005 resolved; CR-005 label check is path-string based, not alias-aware.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "auth",
+    "identity"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/prompts/storage-scope.ts",
+      "line": 31,
+      "title": "Local scope still offered at home directory",
+      "problem": "promptStorageScope hardcodes choices [GLOBAL, LOCAL]. Skills and assistants setup (skills/setup/index.ts:139, assistants/setup/index.ts:175) call it with no scope availability check, and only setup.ts was updated. At $HOME, selecting Local reaches saveLocalMultiProviderConfig, which now throws. Headless --scope local (headless.ts:61 parseScopeFlag) has the same gap and gives the generic same-file error.",
+      "impact": "A user running skills or assistants setup from the home directory picks Local and fails with ConfigurationError after the prompts. The trigger is a realistic path, the very launch directory this bug is about.",
+      "recommendation": "Filter the Local choice with ConfigLoader.hasLocalScope(workingDir) in promptStorageScope (or its callers), and validate --scope local in headless mode with a clear message.",
+      "status": "resolved",
+      "check_notes": "storage-scope.ts localAvailable filter; skills/assistants setup pass hasLocalScope (index.ts:143,180); headless assertLocalScopeAvailable at skills:316, assistants:253",
+      "fix": {
+        "change": "promptStorageScope takes localAvailable; skills/assistants setup pass hasLocalScope",
+        "test": "n/a (interactive prompt)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/config.ts",
+      "line": 1133,
+      "title": "Profile mutators skip same-file ConfigurationError",
+      "problem": "Spec Behavior 4 requires switchProfile, deleteProfile and updateProfile to throw ConfigurationError for local-scope writes at the collision. They only branch on hasLocalConfig, which is false at the collision, so they fall through to the global file silently (config.ts:1084, 1146, 1284).",
+      "impact": "A required spec behavior is not implemented. No write goes to the global file through a local path, so data is not corrupted, but the user gets no error where the spec asks for one.",
+      "recommendation": "Add the same-file guard to these three methods, or record the global fall-through as an intended deviation in the spec and add regression tests for it.",
+      "status": "resolved",
+      "check_notes": "Intended deviation recorded in spec.md:48 and Behavior 4; regression test per fix log; no local-path write reaches global file",
+      "fix": {
+        "change": "recorded global fall-through as intended deviation in spec",
+        "test": "config-per-profile-identity: profile mutators at the collision"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/setup.ts",
+      "line": 66,
+      "title": "Setup wizard and write paths lack tests",
+      "problem": "No test exercises runSetupWizard with hasLocalScope false or true, the AC2 proxy header, or switchProfile/deleteProfile/updateProfile/saveSkillsToProjectConfig at the collision.",
+      "impact": "A regression in the Local choice filter or the forced-global override would go unnoticed. Behavior is correct today per the code read.",
+      "recommendation": "Add a wizard test mocking hasLocalScope and collision tests for each write path.",
+      "status": "resolved",
+      "check_notes": "tests added per fix log (not executed here)",
+      "fix": {
+        "change": "added tests for write paths, label, headless guard",
+        "test": "config-per-profile-identity.test.ts, skills/assistants headless.test.ts"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/headless.ts",
+      "line": 61,
+      "title": "Headless local scope gives generic error at home",
+      "problem": "parseScopeFlag accepts local without checking scope availability, so the same-file ConfigurationError surfaces later.",
+      "impact": "Narrow trigger: headless --scope local run from $HOME. The error is still a ConfigurationError, only less clear.",
+      "recommendation": "Validate scope availability and fail with a clear message.",
+      "status": "resolved",
+      "check_notes": "headless.ts:80 assertLocalScopeAvailable validates local scope",
+      "fix": {
+        "change": "assertLocalScopeAvailable validates --scope local before any network call",
+        "test": "skills/assistants headless.test.ts"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/config.ts",
+      "line": 211,
+      "title": "Location label names global file as local",
+      "problem": "getConfigLocationLabel(LOCAL, workingDir) is sync and still returns the local path at the collision, which is the global file.",
+      "impact": "Only a summary message is misleading, and Local is not selectable at the collision once CR-001 is fixed. Reachability was not confirmed.",
+      "recommendation": "Return the global label when local scope is unavailable, or make the check async.",
+      "status": "resolved",
+      "check_notes": "config.ts:211-218 returns global label at collision; string-compare, not alias-aware",
+      "fix": {
+        "change": "getConfigLocationLabel returns the global label at the collision",
+        "test": "config-per-profile-identity: getConfigLocationLabel"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "B1: single alias-aware same-file decision in ConfigLoader",
+      "status": "pass",
+      "notes": "resolveLocalPath uses isSamePathResolved per call"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: every local-vs-global lookup behaves as if no local file exists",
+      "status": "partial",
+      "notes": "getConfigLocationLabel still returns the local path at the collision"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: decision lives in ConfigLoader, no per-caller guards",
+      "status": "pass",
+      "notes": "identity-fields guard removed"
+    },
+    {
+      "kind": "spec",
+      "item": "B4: local-scope writes at the collision throw ConfigurationError",
+      "status": "partial",
+      "notes": "switchProfile/deleteProfile/updateProfile have no throw"
+    },
+    {
+      "kind": "spec",
+      "item": "B5: start-dir exemption in findNearestConfigDir removed",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "spec",
+      "item": "B6: legacy v1 global file never loaded as local",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: same path treated only as global configuration",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: identity resolves to profile project at $HOME; proxy header carries it",
+      "status": "partial",
+      "notes": "no test covers the proxy header"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: distinct repo-local config keeps overrides",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: same decision across alias forms",
+      "status": "partial",
+      "notes": "getConfigLocationLabel not updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: regression tests cover collision and each write path",
+      "status": "partial",
+      "notes": "switch/delete/update and saveSkills write paths untested"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 commit in range; type fix, scope config (allowed), subject under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed src files use .js import extensions, explicit return types on new functions, JSDoc on new helpers, ConfigurationError used instead of generic Error"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credentials, secret logging or user-controlled path writes introduced; requireLocalPath guard only reduces writes to the global file"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two blocking gaps: skills/assistants scope prompt still offers Local at $HOME, and switchProfile/deleteProfile/updateProfile lack the spec's same-file ConfigurationError. 3 advisory (in findings total), 0 deferred, 6 dismissed; standards clean; reachability checked for the blocking items only.",
+    "confidence": "medium",
+    "risk_flags": [
+      "auth",
+      "identity"
+    ]
+  }
+}

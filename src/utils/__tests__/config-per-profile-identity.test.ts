@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { ConfigLoader } from '../config.js';
+import { ConfigLoader, StorageScope } from '../config.js';
 import type { MultiProviderConfig, ProviderProfile, WorkspaceConfig } from '../../env/types.js';
 import * as paths from '../paths.js';
 import { logger } from '../logger.js';
@@ -533,6 +533,161 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
         expect((await fs.stat(GLOBAL_CONFIG_PATH)).mode & 0o777).toBe(0o600);
       }
       expect((await fs.readdir(GLOBAL_CONFIG_DIR)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
+  });
+
+  describe('global config file is not a local scope when both paths are the same file', () => {
+    // The working dir whose `.codemie` dir is the global config dir.
+    const HOME_DIR = TEST_DIR;
+
+    async function writeCollision(): Promise<void> {
+      await writeGlobal(
+        'p',
+        { p: sso({ codeMieProject: 'own-project', codeMieUrl: SHARED.codeMieUrl }) },
+        { ...SHARED, codeMieProject: 'legacy-project' }
+      );
+    }
+
+    async function expectNoLocalScope(workingDir: string): Promise<void> {
+      expect(await ConfigLoader.hasLocalConfig(workingDir)).toBe(false);
+      expect(await ConfigLoader.hasProjectConfig(workingDir)).toBe(false);
+      expect(await ConfigLoader.isLocalProfile(workingDir)).toBe(false);
+      const resolution = await ConfigLoader.resolveProfileIdentity(workingDir);
+      expect(resolution.state).not.toBe('local');
+      expect(resolution.identity.codeMieProject).toBe('own-project');
+      expect((await ConfigLoader.loadWithSources(workingDir)).hasLocalConfig).toBe(false);
+      expect((await ConfigLoader.listProfiles(workingDir)).every((p) => p.source === 'global')).toBe(true);
+      expect((await ConfigLoader.load(workingDir)).codeMieProject).toBe('own-project');
+    }
+
+    it('default home: identity is the profile project, no local scope, workspace comes from global', async () => {
+      await writeCollision();
+      await expectNoLocalScope(HOME_DIR);
+      expect((await ConfigLoader.resolveWorkspace(HOME_DIR)).codeMieProject).toBe('legacy-project');
+    });
+
+    it('trailing separator and relative forms of the working dir are the same file', async () => {
+      await writeCollision();
+      await expectNoLocalScope(HOME_DIR + path.sep);
+      await expectNoLocalScope(path.relative(process.cwd(), HOME_DIR));
+    });
+
+    it('a symlinked working dir is the same file', async (ctx) => {
+      await writeCollision();
+      const link = path.join(process.cwd(), 'tmp-test-per-profile-identity-link');
+      try {
+        await fs.symlink(HOME_DIR, link, 'junction');
+      } catch {
+        ctx.skip();
+        return;
+      }
+      try {
+        await expectNoLocalScope(link);
+      } finally {
+        await fs.rm(link, { recursive: true, force: true });
+      }
+    });
+
+    it.runIf(process.platform === 'win32')('a case variant of the working dir is the same file', async () => {
+      await writeCollision();
+      await expectNoLocalScope(HOME_DIR.toUpperCase());
+    });
+
+    it('a hard link to the global file is the same file', async (ctx) => {
+      await writeCollision();
+      const other = path.join(process.cwd(), 'tmp-test-per-profile-identity-hardlink');
+      const otherConfig = path.join(other, '.codemie', 'codemie-cli.config.json');
+      await fs.mkdir(path.dirname(otherConfig), { recursive: true });
+      try {
+        await fs.link(GLOBAL_CONFIG_PATH, otherConfig);
+      } catch {
+        await fs.rm(other, { recursive: true, force: true });
+        ctx.skip();
+        return;
+      }
+      try {
+        await expectNoLocalScope(other);
+      } finally {
+        await fs.rm(other, { recursive: true, force: true });
+      }
+    });
+
+    it('a custom CODEMIE_HOME equal to <dir>/.codemie is the same file', async () => {
+      const custom = path.join(TEST_DIR, 'custom-home');
+      await fs.mkdir(path.join(custom, '.codemie'), { recursive: true });
+      vi.spyOn(paths, 'getCodemieHome').mockReturnValue(path.join(custom, '.codemie'));
+      vi.spyOn(paths, 'getCodemiePath').mockImplementation((sub: string) => path.join(custom, '.codemie', sub));
+      await fs.writeFile(
+        path.join(custom, '.codemie', 'codemie-cli.config.json'),
+        JSON.stringify({
+          version: 2,
+          activeProfile: 'p',
+          profiles: { p: sso({ codeMieProject: 'own-project', codeMieUrl: SHARED.codeMieUrl }) },
+          workspace: { ...SHARED, codeMieProject: 'legacy-project' },
+        })
+      );
+      await expectNoLocalScope(custom);
+    });
+
+    it('a distinct repo-local config still overrides profile, workspace and identity', async () => {
+      await writeCollision();
+      await fs.writeFile(
+        LOCAL_CONFIG_PATH,
+        JSON.stringify({ version: 2, activeProfile: 'p', profiles: { p: sso() }, workspace: { codeMieProject: 'local-project' } })
+      );
+      expect(await ConfigLoader.hasLocalConfig(WORKING_DIR)).toBe(true);
+      expect((await ConfigLoader.resolveWorkspace(WORKING_DIR)).codeMieProject).toBe('local-project');
+      expect((await ConfigLoader.resolveProfileIdentity(WORKING_DIR)).state).toBe('local');
+    });
+
+    it('local-scope writers throw ConfigurationError and leave the global file unchanged', async () => {
+      await writeCollision();
+      const before = await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8');
+      const cfg: MultiProviderConfig = { version: 2, activeProfile: 'x', profiles: {} };
+      await expect(ConfigLoader.saveLocalMultiProviderConfig(HOME_DIR, cfg)).rejects.toThrow(/same file/);
+      await expect(ConfigLoader.initProjectConfig(HOME_DIR, { profileName: 'x' })).rejects.toThrow(/same file/);
+      await expect(ConfigLoader.deleteProjectConfig(HOME_DIR)).rejects.toThrow(/same file/);
+      await expect(ConfigLoader.saveAssistantsToProjectConfig(HOME_DIR, StorageScope.LOCAL, [])).rejects.toThrow(/same file/);
+      expect(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).toBe(before);
+    });
+
+    it('profile mutators at the collision act on the global file (intended: they carry no scope)', async () => {
+      await writeCollision();
+      await writeGlobal('p', { p: sso({ codeMieProject: 'own-project' }), q: sso() });
+      await ConfigLoader.switchProfile('q', HOME_DIR);
+      expect((await readGlobal()).activeProfile).toBe('q');
+      await ConfigLoader.updateProfile('q', { model: 'm-updated' }, HOME_DIR);
+      expect((await readGlobal()).profiles.q.model).toBe('m-updated');
+      await ConfigLoader.deleteProfile('q', HOME_DIR);
+      expect((await readGlobal()).profiles.q).toBeUndefined();
+    });
+
+    it('saveSkillsToProjectConfig at the collision throws for local scope and keeps the global file', async () => {
+      await writeCollision();
+      const before = await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8');
+      await expect(ConfigLoader.saveSkillsToProjectConfig(HOME_DIR, StorageScope.LOCAL, [], 'p')).rejects.toThrow(/same file/);
+      expect(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).toBe(before);
+    });
+
+    it('getConfigLocationLabel names the global file when the working dir is a symlink to the one holding it', async (ctx) => {
+      await writeCollision();
+      const link = path.join(process.cwd(), 'tmp-test-per-profile-identity-label-link');
+      try {
+        await fs.symlink(HOME_DIR, link, 'junction');
+      } catch {
+        ctx.skip();
+        return;
+      }
+      try {
+        expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, link)).toMatch(/^global /);
+      } finally {
+        await fs.rm(link, { recursive: true, force: true });
+      }
+    });
+
+    it('getConfigLocationLabel names the global file for local scope at the collision', () => {
+      expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, HOME_DIR)).toMatch(/^global /);
+      expect(ConfigLoader.getConfigLocationLabel(StorageScope.LOCAL, WORKING_DIR)).toBe(LOCAL_CONFIG_PATH);
     });
   });
 });

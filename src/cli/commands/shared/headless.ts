@@ -5,6 +5,7 @@
 
 import { ConfigurationError } from '@/utils/errors.js';
 import { StorageScope } from '@/env/types.js';
+import { ConfigLoader } from '@/utils/config.js';
 import {
   parseAgentSetupTarget,
   type AgentSetupTarget,
@@ -70,6 +71,18 @@ export function parseScopeFlag(value: string): StorageScope {
   }
 
   throw new ConfigurationError(`Invalid scope: "${value}". Expected "global" or "local".`);
+}
+
+/**
+ * Fails with a clear ConfigurationError when `--scope local` is requested where the local config
+ * path is the global config file (e.g. launched at home), before any network call or write.
+ */
+export async function assertLocalScopeAvailable(scope: StorageScope, workingDir: string): Promise<void> {
+  if (scope === StorageScope.LOCAL && !(await ConfigLoader.hasLocalScope(workingDir))) {
+    throw new ConfigurationError(
+      'Local scope is unavailable here: the local config path is the global config file. Use --scope global.'
+    );
+  }
 }
 
 /**

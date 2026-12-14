@@ -414,3 +414,30 @@ describe('isSamePathResolved', () => {
     }
   });
 });
+
+describe('isSameFile', () => {
+  it('sees a hard link as the same file, and a copy or a missing file as different', async () => {
+    const { mkdtempSync, writeFileSync, linkSync, copyFileSync, rmSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const { isSameFile } = await import('../paths.js');
+    const root = mkdtempSync(join(tmpdir(), 'samefile-'));
+    try {
+      const original = join(root, 'a.json');
+      const hard = join(root, 'hard.json');
+      const copy = join(root, 'copy.json');
+      writeFileSync(original, '{}');
+      copyFileSync(original, copy);
+      try {
+        linkSync(original, hard);
+      } catch {
+        return; // hard links not permitted here
+      }
+      expect(await isSameFile(original, hard)).toBe(true);
+      expect(await isSameFile(original, copy)).toBe(false);
+      expect(await isSameFile(original, join(root, 'nope.json'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
