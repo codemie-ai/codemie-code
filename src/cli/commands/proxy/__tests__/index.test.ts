@@ -2074,6 +2074,24 @@ describe('proxy status', () => {
       expect(composeProxyDoctor).not.toHaveBeenCalled();
       expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
     });
+
+    it('stopped: one session moved and not delivered, one in the local spool → the one count row, no row per session', async () => {
+      await arrangeStatus(null);
+      const folder = join(clientHome, 'analytics', 'sessions');
+      const spool = join(clientHome, 'analytics', 'spool');
+      await mkdir(folder, { recursive: true });
+      await mkdir(spool, { recursive: true });
+      await writeFile(join(folder, 's-moved.hooks.jsonl'), '{}\n');
+      await writeFile(join(spool, 's-open.hooks.ndjson'), '{}\n');
+
+      const lines = (await runStatus(['status'])).map(plain);
+
+      expect(lines[0]).toBe('Status: stopped');
+      const count = lines.indexOf('  Sessions of the last 7 days: 1 not moved yet, 1 moved — 1 not delivered yet');
+      expect(count).toBeGreaterThan(0);
+      expect(lines[count + 1]).toBe('    Run `codemie proxy analytics status` for the list.');
+      expect(lines.filter((line) => line.includes('s-moved') || line.includes('s-open'))).toEqual([]);
+    });
   });
 
   it('a backend machine whose report holds the error section of an unreadable destination: Profile and Project printed', async () => {
