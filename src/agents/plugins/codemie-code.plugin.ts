@@ -36,6 +36,8 @@ export function buildDefaultHooks(binary: string): Record<string, unknown[]> {
 }
 
 // Must match the @codemieai/codemie-opencode dependency in package.json.
+// A move to an OpenCode 2 base is the trigger to recheck the subagent depth key, the hooks-plugin API,
+// the reasoning sanitizer and the storage paths. See EPMCDME-16953 and EPMCDME-15657.
 const CODEMIE_CODE_SUPPORTED_VERSION = '0.0.47';
 
 // Rule for any later XDG redirect (e.g. XDG_STATE_HOME): capture the user's value in beforeRun, restore it in enrichArgs.
