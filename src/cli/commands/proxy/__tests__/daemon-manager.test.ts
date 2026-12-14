@@ -72,9 +72,19 @@ import { STOP_IDENTITY_TIMEOUT_MS } from '../daemon-stop-identity.js';
 import { RESTART_IN_PROGRESS_REASON } from '../health-reasons.js';
 import { fetchProxyHealth, SHALLOW_TIMEOUT_MS } from '../health-check.js';
 
-/** `/health` answers that are no JSON body: a refused connection, no answer within the deadline, a 502, an HTML page. */
+/**
+ * `/health` answers that are no JSON body: a refused connection, no answer within the deadline, a reset connection, a
+ * rejection with a plain string, a rejection with `undefined`, a failure whose cause has no code, a 200 whose body read
+ * is reset, a 502, an HTML page.
+ */
 const REFUSED = Symbol('refused');
 const NO_ANSWER = Symbol('no answer');
+const RESET = Symbol('reset');
+const PLAIN_REJECT = Symbol('plain string');
+const UNDEFINED_REJECT = Symbol('undefined');
+const CODELESS = Symbol('cause without code');
+const OWN_CODE = Symbol('own code');
+const BODY_RESET = Symbol('body reset');
 const NOT_OK = Symbol('502');
 const NOT_JSON = Symbol('not JSON');
 /** What `/health` answers per port; a port missing here refuses the connection, as no proxy listens on it. */
@@ -99,6 +109,15 @@ vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
     });
   }
   if (answer === NO_ANSWER) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  const reset = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+  if (answer === RESET) throw reset();
+  if (answer === PLAIN_REJECT) return Promise.reject('socket hang up');
+  if (answer === UNDEFINED_REJECT) return Promise.reject(undefined);
+  if (answer === OWN_CODE) throw Object.assign(new Error('write after end'), { code: 'EPIPE' });
+  if (answer === CODELESS) throw Object.assign(new TypeError('fetch failed'), { cause: new Error('other side closed') });
+  if (answer === BODY_RESET) {
+    return Object.assign(new Response('{', { status: 200 }), { json: () => Promise.reject(reset()) });
+  }
   if (answer === NOT_OK) return new Response('Bad Gateway', { status: 502 });
   if (answer === NOT_JSON) return new Response('<html>a web app</html>', { status: 200, headers: { 'content-type': 'text/html' } });
   return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -683,15 +702,26 @@ describe('stopDaemon on Windows', () => {
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
 
-  it('a state started before the machine\'s boot and no answer: no signal, true, the state removed', async () => {
+  it('a state started 2 min before the machine\'s boot and no answer: no signal, true, the state removed', async () => {
     vi.spyOn(os, 'uptime').mockReturnValue(60);
     healthAnswers.set(PORT, NO_ANSWER);
     const signals = livePid();
-    await arrange({ startedAt: new Date(Date.now() - 3_600_000).toISOString() });
+    await arrange({ startedAt: new Date(Date.now() - 60_000 - 120_000).toISOString() });
 
     expect(await runStop()).toEqual({ result: true });
     expect(signals).toEqual([]);
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('a state started 30 s before the machine\'s boot, within the clock margin, and no answer: the throw, the state kept', async () => {
+    vi.spyOn(os, 'uptime').mockReturnValue(60);
+    healthAnswers.set(PORT, NO_ANSWER);
+    const signals = livePid();
+    await arrange({ startedAt: new Date(Date.now() - 60_000 - 30_000).toISOString() });
+
+    expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
   });
 
   it.each([
@@ -717,6 +747,78 @@ describe('stopDaemon on Windows', () => {
     const { error } = await runStop();
 
     expect(error?.message).toBe(NO_ANSWER_ERROR);
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('a reset connection: the not-proven throw naming ECONNRESET, no signal, the state kept', async () => {
+    healthAnswers.set(PORT, RESET);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(
+      NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: ECONNRESET)`)
+    );
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('a rejection with a plain string: the not-proven throw naming it, no signal, the state kept', async () => {
+    healthAnswers.set(PORT, PLAIN_REJECT);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(
+      NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: socket hang up)`)
+    );
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('a rejection with undefined: the not-proven throw naming an unknown error, no signal, the state kept', async () => {
+    healthAnswers.set(PORT, UNDEFINED_REJECT);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(
+      NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: unknown error)`)
+    );
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('a failure with its own code and no cause: the not-proven throw naming the code, no signal, the state kept', async () => {
+    healthAnswers.set(PORT, OWN_CODE);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(
+      NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: EPIPE)`)
+    );
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('a failure whose cause has no code: the not-proven throw naming the error, no signal, the state kept', async () => {
+    healthAnswers.set(PORT, CODELESS);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(
+      NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: TypeError: fetch failed: other side closed)`)
+    );
+    expect(signals).toEqual([]);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('a 200 whose body read is reset: the not-proven throw naming ECONNRESET, no signal, the state kept', async () => {
+    healthAnswers.set(PORT, BODY_RESET);
+    const signals = livePid();
+    await arrange();
+
+    expect((await runStop()).error?.message).toBe(
+      NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: ECONNRESET)`)
+    );
     expect(signals).toEqual([]);
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
   });
@@ -763,6 +865,29 @@ describe('stopDaemon on Windows', () => {
       expect(JSON.parse(await readFile(RECORD, 'utf-8'))).toMatchObject({ pid: 4242, port: PORT, startedAt: STATE.startedAt, cause });
     });
 
+    it.each([
+      ['refused twice', [PROVEN, REFUSED, REFUSED]],
+      ['no answer', [PROVEN, NO_ANSWER]],
+      ['a failed request', [PROVEN, RESET]],
+    ])('proven at the first ask, %s at the second while the pid exits: SIGTERM only, true, the state cleared', async (_case, queue) => {
+      healthQueue.set(PORT, queue);
+      const signals: string[] = [];
+      vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+        if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+          signals.push(signal);
+          return true;
+        }
+        // The pid lives through the 5 s wait and exits during the ask before the SIGKILL.
+        if (healthRequests.length >= 2) throw killError('ESRCH');
+        return true;
+      });
+      await arrange();
+
+      expect(await runStop()).toEqual({ result: true });
+      expect(signals).toEqual(['SIGTERM']);
+      expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+    });
+
     it('proven at both asks: SIGTERM, then SIGKILL', async () => {
       healthAnswers.set(PORT, PROVEN);
       const signals = livePid(['SIGKILL']);
@@ -779,6 +904,18 @@ describe('stopDaemon on Windows', () => {
       await arrange();
 
       expect((await runStop()).error?.message).toBe(NO_ANSWER_ERROR);
+      expect(signals).toEqual(['SIGTERM']);
+      expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+    });
+
+    it('proven, then a reset: SIGTERM, then the throw naming ECONNRESET, the state kept', async () => {
+      healthQueue.set(PORT, [PROVEN, RESET]);
+      const signals = livePid(['SIGKILL']);
+      await arrange();
+
+      expect((await runStop()).error?.message).toBe(
+        NO_ANSWER_ERROR.replace(`(no answer on port ${PORT} within 5 s)`, `(port ${PORT} failed the request: ECONNRESET)`)
+      );
       expect(signals).toEqual(['SIGTERM']);
       expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
     });
@@ -893,6 +1030,17 @@ describe('stopDaemon on Windows', () => {
       healthAnswers.set(PORT, PROVEN);
 
       expect(await runStop()).toEqual({ result: true });
+      expect(existsSync(RECORD)).toBe(false);
+    });
+
+    it('graceful: false over a proven daemon that outlives the SIGKILL: false, the state kept, the record removed', async () => {
+      const signals = livePid([]);
+      await unprovenOnce();
+      healthAnswers.set(PORT, PROVEN);
+
+      expect(await runStop({ graceful: false })).toEqual({ result: false });
+      expect(signals).toEqual(['SIGKILL']);
+      expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
       expect(existsSync(RECORD)).toBe(false);
     });
 

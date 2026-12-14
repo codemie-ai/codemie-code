@@ -16,6 +16,7 @@ import {
   stopDaemon,
   writeState,
   type DaemonState,
+  type StopDaemonOptions,
 } from './daemon-manager.js';
 import { startTargetOf, type RestartableState } from './cold-start-target.js';
 import { DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
@@ -67,11 +68,12 @@ export async function modelFromState(state: DaemonState): Promise<string | undef
  * is written back before the spawn: a start cut between the two leaves the state of a dead daemon, from which the
  * next start comes back. The record gets nothing but its port. `unprovenPause` (the hook's start) is passed to the stop.
  * Called under the daemon lock.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function startFromState(
   state: RestartableState,
   port: number,
-  { unprovenPause }: { unprovenPause?: boolean } = {}
+  { unprovenPause }: Pick<StopDaemonOptions, 'unprovenPause'> = {}
 ): Promise<DaemonState> {
   const model = await modelFromState(state);
   // The sync URLs are the stored destination's when one is stored; the state's own otherwise.
@@ -187,6 +189,7 @@ async function startDaemon(
  * stop the start: the daemon holds its port and answers 401 until the user signs in, and then swaps
  * the real proxy in by itself. A lock still held after its budget throws to the caller, which goes
  * on without the daemon.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureOtlpProxy(agentName: string, event?: string): Promise<void> {
   const acceptOlder =

@@ -1187,11 +1187,13 @@ src/providers/plugins/sso/session/
    │   the state's pid. On Windows a stop signals only a daemon its `/health`
    │   proves, asked before each signal (5 s deadline): a pid that is not the
    │   daemon is a stale state, cleared with no signal; one not proven (no
-   │   answer, or the port refusing while the state records a restart in
-   │   progress or a failed restart, or refusing after the SIGTERM) gets no
-   │   signal, keeps its state and makes the stop fail with an error naming the
-   │   pid and the cause; a hook repeats such a failure for 30 s from
-   │   `proxy-daemon-unproven.json` instead of asking again
+   │   answer within 5 s, a failed request named in the error, the port
+   │   refusing while the state records a restart in progress or a failed
+   │   restart, or, after the SIGTERM, refusing, no answer or a failed request
+   │   while the pid is still alive) gets no signal, keeps its state and
+   │   makes the stop fail with an error naming the pid and the cause; a pid
+   │   gone after the SIGTERM ends the stop; a hook repeats such a failure
+   │   for 30 s from `proxy-daemon-unproven.json` instead of asking again
    ├─ Start DesktopTelemetryRuntime, which also runs the Cowork event producer
    │   (§6.12.3); it takes sessions while Claude Desktop's applied config points at
    │   this daemon and finishes the ones it is collecting either way. A daemon started anew asks for the port the clients were connected
@@ -1207,7 +1209,9 @@ src/providers/plugins/sso/session/
    │   daemon also records it while a restart runs and when one leaves no
    │   listener)
    └─ Register SIGTERM/SIGINT handlers that stop the watcher, telemetry
-       runtime, and proxy, then delete the state file
+       runtime, and proxy, then delete the state file; on Windows a SIGTERM
+       from `process.kill` ends the process without running them (Node's
+       `process` docs), so the stop clears the state itself
 
 4. Proxy returns URL
    └─ http://localhost:PORT or http://127.0.0.1:PORT (daemon binds 127.0.0.1

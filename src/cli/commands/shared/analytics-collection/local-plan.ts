@@ -434,8 +434,10 @@ async function holdLock(opts: LocalPlanOptions): Promise<{ step: Step; daemon?: 
 
 /**
  * Runs the local plan. Throws, after undoing what it did, for a `CODEMIE_HOME` that cannot be written into a hook, a
- * failed lock hold or a client step that failed otherwise than by a skip — a `LocalPlanUndoError` naming the plan's
- * error and the undo's failures when the undo rejects too; answers the client outcomes and the undo.
+ * failed lock hold, a daemon on Windows that the hold's stop cannot prove, or a client step that failed otherwise than
+ * by a skip — a `LocalPlanUndoError` naming the plan's error and the undo's failures when the undo rejects too; answers
+ * the client outcomes and the undo.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function runLocalPlan(opts: LocalPlanOptions): Promise<LocalPlanRun> {
   const runtime = await localHookRuntime();

@@ -222,6 +222,7 @@ function daemonChanged(
  * status is read and the profile prepared before the daemon lock; under it the status is read again,
  * and a daemon that changed in between fails the restart, touching nothing. Once the restarted daemon
  * runs, outside the lock, the clients move to their named keys as at `proxy start`.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function restartProxy(opts: ProxyRestartOptions): Promise<void> {
   const before = await readDaemonStatus();

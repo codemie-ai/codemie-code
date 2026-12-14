@@ -18,6 +18,7 @@ import {
   readState,
   stopDaemon,
   type DaemonState,
+  type StopDaemonOptions,
 } from './daemon-manager.js';
 import { forgetStartFailure, launchDaemonProcess, readStartFailure, writeStartFailure } from './daemon-process.js';
 import { isOlderVersionDaemon } from './daemon-compat.js';
@@ -102,8 +103,12 @@ async function closeStartLog(log: Awaited<ReturnType<typeof openStartLog>>): Pro
  * (naming the start log only when it was opened) and rethrows its own error. A start log that does not close changes
  * neither outcome: the failure is logged. `unprovenPause` (the hook's start) is passed to the stop. Called under the
  * daemon lock.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function spawnLocalDaemon(port: number, { unprovenPause }: { unprovenPause?: boolean } = {}): Promise<DaemonState> {
+export async function spawnLocalDaemon(
+  port: number,
+  { unprovenPause }: Pick<StopDaemonOptions, 'unprovenPause'> = {}
+): Promise<DaemonState> {
   const gatewayKey = (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
   await stopDaemon({ unprovenPause });
   const log = await openStartLog();
@@ -145,6 +150,7 @@ async function startFailedRecently(): Promise<boolean> {
  * meanwhile) — when it still answers true, and no start failed less than 30 s ago (asked before the lock and again
  * inside it, so a hook queued on the lock behind a failed start starts nothing), the local daemon replaces whatever
  * runs, on the requested port. A lock still held after its budget throws to the hook, which goes on without the daemon.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureLocalOtlpProxy(stillLocal: () => Promise<boolean>): Promise<void> {
   const state = await readState();
@@ -167,7 +173,10 @@ export async function ensureLocalOtlpProxy(stillLocal: () => Promise<boolean>): 
   });
 }
 
-/** `proxy start` of the local folder: the state of a live local daemon of this CLI, else a new one on `port`. */
+/**
+ * `proxy start` of the local folder: the state of a live local daemon of this CLI, else a new one on `port`.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
+ */
 export async function startLocalDaemon(port?: number): Promise<DaemonState> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
     const state = await readState();
@@ -180,7 +189,10 @@ export async function startLocalDaemon(port?: number): Promise<DaemonState> {
   });
 }
 
-/** `proxy restart` of the local folder: whatever runs stopped and the local daemon started on its port. */
+/**
+ * `proxy restart` of the local folder: whatever runs stopped and the local daemon started on its port.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
+ */
 export async function restartLocalDaemon(): Promise<DaemonState> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
     const state = await readState();

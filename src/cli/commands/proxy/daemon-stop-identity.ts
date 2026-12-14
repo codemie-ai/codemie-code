@@ -1,9 +1,9 @@
 import { readFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
-import { getCodemieHome } from '../../../utils/paths.js';
-import { logger } from '../../../utils/logger.js';
-import { sanitizeLogArgs } from '../../../utils/security.js';
+import { getCodemieHome } from '@/utils/paths.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { fetchProxyHealth } from './health-check.js';
 import { NO_LISTENER_REASONS, RESTART_IN_PROGRESS_REASON } from './health-reasons.js';
 import type { DaemonState } from './daemon-manager.js';
@@ -29,7 +29,15 @@ const STOP_REFUSED_RETRY_MS = 1_500;
 /** How long a hook's stop on Windows repeats a not-proven stop from its record instead of asking `/health` again. */
 const UNPROVEN_STOP_PAUSE_MS = 30_000;
 
+/**
+ * How much older than the computed boot a state has to be to count as started before it: a forward clock correction
+ * after the boot moves the computed boot later, and must not make a live daemon's state look older than the boot.
+ */
+const BOOT_SKEW_MARGIN_MS = 60_000;
+
 type StopIdentity = { kind: 'daemon' } | { kind: 'not-daemon' } | { kind: 'unproven'; cause: string };
+
+type StopHealthAnswer = { kind: 'daemon' | 'not-daemon' | 'refused' } | { kind: 'no-answer'; cause: string };
 
 interface UnprovenStop {
   pid: number;
@@ -40,34 +48,54 @@ interface UnprovenStop {
 }
 
 /**
- * One `/health` of a stop on Windows: the daemon, not the daemon, a refused connection, or no answer within the
- * deadline.
+ * The cause of a request or body read of a stop's `/health` that failed: the deadline is no answer within it; any
+ * other failure is named by its cause's code, else its own code, else its `name` and `message` followed by its
+ * cause's `message`, else the error as text for a string or a number; `unknown error` when none of them names it.
  */
-async function askStopHealth(
-  state: Pick<DaemonState, 'pid' | 'port' | 'version'>
-): Promise<'daemon' | 'not-daemon' | 'refused' | 'no-answer'> {
+function failedAskCause(error: unknown, port: number): string {
+  const { name, message, code, cause } = (error ?? {}) as {
+    name?: unknown;
+    message?: unknown;
+    code?: unknown;
+    cause?: { code?: unknown; message?: unknown };
+  };
+  if (name === 'TimeoutError' || name === 'AbortError') {
+    return `no answer on port ${port} within ${STOP_IDENTITY_TIMEOUT_MS / 1000} s`;
+  }
+  const text = (value: unknown): string => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
+  const named =
+    text(cause?.code) || text(code) || [text(name), text(message), text(cause?.message)].filter(Boolean).join(': ') || text(error);
+  return `port ${port} failed the request: ${named || 'unknown error'}`;
+}
+
+/**
+ * One `/health` of a stop on Windows: the daemon, not the daemon, a refused connection, or no answer (the deadline or
+ * any other failure of the request or of the body read) with its cause.
+ */
+async function askStopHealth(state: Pick<DaemonState, 'pid' | 'port' | 'version'>): Promise<StopHealthAnswer> {
   let res: Response;
   try {
     res = await fetchProxyHealth(state.port, undefined, STOP_IDENTITY_TIMEOUT_MS);
   } catch (error) {
-    return (error as { cause?: { code?: unknown } }).cause?.code === 'ECONNREFUSED' ? 'refused' : 'no-answer';
+    if ((error as { cause?: { code?: unknown } } | null | undefined)?.cause?.code === 'ECONNREFUSED') return { kind: 'refused' };
+    return { kind: 'no-answer', cause: failedAskCause(error, state.port) };
   }
-  if (res.status !== 200) return 'not-daemon';
+  if (res.status !== 200) return { kind: 'not-daemon' };
   let body: unknown;
   try {
     body = await res.json();
   } catch (error) {
     // A body that is not JSON is another program's; a body read cut by the deadline or a reset is no answer.
-    return error instanceof SyntaxError ? 'not-daemon' : 'no-answer';
+    return error instanceof SyntaxError ? { kind: 'not-daemon' } : { kind: 'no-answer', cause: failedAskCause(error, state.port) };
   }
-  if (typeof body !== 'object' || body === null) return 'not-daemon';
+  if (typeof body !== 'object' || body === null) return { kind: 'not-daemon' };
   const reply = body as { status?: unknown; port?: unknown; pid?: unknown };
-  if (reply.status !== 'ok' || reply.port !== state.port) return 'not-daemon';
-  if ('pid' in reply) return reply.pid === state.pid ? 'daemon' : 'not-daemon';
+  if (reply.status !== 'ok' || reply.port !== state.port) return { kind: 'not-daemon' };
+  if ('pid' in reply) return { kind: reply.pid === state.pid ? 'daemon' : 'not-daemon' };
   // `/health` names its pid since 0.16.5: an answer without one is the daemon only for a state of an earlier CLI.
   const version: unknown = state.version;
   const older = version === undefined || (typeof version === 'string' && comparePrereleaseVersions(version, '0.16.5') === -1);
-  return older ? 'daemon' : 'not-daemon';
+  return { kind: older ? 'daemon' : 'not-daemon' };
 }
 
 /**
@@ -75,26 +103,30 @@ async function askStopHealth(
  * time to compare there). A refusal is asked once more after {@link STOP_REFUSED_RETRY_MS}; refused twice it is not the
  * daemon, unless the state `readCurrent` reads after the refusals, of the same pid and `startedAt`, has a
  * `healthReason` that records a restart in progress or a failed one (a daemon with no listener; it marks before closing
- * its listener), or `afterSigterm` (the ask before the SIGKILL, of a pid proven before its SIGTERM): not proven. No
- * answer within {@link STOP_IDENTITY_TIMEOUT_MS} is not proven. A state started before the machine's boot is never not
- * proven: its daemon cannot have survived the reboot. Unlike `answersOnOwnPort`, an answer with no `pid` proves a
+ * its listener), or the ask is the one before the SIGKILL (`pidAliveAfterSigterm` given, of a pid proven before its
+ * SIGTERM): not proven. No answer within {@link STOP_IDENTITY_TIMEOUT_MS}, or any other failure of the ask, is not
+ * proven. After the SIGTERM, a not-proven answer for a pid `pidAliveAfterSigterm` finds gone is not the daemon. A state
+ * started over {@link BOOT_SKEW_MARGIN_MS} before the machine's boot is never not proven: its daemon cannot have survived the reboot. Unlike `answersOnOwnPort`, an answer with no `pid` proves a
  * daemon of a CLI before 0.16.5: a stop has to prove that daemon to replace it at an update, while liveness only reads.
  */
 async function windowsDaemonIdentity(
   state: Pick<DaemonState, 'pid' | 'port' | 'version' | 'startedAt'>,
   readCurrent: () => Promise<DaemonState | null>,
-  afterSigterm: boolean
+  pidAliveAfterSigterm: ((pid: number) => boolean) | undefined
 ): Promise<StopIdentity> {
   const startedAt = Date.parse(state.startedAt);
-  const beforeBoot = Number.isFinite(startedAt) && startedAt < Date.now() - os.uptime() * 1000;
-  const notProven = (cause: string): StopIdentity => (beforeBoot ? { kind: 'not-daemon' } : { kind: 'unproven', cause });
+  const beforeBoot = Number.isFinite(startedAt) && startedAt < Date.now() - os.uptime() * 1000 - BOOT_SKEW_MARGIN_MS;
+  const notProven = (cause: string): StopIdentity =>
+    beforeBoot || (pidAliveAfterSigterm !== undefined && !pidAliveAfterSigterm(state.pid))
+      ? { kind: 'not-daemon' }
+      : { kind: 'unproven', cause };
 
   let answer = await askStopHealth(state);
-  if (answer === 'refused') {
+  if (answer.kind === 'refused') {
     await new Promise<void>(r => setTimeout(r, STOP_REFUSED_RETRY_MS));
     answer = await askStopHealth(state);
-    if (answer === 'refused') {
-      if (afterSigterm) return notProven(`port ${state.port} refuses connections after SIGTERM`);
+    if (answer.kind === 'refused') {
+      if (pidAliveAfterSigterm) return notProven(`port ${state.port} refuses connections after SIGTERM`);
       const current = await readCurrent();
       const reason = current?.pid === state.pid && current.startedAt === state.startedAt ? current.healthReason : undefined;
       if (typeof reason !== 'string' || !NO_LISTENER_REASONS.some(prefix => reason.startsWith(prefix))) return { kind: 'not-daemon' };
@@ -105,8 +137,8 @@ async function windowsDaemonIdentity(
       );
     }
   }
-  if (answer === 'no-answer') return notProven(`no answer on port ${state.port} within ${STOP_IDENTITY_TIMEOUT_MS / 1000} s`);
-  return { kind: answer };
+  if (answer.kind === 'no-answer') return notProven(answer.cause);
+  return { kind: answer.kind };
 }
 
 function unprovenStopError(pid: number, cause: string): ToolExecutionError {
@@ -156,31 +188,36 @@ export async function removeUnprovenStop(): Promise<void> {
 /**
  * On Windows, asked right before each signal: whether the state's pid is the daemon (`windowsDaemonIdentity`). A pid
  * not proven gets no signal: its record is written and the stop throws, the state kept. With `unprovenPause` a record
- * of the same pid and `startedAt` younger than {@link UNPROVEN_STOP_PAUSE_MS} throws at once, with no request.
- * `readCurrent` reads the state file as it is now. `afterSigterm` marks the ask before the SIGKILL.
+ * of the same pid and `startedAt` younger than {@link UNPROVEN_STOP_PAUSE_MS} throws at once, with no request. A pid
+ * proven the daemon removes the record of an earlier not-proven stop. `readCurrent` reads the state file as it is now.
+ * `pidAliveAfterSigterm`, the stop's liveness check of the pid, is given only for the ask before the SIGKILL.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function provenOnWindows(
   state: DaemonState,
   readCurrent: () => Promise<DaemonState | null>,
   unprovenPause: boolean,
-  afterSigterm = false
+  pidAliveAfterSigterm?: (pid: number) => boolean
 ): Promise<boolean> {
   if (unprovenPause) {
     const recent = await recentUnprovenStop(state);
     if (recent) throw unprovenStopError(state.pid, `${recent.cause}, at ${recent.at}`);
   }
-  const identity = await windowsDaemonIdentity(state, readCurrent, afterSigterm);
+  const identity = await windowsDaemonIdentity(state, readCurrent, pidAliveAfterSigterm);
   if (identity.kind === 'unproven') {
     await writeUnprovenStop(state, identity.cause);
     throw unprovenStopError(state.pid, identity.cause);
   }
-  return identity.kind === 'daemon';
+  if (identity.kind !== 'daemon') return false;
+  await removeUnprovenStop();
+  return true;
 }
 
 /**
  * The graceful part of `stopDaemon`: SIGTERM, then up to 5 s for the pid to go. True when the stop is over: the pid gone,
  * `ESRCH` / `EPERM` on the SIGTERM, or, on Windows, not the daemon at the ask before the SIGKILL; false when the caller
  * escalates to SIGKILL. `isPidAlive` is the stop's own liveness check of the pid.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function terminateGracefully(
   state: DaemonState,
@@ -203,7 +240,7 @@ export async function terminateGracefully(
     if (!isPidAlive(state.pid)) return true;
   }
   // On Windows the pid may have been reused during the wait: it is proven again before the SIGKILL.
-  if (process.platform === 'win32' && !(await provenOnWindows(state, readCurrent, false, true))) return true;
+  if (process.platform === 'win32' && !(await provenOnWindows(state, readCurrent, false, isPidAlive))) return true;
 
   // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
   logger.warn(

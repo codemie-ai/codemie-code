@@ -435,19 +435,22 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
   return state;
 }
 
+export interface StopDaemonOptions {
+  /** False: SIGKILL at once, so an older daemon's last spool flush never sends under rules this CLI no longer applies; a Windows SIGTERM runs no shutdown work either. */
+  graceful?: boolean;
+  /** A hook's stop on Windows: a not-proven stop of the same daemon within 30 s is repeated from its record, no `/health` asked. */
+  unprovenPause?: boolean;
+}
+
 /**
- * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. With `graceful: false` it sends SIGKILL at once, so the
- * daemon runs none of its shutdown work (an older daemon's final spool flush would send under rules this CLI no
- * longer applies). Answers whether no daemon process of the state is left: false only when its pid is still alive after
- * the SIGKILL wait. The state is cleared once the daemon is gone; when it is not, a graceful stop that sent its SIGKILL
- * clears it anyway (a wedged daemon never blocks the next connect) and `graceful: false` keeps it, so a retry still
- * finds that daemon. On Windows a signal goes only to a daemon its `/health` proves, asked before each signal: a pid that is not
- * the daemon is a stale state, cleared, and the stop answers true; one not proven is not signalled, its state is kept
- * and the stop throws a `ToolExecutionError` — a port that refuses twice after the SIGTERM included, so a graceful stop
- * there escalates to SIGKILL only for a daemon that answers. `unprovenPause` (the hooks' stops) repeats a recent not-proven stop of the
- * same daemon from its record instead of asking again.
+ * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. Answers false only when its pid is still alive after the
+ * SIGKILL wait. The state is cleared once the daemon is gone; when it is not, a graceful stop that sent its SIGKILL clears
+ * it anyway (a wedged daemon never blocks the next connect) and `graceful: false` keeps it, so a retry finds that daemon.
+ * On Windows a signal goes only to a daemon its `/health` proves, asked before each signal: a pid not the daemon is a
+ * stale state, cleared (true); one not proven is not signalled, its state kept; after SIGTERM a pid gone ends the stop (true).
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function stopDaemon(options: { graceful?: boolean; unprovenPause?: boolean } = {}): Promise<boolean> {
+export async function stopDaemon(options: StopDaemonOptions = {}): Promise<boolean> {
   const stateFile = DEFAULT_STATE_FILE;
   const state = await readState(stateFile);
   if (!state) {
