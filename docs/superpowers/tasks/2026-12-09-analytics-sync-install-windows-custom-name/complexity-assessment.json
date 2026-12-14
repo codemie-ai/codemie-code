@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Stop `codemie analytics sync install` with a custom task name from deleting (or, on rollback, converting) a user's own pre-existing scheduled task under the platform default name on Windows/macOS/Linux, while keeping takeover of CodeMie's own and the standalone collector's jobs.",
+  "generated": "2026-12-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Closest pattern is the name-only ownership in ownedNames plus the confirmNameAvailable overwrite guard, which covers only the chosen name. Distinguishing a user task from a CodeMie/collector job under the default name has no precedent: no code reads a job's action back, Windows schtasks verbose output may be localized, and the collector runs a different command (node collect.js) than the CLI. The operation is destructive (schtasks /Delete /F, launchctl bootout, systemctl), restorePreviousInstall would convert a user task into a CodeMie task, and the behaviour is cross-platform and collector-migration sensitive." },
+    { "dimension": "component_scope", "reason": "install command (snapshot, replace, restore, name guard) and the scheduler adapter (ownedNames, query/exists, possibly a new action/ownership probe across three platform backends); uninstall and status are unaffected." },
+    { "dimension": "requirements_clarity", "reason": "Desired outcome is clear, but the ownership mechanism is an open design choice (exists+prompt guard on the default name vs. action-based ownership vs. collector-dir gating) and it reverses specified behaviour from #879 asserted by three existing tests and documented in docs/ANALYTICS-SYNC.md." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

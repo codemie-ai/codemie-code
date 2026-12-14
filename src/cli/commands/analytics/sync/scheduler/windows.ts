@@ -80,7 +80,14 @@ export async function queryWindows(deps: SchedulerDeps, name: string): Promise<J
 /** Matches the first CSV field (`"\\Task Name"`) of each `schtasks /Query /FO CSV /NH` line. */
 const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
 
-/** Whether the top-level task `name` is in the user's task listing; a listing that fails answers `unknown`. Never throws. */
+/**
+ * Whether the top-level task `name` exists; a listing that fails answers `unknown`. Never throws.
+ *
+ * The listing is written in the console's code page, so a name holding a character outside it
+ * (`’`, Cyrillic on code page 437) is listed as another name and never matches. A name the
+ * listing does not show is asked for by name as well: schtasks takes the name as a Unicode
+ * argument, and exit code 0 means the task is there.
+ */
 export async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
   try {
     // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
@@ -93,7 +100,9 @@ export async function existsWindows(deps: SchedulerDeps, name: string): Promise<
       const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');
       return field !== undefined && field.toLowerCase() === wanted;
     });
-    return found ? 'present' : 'absent';
+    if (found) return 'present';
+    const byName = await deps.exec('schtasks', ['/Query', '/TN', name]);
+    return byName.code === 0 ? 'present' : 'absent';
   } catch {
     return 'unknown';
   }

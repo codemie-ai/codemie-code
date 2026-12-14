@@ -367,9 +367,10 @@ systemd accepts only letters, digits, `:`, `_`, `.` and `-`, and Task Scheduler 
 `taskName` in `analytics-sync.json`; a name equal to the platform default, or no name, writes
 nothing.
 
-**Existing tasks.** Before it replaces anything, install checks whether a scheduler task with
-the chosen name already exists, enabled or not. A task named like the previously installed job
-or the platform default is yours to replace and is replaced silently. Any other existing task
+**Existing tasks.** Install decides who owns a scheduler job by what it runs, not by its name.
+Before it replaces anything it checks three candidates, enabled or not: the chosen name, the
+saved name and the default name. A candidate that runs the CodeMie CLI is yours and is
+replaced silently. A job under the chosen name that does not (the default name included)
 triggers the warning `The following task already exists and will be deleted and overwritten
 by this one: <name>`:
 
@@ -378,9 +379,35 @@ by this one: <name>`:
 - With `--task-name`, or without a terminal, install refuses and exits non-zero. Re-run with
   `--force` to overwrite the task.
 
-If the check itself fails, install says it could not tell whether the task exists and treats
-it the same way. The check runs before any existing job is removed, so a refusal leaves
-everything as it was.
+A job under the saved or default name that is not the chosen name and does not run the CodeMie
+CLI is kept, with the notice `Kept existing task "<name>": it is not a CodeMie CLI job.` If the
+job cannot be read, install says so and prints the command to remove it by hand. If the check
+itself fails for the chosen name, install says it could not tell whether the task exists and
+treats it as a foreign job. The checks run before any existing job is removed, so a refusal
+leaves everything as it was.
+
+A job runs the CodeMie CLI when its entry script is `codemie.js` and its arguments are a
+scheduled `analytics sync run`. A job that names another `CODEMIE_HOME` is that home's, not
+yours: it is kept, with the notice `Kept existing task "<name>": it is the sync job of another
+CodeMie home.` Install, uninstall and `sync status` use this same rule. On Windows the task is
+read through `schtasks /Query /XML`, which writes only characters of the console code page. A
+task whose command holds any other character, such as a profile folder like `C:\Users\René`,
+cannot be read, and it counts as CodeMie's only when the settings file names it.
+
+Before it asks, install tries to save the foreign task, so that it can put the task back if the
+install fails after you confirmed overwriting it. On macOS and Linux it keeps a byte-for-byte
+copy of the task's definition (the plist, or the systemd service and timer); on Windows it
+exports the task's XML through PowerShell (`Export-ScheduledTask`) and imports it again with
+`schtasks /Create /XML`. It does not copy the task from `schtasks /Query /XML`, whose output
+loses characters outside the console's code page. When the task cannot be saved (for example PowerShell
+is not available, or the name holds `[`, `]` or a backtick, which PowerShell reads as a pattern),
+install prints `The task "<name>" cannot be restored if the install fails.` together with the
+overwrite warning, before the `y/N` question or the `--force` overwrite. If the install fails
+before it starts replacing the task, the task is left as it was and install prints
+`The task "<name>" was not changed.` If it fails later, a saved task is put back and install
+says so. A task that could not be saved, or that Windows will not import again (for example one
+tied to a stored account or password), is lost then, and install prints that it was removed
+and could not be restored. A refusal changes nothing.
 
 An install over a job the last uninstall could not remove stops, names it with the OS's
 message, keeps its name and asks to run the uninstall again
@@ -388,12 +415,17 @@ message, keeps its name and asks to run the uninstall again
 \`codemie analytics sync uninstall\` again`), exit 1. When the job's presence cannot be checked,
 the line reads `could not be removed or checked` instead.
 
-Reinstalling under a new name replaces the old job (and the default-name job), so one job
-remains. `sync uninstall` and `sync status` resolve the name from the saved settings; if the
-settings file can't be read, they report that instead of guessing a name. `sync status` prints
-the resolved name on an `OS job name` line. A settings file that holds only the job names, left
-by an uninstall the OS refused, reads as not installed: `sync status` names the left job, and
-the way out is running the uninstall again.
+When the OS refuses to remove any other old job, for example a Windows task created from an
+administrator terminal, the install goes on and prints `Warning: the OS job <name> could not be
+removed (<message>) and may keep running.` with the command that removes it by hand.
+
+Reinstalling under a new name replaces the CLI's old job (and its default-name job), so one CLI
+job remains; a kept foreign job stays where it is. `sync uninstall` removes the job under the
+saved name only when it runs the CodeMie CLI (see Uninstall). `sync uninstall` and `sync status`
+resolve the name from the saved settings; if the settings file can't be read, they report that
+instead of guessing a name. `sync status` prints the resolved name on an `OS job name` line. A
+settings file that holds only the job names, left by an uninstall the OS refused, reads as not
+installed: `sync status` names the left job, and the way out is running the uninstall again.
 
 ### See what it is doing
 
@@ -444,6 +476,12 @@ codemie analytics sync uninstall
 This removes the scheduled job, the settings file that holds the webhook, and the git
 working copy (`analytics-sync-repo/`). It's safe to run when nothing is installed, and safe
 to run twice.
+
+The job under the saved (or default) name is removed only when it is CodeMie's, decided the way
+install decides it: by what the task runs, not by its name. A task under that name that runs
+something else, or the sync of another CodeMie home, is kept, with one line saying so; the settings file and
+working copy are still removed. A task whose definition cannot be read is removed only when the
+settings file names it; otherwise it is kept and the command to remove it by hand is printed.
 
 When the OS refuses to stop the job, the uninstall names it with the OS's message
 (`launchctl: <message>`) and exits 1. How long the job keeps running depends on the OS: on macOS
@@ -744,8 +782,10 @@ files and the same message shape, so the move is one command:
 
 - **Developers:** run the install command your team lead sends. Install unregisters the
   collector's job, keeps its last-sent marker, and registers the CLI's job, so the next run
-  neither re-sends nor leaves a gap. Then delete the collector's folder,
-  `~/.codemie/codemie-onboarding`.
+  neither re-sends nor leaves a gap. The collector's job uses the default name, so a default-name
+  install asks before replacing it (`--force` skips the question). An install under a custom
+  `--task-name` leaves the collector's job running, and both jobs deliver until you remove the
+  collector's. Then delete the collector's folder, `~/.codemie/codemie-onboarding`.
 - **Team leads:** your existing Power Automate flow keeps working. Run
   `codemie analytics sync bootstrap`, answer **yes** to "flow already imported?", paste the
   flow's trigger URL, and share the new install command. The collector's saved answers

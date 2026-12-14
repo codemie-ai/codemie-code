@@ -14,7 +14,8 @@
  * which calls it once; a teardown that throws before that leaves both, and what it removed before a
  * later step threw stays removed. Settings that are missing leave the jobs of this home to the
  * search by command, with the names a refused uninstall kept in the file and the platform's default
- * name tried as well.
+ * name tried as well. A job tried by its name (the settings' name, or the platform's default one) is
+ * removed only when it is the CLI's own, decided from what it runs (`./scheduler/ownership.ts`).
  *
  * `runUninstall` never throws and never calls `process.exit`.
  */
@@ -31,12 +32,13 @@ import {
   defaultSchedulerName,
   findSyncJobs,
   isOfThisHome,
-  isOwnedJob,
+  manualRemoveCommand,
   ownedKeptNames,
   resolveSchedulerName,
   sameSchedulerName
 } from './scheduler/index.js';
 import type { FoundSyncJob, Scheduler } from './scheduler/index.js';
+import { classifyCommand, classifyScheduler, keptJobNotice } from './scheduler/ownership.js';
 import type { SyncSettings } from './types.js';
 import { gitWorkingCopyPath } from './targets/git-target.js';
 
@@ -84,8 +86,23 @@ async function lostSettingsJobs(
     .filter((name) => !found.some((job) => same(job, name)));
   const name = defaultSchedulerName(process.platform);
   if ([...found, ...kept].some((job) => same(job, name))) return { found, kept };
-  if (!isOwnedJob(name, await deps.schedulerFor(name).command())) return { found, kept };
+  const jobClass = classifyCommand(name, await deps.schedulerFor(name).command(), false);
+  if (jobClass === 'foreign-readable' || jobClass === 'other-home') return { found, kept };
   return { found, kept, fallback: name };
+}
+
+/**
+ * What to do with the job tried by its name, decided from what it runs (`./scheduler/ownership.ts`): `remove` the CLI's
+ * own; `foreign` (after printing why it is kept) any other; `untold` when neither its presence nor what it runs can be
+ * told and no settings file names it: it is not removed, and nobody may have installed it, so it gets no line.
+ */
+async function namedJob(deps: UninstallDeps, name: string, recorded: boolean): Promise<'remove' | 'foreign' | 'untold'> {
+  const { presence, jobClass } = await classifyScheduler(name, deps.schedulerFor(name), recorded);
+  if (jobClass === 'foreign-unreadable' && presence === 'unknown') return 'untold';
+  const notice = keptJobNotice(name, jobClass, manualRemoveCommand(name, process.platform));
+  if (notice === null) return 'remove';
+  deps.print(notice);
+  return 'foreign';
 }
 
 /** A job the uninstall could not remove or check, with what the OS answered. */
@@ -100,12 +117,14 @@ interface UninstallResult {
   /** The jobs unregistered, in the order they were. */
   removed: string[];
   jobsLeft: JobLine[];
+  /** The tasks tried by their name and left alone: they are not the CLI's own. */
+  foreign: string[];
   deleted: boolean;
   workingCopyRemoved: boolean;
   /** The jobs not unregistered whose presence the scheduler could not tell: a found job, the settings' job name, or a
    * kept one. */
   unchecked: JobLine[];
-  /** The line for no job unregistered, none left and none unchecked; `undefined` when the platform's default name,
+  /** The line for no job unregistered, none left, none foreign and none unchecked; `undefined` when the platform's default name,
    * tried with the settings lost, answered `unknown`. */
   noJobLine?: string;
   /** How many job names the name-only settings file keeps; 0 when it was not written. */
@@ -145,7 +164,7 @@ function settingsLine(result: UninstallResult): string | undefined {
 
 /** Prints the summary of an uninstall that removed or left something and answers its exit code. */
 function printSummary(deps: UninstallDeps, result: UninstallResult): number {
-  const { removed, jobsLeft, workingCopyRemoved, unchecked, noJobLine } = result;
+  const { removed, jobsLeft, foreign, workingCopyRemoved, unchecked, noJobLine } = result;
   const leftNames = jobsLeft.map((job) => job.name).join(', ');
   if (result.deletionError !== undefined) {
     deps.print(jobsLeft.length > 0 ? `Uninstall failed, and the OS job ${leftNames} could not be removed.` : 'Uninstall failed.');
@@ -156,11 +175,13 @@ function printSummary(deps: UninstallDeps, result: UninstallResult): number {
   }
   for (const job of jobsLeft) reasonLine(job).forEach((line) => deps.print(line));
   for (const name of removed) deps.print(`  The OS job ${name} was removed.`);
+  for (const name of foreign) deps.print(`  The OS task ${name} was kept.`);
   for (const job of unchecked) {
     deps.print(`  The OS job ${job.name} could not be checked: it may still be registered.`);
     reasonLine(job).forEach((line) => deps.print(line));
   }
-  if (removed.length === 0 && jobsLeft.length === 0 && unchecked.length === 0 && noJobLine !== undefined) deps.print(noJobLine);
+  const noJob = [removed, jobsLeft, foreign, unchecked].every((jobs) => jobs.length === 0);
+  if (noJob && noJobLine !== undefined) deps.print(noJobLine);
   const settings = settingsLine(result);
   if (settings !== undefined) deps.print(settings);
   if (workingCopyRemoved) deps.print('  The local git working copy was removed.');
@@ -181,7 +202,8 @@ function namesToKeep(jobsLeft: JobLine[], unchecked: JobLine[]): { taskName: str
   return { taskName, taskNames };
 }
 
-/** Unregisters every job of `jobs` and records it removed, left or unchecked. */
+/** Unregisters every job of `jobs` that is the CLI's own and records it removed, left or unchecked; a job tried by its
+ * name that is not the CLI's is recorded foreign. */
 async function removeJobs(deps: UninstallDeps, result: UninstallResult, jobs: UninstallJobs): Promise<void> {
   const { found, kept, fallback } = jobs;
   // A job not removed is left when it is still there and unchecked when that cannot be told: a found job, the
@@ -190,9 +212,14 @@ async function removeJobs(deps: UninstallDeps, result: UninstallResult, jobs: Un
   // removed, since the search saw its file; a kept or fallback name gone then gets no line.
   const named = [
     ...found.map((name) => ({ name, own: true, searched: true })),
-    ...kept.map((name) => ({ name, own: true, searched: false })),
-    ...(fallback === undefined ? [] : [{ name: fallback, own: result.hadSettings, searched: false }])
+    ...kept.map((name) => ({ name, own: true, searched: false }))
   ];
+  if (fallback !== undefined) {
+    const decision = await namedJob(deps, fallback, result.hadSettings);
+    if (decision === 'remove') named.push({ name: fallback, own: result.hadSettings, searched: false });
+    else if (decision === 'foreign') result.foreign.push(fallback);
+    else result.noJobLine = undefined;
+  }
   for (const { name, own, searched } of named) {
     const scheduler = deps.schedulerFor(name);
     const answer = await scheduler.unregister();
@@ -246,7 +273,7 @@ async function settleSettings(deps: UninstallDeps, result: UninstallResult): Pro
  */
 export async function runUninstall(deps: UninstallDeps): Promise<number> {
   const result: UninstallResult = {
-    removed: [], jobsLeft: [], deleted: false, workingCopyRemoved: false, unchecked: [], keptNames: 0, hadSettings: false
+    removed: [], jobsLeft: [], foreign: [], deleted: false, workingCopyRemoved: false, unchecked: [], keptNames: 0, hadSettings: false
   };
   let tornDown = false;
   try {
@@ -271,8 +298,9 @@ export async function runUninstall(deps: UninstallDeps): Promise<number> {
     return 1;
   }
 
-  const { removed, deleted, workingCopyRemoved, jobsLeft, unchecked } = result;
-  if (removed.length === 0 && !deleted && !workingCopyRemoved && !tornDown && jobsLeft.length === 0 && unchecked.length === 0) {
+  const { removed, deleted, workingCopyRemoved, jobsLeft, foreign, unchecked } = result;
+  const jobsTouched = [removed, jobsLeft, foreign, unchecked].some((jobs) => jobs.length > 0);
+  if (!jobsTouched && !deleted && !workingCopyRemoved && !tornDown) {
     deps.print('Nothing to remove: analytics sync is not installed.');
     return 0;
   }

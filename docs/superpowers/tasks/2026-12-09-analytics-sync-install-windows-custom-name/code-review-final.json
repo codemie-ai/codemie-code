@@ -1,0 +1,77 @@
+{
+  "decision": "request-changes",
+  "rationale": "Acceptance AC10 is partial (no test classifies real generator output as CLI), which blocks; the Windows pending-stage-7 fixture is not a blocker. 3 advisory findings (rollback of a confirmed foreign overwrite, stale snapshot, uninstall docs overclaim), 0 deferred, 6 dismissed; reachability was checked only for the kept findings.",
+  "confidence": "medium",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "AC1: foreign default not unregistered when a different chosen name is installed", "status": "pass", "notes": "snapshotPreviousInstall removes only cli jobs; tests cover flag and prompt."},
+    {"kind": "spec", "item": "AC2: one notice per kept foreign job, readable and unreadable forms", "status": "pass", "notes": "replaceJob and manualRemoveCommand; tests assert both."},
+    {"kind": "spec", "item": "AC3: unreadable definition is CLI only with a settings record", "status": "pass", "notes": "classifyJob and recordedCliName; tests present."},
+    {"kind": "spec", "item": "AC4: non-chosen candidate running scheduled sync is unregistered", "status": "pass", "notes": "remove list drives the unregister loop."},
+    {"kind": "spec", "item": "AC5: foreign chosen default goes through overwrite guard", "status": "pass", "notes": "confirmNameAvailable; non-TTY refusal, --force, TTY cancel tested."},
+    {"kind": "spec", "item": "AC6: rollback re-registers only jobs this install unregistered", "status": "pass", "notes": "PreviousInstall.jobs built from cli candidates only."},
+    {"kind": "spec", "item": "AC7: collector takeover message only on confirmed foreign default and collector folder", "status": "pass", "notes": "collectorReplaced condition; three tests."},
+    {"kind": "spec", "item": "AC8: same behaviour on win32, darwin, linux", "status": "pass", "notes": "shared logic with per-platform readJobArgs."},
+    {"kind": "spec", "item": "AC9: ANALYTICS-SYNC.md and COMMANDS.md updated", "status": "pass", "notes": "all listed sections rewritten."},
+    {"kind": "spec", "item": "AC10: name-only takeover tests updated and new tests added", "status": "partial", "notes": "No test passes generator output through runsScheduledSync/classification to assert CLI."},
+    {"kind": "spec", "item": "Classification: CLI means args end with analytics sync run --scheduled", "status": "pass", "notes": "SCHEDULED_RUN_ARGS shared constant."},
+    {"kind": "spec", "item": "Windows reads task XML via schtasks /XML with encoding decoded", "status": "pass", "notes": "rawStdout and decodeSchedulerOutput."},
+    {"kind": "spec", "item": "Non-goal: uninstall and status unchanged", "status": "pass", "notes": "only test stubs touched."},
+    {"kind": "spec", "item": "Assumption gate: capture real schtasks /XML output fixtures before merge", "status": "pending-stage-7", "notes": "Tests use synthetic bytes; real-Windows capture is runtime evidence."}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "6 subjects in range use allowed types (fix, feat, docs) and allowed scopes (analytics, utils), all under 100 chars"},
+    {"kind": "code-quality", "status": "pass", "notes": "changed src files use .js import extensions, explicit return types on new exports, no require() or new any; only console.log is the pre-existing print dep in install.ts"},
+    {"kind": "security", "status": "pass", "notes": "no credential logging or new secret storage; scheduler names are validated via validateSchedulerName before use; schtasks and file reads use argument arrays and fixed paths; no attribution header changes"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Tests do not assert generator output classifies as CLI",
+      "problem": "Spec criterion AC10 asks for one test per platform showing a definition produced by the real generators is classified CLI. The new readJobArgs and round-trip tests in scheduler.test.ts and generators.test.ts only assert the parsed argv equals the expected list; none passes it through runsScheduledSync or install classification. The classifier is covered only with synthetic argv in install.test.ts.",
+      "impact": "A required criterion is partially met. A change to a generator's argv shape or the SCHEDULED_RUN_ARGS constant could make the CLI's own job classify as foreign, so reinstall would stop replacing it, and no test would fail.",
+      "recommendation": "In each per-platform test, pass the argv from readJobArgs or the generator round-trip through runsScheduledSync and assert true."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/install.ts",
+      "line": 293,
+      "title": "Confirmed foreign overwrite is not restorable on rollback",
+      "problem": "A foreign job at the chosen name that the user confirmed overwriting is in neither remove nor jobs in snapshotPreviousInstall, so if register or the settings write then fails, rollback cannot bring it back.",
+      "impact": "Trigger is narrow: the user explicitly confirmed overwrite, and then register or the settings write fails. The docs say a refusal leaves everything as it was, which is not true for this failure path.",
+      "recommendation": "Print that the overwritten task is lost on failure, or snapshot its definition; at minimum align the docs."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/install.ts",
+      "line": 528,
+      "title": "Job classification snapshot goes stale before replace",
+      "problem": "snapshotPreviousInstall runs before the confirmation prompt and testGitTarget, and replaceJob acts on that classification without rechecking.",
+      "impact": "Trigger is a job created or changed in the gap, such as during a slow git test push. Reachability of the race was not confirmed in practice.",
+      "recommendation": "Take the snapshot immediately before replaceJob, or recheck the chosen job there."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/uninstall.ts",
+      "line": 49,
+      "title": "Uninstall docs claim it removes only the CLI's job",
+      "problem": "docs/ANALYTICS-SYNC.md:228 says sync uninstall removes only the CLI's job under the saved name, but runUninstall unregisters the saved name unconditionally with no readJobArgs or runsScheduledSync check. Uninstall is a spec non-goal.",
+      "impact": "Trigger is narrow: a foreign job sits under the saved name when uninstall runs. The docs overpromise and no test would fail.",
+      "recommendation": "Correct the docs to match the unchanged behaviour, or classify the job before unregister."
+    }
+  ],
+  "deferred": []
+}

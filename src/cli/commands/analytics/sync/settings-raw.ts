@@ -65,6 +65,18 @@ export function storedTaskNames(raw: string | null): string[] {
   return taskName === undefined ? [] : [taskName];
 }
 
+/** Whether a raw settings file has a `taskName` at all, valid or not. Never throws. */
+export function hasStoredTaskName(raw: string | null): boolean {
+  return typeof parsedRaw(raw)?.taskName === 'string';
+}
+
+/** Whether a raw settings file names a delivery target, a webhook or a git repository. Never throws. */
+export function hasDeliveryTarget(raw: string | null): boolean {
+  const parsed = parsedRaw(raw);
+  const git = parsed?.git as { repoUrl?: unknown } | null | undefined;
+  return typeof parsed?.webhookUrl === 'string' || typeof git?.repoUrl === 'string';
+}
+
 /** Whether a raw settings file holds only job names (`taskName` / `taskNames`), as `uninstall` leaves it after the OS
  * refused to remove a job. Never throws. */
 export function isNameOnlySettings(raw: string | null): boolean {

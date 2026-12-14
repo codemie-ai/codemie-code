@@ -80,6 +80,12 @@ export function assertNameSupportedOnPlatform(name: string, platform: NodeJS.Pla
   }
 }
 
+/**
+ * The argv tail every installed scheduler job runs. Installed jobs are matched against it
+ * (`isSyncJobCommand`), so changing it orphans jobs installed by older versions.
+ */
+export const SCHEDULED_RUN_ARGS = ['analytics', 'sync', 'run', '--scheduled'] as const;
+
 /** The job command: absolute node binary, absolute CLI entry script, its argv, and the variables the job sets. */
 export interface JobCommand {
   node: string;
@@ -99,7 +105,7 @@ export async function resolveJobCommand(): Promise<JobCommand> {
   return {
     node: process.execPath,
     entry,
-    args: ['analytics', 'sync', 'run', '--scheduled'],
+    args: [...SCHEDULED_RUN_ARGS],
     env: {}
   };
 }
