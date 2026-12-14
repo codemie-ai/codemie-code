@@ -51,6 +51,9 @@ describe('the teardown of sync uninstall', () => {
     const { writeLocalFolderDestination } = await import('../stored-destination.js');
     await writeLocalFolderDestination();
     writeFileSync(codemie('proxy-connection.json'), JSON.stringify({ version: 1, profile: '', updatedAt: 'x' }));
+    writeFileSync(codemie('proxy-daemon-start-failure.json'), JSON.stringify({ at: '2026-12-11T10:00:00.000Z', reason: 'r', log: 'l' }));
+    mkdirSync(codemie('logs'), { recursive: true });
+    writeFileSync(codemie('logs', 'proxy-daemon-start.log'), '[proxy-daemon] Invalid --port value: abc\n');
     const hookFile = join(home, '.copilot', 'hooks', 'codemie-copilot-cli-hooks.json');
     mkdirSync(join(home, '.copilot', 'hooks'), { recursive: true });
     writeFileSync(hookFile, '{"version":1,"hooks":{}}\n');
@@ -64,7 +67,74 @@ describe('the teardown of sync uninstall', () => {
     expect(existsSync(codemie('background-destination.json'))).toBe(false);
     expect(existsSync(codemie('proxy-connection.json'))).toBe(false);
     expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
+    expect(existsSync(codemie('proxy-daemon-start-failure.json'))).toBe(false);
+    expect(existsSync(codemie('logs', 'proxy-daemon-start.log'))).toBe(false);
     expect(existsSync(codemie('analytics', 'sessions', 's0.hooks.jsonl'))).toBe(true);
+  });
+
+  it('the local folder with a start log that cannot be removed: the teardown completes and the warning is logged', async () => {
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        rm: async (...args: Parameters<typeof actual.rm>) => {
+          if (String(args[0]).endsWith('proxy-daemon-start.log')) {
+            throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+          }
+          return actual.rm(...args);
+        },
+      };
+    });
+    try {
+      const { writeLocalFolderDestination } = await import('../stored-destination.js');
+      await writeLocalFolderDestination();
+      mkdirSync(codemie('logs'), { recursive: true });
+      writeFileSync(codemie('logs', 'proxy-daemon-start.log'), '[proxy-daemon] Invalid --port value: abc\n');
+      const { logger } = await import('@/utils/logger.js');
+      const warn = vi.spyOn(logger, 'warn');
+      const { uninstallTeardown } = await import('../local.js');
+      const removeInstall = vi.fn(async () => {});
+
+      expect(await (await uninstallTeardown())(removeInstall)).toBe(true);
+
+      expect(existsSync(codemie('background-destination.json'))).toBe(false);
+      expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
+      expect(warn).toHaveBeenCalledWith('[proxy-daemon] the start log was not removed', expect.objectContaining({ err: 'EACCES: permission denied' }));
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
+  });
+
+  it('the local folder with a failed-start record that cannot be removed: the teardown completes and the warning is logged', async () => {
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        rm: async (...args: Parameters<typeof actual.rm>) => {
+          if (String(args[0]).endsWith('proxy-daemon-start-failure.json')) {
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return actual.rm(...args);
+        },
+      };
+    });
+    try {
+      const { writeLocalFolderDestination } = await import('../stored-destination.js');
+      await writeLocalFolderDestination();
+      writeFileSync(codemie('proxy-daemon-start-failure.json'), JSON.stringify({ at: '2026-12-11T10:00:00.000Z', reason: 'r', log: 'l' }));
+      const { logger } = await import('@/utils/logger.js');
+      const warn = vi.spyOn(logger, 'warn');
+      const { uninstallTeardown } = await import('../local.js');
+      const removeInstall = vi.fn(async () => {});
+
+      expect(await (await uninstallTeardown())(removeInstall)).toBe(true);
+
+      expect(existsSync(codemie('background-destination.json'))).toBe(false);
+      expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
+      expect(warn).toHaveBeenCalledWith('[proxy-daemon] the failed-start record was not removed', expect.objectContaining({ err: 'EPERM: operation not permitted' }));
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
   });
 
   it('the local folder with Claude Code settings that do not parse: stopped before anything is removed', async () => {

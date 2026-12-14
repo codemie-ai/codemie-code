@@ -22,7 +22,7 @@ import {
   folderFileName,
   type FolderStream,
 } from './analytics-folder-paths.js';
-import { isSessionExcluded } from './analytics-exclusion-mark.js';
+import { isSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 import { encodeHookRecord, addLineId, decodeHookRecord, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
 import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile, withSpoolRoot } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';

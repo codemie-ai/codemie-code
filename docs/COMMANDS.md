@@ -281,7 +281,7 @@ After the config is written, quit and reopen Claude Desktop.
 
 **Collection follows Claude Desktop's config, not the way the daemon was started.** Every daemon collects Desktop sessions while Claude Desktop's applied config points at it — its port, with the gateway key or Desktop's own key — whichever of `proxy connect`, `proxy start`, `proxy restart` or a hook's cold start started it. A session active after Desktop was connected is collected, and one that began earlier is sent from that moment on. With Desktop disconnected or pointed at another port nothing new is discovered, and a session already being collected is still finalised: a Cowork session is read to its end, its end and final summary are sent, and what is written to it afterwards waits for the next connection. A regular session the daemon was collecting is followed until it is quiet while Desktop has no gateway at all (after `codemie proxy disconnect --claude-desktop`) and is closed at its real last activity; with Desktop pointed at another gateway it is closed after the inactivity timeout, since that gateway serves it from then on. A session's end that this daemon could not send is retried every 10 minutes, whether Desktop is connected or not (while it is not connected, a send that failed when nothing else was waiting to be re-sent is first retried no sooner than 10 minutes later); what an earlier daemon process left waits for the next connected poll. A daemon started anew asks for the port the clients were connected with; `proxy restart` of a running daemon keeps the port it holds. `proxy start` beside a running daemon of another profile or port stops with `A proxy is already running with different settings` and the command that stops it.
 
-**`codemie proxy doctor`** prints one heading per section, in this order: `Daemon`, `Authentication and upstream`, `Clients`, `Analytics connectors`, `Analytics delivery`, `Claude Desktop collection`, `Environment` (an older CodeMie CLI first on `PATH`). Every section shows at least one line; when there is nothing to report it is an `ok` or `info` line, e.g. `None connected` with `no analytics collected — run: codemie proxy connect --claude-otlp (or --copilot-otlp)` under `Analytics connectors`. With nothing connected and the daemon stopped, only the `Daemon` line names `codemie proxy connect` and nothing is an error. A repair command for an analytics connector names `--scope user` for a connector in user scope and no `--scope` for one in project scope, so its project list is kept (`--scope project` would add the current directory). The report ends with one count line, e.g. `2 warnings, 0 errors`; the exit code is 1 only when a section is an error. `--json` carries every section with its `id`.
+**`codemie proxy doctor`** prints one heading per section, in this order: `Daemon`, `Authentication and upstream`, `Clients`, `Analytics connectors`, `Analytics delivery`, `Claude Desktop collection`, `Environment` (an older CodeMie CLI first on `PATH`). Every section shows at least one line; when there is nothing to report it is an `ok` or `info` line, e.g. `None connected` with `no analytics collected — run: codemie proxy connect --claude-otlp (or --copilot-otlp)` under `Analytics connectors`. With nothing connected and the daemon stopped, only the `Daemon` line names `codemie proxy connect` and nothing is an error. A repair command for an analytics connector names `--scope user` for a connector in user scope and no `--scope` for one in project scope, so its project list is kept (`--scope project` would add the current directory). The report ends with one count line, e.g. `2 warnings, 0 errors`; the exit code is 1 only when a section is an error. `--json` carries every section with its `id`. On a local-folder machine whose last start of the local proxy did not come up, the `Daemon` line is the error `Proxy failed to start at <time>: <reason>. Log: <path>; set up to use it: <clients>` (the reason the proxy's last `[proxy-daemon]` line, else its first `…Error` line, else the start's own error; the log `~/.codemie/logs/proxy-daemon-start.log`, left out when that start could not open it; `<clients>` the connected clients that need a running proxy, that part left out when there are none) with `codemie proxy start` and `codemie analytics sync uninstall` as the ways out, and the exit code is 1.
 
 **`codemie proxy doctor` with Claude Desktop connected** reports Claude Desktop collection:
 
@@ -298,7 +298,7 @@ Prints facts only: `Status` (`running, healthy`, `running but UNHEALTHY` or `sto
 
 After `Project` (the daemon's own project, which labels model requests and is unchanged), the text output reports the **background destination** saved by `proxy connect`: its project and environment, whether its sessions are held, and the consent answer; the lines are listed in [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#the-background-destination).
 
-On a machine whose background destination is the local folder (`codemie analytics sync install`, [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#the-local-folder)) the text output prints the local side in place of `Profile` and `Project`: the stored sessions, the scheduled job, a hook or a job whose recorded Node or script is gone, the last delivery per target and one line per session; the keys of `--json` stay. There `codemie proxy start` and `codemie proxy restart` start and restart the local proxy; with `--profile`, and for every `codemie proxy connect`, the command shows that the project replaces the local folder and asks first (`--yes` answers yes; without a terminal and without `--yes` nothing changes and the command exits 1).
+On a machine whose background destination is the local folder (`codemie analytics sync install`, [ANALYTICS-SYNC.md](ANALYTICS-SYNC.md#the-local-folder)) the text output prints the local side in place of `Profile` and `Project`: the stored sessions, the scheduled job, a hook or a job whose recorded Node or script is gone, the last delivery per target and one row that counts the sessions of the lookback by state (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`, the states with sessions only; `… could not be counted` when a part cannot be read); `codemie proxy doctor` prints the same row (in `--json` too) and, with `--verbose`, one line per session, and `codemie proxy analytics status` lists the sessions; the keys of `--json` stay. There `codemie proxy start` and `codemie proxy restart` start and restart the local proxy; with `--profile`, and for every `codemie proxy connect`, the command shows that the project replaces the local folder and asks first (`--yes` answers yes; without a terminal and without `--yes` nothing changes and the command exits 1).
 
 `--json` prints `status` (`healthy` or `unhealthy`), `apiKey` (masked unless `--show-key`), `url`, `port`, `profile`, `project` (when set), `version` (`null` for a daemon of an older CLI) and `uptimeSec`; a stopped daemon prints `{"status":"stopped"}`. It never prints the `Issues found` line.
 
@@ -1081,9 +1081,12 @@ without a terminal it uses the default. The name is saved as `taskName` in
 `analytics-sync.json` only when it differs from the default. If a task with that name already
 exists and is neither the previously installed job nor the platform default, install warns
 that it will be deleted and overwritten: it asks `y/N` (default No) when you typed the name
-at the prompt, and otherwise refuses unless `--force` is given. `status` prints the resolved
+at the prompt, and otherwise refuses unless `--force` is given. An install over a job the last
+uninstall could not remove stops, names it with the OS's message, keeps its name and asks to
+run the uninstall again. `status` prints the resolved
 name as `OS job name`; `uninstall` and `status` resolve it from saved settings (an unreadable
-file is reported, not guessed). `bootstrap` asks for an optional name and prints `--task-name`
+file is reported, not guessed; a file holding only the job names, left by a refused uninstall,
+reads as not installed). `bootstrap` asks for an optional name and prints `--task-name`
 in the install command. Manual `launchctl`/`systemctl`/`schtasks` commands must use the
 resolved name.
 
@@ -1093,14 +1096,19 @@ collector's last-sent marker, so the next run neither re-sends nor leaves a gap.
 output says the collector's clone folder, `~/.codemie/codemie-onboarding`, can be deleted.
 
 **State** (under `~/.codemie`, via `getCodemiePath()`): settings at `analytics-sync.json`
-(mode `600`), the last-sent marker at `analytics-last-sent`, and the run log at
+(mode `600`; after a refused uninstall it holds only the names of the jobs left or not checked), the last-sent marker at `analytics-last-sent`, and the run log at
 `logs/analytics-sync.log`.
 
 **`status`** reports enabled/disabled (whether the OS job is actually registered), the run
 time, lookback, policy, the webhook host, the last run's time and outcome (parsed from the
 log), and the last successful send (the marker) — or "not installed"/"never" where nothing
-has run yet. **`uninstall`** removes the OS job and the settings file; the last-sent marker
-and the run log are kept.
+has run yet. **`uninstall`** removes the OS job and the settings file; when the OS refuses to
+stop the job, it names it with the OS's message and exits 1, and the job still runs until it is
+removed; a job whose presence could not be checked is named as possibly still registered, with
+its reason, and alone leaves exit 0. The settings file keeps only the names of both kinds of job
+for a retry; when the names cannot be written, the settings are removed as before and the summary says the names
+could not be kept, exit 1 (when they cannot be removed either, they stay and the summary says so, exit 1). The
+last-sent marker and the run log are kept.
 
 See [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#scheduled-delivery-analytics-sync) for the
 full per-platform scheduler detail, the run log line format, and the delivery contract.

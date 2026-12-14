@@ -7,8 +7,7 @@ import type { LatestDrop } from '@/providers/plugins/sso/proxy/plugins/otlp-spoo
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
 import type { DaemonState } from '../daemon-manager.js';
 import { collectDeliveryHealth, DELIVERY_REASONS, unknownHint, type DeliveryHealth } from '../delivery-health.js';
-import { sessionCountsByState } from '../analytics-project-report.js';
-import type { SessionReport, SessionStateId } from '../session-state.js';
+import { sessionCountsByState, type SessionReport, type SessionStateId } from '../session-state.js';
 import { DOCTOR_COMMAND, type Sections } from './sections.js';
 
 function formatBytes(bytes: number): string {

@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { MetricsDataLoader, type RawSessionData } from '../data-loader.js';
@@ -14,7 +14,7 @@ import { parseDateOnly } from '../../../../utils/date-filter.js';
 // The file system as it is, unless a test makes one of its checks fail.
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
-  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+  return { ...actual, existsSync: vi.fn(actual.existsSync), readdirSync: vi.fn(actual.readdirSync) };
 });
 
 function rawSession(sessionId: string): RawSessionData {
@@ -341,6 +341,38 @@ describe('MetricsDataLoader.loadSessions — marker sidecars and malformed recor
       'claude-1',
     ]);
     expect(new MetricsDataLoader(dir).loadSessions()).toHaveLength(2);
+  });
+});
+
+describe('MetricsDataLoader.loadSessions — the sessions folder itself', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'data-loader-folder-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a folder that does not exist answers no sessions', () => {
+    expect(new MetricsDataLoader(join(dir, 'missing')).loadSessions()).toEqual([]);
+  });
+
+  it('a folder that cannot be listed throws its EACCES', () => {
+    writeFileSync(join(dir, 's1.json'), JSON.stringify({ startTime: 1000, agentName: 'claude' }));
+    vi.mocked(readdirSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(`EACCES: permission denied, scandir '${dir}'`), { code: 'EACCES' });
+    });
+
+    expect(() => new MetricsDataLoader(dir).loadSessions()).toThrow(`EACCES: permission denied, scandir '${dir}'`);
+  });
+
+  it('a path that is a file throws its ENOTDIR', () => {
+    const file = join(dir, 'sessions');
+    writeFileSync(file, '');
+
+    expect(() => new MetricsDataLoader(file).loadSessions()).toThrow(expect.objectContaining({ code: 'ENOTDIR' }));
   });
 });
 

@@ -26,6 +26,9 @@ const FIXTURE: Record<string, Record<string, unknown>> = {
   'no-mode-model': { input_cost_per_token: 2e-6 },
   'text-embedding-x': { input_cost_per_token: 1e-7, mode: 'embedding' },
   'image-model': { output_cost_per_image: 0.04, mode: 'image_generation' },
+  // an image model is kept only when it bills tokens both ways
+  'token-image-model': { input_cost_per_token: 5e-7, output_cost_per_token: 3e-6, mode: 'image_generation' },
+  'input-only-image-model': { input_cost_per_token: 5e-7, output_cost_per_image: 0.04, mode: 'image_generation' },
   'ollama/free-cloud': { input_cost_per_token: 0, output_cost_per_token: 0, mode: 'chat' },
   'string-priced': { input_cost_per_token: '1e-6', mode: 'chat' },
   // a malformed rate rejects the whole row, even beside a valid input rate
@@ -39,7 +42,13 @@ describe('trimLiteLlmPrices', () => {
   it('keeps exactly the rows the resolver prices, with only the price fields and mode', () => {
     const trimmed = trimLiteLlmPrices(FIXTURE);
 
-    expect(Object.keys(trimmed)).toEqual(['claude-x', 'bedrock/eu.anthropic.claude-x', 'legacy-completion', 'no-mode-model']);
+    expect(Object.keys(trimmed)).toEqual([
+      'claude-x',
+      'bedrock/eu.anthropic.claude-x',
+      'legacy-completion',
+      'no-mode-model',
+      'token-image-model',
+    ]);
     expect(trimmed['claude-x']).toEqual({
       input_cost_per_token: 3e-6,
       output_cost_per_token: 15e-6,

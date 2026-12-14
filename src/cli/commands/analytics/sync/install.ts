@@ -25,25 +25,18 @@ import { existsSync } from 'fs';
 import { rm } from 'fs/promises';
 
 import { ConfigLoader } from '@/utils/config.js';
-import { SyncGitError } from '@/utils/errors.js';
+import { SyncGitError, SyncSchedulerRegisterError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import {
-  DEFAULT_AT,
-  deleteSyncSettings,
-  readSyncSettingsRaw,
-  restoreSyncSettingsRaw,
-  validateAt,
-  validateInstallOptions,
-  writeSyncSettings
-} from './config-store.js';
+import { deleteSyncSettings, validateInstallOptions, writeSyncSettings } from './config-store.js';
 import { EMAIL_REGEX, realIdentityDeps, resolveSyncIdentity } from './identity.js';
-import { errorMessage } from './redact.js';
+import { keptNamesOf, restorePreviousInstall, snapshotPreviousInstall } from './install-previous.js';
+import { errorMessage, firstReasonLine } from './redact.js';
+import { isNameOnlySettings, readSyncSettingsRaw, restoreSyncSettingsRaw, storedTaskName } from './settings-raw.js';
 import {
   createRealSchedulerDeps,
   createScheduler,
   defaultSchedulerName,
-  ownedNames,
   resolveJobCommand,
   resolveSchedulerName,
   sameSchedulerName,
@@ -186,129 +179,41 @@ async function testGitTarget(deps: InstallDeps, settings: SyncSettings, email: s
   }
 }
 
-/** An owned job that was enabled before install: its name and the run time it had. */
-interface PreviousJob {
-  name: string;
-  at: string;
-}
-
-/** What `install` is about to replace: the settings file as stored and the owned jobs that ran. */
-interface PreviousInstall {
-  settingsRaw: string | null;
-  jobs: PreviousJob[];
-  /** Every owned name that was queried — the only names install may unregister. */
-  names: string[];
-}
-
-/** The saved name in the stored settings, or `undefined` when absent, invalid or unreadable
- * (then only the default name is owned, so no path is built from a bad value). */
-function previousTaskName(settingsRaw: string | null): string | undefined {
-  try {
-    const taskName = (JSON.parse(settingsRaw ?? '{}') as { taskName?: unknown }).taskName;
-    return typeof taskName === 'string' ? validateSchedulerName(taskName) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function snapshotPreviousInstall(deps: InstallDeps): Promise<PreviousInstall> {
-  const settingsRaw = await deps.readSettingsRaw().catch(() => null);
-  const at = previousRunTime(settingsRaw);
-  const names = ownedNames({ taskName: previousTaskName(settingsRaw) }, process.platform);
-  const jobs: PreviousJob[] = [];
-  for (const name of names) {
-    const state = await deps.schedulerFor(name).query().catch(() => 'disabled');
-    if (state === 'enabled') {
-      jobs.push({ name, at });
-    }
-  }
-  return { settingsRaw, jobs, names };
-}
-
-function previousRunTime(settingsRaw: string | null): string {
-  try {
-    const at = (JSON.parse(settingsRaw ?? '{}') as { at?: unknown }).at;
-    return validateAt(typeof at === 'string' ? at : undefined);
-  } catch {
-    return DEFAULT_AT;
-  }
-}
-
-/**
- * After a failed replace, unregisters the new name, puts back the settings file as stored,
- * and re-registers every job that was enabled before — each under its own name, with its own
- * schedule — then tells the developer which state the machine is in. The jobs are registered
- * as the CLI's own, from the restored settings: a standalone collector's settings are
- * collector-compatible, so its daily delivery carries on.
- */
-async function restorePreviousInstall(
-  deps: InstallDeps,
-  previous: PreviousInstall,
-  cmd: JobCommand,
-  newName: string
-): Promise<void> {
-  await deps.schedulerFor(newName).unregister().catch(() => undefined);
-
-  if (previous.settingsRaw === null) {
-    await deps.deleteSettings().catch(() => undefined);
-  } else {
-    try {
-      await deps.restoreSettingsRaw(previous.settingsRaw);
-    } catch (err) {
-      deps.print(`Your previous settings could not be restored: ${errorMessage(err)}`);
-      deps.print('Daily delivery is stopped on this machine until install succeeds.');
-      return;
-    }
-  }
-
-  if (previous.jobs.length === 0) {
-    deps.print(
-      previous.settingsRaw === null
-        ? 'Nothing was installed.'
-        : 'Your previous settings were restored. No daily job was enabled before this install, so none is now.'
-    );
-    return;
-  }
-
-  let failed = false;
-  for (const job of previous.jobs) {
-    try {
-      await deps.schedulerFor(job.name).register(cmd, job.at);
-    } catch (err) {
-      failed = true;
-      deps.print(`Your previous daily job "${job.name}" could not be registered again: ${errorMessage(err)}`);
-    }
-  }
-
-  if (failed) {
-    deps.print('Your previous settings were restored. Daily delivery may be stopped on this machine until install succeeds.');
-  } else {
-    deps.print(
-      `Your previous settings and daily job${previous.jobs.length > 1 ? 's' : ''} ` +
-        `(${previous.jobs.map((job) => `${job.name} at ${job.at} local`).join(', ')}) were restored; delivery continues as before.`
-    );
-  }
-}
-
 /**
  * Replaces the OS job and settings with `settings`: unregisters every owned job found, writes
  * the settings, registers the resolved name. On any failure after an old job was removed,
  * restores the previous settings and jobs ({@link restorePreviousInstall}), so a failed
- * install never silently stops a delivery that used to work. Only names from `ownedNames` are
- * ever queried or touched.
+ * install never silently stops a delivery that used to work. Only the names of
+ * {@link snapshotPreviousInstall} are ever queried or touched. Over a name-only file, a kept
+ * job not removed that is still there ("could not be removed") or cannot be checked ("could not
+ * be removed or checked") stops the install before the settings are written; a failure after
+ * every kept job was removed deletes the file.
  */
 async function replaceJob(deps: InstallDeps, settings: SyncSettings, cmd: JobCommand): Promise<RegisterResult | null> {
   const newName = resolveSchedulerName(settings, process.platform);
   const previous = await snapshotPreviousInstall(deps);
+  let keptRemoved = 0;
   try {
     for (const name of previous.names) {
-      await deps.schedulerFor(name).unregister();
+      const scheduler = deps.schedulerFor(name);
+      const result = await scheduler.unregister();
+      if (!previous.kept.includes(name)) continue;
+      const presence = result.removed ? 'absent' : await scheduler.exists();
+      if (presence !== 'absent') {
+        const shown = firstReasonLine(result.reason);
+        const what = presence === 'unknown' ? 'could not be removed or checked' : 'could not be removed';
+        throw new SyncSchedulerRegisterError(
+          `the OS job ${name} ${what}${shown === undefined ? '' : ` (${shown})`}; run \`codemie analytics sync uninstall\` again`,
+          shown
+        );
+      }
+      keptRemoved += 1;
     }
     await deps.writeSettings(settings);
     return await deps.schedulerFor(newName).register(cmd, settings.at);
   } catch (err) {
     printFailure(deps, err);
-    await restorePreviousInstall(deps, previous, cmd, newName);
+    await restorePreviousInstall(deps, previous, cmd, newName, previous.kept.length > 0 && keptRemoved === previous.kept.length);
     return null;
   }
 }
@@ -354,8 +259,8 @@ async function resolveTaskName(opts: InstallOptions, settings: SyncSettings, dep
 }
 
 /**
- * Before anything is removed: when the chosen name is neither the previously saved name nor
- * the platform default, checks whether a scheduler task with that name already exists (enabled
+ * Before anything is removed: when the chosen name is neither the previously saved name (over a
+ * name-only file, a name it keeps for this home) nor the platform default, checks whether a scheduler task with that name already exists (enabled
  * or not). An existing foreign task, or one whose presence cannot be determined, is only
  * replaced on `--force` or after an interactive yes (name typed at the prompt). Returns
  * `true` to proceed; `false` (after printing why) leaves everything untouched.
@@ -370,8 +275,10 @@ async function confirmNameAvailable(
     return true;
   }
 
-  const saved = previousTaskName(await deps.readSettingsRaw().catch(() => null));
-  if (saved !== undefined && sameSchedulerName(name, saved, process.platform)) {
+  const raw = await deps.readSettingsRaw().catch(() => null);
+  const stored = storedTaskName(raw);
+  const saved = isNameOnlySettings(raw) ? await keptNamesOf(deps, raw) : stored === undefined ? [] : [stored];
+  if (saved.some((owned) => sameSchedulerName(name, owned, process.platform))) {
     return true;
   }
 

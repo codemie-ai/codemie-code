@@ -75,7 +75,8 @@ vi.mock('../daemon-manager.js', async (importOriginal) => {
   };
 });
 // The local daemon's process is never spawned: a test answers the state it would write.
-vi.mock('../daemon-process.js', () => ({
+vi.mock('../daemon-process.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../daemon-process.js')>()),
   launchDaemonProcess: vi.fn(),
   daemonEntry: vi.fn(),
 }));
@@ -964,7 +965,7 @@ describe('proxy start', () => {
 
       await createProxyCommand().parseAsync(['start'], { from: 'user' });
 
-      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']));
+      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']), expect.any(Number));
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(consoleLogSpy).toHaveBeenCalledWith('The local analytics proxy is running on http://127.0.0.1:4001.');
       expect(exitSpy).not.toHaveBeenCalled();
@@ -2072,6 +2073,24 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.startsWith('  Profile:') || line.startsWith('  Project:'))).toBe(false);
       expect(composeProxyDoctor).not.toHaveBeenCalled();
       expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
+    });
+
+    it('stopped: one session moved and not delivered, one in the local spool → the one count row, no row per session', async () => {
+      await arrangeStatus(null);
+      const folder = join(clientHome, 'analytics', 'sessions');
+      const spool = join(clientHome, 'analytics', 'spool');
+      await mkdir(folder, { recursive: true });
+      await mkdir(spool, { recursive: true });
+      await writeFile(join(folder, 's-moved.hooks.jsonl'), '{}\n');
+      await writeFile(join(spool, 's-open.hooks.ndjson'), '{}\n');
+
+      const lines = (await runStatus(['status'])).map(plain);
+
+      expect(lines[0]).toBe('Status: stopped');
+      const count = lines.indexOf('  Sessions of the last 7 days: 1 not moved yet, 1 moved — 1 not delivered yet');
+      expect(count).toBeGreaterThan(0);
+      expect(lines[count + 1]).toBe('    Run `codemie proxy analytics status` for the list.');
+      expect(lines.filter((line) => line.includes('s-moved') || line.includes('s-open'))).toEqual([]);
     });
   });
 
@@ -3302,7 +3321,7 @@ describe('proxy restart', () => {
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']));
+      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']), expect.any(Number));
       expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(loggedOutput()).toContain('The local analytics proxy is running on http://127.0.0.1:4001.');
       expect(exitSpy).not.toHaveBeenCalled();

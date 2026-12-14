@@ -223,7 +223,16 @@ read nothing is gathered, and `sync status` and `sync uninstall` stop until it i
 ### What runs by itself
 
 - **The local proxy.** `sync install` starts it; when it is not running, the next event of a
-  client starts it again. `codemie proxy start`, `restart` and `stop` work on it.
+  client starts it again. `codemie proxy start`, `restart` and `stop` work on it. A start that
+  does not come up leaves a record of when and why (the proxy's own error output goes to
+  `~/.codemie/logs/proxy-daemon-start.log`); for 30 seconds after it no client event tries
+  another start, and `codemie proxy doctor` prints `Proxy failed to start at <time>: <reason>`
+  as an error, ending with `; set up to use it: <clients>` when a connected client needs the
+  running proxy. While the local proxy cannot take an event, a Copilot CLI or Copilot Chat prompt
+  or tool call goes on and that event is lost, with one line in the CodeMie log. Copilot CLI's
+  usage, summaries and ends are rebuilt from its transcript once the proxy runs again only for
+  a session of which the proxy took at least one event; a session whose every event was lost
+  while the proxy was down is not rebuilt.
   `codemie proxy analytics consent grant` refuses, and `consent revoke`, `consent list` and
   `resend` do nothing — each saying that the background destination is the local folder.
 - **Storing a finished session.** A session is finished 15 minutes after its client reported
@@ -297,6 +306,24 @@ Claude Code's hook events also carry fields that Copilot CLI's and Copilot Chat'
 - `timezone` — the machine's IANA time zone, on `agent.session.start` and `agent.session.env`;
 - `hostname_hash` — an HMAC-SHA256 of the host name keyed by the machine's installation id,
   never the name itself, on `agent.session.env`.
+
+### When the sync email changes
+
+The sync email is the CLI config's `userEmail`, else `git config --global user.email`.
+`codemie setup` writes `userEmail` (the SSO login's email) at every setup; `codemie analytics`
+and `sync install` ask for it in a terminal when none is set. A run compares the sync email
+with the one its last delivery went out under (`analytics-sync-email`, trimmed and
+lowercased); when it differs, the run logs one line
+`warn sync email changed from <old> to <new>: the sessions of the lookback go out under <new> too`,
+and `sync status` prints the same sentence as a `Note:` while the email it resolves now differs
+from the one of the last delivery — until a run delivers under the new one. No session is split
+by email: every session of the run's window goes out under the new email — its files named
+after it, delivered into its folder of the git repository, every line's `user.email` the new
+one — so after a change the sessions of the lookback that went out under the old email go out
+under the new one too. The control plane maps the addresses of one person (a member's CodeMie
+email and its `former_emails`) before it removes repeated lines by `codemie.line_id`; a reader
+without that mapping counts those sessions for both emails. A machine whose last delivery came
+from an earlier CLI has no such record and is not flagged on its first change.
 
 ### Limitations
 
@@ -382,10 +409,18 @@ If the check itself fails, install says it could not tell whether the task exist
 it the same way. The check runs before any existing job is removed, so a refusal leaves
 everything as it was.
 
+An install over a job the last uninstall could not remove stops, names it with the OS's
+message, keeps its name and asks to run the uninstall again
+(`Install failed: the OS job <name> could not be removed (<message>); run
+\`codemie analytics sync uninstall\` again`), exit 1. When the job's presence cannot be checked,
+the line reads `could not be removed or checked` instead.
+
 Reinstalling under a new name replaces the old job (and the default-name job), so one job
 remains. `sync uninstall` and `sync status` resolve the name from the saved settings; if the
 settings file can't be read, they report that instead of guessing a name. `sync status` prints
-the resolved name on an `OS job name` line.
+the resolved name on an `OS job name` line. A settings file that holds only the job names, left
+by an uninstall the OS refused, reads as not installed: `sync status` names the left job, and
+the way out is running the uninstall again.
 
 ### See what it is doing
 
@@ -396,14 +431,22 @@ codemie analytics sync status
 It shows whether the OS job is actually registered and enabled, the run time, lookback,
 policy, the webhook host (signature masked), the git target, the last run's outcome, and
 the last successful send. "disabled" means the job was removed outside the CLI; run install
-again.
+again. "not installed" with `The OS job <name> was left by an uninstall the OS refused` means
+the job is still registered, and `The OS job <name> could not be checked and may still be
+registered` that its presence cannot be told; either way, run `codemie analytics sync uninstall` again.
 
 On a machine with the local folder it also prints `Mode: local — …`, the sync email, and a
 line when the scheduled job points at a Node or a script that is gone. `codemie proxy doctor`,
 `codemie proxy status` and `codemie proxy analytics status` show the rest of the local side:
 the stored sessions, the job, a hook whose recorded Node or script is gone or belongs to
-another CLI, a client that is on the machine and not set up, the last delivery per target,
-and one line per session (`<id> · local folder · moved <time> · last delivery <target>: <time>`).
+another CLI, a client that is on the machine and not set up, and the last delivery per target.
+`codemie proxy doctor` and `codemie proxy status` count the sessions of the lookback in one row,
+the states with sessions only — `Sessions of the last 7 days: 3 not moved yet, 1 move not
+finished, 12 moved — 10 delivered, 2 not delivered yet` (delivered: to every target) — or say
+they could not be counted when the settings, a marker, the folder or the spool cannot be read;
+`codemie proxy doctor --verbose` adds one line per session, and
+`codemie proxy analytics status` lists them
+(`<id> · local folder · moved <time> · last delivery <target>: <time>`, at most 50).
 A session whose move into the folder is not finished reads `move not finished` in place of
 `moved <time>` or `not moved yet`, and not delivered to any target: while its move marker is
 there the daily run leaves the session out. A marker that stays is cleared by
@@ -435,6 +478,17 @@ This removes the scheduled job, the settings file that holds the webhook, and th
 working copy (`analytics-sync-repo/`). It's safe to run when nothing is installed, and safe
 to run twice.
 
+When the OS refuses to stop the job, the uninstall names it with the OS's message
+(`launchctl: <message>`) and exits 1. How long the job keeps running depends on the OS: on macOS
+until logout (or, when its plist could not be removed, again at every login), on Linux until the
+user's systemd stops (with linger, until reboot), on Windows until the uninstall removes it. A job
+whose presence could not be checked is named as possibly still registered, with its reason;
+alone it leaves exit 0. Either way the settings are removed but the file keeps the names of
+those jobs, so running the uninstall again finds them. When the names cannot be written, the
+settings are removed as before and the summary says the names could not be kept, exit 1; when
+the settings cannot be removed either, the summary says so, the settings stay and the job keeps
+running with them until it is removed, exit 1.
+
 On a machine with the local folder it also stops the local proxy, removes the local-folder
 record, removes CodeMie's hooks and telemetry settings from every client that holds them
 (nothing a user or another tool wrote is touched), and drops what the proxy had not stored
@@ -445,7 +499,9 @@ Copilot Chat, the Copilot connector config for Copilot Chat and Copilot CLI — 
 cannot be read stops the uninstall before anything is removed; mend the file it names and run
 the uninstall again. So does a sync settings file that does not parse — mend it, or run
 `sync install` again (with `--force` when the job has a name of its own). When the settings file is simply gone, the uninstall still finds the job by its
-command.
+command. After a refused removal the job is found by the name kept in `analytics-sync.json`;
+with that file deleted, only a job under the platform's default name is found (on Windows, any
+job by its command).
 
 What stays:
 
@@ -474,6 +530,8 @@ Each run appends one line per delivery target to `~/.codemie/logs/analytics-sync
 | `fail setup No sync target configured …` | This machine has nowhere to send to. | Run the install command again. |
 | `fail export OTLP files not built, … (sent …) … target=…` / `fail export JSON report not built, … (sent …) … target=…` | A whole part of the run could not be built. What was built was delivered, the marker stays, so the next run covers this period again, and the run exits non-zero. The same `(warning: …)` parts as on an `ok sent` line can follow `(sent …)`. | For the report, run `codemie analytics --last 1d` by hand to see why. For the OTLP files, check that `~/.codemie/analytics/sessions/` can be read. |
 | `fail export …` | The report could not be built, or it is above the 70 MB limit; or no file could be built at all, and the line names what was not built or the session that was not read. | For the report, run `codemie analytics --last 1d` by hand to see why; see [Export size limit](#export-size-limit). For a session, look at its files in `~/.codemie/analytics/sessions/`. |
+| `fail export JSON report not built, the marker stays and the next run tries it again: EACCES: permission denied, scandir '…/.codemie/sessions' (sent …) target=…` | `~/.codemie/sessions` cannot be listed. The OTLP files were delivered; the marker stays, so each run sends everything since the last full delivery again, and once that passes the [export size limit](#export-size-limit) the folder's delivery stops too, until `~/.codemie/sessions` can be read. `codemie analytics` fails on it as well. | Make `~/.codemie/sessions` readable for your user (`chmod u+rwx ~/.codemie/sessions`). |
+| `warn sync email changed from <old> to <new>: the sessions of the lookback go out under <new> too` | The sync email differs from the one the last delivery went out under ([When the sync email changes](#when-the-sync-email-changes)). | Nothing, if the new email is yours. Otherwise set `userEmail` back. |
 | `fail export The installation id in <path> is empty …` / `… cannot be read …` | The file the names of the delivered files rest on cannot be used. Nothing was sent and the marker stayed. | Remove the file named; the next run makes a new id. |
 | `ok local folder turned on: …` / `warn local folder not turned on: …` | A scheduled run tried, once, to switch an earlier install to [the local folder](#an-install-made-by-an-earlier-cli). | Nothing for `ok`. For `warn`, run the lead's `sync install` line in a terminal. |
 | `fail send … target=webhook` | The webhook refused the request, or the network failed. | The next run retries the whole gap. If it keeps failing, the flow may be off or its URL rotated; ask your team lead. |
@@ -696,11 +754,14 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 
 | Path | Written by | Holds |
 | --- | --- | --- |
-| `analytics-sync.json` | `sync install` | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only) (mode 600) |
+| `analytics-sync.json` | `sync install`; `sync uninstall` when the OS refused to remove a job | webhook URL, git target, run time, lookback (when fixed), policy, `taskName` (custom scheduler task name only) (mode 600); after a refused uninstall, `taskName` / `taskNames` alone — the names of the jobs left or not checked |
 | `analytics-last-sent` | each successful webhook delivery | the time of the last confirmed send |
 | `analytics-last-sent-git` | each successful git delivery | the same, for the git target |
 | `analytics-sync-repo/` | each git delivery | a shallow working copy of the team repository |
 | `logs/analytics-sync.log` | each run | one line per target per run |
+| `analytics-sync-email` | the first delivery of each run | the sync email the last delivery went out under (mode 600) |
+| `proxy-daemon-start-failure.json` | a local proxy start that did not come up | when, why, and the start log's path when that start could open it; removed once a proxy is found or started, and by `sync uninstall`, which leaves one it cannot remove with a warning in the log (mode 600) |
+| `logs/proxy-daemon-start.log` | each local proxy start | the local proxy's own error output of its last start; removed by `sync uninstall`, which leaves one it cannot remove with a warning in the log (mode 600) |
 | `logs/analytics-sync.launchd.log` | macOS only | launchd's own stdout/stderr |
 | `analytics-sync-bootstrap.json` | `sync bootstrap` (team leads only) | saved wizard answers: chosen targets, the webhook URL and the git repository, branch and path (mode 600) |
 | `background-destination.json` | `sync install`, `proxy connect` | where the background proxy sends: the local folder, or a CodeMie project |
