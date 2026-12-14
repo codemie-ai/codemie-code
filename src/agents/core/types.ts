@@ -791,6 +791,17 @@ export interface CollectionPolicy {
    * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
    */
   alwaysTracked?(): boolean;
+  /**
+   * The project of every event of this collection, the working folder's config and the session pin not asked. Absent:
+   * the event's project is resolved as for any hook.
+   */
+  eventProject?(): string;
+  /**
+   * What an enforced event does when the analytics intake did not take its batch: `'block'` stops the prompt or the
+   * tool call, `'pass'` lets it go on with the event dropped. The mode's answer, chosen at the hook's entry with the
+   * policy. Absent means `'block'`.
+   */
+  onBatchNotTaken?(): 'block' | 'pass';
 }
 
 export interface OtlpAdapterDeps {

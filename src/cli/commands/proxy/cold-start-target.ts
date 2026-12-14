@@ -50,9 +50,10 @@ export async function afterState(): Promise<Extract<ColdStartTarget, { kind: 're
 
 /**
  * The state step of {@link coldStartTarget}: the state target, or `'none'` when the state decides nothing (a dead
- * daemon a start cannot relaunch from).
+ * daemon a start cannot relaunch from, or the local folder's daemon, which runs on no profile).
  */
 async function stateTarget(state: DaemonState): Promise<Extract<ColdStartTarget, { kind: 'state' }> | 'none'> {
+  if (state.mode === 'local') return 'none';
   if (isRestartableState(state) || (await isDaemonAlive(state))) return { kind: 'state', profile: state.profile, state };
   return 'none';
 }

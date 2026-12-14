@@ -278,10 +278,10 @@ export async function disconnectOmp(): Promise<void> {
 }
 
 /** Whether an app's CodeMie proxy route was read as present, or its check failed (then counted as present and said so). */
-type RouteCheck = 'routed' | 'unchecked';
+export type RouteCheck = 'routed' | 'unchecked';
 
 /** An app whose CodeMie proxy route this run removes. */
-interface PlannedApp {
+export interface PlannedApp {
   label: string;
   check: RouteCheck;
 }
@@ -391,7 +391,7 @@ async function disconnectExtensionEditions(editions: readonly PlannedEdition[]):
 }
 
 /** The lines listing the apps whose CodeMie proxy route the run removes. */
-function plannedAppLines(apps: readonly PlannedApp[]): string[] {
+export function plannedAppLines(apps: readonly PlannedApp[]): string[] {
   return [
     'This removes the CodeMie proxy route from:',
     ...apps.map((app) => `  - ${sanitizeDisplayText(app.label)}${app.check === 'unchecked' ? ' (could not be checked)' : ''}`),

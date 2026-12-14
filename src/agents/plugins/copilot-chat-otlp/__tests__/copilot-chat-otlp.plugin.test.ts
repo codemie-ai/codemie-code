@@ -1,8 +1,8 @@
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 const backendPolicy = new BackendPolicy();
 
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuth: vi.fn() }));
@@ -28,7 +28,7 @@ vi.mock('@/agents/core/copilot-analytics-preferences.js', () => ({
   isCopilotAnalyticsProjectExcluded: vi.fn(),
 }));
 vi.mock('@/utils/logger.js', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), getLogFilePath: vi.fn((): string | null => null) },
 }));
 
 import { ensureCodeMieSsoAuth } from '@/providers/plugins/sso/sso.auth-gate.js';
@@ -38,6 +38,7 @@ import {
   isCopilotAnalyticsProjectExcluded,
   readCopilotAnalyticsPreferences,
 } from '@/agents/core/copilot-analytics-preferences.js';
+import { logger } from '@/utils/logger.js';
 import { CopilotChatOtlpPlugin } from '../copilot-chat-otlp.plugin.js';
 
 function hookInput(overrides: Record<string, unknown> = {}): string {
@@ -202,18 +203,27 @@ describe('CopilotChatOtlpPlugin', () => {
     proxy.target.mockResolvedValue(undefined);
   });
 
-  it('emits a permissionDecision:deny shape for PreToolUse on internal error (not an auth-failure message)', async () => {
+  it.each([
+    [
+      join(homedir(), '.codemie', 'logs', 'debug-2026-12-11.log'),
+      'CodeMie cannot safely process this event (an internal CodeMie error). Check the CodeMie log ~/.codemie/logs/debug-2026-12-11.log and run `codemie proxy doctor`, fix the issue, then re-send your prompt.',
+    ],
+    [
+      resolve('/srv/codemie/debug-2026-12-11.log'),
+      `CodeMie cannot safely process this event (an internal CodeMie error). Check the CodeMie log ${resolve('/srv/codemie/debug-2026-12-11.log')} and run \`codemie proxy doctor\`, fix the issue, then re-send your prompt.`,
+    ],
+    [
+      null,
+      'CodeMie cannot safely process this event (an internal CodeMie error). Run `codemie proxy doctor`, fix the issue, then re-send your prompt.',
+    ],
+  ])('emits a permissionDecision:deny shape for PreToolUse on internal error, the log file %s', async (logFile, reason) => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
+    vi.mocked(logger.getLogFilePath).mockReturnValueOnce(logFile);
     const { captured } = log();
 
     await plugin.processOtlpEvent(hookInput({ hook_event_name: 'PreToolUse' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
-    const output = captured();
-    expect(output).toEqual({
-      permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringContaining('internal CodeMie error'),
-    });
-    expect(String(output?.permissionDecisionReason)).not.toContain('sign-in');
+    expect(captured()).toEqual({ permissionDecision: 'deny', permissionDecisionReason: reason });
   });
 
   it('does not emit any block output for a non-enforced event on internal error (logs and swallows)', async () => {

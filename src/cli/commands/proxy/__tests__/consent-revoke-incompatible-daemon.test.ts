@@ -135,6 +135,20 @@ describe('consent revoke with a same-version daemon that has no consent protocol
     expect(process.exitCode).toBe(0);
   });
 
+  it('a live local daemon with no consent protocol is neither stopped nor started, and no older-daemon line is printed', async () => {
+    const { writeState, daemonStartedAt } = await import('../daemon-manager.js');
+    await writeState({
+      pid: process.pid, startedAt: daemonStartedAt(), port: 1, url: 'http://127.0.0.1:1', profile: '',
+      gatewayKey: 'codemie-proxy', mode: 'local', version,
+    });
+    await run(['consent', 'revoke']);
+    expect(replace.stopDaemon).not.toHaveBeenCalled();
+    expect(replace.startFromState).not.toHaveBeenCalled();
+    expect(said(out)).not.toContain('started by an older CLI');
+    expect(said(out)).not.toContain('codemie proxy start');
+    expect(await answerOf()).toBe('no');
+  });
+
   it('prints no success line and fails when the current daemon does not start again', async () => {
     replace.startFromState.mockRejectedValue(new Error('spawn failed'));
     await seedHeld('held-1', 'Proj-A', id);

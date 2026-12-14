@@ -11,8 +11,8 @@ import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { coldStartTarget } from '../../proxy/cold-start-target.js';
-import { readConnectionRecord } from '../../proxy/daemon-manager.js';
-import { readStoredDestination } from './stored-destination.js';
+import { isDaemonAlive, readConnectionRecord, readState } from '../../proxy/daemon-manager.js';
+import { readBackgroundChoice, readStoredDestination, type BackgroundChoice } from './stored-destination.js';
 
 export interface AnalyticsDestination {
   project: string;
@@ -75,11 +75,12 @@ export function destinationFromEnv(env: NodeJS.ProcessEnv): AnalyticsDestination
  * connection record (a home upgraded from before the stored destination), it is built as before from the profile
  * `coldStartTarget` names: its analytics project, the environment of its stored login and that login's owner (its
  * identity token's email, else the verified one: `resolveEmailFromCredentials`, as the stamp keys it). `null`
- * with neither (no working-directory fallback), when there is no profile or the lookup fails — a failed
- * lookup is not an absent destination, so it is only logged.
+ * with neither (no working-directory fallback), when the record is the local folder, when there is no profile or the
+ * lookup fails — a failed lookup is not an absent destination, so it is only logged.
  */
 export async function backgroundDestination(): Promise<AnalyticsDestination | null> {
   try {
+    if ((await readBackgroundChoice()).kind === 'local-folder') return null;
     const stored = await readStoredDestination();
     if (stored.kind === 'unreadable') return null;
     if (stored.kind === 'stored') {
@@ -139,3 +140,27 @@ export function spoolSegment(d: Pick<AnalyticsDestination, 'environmentUrl' | 'o
  * owner-pending retention window (24 hours).
  */
 export const NO_DESTINATION_HOLD = spoolSegment({ environmentUrl: '', owner: '' });
+
+/** What makes the background proxy a CodeMie destination: a stored project, else the profile a daemon starts from. */
+export type CodemieDestination =
+  | { kind: 'project'; project: string; environmentUrl: string }
+  | { kind: 'profile'; profile: string; targetUrl: string };
+
+/**
+ * The CodeMie destination of the background proxy, from three stores in order: a stored project record; a connection
+ * record `readConnectionRecord` accepts (one with an empty profile is none), unless `choice` is the local folder; a
+ * live daemon whose state holds an upstream. `null` for none. A profile's target URL is the daemon state's, `''`
+ * when no state names one.
+ */
+export async function codemieDestination(choice: BackgroundChoice): Promise<CodemieDestination | null> {
+  if (choice.kind === 'project') {
+    return { kind: 'project', project: choice.value.project, environmentUrl: choice.value.environmentUrl };
+  }
+  const state = await readState();
+  const record = choice.kind === 'local-folder' ? null : await readConnectionRecord();
+  if (record) return { kind: 'profile', profile: record.profile, targetUrl: state?.targetUrl ?? '' };
+  if (state?.targetUrl && state.mode !== 'local' && (await isDaemonAlive(state))) {
+    return { kind: 'profile', profile: state.profile, targetUrl: state.targetUrl };
+  }
+  return null;
+}

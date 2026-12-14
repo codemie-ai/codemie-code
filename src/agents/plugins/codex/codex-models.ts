@@ -32,7 +32,7 @@ interface CodexCatalogModel {
   support_verbosity: boolean;
   default_verbosity: 'medium';
   apply_patch_tool_type: 'freeform';
-  web_search_tool_type: 'text_and_image';
+  web_search_tool_type: 'text';
   truncation_policy: {
     mode: 'tokens';
     limit: number;
@@ -352,7 +352,7 @@ function buildCodexCatalog(models: RankedModel[], labelIndex: Map<string, string
       support_verbosity: true,
       default_verbosity: 'medium',
       apply_patch_tool_type: 'freeform',
-      web_search_tool_type: 'text_and_image',
+      web_search_tool_type: 'text',
       truncation_policy: {
         mode: 'tokens',
         limit: 10000,

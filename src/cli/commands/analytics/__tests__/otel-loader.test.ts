@@ -8,7 +8,21 @@
  * detail: tools, timeline, skills, turns, title, net lines) from OTEL data.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// The LiteLLM price file has no estimated rows, so the estimated-row path is exercised by injecting
+// one: `claude-sonnet-4-7` resolves to an estimated $3/$15 row; every other id uses the real table.
+vi.mock('@/utils/pricing.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/pricing.js')>();
+  const ESTIMATED_ID = 'claude-sonnet-4-7';
+  const row = actual.buildPriceTable({ [ESTIMATED_ID]: { input: 3e-6, output: 1.5e-5, estimated: true } })[ESTIMATED_ID];
+  const resolvePrice = (model: string): ReturnType<typeof actual.resolvePrice> =>
+    model === ESTIMATED_ID
+      ? { price: row, perToken: row.perToken, origin: row.origin, key: ESTIMATED_ID, match: 'exact', estimated: true }
+      : actual.resolvePrice(model);
+  return { ...actual, resolvePrice, lookupPrice: (model: string) => resolvePrice(model)?.price ?? null };
+});
+
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

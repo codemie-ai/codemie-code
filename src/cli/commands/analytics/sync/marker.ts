@@ -14,12 +14,19 @@
  * empty or not a valid timestamp, and returns `null` (treated as absent) when the resolved
  * timestamp lies in the future relative to the injected `now`, or when the file does not
  * exist.
+ *
+ * The email marker (`analytics-sync-email`, mode `0o600`) is one per machine, not per target: the sync email the last
+ * delivery went out under.
  */
 
 import { chmod, mkdir, readFile, stat, writeFile } from 'fs/promises';
 import { dirname } from 'path';
 
 import { getCodemiePath } from '@/utils/paths.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+
+import { errorMessage } from './redact.js';
 
 const MARKER_FILE_MODE = 0o600;
 
@@ -66,5 +73,56 @@ export async function readMarker(now: Date, path: string = defaultMarkerPath()):
 export async function writeMarker(at: Date, path: string = defaultMarkerPath()): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, at.toISOString(), { mode: MARKER_FILE_MODE });
+  await chmod(path, MARKER_FILE_MODE);
+}
+
+/** The sync email of the last delivery. */
+export interface SyncEmailMarker {
+  email: string;
+}
+
+/** The email marker's path, `~/.codemie/analytics-sync-email`. */
+export function syncEmailMarkerPath(): string {
+  return getCodemiePath('analytics-sync-email');
+}
+
+/** An email as two sync runs compare it: trimmed and lowercased. */
+export function sameSyncEmail(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/** The sentence of a sync email change, the same in the run log and in `sync status`. */
+export function syncEmailChangeSentence(previous: string, current: string): string {
+  return `sync email changed from ${previous} to ${current}: the sessions of the lookback go out under ${current} too`;
+}
+
+/**
+ * Read the email marker. A missing file, a blank or malformed content, or a file that cannot be read -> `null` (no
+ * email delivered yet).
+ */
+export async function readSyncEmailMarker(path: string = syncEmailMarkerPath()): Promise<SyncEmailMarker | null> {
+  let raw: string;
+  try {
+    raw = await readFile(path, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      logger.debug('[analytics-sync] the sync email marker was not read', ...sanitizeLogArgs({ path, err: errorMessage(err) }));
+    }
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const email = (parsed as { email?: unknown } | null)?.email;
+  return typeof email === 'string' && email.trim() !== '' ? { email } : null;
+}
+
+/** Write the email marker, mode `0o600`. */
+export async function writeSyncEmailMarker(marker: SyncEmailMarker, path: string = syncEmailMarkerPath()): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ email: marker.email }), { mode: MARKER_FILE_MODE });
   await chmod(path, MARKER_FILE_MODE);
 }

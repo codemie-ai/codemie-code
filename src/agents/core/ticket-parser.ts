@@ -16,8 +16,9 @@ export const TICKET_RE = /(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-\d+(?!\d)/gi;
 /**
  * Closed, extendable data list of upper-case key parts that are known NOT to be tickets
  * (standards, protocols, model and vendor families). Extending it takes one entry here plus
- * one assertion in `ticket-parser.test.ts`. Whoever adds a model family to
- * `src/utils/pricing.json` must add the family's first segment here. The O-series
+ * one assertion in `ticket-parser.test.ts`. Whoever adds a model family to the CodeMie-only rows
+ * in `src/utils/pricing.ts` (or notices a new family in the LiteLLM price file,
+ * `src/utils/litellm/model_prices.json`) must add the family's first segment here. The O-series
  * (`O1`, `O3`, `O4`) is left off on purpose: `O1-12` is a plausible real key.
  */
 const NON_TICKET_PREFIXES: ReadonlySet<string> = new Set([

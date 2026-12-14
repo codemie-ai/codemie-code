@@ -17,6 +17,7 @@ import {
   MAX_WAIT_MS,
   POLL_INTERVAL_MS,
   enrichSessionUsage,
+  repeatedRunEnd,
   resetScheduledForTests,
   scheduleCopilotUsageEnrichment,
 } from '../copilot-usage-enrichment.js';
@@ -196,6 +197,60 @@ describe('enrichSessionUsage', () => {
     await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now);
     expect((await spooled()).map((e) => e.event_id)).toEqual(first);
     expect(new Set(first).size).toBe(first.length);
+  });
+
+  it('attaches no price_meta, even for a priceable model: the hook stop pass and its summaries own it', async () => {
+    const record = JSON.stringify({
+      type: 'session.usage_record',
+      timestamp: new Date(END_MS + 600).toISOString(),
+      data: { usage: { model: 'claude-sonnet-4.5', apiCallId: 'api-1', inputTokens: 10, outputTokens: 2, initiator: 'user' } },
+    });
+    await writeFile(eventsFile, `${startLine}\n${record}\n${shutdownLine(END_MS + 1200)}\n`);
+    const clock = fakeClock();
+    expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+    const events = await spooled();
+    expect(events.map((e) => e.type)).toEqual(['agent.usage.request', 'agent.session.summary']);
+    expect(events[0]).toMatchObject({ model: 'claude-sonnet-4-5' });
+    expect(events.some((e) => 'price_meta' in e)).toBe(false);
+  });
+
+  describe('price_meta for a model the stop pass never saw', () => {
+    const usageRecord = (model: string, id: string, atMs: number): string => JSON.stringify({
+      type: 'session.usage_record',
+      timestamp: new Date(atMs).toISOString(),
+      data: { usage: { model, apiCallId: id, inputTokens: 10, outputTokens: 2, initiator: 'user' } },
+    });
+    const sessionLines = (): string => `${startLine}
+${usageRecord('claude-sonnet-4.5', 'a1', END_MS + 400)}
+`
+      + `${usageRecord('gpt-5.2', 'a2', END_MS + 800)}
+${shutdownLine(END_MS + 1200)}
+`;
+    const models = (meta: unknown): string[] => Object.keys((meta as { models: Record<string, unknown> }).models);
+
+    it('puts the rates of a model first seen in the final slice on its row and on the final summary', async () => {
+      await updateSessionState(SID, { priceMetaModels: ['claude-sonnet-4-5'] });
+      await writeFile(eventsFile, sessionLines());
+      const clock = fakeClock();
+      expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+
+      const events = await spooled();
+      const rows = events.filter((e) => e.type === 'agent.usage.request');
+      const summary = events.find((e) => e.type === 'agent.session.summary')!;
+      // The covered model's row stays as it was; the new model's row carries the meta of both models.
+      expect(rows.find((r) => r.model === 'claude-sonnet-4-5')).not.toHaveProperty('price_meta');
+      expect(models(rows.find((r) => r.model === 'gpt-5.2')?.price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+      expect(models(summary.price_meta)).toEqual(['claude-sonnet-4-5', 'gpt-5.2']);
+      expect(summary).toMatchObject({ is_final: true });
+    });
+
+    it('attaches nothing when the stop pass already covered every model of the session', async () => {
+      await updateSessionState(SID, { priceMetaModels: ['claude-sonnet-4-5', 'gpt-5.2'] });
+      await writeFile(eventsFile, sessionLines());
+      const clock = fakeClock();
+      expect(await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now)).toBe('enriched');
+      expect((await spooled()).some((e) => 'price_meta' in e)).toBe(false);
+    });
   });
 
   it('emits only the final summary when the shutdown carries no model usage', async () => {
@@ -380,5 +435,56 @@ describe('scheduleCopilotUsageEnrichment', () => {
     scheduleCopilotUsageEnrichment('claude-code-otlp', [sessionEnd()]);
     await new Promise((r) => setTimeout(r, 100));
     expect(await spooled()).toEqual([]);
+  });
+});
+
+describe('repeatedRunEnd', () => {
+  const NO_TRANSCRIPT_LINE =
+    '[otlp-ingest] copilot late end skipped with no transcript events: its run is read from the held start hooks only (none held: the whole session is one run)';
+  const heldStart = { type: 'agent.session.start', session_id: SID, timestamp: new Date(END_MS - 60_000).toISOString() };
+  const heldEnd = sessionEnd();
+  const repeated = sessionEnd({ event_id: 'repeated-end-id', timestamp: new Date(END_MS + 10).toISOString() });
+  const held = async (): Promise<Record<string, unknown>[]> => [heldStart, heldEnd];
+
+  beforeEach(() => vi.mocked(logger.debug).mockClear());
+
+  it('no transcript, a held start and end, a repeated end → the held end, and the debug line once', async () => {
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], held)).toEqual({ end: heldEnd, summarized: false });
+
+    const lines = vi.mocked(logger.debug).mock.calls.filter(([message]) => message === NO_TRANSCRIPT_LINE);
+    expect(lines).toEqual([[NO_TRANSCRIPT_LINE, { sessionId: SID, heldStarts: 1 }]]);
+  });
+
+  it('no transcript, no held start, a held end and a repeated end → the held end, and the debug line once', async () => {
+    const endOnly = async (): Promise<Record<string, unknown>[]> => [heldEnd];
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], endOnly)).toEqual({ end: heldEnd, summarized: false });
+
+    const lines = vi.mocked(logger.debug).mock.calls.filter(([message]) => message === NO_TRANSCRIPT_LINE);
+    expect(lines).toEqual([[NO_TRANSCRIPT_LINE, { sessionId: SID, heldStarts: 0 }]]);
+  });
+
+  it('no transcript, a held start and no held end, a repeated end → undefined, no such debug line', async () => {
+    const startOnly = async (): Promise<Record<string, unknown>[]> => [heldStart];
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], startOnly)).toBeUndefined();
+
+    expect(vi.mocked(logger.debug)).not.toHaveBeenCalledWith(NO_TRANSCRIPT_LINE, expect.anything());
+  });
+
+  it('no transcript, no held start, two held ends a minute apart, a repeated end → the earlier end, the debug line once', async () => {
+    const earlierEnd = sessionEnd({ event_id: 'earlier-end-id', timestamp: new Date(END_MS - 60_000).toISOString() });
+    const twoEnds = async (): Promise<Record<string, unknown>[]> => [heldEnd, earlierEnd];
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], twoEnds)).toEqual({ end: earlierEnd, summarized: false });
+
+    const lines = vi.mocked(logger.debug).mock.calls.filter(([message]) => message === NO_TRANSCRIPT_LINE);
+    expect(lines).toEqual([[NO_TRANSCRIPT_LINE, { sessionId: SID, heldStarts: 0 }]]);
+  });
+
+  it('a transcript with events → the same held end, no such debug line', async () => {
+    const transcriptStart = new Date(END_MS - 30_000).toISOString();
+    await writeFile(eventsFile, `${JSON.stringify({ type: 'session.start', timestamp: transcriptStart, data: { startTime: transcriptStart } })}\n`);
+
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], held)).toEqual({ end: heldEnd, summarized: false });
+
+    expect(vi.mocked(logger.debug)).not.toHaveBeenCalledWith(NO_TRANSCRIPT_LINE, expect.anything());
   });
 });
