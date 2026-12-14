@@ -419,6 +419,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return {
       ...decision,
       payload: [...decision.payload, ...floor.events],
+      // A hook with no cursor of its own still reports its own events as lost when the stamp fails.
+      lossEvents: finalize ? decision.lossEvents : decision.payload.length,
       finalize: async (accepted: boolean) => {
         try {
           await finalize?.(accepted);

@@ -1296,6 +1296,15 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(finalize).toHaveBeenCalledWith(false);
     });
 
+    it('a finalize that only commits added records still reports the hook\'s own events as lost', async () => {
+      resolveHookCredentialsMock.mockResolvedValue(null);
+      const finalize = vi.fn(async () => {});
+      vi.spyOn(adapter as any, 'evaluate').mockResolvedValue({ decision: 'forward', payload: [{ a: 1 }, { floor: 1 }], finalize, lossEvents: 1 });
+      await run({ sessionId: 's1' });
+      expect(forwardToSpool).toHaveBeenCalledWith([], 'fake', { evidenceLoss: expect.objectContaining({ sessionId: 's1', events: 1 }) });
+      expect(finalize).toHaveBeenCalledWith(false); // the added records' cursor is never committed on a loss
+    });
+
     it('enqueues nothing when the record at the key is corrupt, and never rewrites it', async () => {
       await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
       const dir = evidenceDir();
