@@ -20,6 +20,8 @@ import {
   spawnForProfile,
 } from './launch-daemon.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
@@ -89,6 +91,27 @@ function portMismatchError(state: DaemonState, actualPort: number): ToolExecutio
     state,
     `Proxy could not rebind port ${state.port}; it came up on ${actualPort} and was stopped.`,
     `Free port ${state.port}`
+  );
+}
+
+/**
+ * The daemon that came up on another port could not be stopped: it is still running there. The stop's own error is
+ * logged, not embedded: its advice to re-run the command would restart that daemon on its new port.
+ */
+function portMismatchStopFailedError(state: DaemonState, newDaemon: DaemonState, error: unknown): ToolExecutionError {
+  // The message, not the Error: an Error has no own enumerable fields, so sanitizing it as an object leaves `{}`.
+  const cause = error instanceof Error ? error.message : String(error);
+  logger.warn(
+    '[restart] The daemon on the unexpected port could not be stopped',
+    ...sanitizeLogArgs({ pid: newDaemon.pid, port: newDaemon.port, cause })
+  );
+  return new ToolExecutionError(
+    'proxy-daemon',
+    `Proxy could not rebind port ${state.port}; it came up on ${newDaemon.port} as pid ${newDaemon.pid} and could ` +
+    `not be stopped (its cause is in the CodeMie log). If the process at pid ${newDaemon.pid} is the CodeMie proxy ` +
+    '(on Windows, Task Manager shows it as node.exe running CodeMie), end it, else restart the machine; ' +
+    `then free port ${state.port} and run: codemie proxy start --port ${state.port} --profile ${state.profile} ` +
+    'and reconnect the client (codemie proxy connect).'
   );
 }
 
@@ -196,7 +219,11 @@ async function prepareRunning(
 
     if (daemonState.port !== state.port) {
       // Clients are configured for the recorded port; do not leave a daemon elsewhere.
-      await stopDaemon();
+      try {
+        await stopDaemon();
+      } catch (error) {
+        throw portMismatchStopFailedError(state, daemonState, error);
+      }
       throw portMismatchError(state, daemonState.port);
     }
     // `profile` is the one the daemon was just spawned for (equal to daemonState.profile).

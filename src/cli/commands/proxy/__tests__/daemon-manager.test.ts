@@ -48,6 +48,7 @@ import { logger } from '../../../../utils/logger.js';
 
 import {
   readState,
+  readStateForStop,
   writeState,
   clearState,
   checkStatus,
@@ -166,6 +167,34 @@ describe('readState', () => {
 
     expect(state).toMatchObject(SAMPLE_STATE);
     expect(state?.clientType).toBeUndefined();
+  });
+});
+
+describe('readStateForStop', () => {
+  afterEach(async () => { try { await unlink(TEST_STATE_FILE); } catch { /* ignore */ } });
+
+  it('returns null when the state file does not exist', async () => {
+    expect(await readStateForStop(TEST_STATE_FILE)).toBeNull();
+  });
+
+  it('returns the parsed state when the file exists', async () => {
+    await writeFile(TEST_STATE_FILE, JSON.stringify(SAMPLE_STATE), 'utf-8');
+    expect(await readStateForStop(TEST_STATE_FILE)).toEqual(SAMPLE_STATE);
+  });
+
+  it('returns unreadable for a body that is not JSON', async () => {
+    await writeFile(TEST_STATE_FILE, '{not json', 'utf-8');
+    expect(await readStateForStop(TEST_STATE_FILE)).toBe('unreadable');
+  });
+
+  it('returns unreadable for a read error other than a missing file', async () => {
+    // A directory at the state path: readFile fails with EISDIR.
+    await mkdir(TEST_STATE_FILE);
+    try {
+      expect(await readStateForStop(TEST_STATE_FILE)).toBe('unreadable');
+    } finally {
+      await rmdir(TEST_STATE_FILE);
+    }
   });
 });
 
@@ -675,6 +704,32 @@ describe('stopDaemon on Windows', () => {
     changeStateAtFirstAsk(() => unlink(DEFAULT_TEST_STATE_FILE));
     const signals = livePid();
     await arrange({ health: 'unhealthy', healthReason: RESTART_IN_PROGRESS_REASON });
+
+    expect(await runStop()).toEqual({ result: true });
+    expect(signals).toEqual([]);
+  });
+
+  it('refused twice, the state file replaced during the asks by a body that is not JSON: the throw, no signal, the state kept, the record written', async () => {
+    changeStateAtFirstAsk(() => writeFile(DEFAULT_TEST_STATE_FILE, '{not json', 'utf-8'));
+    const signals = livePid();
+    await arrange();
+
+    const { error } = await runStop();
+
+    const cause = `port ${PORT} refuses connections and the daemon's state cannot be read`;
+    expect(error?.message).toContain(`(${cause})`);
+    expect(signals).toEqual([]);
+    expect(await readFile(DEFAULT_TEST_STATE_FILE, 'utf-8')).toBe('{not json');
+    expect(JSON.parse(await readFile(RECORD, 'utf-8'))).toMatchObject({ pid: 4242, port: PORT, startedAt: STATE.startedAt, cause });
+  });
+
+  it('a state started 2 min before the machine\'s boot, refused twice, the state file replaced during the asks by a body that is not JSON: no signal, true', async () => {
+    // The uptime runs with the faked clock, so the boot stays where it is however far the stop's real I/O moves that clock.
+    const boot = Date.now() - 60_000;
+    vi.spyOn(os, 'uptime').mockImplementation(() => (Date.now() - boot) / 1000);
+    changeStateAtFirstAsk(() => writeFile(DEFAULT_TEST_STATE_FILE, '{not json', 'utf-8'));
+    const signals = livePid();
+    await arrange({ startedAt: new Date(boot - 120_000).toISOString() });
 
     expect(await runStop()).toEqual({ result: true });
     expect(signals).toEqual([]);

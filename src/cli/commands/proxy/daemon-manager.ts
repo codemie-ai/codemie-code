@@ -124,6 +124,27 @@ export async function readState(stateFile: string = DEFAULT_STATE_FILE): Promise
   }
 }
 
+/** The state as a stop re-reads it: the state, null for a missing file, `'unreadable'` for any other read error or a parse error. */
+export type StopStateRead = DaemonState | null | 'unreadable';
+
+/**
+ * Reads the state for a stop's re-read, where a file the daemon is renaming over (EBUSY / EPERM on Windows) must not
+ * pass for a missing one.
+ */
+export async function readStateForStop(stateFile: string = DEFAULT_STATE_FILE): Promise<StopStateRead> {
+  let raw: string;
+  try {
+    raw = await readFile(stateFile, 'utf-8');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable';
+  }
+  try {
+    return JSON.parse(raw) as DaemonState;
+  } catch {
+    return 'unreadable';
+  }
+}
+
 export async function writeState(
   state: DaemonState,
   stateFile: string = DEFAULT_STATE_FILE
@@ -462,7 +483,7 @@ export async function stopDaemon(options: StopDaemonOptions = {}): Promise<boole
     await clearState(stateFile);
     return true;
   }
-  const readCurrent = () => readState(stateFile);
+  const readCurrent = () => readStateForStop(stateFile);
   if (process.platform === 'win32' && !(await provenOnWindows(state, readCurrent, options.unprovenPause === true))) {
     await clearState(stateFile);
     return true;

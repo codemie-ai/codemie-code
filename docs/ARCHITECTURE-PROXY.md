@@ -1191,7 +1191,9 @@ src/providers/plugins/sso/session/
    │   refusing while the state records a restart in progress or a failed
    │   restart, or, after the SIGTERM, refusing, no answer or a failed request
    │   while the pid is still alive) gets no signal, keeps its state and
-   │   makes the stop fail with an error naming the pid and the cause; a pid
+   │   makes the stop fail with an error naming the pid and the cause; after
+   │   two refusals the stop re-reads the state: a missing state is stale, a
+   │   state it cannot read is not proven; a pid
    │   gone after the SIGTERM ends the stop; a hook repeats such a failure
    │   for 30 s from `proxy-daemon-unproven.json` instead of asking again
    ├─ Start DesktopTelemetryRuntime, which also runs the Cowork event producer

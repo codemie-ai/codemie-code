@@ -6,7 +6,7 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { fetchProxyHealth } from './health-check.js';
 import { NO_LISTENER_REASONS, RESTART_IN_PROGRESS_REASON } from './health-reasons.js';
-import type { DaemonState } from './daemon-manager.js';
+import type { DaemonState, StopStateRead } from './daemon-manager.js';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { ToolExecutionError } from '@/utils/errors.js';
 import { comparePrereleaseVersions } from '@/utils/version-utils.js';
@@ -105,14 +105,15 @@ async function askStopHealth(state: Pick<DaemonState, 'pid' | 'port' | 'version'
  * `healthReason` that records a restart in progress or a failed one (a daemon with no listener; it marks before closing
  * its listener), or the ask is the one before the SIGKILL (`pidAliveAfterSigterm` given, of a pid proven before its
  * SIGTERM): not proven. A state of the same pid and `startedAt` without that mark that differs from `state` in any field
- * gets a third ask, whose answer is the outcome (refused again: not the daemon). No answer within
+ * gets a third ask, whose answer is the outcome (refused again: not the daemon). A state file missing at that re-read
+ * is not the daemon; one that cannot be read or parsed is not proven. No answer within
  * {@link STOP_IDENTITY_TIMEOUT_MS}, or any other failure of the ask, is not proven. After the SIGTERM, a not-proven answer for a pid `pidAliveAfterSigterm` finds gone is not the daemon. A state
  * started over {@link BOOT_SKEW_MARGIN_MS} before the machine's boot is never not proven: its daemon cannot have survived the reboot. Unlike `answersOnOwnPort`, an answer with no `pid` proves a
  * daemon of a CLI before 0.16.5: a stop has to prove that daemon to replace it at an update, while liveness only reads.
  */
 async function windowsDaemonIdentity(
   state: DaemonState,
-  readCurrent: () => Promise<DaemonState | null>,
+  readCurrent: () => Promise<StopStateRead>,
   pidAliveAfterSigterm: ((pid: number) => boolean) | undefined
 ): Promise<StopIdentity> {
   const startedAt = Date.parse(state.startedAt);
@@ -129,6 +130,7 @@ async function windowsDaemonIdentity(
     if (answer.kind === 'refused') {
       if (pidAliveAfterSigterm) return notProven(`port ${state.port} refuses connections after SIGTERM`);
       const current = await readCurrent();
+      if (current === 'unreadable') return notProven(`port ${state.port} refuses connections and the daemon's state cannot be read`);
       const sameDaemon = current?.pid === state.pid && current.startedAt === state.startedAt;
       const reason = sameDaemon ? current.healthReason : undefined;
       if (typeof reason === 'string' && NO_LISTENER_REASONS.some(prefix => reason.startsWith(prefix))) {
@@ -202,7 +204,7 @@ export async function removeUnprovenStop(): Promise<void> {
  */
 export async function provenOnWindows(
   state: DaemonState,
-  readCurrent: () => Promise<DaemonState | null>,
+  readCurrent: () => Promise<StopStateRead>,
   unprovenPause: boolean,
   pidAliveAfterSigterm?: (pid: number) => boolean
 ): Promise<boolean> {
@@ -228,7 +230,7 @@ export async function provenOnWindows(
  */
 export async function terminateGracefully(
   state: DaemonState,
-  readCurrent: () => Promise<DaemonState | null>,
+  readCurrent: () => Promise<StopStateRead>,
   isPidAlive: (pid: number) => boolean
 ): Promise<boolean> {
   // 1. Graceful: SIGTERM, wait up to 5s.
