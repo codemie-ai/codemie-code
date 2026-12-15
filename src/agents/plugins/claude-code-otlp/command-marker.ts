@@ -9,9 +9,10 @@
  * Observed order (Claude Code, one `claude -p "/simplify hello"` run with logging hooks, bundled
  * command): `UserPromptExpansion` fired about 0.5 s before `UserPromptSubmit` with the same
  * `prompt_id`, and `/acme-bank is full` fired only `UserPromptSubmit`. Custom and project commands and
- * interactive mode were not observed. The order is not a documented guarantee, so the submit hook may
- * wait a short grace period for a marker that is still being written (`graceMs`); past it, a missing
- * marker fails closed to "not a command".
+ * interactive mode were not observed. The expansion hook is registered as a normal blocking hook (not
+ * `async`), so Claude Code is expected to wait for it, and the marker to be on disk before the submit hook
+ * looks. The grace period (`graceMs`) is only a safety net in case the two ever overlap, which has not been
+ * seen; past it, a missing marker fails closed to "not a command".
  *
  * The marker holds nothing (no prompt text, no command name), is removed when read, and expires
  * after a short TTL. Every failure reads as "no marker": the caller then treats the prompt as plain chat.
@@ -82,6 +83,8 @@ export async function recordCommandExpansion(sessionId: string, promptId: string
 
 /**
  * True exactly once for a recorded, unexpired marker; false on any miss or error. Never throws.
+ * A marker that was found but cannot be removed still counts as found (the removal is logged, and the
+ * next sweep of expired markers deletes it): it was there, so the prompt is a command.
  * With `graceMs`, a miss is retried until that long has passed, for an expansion hook that is still
  * writing its marker when the submit hook looks.
  */
