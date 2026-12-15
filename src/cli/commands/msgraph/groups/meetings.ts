@@ -155,7 +155,7 @@ function transcriptCommand(parent: Command, deps: MeetingsGroupDeps, sink: Outpu
         const text = await rt.client.getText(buildTarget(rt.env, `${base}/${encodeSegment(newest.id)}/content`), flags.vtt ? 'text/vtt' : 'text/plain');
         const about = { meeting: meetingId, transcript: newest.id, created_at: toUtcIso(newest.createdDateTime) ?? null, format: flags.vtt ? 'vtt' : 'text' };
         if (target !== undefined) {
-          await writeLocalFile(target, text, { force: flags.force });
+          await writeLocalFile(target, text, { force: flags.force, forceFlag: true });
           if (flags.json) writeJson(sink, { ...about, saved_to: target, bytes: Buffer.byteLength(text) });
           else sink.writeOut(`Transcript saved to ${target}\n`);
           return;

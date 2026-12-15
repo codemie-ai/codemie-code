@@ -4,11 +4,23 @@
  * the local-file writer that refuses to overwrite without `--force`.
  */
 
-import { randomUUID } from 'node:crypto';
-import { readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { PathSecurityError } from '@/utils/errors.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
+import {
+  DownloadSizeMismatchError,
+  TargetExistsError,
+  isPortableName,
+  isUnsafeName,
+  removeCreatedSync,
+  saveStream,
+  trapSignals,
+  type CreatedFile,
+  type SaveSource,
+} from '@/utils/safe-save.js';
+import type { DownloadBody } from './graph/send.js';
 import type { MsgraphEnv } from './env.js';
 import { MsgraphError, invalidInput } from './errors.js';
 import { escapeHtml, htmlToText, markdownToHtml } from './body.js';
@@ -135,28 +147,110 @@ export async function resolveOutPath(out: string, cwd: string = process.cwd()): 
   return path.join(folder, path.basename(resolved));
 }
 
-/**
- * Write a local file for `--out` at a path from {@link resolveOutPath}. Without `force` an existing file or link is
- * refused; with it the data goes to a new file that is renamed over the old entry, so a link there is replaced,
- * never written through.
- */
-export async function writeLocalFile(target: string, data: string | Uint8Array, options: { force?: boolean } = {}): Promise<void> {
-  if (!options.force) {
-    try {
-      await writeFile(target, data, { flag: 'wx' });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw invalidInput(`"${target}" already exists; use --force to overwrite it.`);
-      throw invalidInput(`Cannot write "${target}".`);
-    }
+const AGENT_FILE_NAMES = new Set(['claude.md', 'claude.local.md', 'agents.md', 'gemini.md']);
+const RENAME_HINT = 'The name Graph gave this item cannot be used as a file name here; rename the item or copy it by hand.';
+
+/** The name Graph gives an item, checked before it becomes a local file name; anything unsafe or agent-owned is refused. */
+export function checkMetadataName(name: string | undefined): string {
+  if (name === undefined || isUnsafeName(name) || !isPortableName(name) || AGENT_FILE_NAMES.has(name.toLowerCase())) {
+    throw invalidInput('The item has a name that cannot be used as a local file name.', RENAME_HINT);
   }
-  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.tmp`);
+  return name;
+}
+
+/**
+ * The place a download goes: an existing folder (the item's own name is used) or a file path, either inside the
+ * working directory once links are resolved. No `--out` means the working directory.
+ */
+export async function resolveDownloadOut(out: string | undefined, cwd: string = process.cwd()): Promise<{ folder: string; file?: string }> {
+  const realCwd = await realpath(cwd);
+  if (out === undefined) return { folder: realCwd };
+  const resolved = path.resolve(cwd, out);
+  let isFolder = false;
   try {
-    await writeFile(temp, data, { flag: 'wx' });
-    await rename(temp, target);
+    isFolder = (await stat(resolved)).isDirectory();
   } catch {
-    await rm(temp, { force: true });
-    throw invalidInput(`Cannot write "${target}".`);
+    isFolder = false;
+  }
+  if (isFolder) {
+    const folder = await realpath(resolved);
+    if (!isPathWithinDirectory(realCwd, folder)) {
+      throw new MsgraphError('invalid_input', `"${out}" is outside the working directory.`, {
+        hint: 'Give a path inside the working directory, or run the command from the folder the file belongs in.',
+        cause: new PathSecurityError(out, 'Outside the working directory'),
+      });
+    }
+    return { folder };
+  }
+  const target = await resolveOutPath(out, cwd);
+  return { folder: path.dirname(target), file: path.basename(target) };
+}
+
+/** The local path of a download: the file name from `--out`, else the checked name Graph gave the item. */
+export function downloadTarget(out: { folder: string; file?: string }, metadataName: string | undefined): string {
+  return path.join(out.folder, out.file ?? checkMetadataName(metadataName));
+}
+
+/** A readable over the chunks whose teardown does not wait for a read still pending, so an interrupt ends the save at once. */
+function chunkStream(chunks: AsyncIterable<Uint8Array>): Readable {
+  const iterator = chunks[Symbol.asyncIterator]();
+  return new Readable({
+    read(): void {
+      iterator.next().then(
+        (step) => this.push(step.done ? null : step.value),
+        (error: unknown) => this.destroy(error instanceof Error ? error : new Error(String(error)))
+      );
+    },
+    destroy(error, callback): void {
+      Promise.resolve(iterator.return?.()).catch(() => undefined);
+      callback(error);
+    },
+  });
+}
+
+function toSource(data: string | Uint8Array | DownloadBody): SaveSource {
+  if (typeof data === 'string' || data instanceof Uint8Array) {
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+    return { stream: Readable.from([bytes]), contentLength: bytes.length };
+  }
+  return { stream: chunkStream(data.chunks), contentLength: data.contentLength };
+}
+
+function mapSaveError(error: unknown, target: string, interrupted: boolean, forceFlag: boolean): MsgraphError {
+  if (error instanceof MsgraphError) return error;
+  if (error instanceof TargetExistsError) {
+    return invalidInput(forceFlag ? `"${target}" already exists; use --force to overwrite it.` : `"${target}" already exists.`);
+  }
+  if (error instanceof DownloadSizeMismatchError) return new MsgraphError('graph_error', 'The download is incomplete; nothing was saved.', { cause: error });
+  if (interrupted || (error as { name?: string } | null)?.name === 'AbortError') {
+    return new MsgraphError('graph_error', 'The transfer was interrupted; nothing was saved.', { cause: error });
+  }
+  if (error instanceof PathSecurityError) return invalidInput(`Cannot write "${target}".`);
+  if (typeof (error as { code?: unknown } | null)?.code === 'string' && String((error as { code: string }).code).startsWith('E')) {
+    return invalidInput(`Cannot write "${target}".`);
+  }
+  return new MsgraphError('graph_error', 'The download failed; nothing was saved.', { cause: error });
+}
+
+/**
+ * Write a local file at a path from {@link resolveOutPath} or {@link downloadTarget} and return its size. The data
+ * goes to a temporary file that is committed only when complete; without `force` an existing file or link is
+ * refused, with it the entry is replaced, never written through. An interrupt or a failure leaves nothing behind.
+ * `forceFlag` says whether the refusal may name the `--force` flag.
+ */
+export async function writeLocalFile(
+  target: string,
+  data: string | Uint8Array | DownloadBody,
+  options: { force?: boolean; forceFlag?: boolean } = {}
+): Promise<number> {
+  const created = new Set<CreatedFile>();
+  const trap = trapSignals(() => created.forEach(removeCreatedSync));
+  try {
+    return await saveStream(toSource(data), target, { force: options.force === true, signal: trap.signal, created });
+  } catch (error) {
+    throw mapSaveError(error, target, trap.interrupted, options.forceFlag === true);
+  } finally {
+    trap.release();
   }
 }
 

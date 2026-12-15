@@ -1,11 +1,12 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveMsgraphEnv } from '../env.js';
 import { MsgraphError } from '../errors.js';
 import type { OutputSink } from '../output.js';
-import { describeAttachments, parseRecipients, resolveBody, runWrite, writeLocalFile } from '../write.js';
+import type { DownloadBody } from '../graph/send.js';
+import { checkMetadataName, describeAttachments, downloadTarget, parseRecipients, resolveBody, resolveDownloadOut, runWrite, writeLocalFile } from '../write.js';
 
 let out: string[];
 let sink: OutputSink;
@@ -148,12 +149,105 @@ describe('--out (AC33)', () => {
     const dir = await mkdtemp(join(tmpdir(), 'mg-'));
     const file = join(dir, 'o.txt');
     await writeLocalFile(file, 'one');
-    const error = await failure(writeLocalFile(file, 'two'));
+    const plain = await failure(writeLocalFile(file, 'two'));
+    expect(plain.message).not.toContain('--force');
+    const error = await failure(writeLocalFile(file, 'two', { forceFlag: true }));
     expect(error.code).toBe('invalid_input');
     expect(error.exitCode).toBe(1);
     expect(error.message).toContain('--force');
     expect(await readFile(file, 'utf8')).toBe('one');
     await writeLocalFile(file, 'two', { force: true });
     expect(await readFile(file, 'utf8')).toBe('two');
+  });
+});
+
+function body(parts: string[], failAfter?: Error, gate?: Promise<void>, contentLength?: number): DownloadBody {
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    for (const part of parts) yield new TextEncoder().encode(part);
+    if (gate) await gate;
+    if (failAfter) throw failAfter;
+  }
+  return { chunks: chunks(), contentLength };
+}
+
+const HIDDEN = ['.', 'e', 'n', 'v'].join('');
+
+describe('checkMetadataName', () => {
+  it.each(['', '.', '..', 'a/b', 'a\\b', 'a:b', 'a\u0007b', HIDDEN, 'CON', 'nul.txt', 'COM1', 'claude.md', 'CLAUDE.local.md', 'agents.md', 'Gemini.MD'])(
+    'refuses %j',
+    (name) => {
+      let caught: unknown;
+      try {
+        checkMetadataName(name);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(MsgraphError);
+      expect((caught as MsgraphError).code).toBe('invalid_input');
+      expect((caught as MsgraphError).hint).toContain('rename the item or copy it by hand');
+    }
+  );
+
+  it('refuses a missing name and passes an ordinary one', () => {
+    expect(() => checkMetadataName(undefined)).toThrow(MsgraphError);
+    expect(checkMetadataName('report.docx')).toBe('report.docx');
+  });
+});
+
+describe('download target', () => {
+  it('takes the metadata name in an existing folder, keeps a file path, refuses outside and missing folders', async () => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'mg-')));
+    await mkdir(join(cwd, 'sub'));
+    expect(await resolveDownloadOut('sub', cwd)).toEqual({ folder: join(cwd, 'sub') });
+    expect(downloadTarget({ folder: join(cwd, 'sub') }, 'r.docx')).toBe(join(cwd, 'sub', 'r.docx'));
+    const file = await resolveDownloadOut('sub/mine.bin', cwd);
+    expect(file).toEqual({ folder: join(cwd, 'sub'), file: 'mine.bin' });
+    expect(downloadTarget(file, 'a/b')).toBe(join(cwd, 'sub', 'mine.bin'));
+    expect((await failure(resolveDownloadOut('../elsewhere', cwd))).code).toBe('invalid_input');
+    expect((await failure(resolveDownloadOut('nope/file.bin', cwd))).code).toBe('invalid_input');
+  });
+});
+
+describe('writeLocalFile streams', () => {
+  it('a stream that fails midway leaves nothing at the target', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mg-'));
+    const error = await failure(writeLocalFile(join(dir, 'o.bin'), body(['ab', 'cd'], new Error('boom'))));
+    expect(error.code).toBe('graph_error');
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('writes a stream and reports its size; a short body is an incomplete download', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mg-'));
+    expect(await writeLocalFile(join(dir, 'o.bin'), body(['ab', 'cd'], undefined, undefined, 4))).toBe(4);
+    expect(await readFile(join(dir, 'o.bin'), 'utf8')).toBe('abcd');
+    const short = await failure(writeLocalFile(join(dir, 'p.bin'), body(['ab'], undefined, undefined, 4)));
+    expect(short.code).toBe('graph_error');
+    expect(short.message).toBe('The download is incomplete; nothing was saved.');
+    expect(await readdir(dir)).toEqual(['o.bin']);
+  });
+
+  it('a failing buffer write leaves no partial file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mg-'));
+    const error = await failure(writeLocalFile(join(dir, 'missing-folder', 'o.txt'), 'text'));
+    expect(error.code).toBe('invalid_input');
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('SIGINT during a stream leaves no temp file and releases the trap', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mg-'));
+    const before = process.listenerCount('SIGINT');
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const pending = failure(writeLocalFile(join(dir, 'o.bin'), body(['ab'], undefined, gate)));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(process.listenerCount('SIGINT')).toBe(before + 1);
+    process.emit('SIGINT');
+    const error = await pending;
+    open();
+    expect(error.message).toBe('The transfer was interrupted; nothing was saved.');
+    expect(await readdir(dir)).toEqual([]);
+    expect(process.listenerCount('SIGINT')).toBe(before);
   });
 });
