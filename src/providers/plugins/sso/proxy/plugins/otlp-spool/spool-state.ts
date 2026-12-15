@@ -2,7 +2,9 @@ import { stat } from 'node:fs/promises';
 import {
   OTEL_STREAMS,
   OTEL_JSON_STREAMS,
+  OTEL_NATIVE_STREAMS,
   SPOOL_STREAMS,
+  heldFile,
   statusFile,
   streamFile,
   type SpoolStream,
@@ -22,8 +24,13 @@ export interface StreamState {
 export interface SpoolState {
   sessionId: string;
   streams: Record<SpoolStream, StreamState>;
-  /** Latest mtime across existing spool data files — i.e. last producer write. */
+  /** Latest mtime across existing spool data files, held ones included — i.e. last producer write. */
   latestWriteMs: number | null;
+  /**
+   * Bytes of native telemetry held for a decision that is not known yet (`<id>.<stream-ext>.held`). Never part of
+   * `streams[*].size`: a cursor is an offset into the stream file.
+   */
+  heldBytes: number;
 }
 
 /**
@@ -47,13 +54,22 @@ export async function readSpoolState(
   );
 
   const streams = Object.fromEntries(entries) as Record<SpoolStream, StreamState>;
-  const latestWriteMs = SPOOL_STREAMS.reduce<number | null>((latest, stream) => {
-    const mtimeMs = streams[stream].mtimeMs;
+  const held = await Promise.all(
+    OTEL_NATIVE_STREAMS.map((stream) =>
+      stat(heldFile(sessionId, stream)).then(
+        (info) => ({ size: info.size, mtimeMs: info.mtimeMs }),
+        () => null
+      )
+    )
+  );
+  const mtimes = [...SPOOL_STREAMS.map((stream) => streams[stream].mtimeMs), ...held.map((info) => info?.mtimeMs ?? null)];
+  const latestWriteMs = mtimes.reduce<number | null>((latest, mtimeMs) => {
     if (mtimeMs === null) return latest;
     return latest === null ? mtimeMs : Math.max(latest, mtimeMs);
   }, null);
+  const heldBytes = held.reduce((sum, info) => sum + (info?.size ?? 0), 0);
 
-  return { sessionId, streams, latestWriteMs };
+  return { sessionId, streams, latestWriteMs, heldBytes };
 }
 
 /** The stream was written at some point (sticky, survives the cursor reaching EOF). */
@@ -74,11 +90,11 @@ export function otelGroupPresent(spool: SpoolState): boolean {
 }
 
 export function hasPendingData(spool: SpoolState): boolean {
-  return SPOOL_STREAMS.some((stream) => hasPending(spool.streams[stream]));
+  return SPOOL_STREAMS.some((stream) => hasPending(spool.streams[stream])) || spool.heldBytes > 0;
 }
 
 export function isSessionDrained(spool: SpoolState): boolean {
-  return SPOOL_STREAMS.every((stream) => isDrained(spool.streams[stream]));
+  return SPOOL_STREAMS.every((stream) => isDrained(spool.streams[stream])) && spool.heldBytes === 0;
 }
 
 /**

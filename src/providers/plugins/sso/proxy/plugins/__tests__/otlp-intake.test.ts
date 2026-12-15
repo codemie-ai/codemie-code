@@ -226,7 +226,7 @@ describe('createOtlpIntake — session proxy with a launch key', () => {
     } as unknown as ProxyContext, res, 'logs');
 
     expect(res.statusCode).toBe(200);
-    const spooled = await readFile(join(spool, spoolSegment(RECORDED_DEST), `${SESSION}.otel_logs.ndjson`), 'utf-8');
+    const spooled = await readFile(join(spool, spoolSegment(RECORDED_DEST), `${SESSION}.otel_logs.ndjson.held`), 'utf-8'); // no hook has decided reduction yet: native data is held
     expect(spooled.trim().split('\n')).toHaveLength(1);
     expect(JSON.parse(await readFile(join(spool, `${SESSION}.destination.json`), 'utf-8'))).toEqual(RECORDED_DEST);
     expect(await readdir(spool)).not.toContain(spoolSegment(CONFIG_DEST));

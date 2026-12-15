@@ -10,9 +10,15 @@ import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
 
 const appendSpoolMock = vi.fn(async (_sessionId: string, _stream: string, _data: string) => {});
-vi.mock('../otlp-spool/spool-io.js', () => ({ appendSpool: appendSpoolMock }));
-
 const readStatusMock = vi.fn(async (_sessionId: string): Promise<{ reduction?: true } | null> => null);
+// Native intake goes through appendNativeTelemetry: a reduced session's protobuf is dropped, anything else is spooled.
+const appendNativeTelemetryMock = async (sessionId: string, stream: string, data: string): Promise<'stored' | 'dropped'> => {
+  if (!stream.endsWith('Json') && (await readStatusMock(sessionId))?.reduction) return 'dropped';
+  await appendSpoolMock(sessionId, stream, data);
+  return 'stored';
+};
+vi.mock('../otlp-spool/spool-io.js', () => ({ appendSpool: appendSpoolMock, appendNativeTelemetry: appendNativeTelemetryMock }));
+
 vi.mock('../otlp-spool/session-status.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readStatus: readStatusMock,

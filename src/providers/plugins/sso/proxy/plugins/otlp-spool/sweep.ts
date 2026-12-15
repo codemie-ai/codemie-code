@@ -3,11 +3,15 @@ import { logger } from '@/utils/logger.js';
 import { sweepRecords } from '@/agents/core/evidence/record-store.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import {
+  OTEL_NATIVE_STREAMS,
   SPOOL_STREAMS,
   currentSpoolSegment,
   destinationRecordFile,
+  heldFile,
+  listReductionMarkerIds,
   listSessionIds,
   listSpoolSegments,
+  reductionMarkerFile,
   statusFile,
   streamFile,
   withSpoolSegment,
@@ -72,6 +76,7 @@ export async function pendingSpoolSessionIds(): Promise<Set<string>> {
 export async function sweepSpool(segment?: string): Promise<void> {
   const pending = new Set<string>();
   await walkSpool(segment, async (sessionIds) => {
+    await removeOrphanMarkers();
     for (const sessionId of sessionIds) {
       try {
         const status = (await readStatus(sessionId)) ?? createStatus();
@@ -98,6 +103,25 @@ export async function sweepSpool(segment?: string): Promise<void> {
     await sweepRecords({ pendingKeys: new Set(), pendingSessionIds: pending, reserve: 1 });
   } catch (err) {
     logger.debug('[otlp-sweep] record sweep error', ...sanitizeLogArgs({ err: err instanceof Error ? err.message : String(err) }));
+  }
+}
+
+/**
+ * Removes the reduction marker of a session that has nothing else left (an older CLI's sweep removes the status and
+ * streams, never the marker) once it has been idle for the abandonment grace, so a reused session id does not inherit it.
+ */
+async function removeOrphanMarkers(): Promise<void> {
+  for (const sessionId of await listReductionMarkerIds()) {
+    try {
+      await withSessionLock(sessionId, async () => {
+        if ((await readStatus(sessionId)) !== null) return;
+        if ((await lastActivityMs(await readSpoolState(sessionId, createStatus()))) !== null) return;
+        const { mtimeMs } = await stat(reductionMarkerFile(sessionId));
+        if (Date.now() - mtimeMs >= abandonedSessionGraceMs()) await unlink(reductionMarkerFile(sessionId));
+      });
+    } catch (err) {
+      logger.debug('[otlp-sweep] orphan marker error', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
+    }
   }
 }
 
@@ -151,7 +175,7 @@ async function removeIdleSessions(): Promise<void> {
   for (const sessionId of await listSessionIds()) {
     try {
       const times = await Promise.all(
-        [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)].map((path) =>
+        [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), ...OTEL_NATIVE_STREAMS.map((s) => heldFile(sessionId, s)), statusFile(sessionId)].map((path) =>
           stat(path).then((s) => s.mtimeMs, () => 0)
         )
       );
@@ -163,12 +187,17 @@ async function removeIdleSessions(): Promise<void> {
 }
 
 /**
- * Removes every stream file and the status of a session — and, for a session of a destination segment, the record of
+ * Removes every stream file, held file, the reduction marker and the status of a session — and, for a session of a destination segment, the record of
  * its destination at the spool root. Called under the session lock. Answers whether all of them are gone: false when
  * one that exists could not be removed.
  */
 export async function deleteSession(sessionId: string): Promise<boolean> {
-  const paths = [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)];
+  const paths = [
+    ...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)),
+    ...OTEL_NATIVE_STREAMS.map((s) => heldFile(sessionId, s)),
+    reductionMarkerFile(sessionId), // before the status: a failed delete leaves a status that still carries the decision, never an orphan marker
+    statusFile(sessionId),
+  ];
   if (currentSpoolSegment()) paths.push(destinationRecordFile(sessionId));
   let gone = true;
   for (const path of paths) {

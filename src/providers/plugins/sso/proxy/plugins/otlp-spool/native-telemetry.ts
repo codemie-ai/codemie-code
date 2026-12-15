@@ -1,0 +1,238 @@
+import { appendFile, mkdir, readFile, stat, truncate, unlink } from 'node:fs/promises';
+import { getErrorMessage } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
+import {
+  OTEL_JSON_STREAMS,
+  OTEL_NATIVE_STREAMS,
+  heldFile,
+  spoolRoot,
+  streamFile,
+  type OtelJsonStream,
+  type OtelStream,
+  type SpoolStream,
+} from './spool-paths.js';
+import { withSessionLock } from './session-lock.js';
+import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
+import { ensureReductionMarker } from './reduction-marker.js';
+import { heldRetentionMs } from './spool-config.js';
+import { readOrCreateEpoch } from './epoch.js';
+import { fileExists } from './spool-files.js';
+import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
+import { noteProtobufDropped } from './protobuf-drop.js';
+
+/**
+ * Native telemetry (an agent's own OTLP exports) is stored under the session's reduction decision, so command text never
+ * sits unreduced in a file a CLI that predates the decision would forward. Everything here takes or assumes the session
+ * lock as stated per function.
+ */
+
+/** Cap on the native telemetry held for one session while its decision is unbound; past it new exports are dropped. */
+export const MAX_HELD_NATIVE_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Appends to a stream file and keeps its status in step: creates the status when there is none, and resets a cursor left
+ * over from a swept (or partially deleted) session, since a recreated file restarts at offset 0 and the old cursor would
+ * skip these bytes forever. `known`: the caller's own, current status, mutated and written here when the cursor resets.
+ * Caller holds the session lock.
+ */
+export async function appendNativeLocked(sessionId: string, stream: SpoolStream, data: string | Buffer, known?: SessionStatus): Promise<void> {
+  const recreated = !(await fileExists(streamFile(sessionId, stream)));
+  await appendFile(streamFile(sessionId, stream), data, { mode: 0o600 });
+
+  const status = known ?? (await readStatus(sessionId));
+  if (!status) {
+    await writeStatus(sessionId, createStatus());
+    return;
+  }
+  if (recreated && status.cursors[stream] !== 0) {
+    status.cursors[stream] = 0;
+    await writeStatus(sessionId, status);
+  }
+}
+
+/**
+ * The reduction decision native telemetry is stored under. `on`: a hook stamped it. `off`: the session's hooks were scanned
+ * (or the hold settled) and none did. `unbound`: no hook has decided yet.
+ */
+function nativeDecision(status: SessionStatus): 'on' | 'off' | 'unbound' {
+  if (status.reduction) return 'on';
+  return status.projectScanned || status.reductionScanned || status.reductionSettled ? 'off' : 'unbound';
+}
+
+/** Each non-blank NDJSON line of `text` reduced, newline-terminated; a line that cannot be reduced is left out. */
+function reduceNdjson(text: string): string {
+  let out = '';
+  for (const line of text.split('\n')) {
+    if (line.trim().length === 0) continue;
+    const reduced = reduceOtlpJsonRecord(line);
+    if (reduced === undefined) {
+      logger.debug('[otlp-spool] unreducible native record dropped at intake');
+      continue;
+    }
+    out += reduced + '\n';
+  }
+  return out;
+}
+
+const isJsonStream = (stream: OtelStream | OtelJsonStream): stream is OtelJsonStream => (OTEL_JSON_STREAMS as readonly string[]).includes(stream);
+
+/** Total size of the held files of a session. */
+async function heldBytesOf(sessionId: string): Promise<number> {
+  let total = 0;
+  for (const stream of OTEL_NATIVE_STREAMS) {
+    try {
+      total += (await stat(heldFile(sessionId, stream))).size;
+    } catch {
+      // no held file for this stream
+    }
+  }
+  return total;
+}
+
+/**
+ * Holds one piece of native telemetry in `<id>.<stream-ext>.held` while the decision is unbound. The hold clock starts
+ * with the first held write, persisted before the bytes. Past `MAX_HELD_NATIVE_BYTES` the piece is dropped, visibly.
+ * Caller holds the session lock and has `status` as it is persisted.
+ */
+async function holdNativeLocked(
+  sessionId: string,
+  stream: OtelStream | OtelJsonStream,
+  data: string | Buffer,
+  status: SessionStatus
+): Promise<'held' | 'dropped'> {
+  const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.length;
+  const held = await heldBytesOf(sessionId);
+  if (held + bytes > MAX_HELD_NATIVE_BYTES) {
+    logger.warn('[otlp-spool] native telemetry dropped: the session holds too much while its reduction decision is unbound', ...sanitizeLogArgs({ sessionId, stream, held, bytes }));
+    return 'dropped';
+  }
+  if (status.unboundSince === undefined) {
+    status.unboundSince = Date.now();
+    await writeStatus(sessionId, status);
+  }
+  await appendFile(heldFile(sessionId, stream), data, { mode: 0o600 });
+  return 'held';
+}
+
+/**
+ * Stores one piece of native telemetry (an OTLP export of a session) under the session's reduction decision.
+ * - decision on: JSON is reduced and stored; protobuf is dropped (it is never decoded, so it cannot be reduced);
+ * - decision off: stored as it is;
+ * - decision unbound: held in `<id>.<stream-ext>.held` until a hook decides or the bounded hold settles.
+ * Takes the session lock: never call while holding it.
+ */
+export async function appendNativeTelemetry(
+  sessionId: string,
+  stream: OtelStream | OtelJsonStream,
+  data: string | Buffer
+): Promise<'stored' | 'held' | 'dropped'> {
+  return withSessionLock(sessionId, async () => {
+    await readOrCreateEpoch();
+    await mkdir(spoolRoot(), { recursive: true, mode: 0o700 });
+    const existing = await readStatus(sessionId);
+    const status = existing ?? createStatus();
+    if (!existing) await writeStatus(sessionId, status);
+    // What waited before this piece is released first, so the stream keeps its order.
+    await settleHeldNativeSafelyLocked(sessionId, status);
+
+    const decision = nativeDecision(status);
+    if (decision === 'unbound') return holdNativeLocked(sessionId, stream, data, status);
+    if (decision === 'on') {
+      await ensureReductionMarker(sessionId);
+      if (!isJsonStream(stream)) return 'dropped';
+      const reduced = reduceNdjson(typeof data === 'string' ? data : data.toString('utf8'));
+      if (reduced.length === 0) return 'dropped';
+      await appendNativeLocked(sessionId, stream, reduced, status);
+      return 'stored';
+    }
+    await appendNativeLocked(sessionId, stream, data, status);
+    return 'stored';
+  });
+}
+
+/** Removes a settled held file. When it cannot be removed it is emptied, so a retry does not append its data twice. */
+async function removeSettledHeld(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    await truncate(path, 0).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Moves the native telemetry held for `sessionId` into its stream files once the session's decision is known: reduced
+ * (JSON) or dropped (protobuf) when on, as it is when off. A decision still unbound goes through the bounded hold, which
+ * settles it fail-closed past `heldRetentionMs()`; while it is unbound the data stays held. Each held file is appended
+ * before it is removed, so a crash in between duplicates data and never loses it. `status` is mutated and written when
+ * it changes. Throws on a file that cannot be read, appended or removed: callers use `settleHeldNativeSafelyLocked`.
+ * Caller holds the session lock.
+ */
+export async function settleHeldNativeLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<void> {
+  const held: (OtelStream | OtelJsonStream)[] = [];
+  for (const stream of OTEL_NATIVE_STREAMS) {
+    if (await fileExists(heldFile(sessionId, stream))) held.push(stream);
+  }
+  if (held.length === 0) return;
+
+  let decision = nativeDecision(status);
+  if (decision === 'unbound') decision = await holdOrSettleReductionLocked(sessionId, status, now);
+  if (decision === 'unbound') return;
+
+  for (const stream of held) {
+    const path = heldFile(sessionId, stream);
+    if (decision === 'on' && !isJsonStream(stream)) {
+      await unlink(path);
+      noteProtobufDropped();
+      continue;
+    }
+    const data = await readFile(path);
+    const out = decision === 'on' ? reduceNdjson(data.toString('utf8')) : data;
+    if (out.length > 0) await appendNativeLocked(sessionId, stream, out, status);
+    await removeSettledHeld(path);
+  }
+}
+
+/**
+ * `settleHeldNativeLocked` that never throws: a held file that cannot be settled stays held (fail-closed) and is retried
+ * by the next append, tick or move, without stopping the rest of the session's work. Caller holds the session lock.
+ */
+export async function settleHeldNativeSafelyLocked(sessionId: string, status: SessionStatus, now?: number): Promise<void> {
+  try {
+    await settleHeldNativeLocked(sessionId, status, now);
+  } catch (err) {
+    logger.warn('[otlp-spool] held native telemetry not settled; retried later', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+  }
+}
+
+/**
+ * The bounded hold of a session whose reduction decision is still unbound, shared by the forwarder's snapshots, the held
+ * native telemetry and the analytics folder move (EPMCDME-19108). The first call records `unboundSince` and answers
+ * `unbound`; past `heldRetentionMs()` the decision is settled fail-closed, persisted as `reductionSettled` and answered
+ * `on` (the global setting is on, any project opted in or the opted-in list unreadable) or `off`. Caller holds the
+ * session lock and has already found no bound decision.
+ */
+export async function holdOrSettleReductionLocked(
+  sessionId: string,
+  status: SessionStatus,
+  now: number = Date.now()
+): Promise<'on' | 'off' | 'unbound'> {
+  if (status.unboundSince === undefined) {
+    status.unboundSince = now;
+    await writeStatus(sessionId, status);
+    return 'unbound';
+  }
+  if (now - status.unboundSince < heldRetentionMs()) return 'unbound';
+
+  const optedIn = await readOptedInProjects();
+  const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
+  status.reductionSettled = true;
+  if (reduce) status.reduction = true;
+  delete status.unboundSince;
+  await writeStatus(sessionId, status);
+  logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
+  return reduce ? 'on' : 'off';
+}

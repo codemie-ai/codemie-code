@@ -18,6 +18,7 @@ import {
   pendingHooksMarkedLocked,
   recordLossLocked,
 } from './spool-io.js';
+import { settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
@@ -293,6 +294,8 @@ async function processLockedTick(
     if (!status) {
       return;
     }
+    // Native telemetry held for a decision is released (or settled by the retention bound) before anything is read of it.
+    await settleHeldNativeSafelyLocked(sessionId, status);
     if (areCredentialsStale()) {
       // Nothing is sent while the login is stale, but a handed-over range still expires on its original clock.
       if (await expireCarriedAgeLocked(sessionId, status)) await writeStatus(sessionId, status);

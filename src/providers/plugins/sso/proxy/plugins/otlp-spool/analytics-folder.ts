@@ -30,7 +30,7 @@ import { withSessionLock } from './session-lock.js';
 import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
 import { readHookReduction } from './spool-files.js';
-import { holdOrSettleReductionLocked } from './spool-io.js';
+import { holdOrSettleReductionLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { deleteSession, isPastGrace } from './sweep.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
@@ -280,6 +280,8 @@ async function startMove(sessionId: string): Promise<void> {
       return null;
     }
     const status = (await readStatus(sessionId)) ?? createStatus();
+    // Held native telemetry is released into the stream files first, so it is part of what is moved.
+    await settleHeldNativeSafelyLocked(sessionId, status);
     const spool = await readSpoolState(sessionId, status);
     const activityMs = await lastActivityMs(spool);
     if (activityMs === null || !isPastGrace(status, activityMs)) return null;
