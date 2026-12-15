@@ -180,6 +180,29 @@ async function activeSsoProxyConfig(clientLabel: string, commandExample: string)
   );
 }
 
+/** The active profile by name, loaded the way {@link activeSsoProxyConfig} loads it, and whether it is SSO-backed. */
+interface ActiveSsoProfile {
+  name: string;
+  config: LoadedProfileConfig;
+  isSso: boolean;
+}
+
+/**
+ * The active profile by name and whether it is SSO-backed; `null` when no profile is named active or it cannot be
+ * loaded. Never throws: the record branch of {@link chooseConnectProfile} only compares against it.
+ */
+async function activeSsoProfile(): Promise<ActiveSsoProfile | null> {
+  try {
+    const name = await ConfigLoader.getActiveProfileName(process.cwd());
+    if (!name) return null;
+    const config = await ConfigLoader.load(process.cwd(), { name });
+    return { name, config, isSso: ProviderRegistry.getProvider(config.provider ?? '')?.authType === 'sso' };
+  } catch (error) {
+    logger.debug('[connect] active profile not resolvable', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    return null;
+  }
+}
+
 /**
  * Resolve an SSO-backed CodeMie profile for the proxy: `profileName` (loaded from `profileDir`, the working folder by
  * default), else the active profile. `commandExample` is the base command echoed back in remediation messages (e.g.
@@ -196,23 +219,35 @@ export async function resolveSsoProxyConfig(
     : activeSsoProxyConfig(clientLabel, commandExample);
 }
 
-/** The SSO-backed profile picked from a list (the active one preselected); throws when no prompt can be shown. */
-async function promptForProfile(names: string[], commandExample: string): Promise<string> {
+/** How {@link promptForProfile} words its list: the question, a label per profile name, and the preselected name. */
+interface ProfilePromptOptions {
+  message?: string;
+  /** The text shown for a profile name; the answer stays the name. */
+  labels?: Record<string, string>;
+  /** Preselected in place of the active profile. */
+  preselect?: string;
+}
+
+/**
+ * The SSO-backed profile picked from a list (the active one preselected, unless `options.preselect` names another);
+ * throws when no prompt can be shown.
+ */
+async function promptForProfile(names: string[], commandExample: string, options: ProfilePromptOptions = {}): Promise<string> {
   if (isNonInteractiveEnvironment()) {
     throw new ConfigurationError(
       `Several SSO-backed profiles can report background analytics: ${names.join(', ')}.\n` +
       renderHint({ reason: 'Choose one', command: `${commandExample} --profile <name>` })
     );
   }
-  const active = await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null);
+  const active = options.preselect ?? (await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null));
   try {
     const { profile } = await inquirer.prompt<{ profile: string }>([
       {
         type: 'list',
         name: 'profile',
-        message: 'Which profile should background sessions be reported with?',
+        message: options.message ?? 'Which profile should background sessions be reported with?',
         default: active && names.includes(active) ? active : names[0],
-        choices: names.map((name) => ({ name, value: name })),
+        choices: names.map((name) => ({ name: options.labels?.[name] ?? name, value: name })),
       },
     ]);
     return profile;
@@ -477,3 +512,6 @@ export function destinationSaver(connect: ConnectDestination | null | undefined,
     }
   };
 }
+
+/** Internals reached by the unit tests only. */
+export const __testing = { activeSsoProfile };

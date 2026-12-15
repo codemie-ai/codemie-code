@@ -930,3 +930,44 @@ describe('over the local folder', () => {
     expect(existsSync(spool)).toBe(true);
   });
 });
+
+describe('activeSsoProfile (EPMCDME-19029)', () => {
+  it('no active profile name: null, nothing loaded', async () => {
+    await arrange();
+    const { ConfigLoader } = await import('@/utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue(null as unknown as string);
+    const { __testing } = await import('../connect-destination.js');
+
+    expect(await __testing.activeSsoProfile()).toBeNull();
+    expect(ConfigLoader.load).not.toHaveBeenCalled();
+  });
+
+  it('an active profile that cannot be loaded: null, never throws', async () => {
+    await arrange();
+    const { ConfigLoader } = await import('@/utils/config.js');
+    vi.mocked(ConfigLoader.load).mockRejectedValue(new Error('broken config'));
+    const { __testing } = await import('../connect-destination.js');
+
+    expect(await __testing.activeSsoProfile()).toBeNull();
+  });
+
+  it('an active profile of a non-SSO provider: isSso false', async () => {
+    await arrange();
+    const { ProviderRegistry } = await import('@/providers/index.js');
+    vi.mocked(ProviderRegistry.getProvider).mockReturnValue({ name: 'litellm', authType: 'api-key' } as ReturnType<typeof ProviderRegistry.getProvider>);
+    const { __testing } = await import('../connect-destination.js');
+
+    expect(await __testing.activeSsoProfile()).toMatchObject({ name: 'work', isSso: false });
+  });
+
+  it('an SSO-backed active profile: its name, its config loaded by name, isSso true', async () => {
+    await arrange({ profiles: ['work', 'prod'], active: 'prod' });
+    const { ConfigLoader } = await import('@/utils/config.js');
+    const { __testing } = await import('../connect-destination.js');
+
+    const active = await __testing.activeSsoProfile();
+
+    expect(active).toMatchObject({ name: 'prod', isSso: true, config: { name: 'prod' } });
+    expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'prod' });
+  });
+});
