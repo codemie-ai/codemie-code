@@ -4,6 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync } from 'node:fs';
 import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1117,6 +1118,22 @@ describe('appendSpool — the reduction decision without a project (local mode, 
     const status = await readStatus(SESSION);
     expect(status?.reduction).toBe(true);
     expect(status?.reductionScanned).toBe(true);
+  });
+
+  it('a hooks file that cannot be read is appended to all the same, its rescan left for a later append', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await writeFile(file('hooks.ndjson'), stampedLine());
+    chmodSync(file('hooks.ndjson'), 0o200);
+    try {
+      expect(await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false })).toBe(true);
+    } finally {
+      chmodSync(file('hooks.ndjson'), 0o600);
+    }
+
+    expect((await readStatus(SESSION))?.reductionScanned).toBeUndefined();
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false });
+    expect(await readStatus(SESSION)).toMatchObject({ reduction: true, reductionScanned: true });
   });
 
   it('keeps reductionScanned across a restart', async () => {

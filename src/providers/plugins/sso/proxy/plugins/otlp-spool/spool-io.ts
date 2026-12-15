@@ -1,4 +1,5 @@
 import { appendFile, mkdir, stat } from 'node:fs/promises';
+import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { OTEL_STREAMS, OTEL_JSON_STREAMS, SPOOL_STREAMS, spoolRoot, streamFile, type SpoolStream } from './spool-paths.js';
@@ -344,13 +345,23 @@ export async function appendSpool(
     }
 
     if (stream === 'hooks') {
-      // Local mode (EPMCDME-19108): no project is bound, but the reduction decision is, in the same critical section
-      // and with the status written before the bytes, as above.
+      // Every hooks append that names no project (EPMCDME-19108): local mode, and daemon-side producers such as the
+      // Copilot usage enrichment. No project is bound, but the reduction decision is, in the same critical section and
+      // with the status written before the bytes, as above.
       const status = (await readStatus(sessionId)) ?? createStatus();
-      // A hooks file left by a daemon that did not bind the decision here: its stamps are read once.
-      if (!status.reductionScanned && exists && (await readHookReduction(sessionId))) status.reduction = true;
+      // A hooks file left by a daemon that did not bind the decision here: its stamps are read once. A file that cannot
+      // be read does not fail the append; it stays unscanned, so a later append (or the folder move) reads it again.
+      let scanned = true;
+      if (!status.reductionScanned && exists) {
+        try {
+          if (await readHookReduction(sessionId)) status.reduction = true;
+        } catch (err) {
+          scanned = false;
+          logger.debug('[otlp-spool] hooks file not scanned for the reduction stamp', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+        }
+      }
       if (reduced) status.reduction = true;
-      status.reductionScanned = true;
+      if (scanned) status.reductionScanned = true;
       if (recreated) status.cursors.hooks = 0;
       await writeStatus(sessionId, status);
       await appendFile(path, data, { mode: 0o600 });

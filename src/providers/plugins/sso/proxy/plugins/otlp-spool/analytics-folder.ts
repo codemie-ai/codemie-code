@@ -229,11 +229,13 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
 
 /**
  * The reduction decision of a session about to be moved (EPMCDME-19108). `on` first, so a stamp wins over a later
- * unstamped batch: the status's bound decision, or the stamp on a hook record already in the folder (native data that
- * arrived after its hooks were moved, the spool status gone with them). Then `off` when the hooks were scanned (in
- * local mode, a project bind, or a settled hold). Then a one-time scan of the spool hooks, persisted. Then `off` when
- * the folder hooks decoded to a record. Otherwise nothing has decided yet: the bounded hold answers `unbound` until it
- * settles. Caller holds the session lock.
+ * unstamped batch: the status's bound decision, a one-time scan of spool hooks left unscanned (persisted), or the
+ * stamp on a hook record already in the folder (native data that arrived after its hooks were moved, the spool status
+ * gone with them); the folder is read only when neither of the first two answered. A folder hooks file that cannot be
+ * read answers `unbound`, so the session waits in the spool for the next sweep. Then `off` when the hooks were scanned
+ * (in local mode, a project bind, or a settled hold), or when the folder hooks decoded to records and no line failed to
+ * decode. Otherwise nothing has decided yet: the bounded hold answers `unbound` until it settles. Caller holds the
+ * session lock.
  */
 async function folderReductionLocked(
   sessionId: string,
@@ -242,19 +244,26 @@ async function folderReductionLocked(
   now: number
 ): Promise<'on' | 'off' | 'unbound'> {
   if (status.reduction) return 'on';
-  const folderRecords = await readFolderHookRecords(sessionId);
-  if (folderRecords.some((record) => record['analytics_reduction'] === true)) return 'on';
-  if (status.reductionScanned || status.projectScanned || status.reductionSettled) return 'off';
-  if (spool.streams.hooks.size > 0) {
+  const scanned = Boolean(status.reductionScanned || status.projectScanned || status.reductionSettled);
+  if (!scanned && spool.streams.hooks.size > 0) {
     const reduced = await readHookReduction(sessionId);
     if (reduced) status.reduction = true;
     status.reductionScanned = true;
     await writeStatus(sessionId, status);
-    return reduced ? 'on' : 'off';
+    if (reduced) return 'on';
   }
-  if (folderRecords.length > 0) return 'off';
-  // EPMCDME-19108: nothing decided yet (e.g. a folder hooks file that does not decode). The session is held, bounded
-  // like the forwarder's unbound hold, and settled fail-closed past it, never copied unreduced meanwhile.
+  const folder = await readFolderHookFile(sessionId);
+  if (folder === 'unreadable') {
+    // A read error is no evidence that the folder holds no stamp: never answer `off` on it.
+    logger.debug('[analytics-folder] move held: the folder hook records cannot be read', ...sanitizeLogArgs({ sessionId }));
+    return 'unbound';
+  }
+  if (folder.records.some((record) => record['analytics_reduction'] === true)) return 'on';
+  if (status.reductionScanned || status.projectScanned || status.reductionSettled) return 'off';
+  if (folder.records.length > 0 && folder.undecodable === 0) return 'off';
+  // EPMCDME-19108: nothing decided yet (a folder hooks file with a line that does not decode, which may have been the
+  // stamped one). The session is held, bounded like the forwarder's unbound hold, and settled fail-closed past it,
+  // never copied unreduced meanwhile.
   return holdOrSettleReductionLocked(sessionId, status, now);
 }
 
@@ -399,14 +408,35 @@ export async function resolveMarkers(): Promise<void> {
  * never throws.
  */
 export async function readFolderHookRecords(sessionId: string): Promise<Record<string, unknown>[]> {
+  const folder = await readFolderHookFile(sessionId);
+  return folder === 'unreadable' ? [] : folder.records;
+}
+
+/** The folder hook file's decoded records and count of non-empty lines that do not decode. */
+interface FolderHookFile {
+  records: Record<string, unknown>[];
+  undecodable: number;
+}
+
+/**
+ * The session's folder hooks file, decoded: a missing file holds no record, a file that exists but cannot be read
+ * answers `unreadable`. Takes no session lock; never throws.
+ */
+async function readFolderHookFile(sessionId: string): Promise<FolderHookFile | 'unreadable'> {
   let text: string;
   try {
     text = await readFile(folderPath(sessionId, 'hooks'), 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
-    }
-    return [];
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { records: [], undecodable: 0 };
+    logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+    return 'unreadable';
   }
-  return text.split('\n').flatMap((line) => decodeHookRecord(line) ?? []);
+  const folder: FolderHookFile = { records: [], undecodable: 0 };
+  for (const line of text.split('\n')) {
+    if (line.trim().length === 0) continue;
+    const record = decodeHookRecord(line);
+    if (record) folder.records.push(record);
+    else folder.undecodable += 1;
+  }
+  return folder;
 }

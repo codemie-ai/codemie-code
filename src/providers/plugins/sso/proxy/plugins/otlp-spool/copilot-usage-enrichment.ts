@@ -13,6 +13,7 @@ import { deleteSessionStateFiles, readSessionState } from '@/agents/plugins/copi
 import { appendSpool } from './spool-io.js';
 import { listHookRecords, readHookRecordsLocked } from './copilot-usage-spool.js';
 import { readStatus } from './session-status.js';
+import { hookEventReduced } from './session-project.js';
 import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 
 export const copilotHookLifecycle: OtlpHookLifecycle = {
@@ -139,7 +140,7 @@ async function flushDeferredUsage(
   if (wire.length === 0) return;
   await appendSpool(sessionId, 'hooks', wire
     .map((hookEvent) => JSON.stringify({ agentName: COPILOT_CLI_OTLP_AGENT, hookEvent: JSON.stringify(hookEvent) }))
-    .join('\n') + '\n');
+    .join('\n') + '\n', undefined, { reduced });
 }
 
 /** The session's hook records kept outside the spool (none by default). */
@@ -416,6 +417,7 @@ async function recoverRun(
       ...(startMs < lastStart ? { historicalEnd: true } : {}),
     }) + '\n';
     const written = await appendSpool(sessionId, 'hooks', line, undefined, {
+      reduced: hookEventReduced(end),
       skipIf: async () => {
         const current = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
         return runEndedOrSuperseded(hasHookStart ? current : [...current, ...windows], startMs, endedMs);

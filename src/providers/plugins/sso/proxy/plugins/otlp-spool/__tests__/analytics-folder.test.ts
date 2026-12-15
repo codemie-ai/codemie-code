@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -241,6 +241,88 @@ describe('sweepToFolder', () => {
 
       expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
       expect(secondLine()).not.toContain('acme');
+    });
+
+    it('is held, not copied whole, while the folder hooks file cannot be read; reduced once it can', async () => {
+      const m = await moveStamped();
+      await m.appendSpool('on', 'hooks', hookLine({ ...EVENTS('on')[1], event_id: 'e3' }) + '\n', undefined, { reduced: false });
+      await m.appendSpool('on', 'logsJson', later + '\n');
+      age('on');
+      past();
+      const folderHooks = join(folderDir(), 'on.hooks.jsonl');
+      chmodSync(folderHooks, 0o200);
+      try {
+        await m.sweepToFolder();
+      } finally {
+        chmodSync(folderHooks, 0o600);
+      }
+
+      expect(folderText('on.otel_logs.jsonl').split('\n').slice(0, -1)).toHaveLength(1);
+      expect(spoolFilesOf('on')).toContain('on.otel_logs.ndjson');
+      expect(existsSync(join(folderDir(), 'on' + '.moving'))).toBe(false);
+
+      await m.sweepToFolder();
+
+      expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
+      expect(secondLine()).not.toContain('acme');
+    });
+
+    it('is held, not copied whole, when a folder hook line does not decode beside an unstamped one', async () => {
+      vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '1');
+      const m = await modules();
+      await m.appendSpool('torn', 'hooks', hookLine(EVENTS('torn')[0]) + '\n', undefined, { reduced: false });
+      age('torn');
+      past();
+      await m.sweepToFolder();
+      expect(spoolFilesOf('torn')).toEqual([]);
+      vi.setSystemTime(start);
+      appendFileSync(join(folderDir(), 'torn.hooks.jsonl'), '{"resourceLogs":[{"torn\n');
+      await m.appendSpool('torn', 'logsJson', native + '\n');
+      age('torn');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(existsSync(join(folderDir(), 'torn.otel_logs.jsonl'))).toBe(false);
+      expect(spoolFilesOf('torn')).toContain('torn.otel_logs.ndjson');
+    });
+  });
+
+  describe('a spool hooks file written before the decision was bound in the status (EPMCDME-19108)', () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+
+    /** Spool files written as a daemon before the upgrade left them: no appendSpool, no status. */
+    function writeRaw(sessionId: string, stamped: boolean): void {
+      mkdirSync(spoolDir(), { recursive: true });
+      const event = { ...EVENTS(sessionId)[0], ...(stamped ? { analytics_reduction: true } : {}) };
+      writeFileSync(join(spoolDir(), `${sessionId}.hooks.ndjson`), hookLine(event) + '\n');
+      writeFileSync(join(spoolDir(), `${sessionId}.otel_logs.ndjson`), native + '\n');
+      age(sessionId);
+    }
+
+    it('a stamped one is scanned at the move and its native telemetry moved reduced', async () => {
+      const m = await modules();
+      writeRaw('pre', true);
+      past();
+
+      await m.sweepToFolder();
+
+      expect(folderText('pre.otel_logs.jsonl')).not.toContain('acme');
+      expect(linesWithIds('pre.otel_logs.jsonl')).toHaveLength(1);
+      expect(spoolFilesOf('pre')).toEqual([]);
+    });
+
+    it('an unstamped one is scanned at the move and its native telemetry moved whole', async () => {
+      const m = await modules();
+      writeRaw('pre', false);
+      past();
+
+      await m.sweepToFolder();
+
+      expect(folderText('pre.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+      expect(spoolFilesOf('pre')).toEqual([]);
     });
   });
 
