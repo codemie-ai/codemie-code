@@ -29,7 +29,7 @@ vi.mock('@/utils/interactive.js', async (importOriginal) => ({
   isNonInteractiveEnvironment: isNonInteractive,
 }));
 
-import { confirmPastedLogin } from '../sso.owner-confirm.js';
+import { confirmLoginAddress, confirmPastedLogin } from '../sso.owner-confirm.js';
 import { ConfigurationError } from '@/utils/errors.js';
 
 const URL_TYPED = 'https://codemie.example.com';
@@ -148,6 +148,15 @@ describe('confirmPastedLogin', () => {
     expect(question()).toBe('Store this login?');
   });
 
+  it('calls beforeQuestion before the account question is printed', async () => {
+    const beforeQuestion = vi.fn();
+
+    await confirmPastedLogin(parsed, URL_TYPED, undefined, beforeQuestion);
+
+    expect(beforeQuestion).toHaveBeenCalledTimes(1);
+    expect(beforeQuestion.mock.invocationCallOrder[0]).toBeLessThan(prompt.mock.invocationCallOrder[0]);
+  });
+
   describe('when the API address differs from the one signed in to', () => {
     it('asks about the address first and defaults the answer to No', async () => {
       await confirmPastedLogin(OTHER_ADDRESS, URL_TYPED);
@@ -221,5 +230,56 @@ describe('confirmPastedLogin', () => {
       await expect(confirmPastedLogin(parsed, 'not a url')).rejects.toThrow('different API address');
       expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('confirmLoginAddress', () => {
+  beforeEach(() => {
+    isNonInteractive.mockReturnValue(false);
+    fetchCodeMieUserInfo.mockReset().mockResolvedValue({ email: 'new@test.com' });
+    resolveSSOAuthForUrl.mockReset().mockResolvedValue(null);
+    prompt.mockReset().mockResolvedValue({ confirmed: true });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('asks nothing when the address is the one signed in to', async () => {
+    const beforeQuestion = vi.fn();
+
+    await expect(confirmLoginAddress(parsed, URL_TYPED, undefined, beforeQuestion)).resolves.toBe(true);
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(beforeQuestion).not.toHaveBeenCalled();
+  });
+
+  it('asks only the address question, calling beforeQuestion first, and no account question', async () => {
+    const beforeQuestion = vi.fn();
+
+    await expect(confirmLoginAddress(OTHER_ADDRESS, URL_TYPED, undefined, beforeQuestion)).resolves.toBe(true);
+
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(question()).toBe('Send this login to https://api.other.example.org?');
+    expect(beforeQuestion.mock.invocationCallOrder[0]).toBeLessThan(prompt.mock.invocationCallOrder[0]);
+    expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+    expect(resolveSSOAuthForUrl).not.toHaveBeenCalled();
+  });
+
+  it('returns false when the address question is declined', async () => {
+    prompt.mockResolvedValue({ confirmed: false });
+
+    await expect(confirmLoginAddress(OTHER_ADDRESS, URL_TYPED)).resolves.toBe(false);
+    expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+  });
+
+  it('refuses a different address without a terminal and asks nothing', async () => {
+    isNonInteractive.mockReturnValue(true);
+    const beforeQuestion = vi.fn();
+
+    await expect(confirmLoginAddress(OTHER_ADDRESS, URL_TYPED, undefined, beforeQuestion)).rejects.toBeInstanceOf(ConfigurationError);
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(beforeQuestion).not.toHaveBeenCalled();
   });
 });

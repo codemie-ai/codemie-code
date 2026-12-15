@@ -20,7 +20,7 @@ import { storeSSOAuth, clearSSOAuth } from './auth/index.js';
 import type { SSOLoginResult } from './auth/index.js';
 import { parseSSOToken } from './sso.token-parser.js';
 import type { ParsedSSOToken } from './sso.token-parser.js';
-import { confirmPastedLogin, NOT_CONFIRMED_MESSAGE } from './sso.owner-confirm.js';
+import { confirmLoginAddress, confirmPastedLogin, NOT_CONFIRMED_MESSAGE } from './sso.owner-confirm.js';
 import { promptForPastedToken, ABORT_MESSAGE } from './sso.paste-prompt.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { callbackResultPage, callbackErrorPage } from './sso.callback-pages.js';
@@ -133,14 +133,15 @@ export class CodeMieSSO {
     const result = await this.waitForCallback(config.timeout || 120000, this.abortController!.signal);
     if (!result.success) return result;
 
-    // The same checks as a pasted login, before anything is stored. Without an API address in the
-    // callback, parseSSOToken falls back to the signed-in address, so that is the one checked here.
+    // The API address is checked before anything is stored. A browser login gets no account question:
+    // its token comes from the user's own browser. Without an API address in the callback,
+    // parseSSOToken falls back to the signed-in address, so that is the one checked here.
     const parsed: ParsedSSOToken = {
       apiUrl: result.apiUrl ?? ensureApiBase(this.codeMieUrl),
       ...(result.cookies ? { cookies: result.cookies } : {}),
       ...(result.jwt ? { jwt: result.jwt } : {}),
     };
-    if (!(await confirmPastedLogin(parsed, this.codeMieUrl, this.abortController!.signal))) {
+    if (!(await confirmLoginAddress(parsed, this.codeMieUrl, this.abortController!.signal, config.beforeConfirmation))) {
       return { success: false, error: NOT_CONFIRMED_MESSAGE };
     }
     return result;
@@ -216,7 +217,7 @@ export class CodeMieSSO {
       }
 
       // The token is not bound to this attempt: show whose account it is before anything is stored
-      if (!(await confirmPastedLogin(parsed, this.codeMieUrl, signal))) {
+      if (!(await confirmPastedLogin(parsed, this.codeMieUrl, signal, config.beforeConfirmation))) {
         return { success: false, error: NOT_CONFIRMED_MESSAGE };
       }
       return {

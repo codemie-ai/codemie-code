@@ -89,7 +89,12 @@ async function handleLogin(url?: string, headless = false): Promise<void> {
 
   try {
     const sso = new CodeMieSSO();
-    const result = await sso.authenticate({ codeMieUrl, ...(headless ? { headless: true } : { timeout: 120000 }) });
+    const result = await sso.authenticate({
+      codeMieUrl,
+      ...(headless ? { headless: true } : { timeout: 120000 }),
+      // The account question is printed and asked: the spinner must not redraw over it
+      beforeConfirmation: () => spinner?.stop(),
+    });
 
     if (result.success) {
       if (spinner) spinner.succeed(chalk.green('SSO authentication successful'));

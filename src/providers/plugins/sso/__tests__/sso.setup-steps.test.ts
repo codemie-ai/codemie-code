@@ -149,7 +149,11 @@ describe('SSOSetupSteps platform URL resolution', () => {
       mockAuthenticate.mockResolvedValue({ success: true });
       const ok = await SSOSetupSteps.promptForReauth!({ provider: 'ai-run-sso', baseUrl: P } as never);
       expect(ok).toBe(true);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('paste choice authenticates headless', async () => {
@@ -157,7 +161,7 @@ describe('SSOSetupSteps platform URL resolution', () => {
       mockAuthenticate.mockResolvedValue({ success: true });
       const ok = await SSOSetupSteps.promptForReauth!({ provider: 'ai-run-sso', baseUrl: P } as never);
       expect(ok).toBe(true);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 300000, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({ codeMieUrl: P, timeout: 300000, headless: true }));
     });
 
     it('no choice declines without authenticating', async () => {

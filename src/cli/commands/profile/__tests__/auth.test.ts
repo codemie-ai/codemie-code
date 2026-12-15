@@ -67,13 +67,21 @@ describe('profile auth commands', () => {
     it('authenticates against the profile baseUrl when no --url and no codeMieUrl', async () => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
       await run(createLoginCommand());
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('prefers an explicit --url', async () => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P, codeMieUrl: W });
       await run(createLoginCommand(), ['--url', 'https://explicit.example.com']);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: 'https://explicit.example.com', timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: 'https://explicit.example.com',
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
   });
 
@@ -95,7 +103,7 @@ describe('profile auth commands', () => {
     it.each([['--no-browser'], ['--headless']])('%s authenticates headless without a spinner', async (flag) => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
       await run(createLoginCommand(), [flag]);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({ codeMieUrl: P, headless: true }));
       expect(mockOra).not.toHaveBeenCalled();
     });
 
@@ -116,7 +124,7 @@ describe('profile auth commands', () => {
       mockGetStoredCredentials.mockResolvedValue({ cookies: {}, apiUrl: P });
       mockAuthenticate.mockResolvedValue({ success: false, error: 'bad paste' });
       await run(createRefreshCommand(), ['--no-browser']);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, headless: true });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({ codeMieUrl: P, headless: true }));
       expect(mockClearStoredCredentials).not.toHaveBeenCalled();
     });
 
@@ -135,7 +143,11 @@ describe('profile auth commands', () => {
       mockGetStoredCredentials.mockResolvedValue({ cookies: { session: 'abc' }, apiUrl: P });
       await run(createRefreshCommand());
       expect(mockClearStoredCredentials).toHaveBeenCalledWith(P);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('refreshes the URL that actually holds the credentials (split host)', async () => {
@@ -143,14 +155,22 @@ describe('profile auth commands', () => {
       mockGetStoredCredentials.mockResolvedValueOnce(null).mockResolvedValueOnce({ cookies: { session: 'abc' }, apiUrl: `${P}/code-assistant-api` });
       await run(createRefreshCommand());
       expect(mockClearStoredCredentials).toHaveBeenCalledWith(W);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: W, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: W,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('falls back to the first candidate URL when nothing is stored', async () => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P, codeMieUrl: W });
       mockGetStoredCredentials.mockResolvedValue(null);
       await run(createRefreshCommand());
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('refuses non-SSO providers', async () => {

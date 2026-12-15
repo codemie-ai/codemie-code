@@ -53,9 +53,13 @@ const { promptForPastedToken, openMock } = vi.hoisted(() => ({
   promptForPastedToken: vi.fn(),
   openMock: vi.fn(),
 }));
-const { confirmPastedLogin } = vi.hoisted(() => ({ confirmPastedLogin: vi.fn() }));
+const { confirmPastedLogin, confirmLoginAddress } = vi.hoisted(() => ({
+  confirmPastedLogin: vi.fn(),
+  confirmLoginAddress: vi.fn(),
+}));
 vi.mock('../sso.owner-confirm.js', () => ({
   confirmPastedLogin,
+  confirmLoginAddress,
   NOT_CONFIRMED_MESSAGE: 'Login not confirmed. No credentials were stored.',
 }));
 vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken, ABORT_MESSAGE: 'Authentication cancelled by user' }));
@@ -68,7 +72,8 @@ beforeEach(() => {
   retrieveSSOCredentials.mockReset().mockResolvedValue(null);
   retrieveJWTCredentials.mockReset().mockResolvedValue(null);
   fetchCodeMieUserInfo.mockReset().mockResolvedValue({ email: 'u@test.com' });
-  // Every browser login passes the confirmation unless a test says otherwise
+  // Every browser login passes the API-address check unless a test says otherwise
+  confirmLoginAddress.mockReset().mockResolvedValue(true);
   confirmPastedLogin.mockReset().mockResolvedValue(true);
 });
 
@@ -251,27 +256,45 @@ describe('CodeMieSSO.authenticate browser login confirmation', () => {
   beforeEach(() => {
     storeSSOCredentials.mockReset();
     storeJWTCredentials.mockReset();
-    confirmPastedLogin.mockReset().mockResolvedValue(true);
+    confirmLoginAddress.mockReset().mockResolvedValue(true);
+    confirmPastedLogin.mockReset();
   });
 
-  async function browserLoginWith(result: Record<string, unknown>) {
+  async function browserLoginWith(
+    result: Record<string, unknown>,
+    extra: { beforeConfirmation?: () => void } = {}
+  ) {
     const sso = new CodeMieSSO();
     vi.spyOn(sso as never, 'startLocalServer').mockResolvedValue(1234 as never);
     vi.spyOn(sso as never, 'waitForCallback').mockResolvedValue(result as never);
-    return sso.authenticate({ codeMieUrl, quiet: true });
+    return sso.authenticate({ codeMieUrl, quiet: true, ...extra });
   }
 
-  it('checks the callback login with the same confirmation as a pasted login, before storing it', async () => {
+  it('checks the callback API address before storing it', async () => {
     await browserLoginWith({ success: true, apiUrl, cookies });
 
-    expect(confirmPastedLogin).toHaveBeenCalledTimes(1);
-    expect(confirmPastedLogin.mock.calls[0][0]).toMatchObject({ apiUrl, cookies });
-    expect(confirmPastedLogin.mock.calls[0][1]).toBe(codeMieUrl);
-    expect(confirmPastedLogin.mock.invocationCallOrder[0]).toBeLessThan(storeSSOCredentials.mock.invocationCallOrder[0]);
+    expect(confirmLoginAddress).toHaveBeenCalledTimes(1);
+    expect(confirmLoginAddress.mock.calls[0][0]).toMatchObject({ apiUrl, cookies });
+    expect(confirmLoginAddress.mock.calls[0][1]).toBe(codeMieUrl);
+    expect(confirmLoginAddress.mock.invocationCallOrder[0]).toBeLessThan(storeSSOCredentials.mock.invocationCallOrder[0]);
   });
 
-  it('stores nothing and reports the decline when the login is not confirmed', async () => {
-    confirmPastedLogin.mockResolvedValue(false);
+  it('asks no account question on a browser login', async () => {
+    await browserLoginWith({ success: true, apiUrl, cookies });
+
+    expect(confirmPastedLogin).not.toHaveBeenCalled();
+  });
+
+  it('passes the caller spinner hook to the address check', async () => {
+    const beforeConfirmation = vi.fn();
+
+    await browserLoginWith({ success: true, apiUrl, cookies }, { beforeConfirmation });
+
+    expect(confirmLoginAddress.mock.calls[0][3]).toBe(beforeConfirmation);
+  });
+
+  it('stores nothing and reports the decline when the API address is not confirmed', async () => {
+    confirmLoginAddress.mockResolvedValue(false);
 
     const result = await browserLoginWith({ success: true, apiUrl, cookies });
 
@@ -280,8 +303,8 @@ describe('CodeMieSSO.authenticate browser login confirmation', () => {
     expect(storeJWTCredentials).not.toHaveBeenCalled();
   });
 
-  it('reports a refusal from the confirmation and stores nothing', async () => {
-    confirmPastedLogin.mockRejectedValue(new ConfigurationError('The backend names a different API address for this login.'));
+  it('reports a refusal from the address check and stores nothing', async () => {
+    confirmLoginAddress.mockRejectedValue(new ConfigurationError('The backend names a different API address for this login.'));
 
     const result = await browserLoginWith({ success: true, apiUrl: 'https://api.other.example.org', cookies });
 
@@ -292,12 +315,13 @@ describe('CodeMieSSO.authenticate browser login confirmation', () => {
   it('checks the signed-in address when the callback names no API address', async () => {
     await browserLoginWith({ success: true, cookies });
 
-    expect(confirmPastedLogin.mock.calls[0][0]).toMatchObject({ apiUrl });
+    expect(confirmLoginAddress.mock.calls[0][0]).toMatchObject({ apiUrl });
   });
 
   it('asks nothing about a failed callback', async () => {
     const result = await browserLoginWith({ success: false, error: 'Missing token parameter in OAuth callback' });
 
+    expect(confirmLoginAddress).not.toHaveBeenCalled();
     expect(confirmPastedLogin).not.toHaveBeenCalled();
     expect(result).toMatchObject({ success: false, error: 'Missing token parameter in OAuth callback' });
   });

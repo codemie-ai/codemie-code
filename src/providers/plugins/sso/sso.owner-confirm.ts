@@ -1,12 +1,15 @@
 /**
- * Account confirmation for the headless (paste-back) SSO login.
+ * Confirmation of a login before it is stored.
  *
- * A pasted token is not bound to the login attempt that printed the URL, so it may belong to
- * another account (for example one an attacker handed over). The API address comes from the
- * backend's config.js. When it is not the address the user signed in to, the user confirms it
- * before any request carries the login there. Then the account the token signs in as is shown,
- * and the user must confirm before anything is stored. The checks are client-side safeguards,
- * not a binding: they rely on the user reading them.
+ * Every sign-in passes the API-address check. The API address comes from the backend's config.js.
+ * When it is not the address the user signed in to, the user confirms it before any request carries
+ * the login there, and without a terminal to ask the sign-in is refused.
+ *
+ * A pasted login also gets the account question. A pasted token is not bound to the login attempt
+ * that printed the URL, so it may belong to another account (for example one an attacker handed
+ * over), and the user must see which account it signs in as before anything is stored. A browser
+ * login does not: its token comes back from the user's own browser, so only the address is checked.
+ * The checks are client-side safeguards, not a binding: they rely on the user reading them.
  */
 
 import chalk from 'chalk';
@@ -46,21 +49,26 @@ function unattendedAddressMessage(apiUrl: string): string {
 }
 
 /**
- * Ask before the pasted login is sent to an API address other than the one the user signed in to.
- * That address is the backend's answer from config.js, not the user's choice, so it is confirmed
- * before lookUpOwnerEmail or any other request carries the login to it. An address that does not
- * parse is never treated as the signed-in one.
+ * The API-address check every sign-in passes before anything is sent or stored. The address is the
+ * backend's answer from config.js, not the user's choice, so an address other than the one the user
+ * signed in to is confirmed before any request carries the login there. Without a terminal such an
+ * address is refused. An address that does not parse is never treated as the signed-in one.
  *
- * @returns true when the address is the signed-in one or the user confirmed it; false when declined.
- * @throws ConfigurationError with ABORT_MESSAGE when the prompt is cancelled (Ctrl+C) or the signal aborts.
+ * @param beforeQuestion called right before the question is printed, so a caller's spinner can stop.
+ * @returns true when the login may go on; false when the user declined the question.
+ * @throws ConfigurationError with ABORT_MESSAGE when the prompt is cancelled (Ctrl+C) or the signal aborts,
+ *   and, without a terminal, when the backend names another API address.
  */
-async function confirmApiAddress(
+export async function confirmLoginAddress(
   parsed: ParsedSSOToken,
   codeMieUrl: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeQuestion?: () => void
 ): Promise<boolean> {
   if (isSignedInAddress(parsed, codeMieUrl)) return true;
+  if (isNonInteractiveEnvironment()) throw new ConfigurationError(unattendedAddressMessage(parsed.apiUrl));
   if (signal?.aborted) throw new ConfigurationError(ABORT_MESSAGE);
+  beforeQuestion?.();
   const signedIn = originOf(codeMieUrl);
 
   console.log(chalk.yellow('\nThe backend names a different API address for this login:'));
@@ -131,28 +139,26 @@ async function describeReplacement(codeMieUrl: string, newEmail: string | undefi
 }
 
 /**
- * Confirm a login before it is stored, whether it was pasted or came from the browser callback.
- * With a terminal: first the API address when it is not the one the user signed in to, then the
- * account the token signs in as. Without one (a background sign-in nobody can answer): only the
- * signed-in address is accepted, and the account is not asked.
+ * Confirm a pasted login before it is stored: the API-address check, then the account the token signs
+ * in as. Without a terminal only the address check runs, and the account is not asked.
  *
- * @returns true when the login may be stored; false when the user declined a prompt.
+ * @param beforeQuestion called right before each question is printed, so a caller's spinner can stop.
+ * @returns true when the login may be stored; false when the user declined a question.
  * @throws ConfigurationError with ABORT_MESSAGE when a prompt is cancelled (Ctrl+C) or the signal aborts,
  *   and, without a terminal, when the backend names another API address.
  */
 export async function confirmPastedLogin(
   parsed: ParsedSSOToken,
   codeMieUrl: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeQuestion?: () => void
 ): Promise<boolean> {
-  if (isNonInteractiveEnvironment()) {
-    if (isSignedInAddress(parsed, codeMieUrl)) return true;
-    throw new ConfigurationError(unattendedAddressMessage(parsed.apiUrl));
-  }
-  if (!(await confirmApiAddress(parsed, codeMieUrl, signal))) return false;
+  if (!(await confirmLoginAddress(parsed, codeMieUrl, signal, beforeQuestion))) return false;
+  if (isNonInteractiveEnvironment()) return true;
   const email = await lookUpOwnerEmail(parsed);
   const replacement = await describeReplacement(codeMieUrl, email);
   if (signal?.aborted) throw new ConfigurationError(ABORT_MESSAGE);
+  beforeQuestion?.();
 
   console.log(chalk.white('\nThis login signs in as:'));
   console.log(`  Account:  ${email ? chalk.cyan(email) : chalk.yellow('could not be verified')}`);

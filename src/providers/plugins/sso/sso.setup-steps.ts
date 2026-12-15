@@ -167,7 +167,9 @@ async function runReauthLogin(codeMieUrl: string, headless: boolean): Promise<bo
   const result = await sso.authenticate({
     codeMieUrl,
     timeout: headless ? HEADLESS_LOGIN_TIMEOUT_MS : 120000,
-    ...(headless ? { headless: true } : {})
+    ...(headless ? { headless: true } : {}),
+    // The account question is printed and asked: the spinner must not redraw over it
+    beforeConfirmation: () => spinner?.stop(),
   });
 
   if (result.success) {

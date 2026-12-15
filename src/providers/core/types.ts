@@ -419,6 +419,10 @@ export interface SSOAuthConfig {
   /** Paste-back login for machines without a browser: print the login URL and read the
    * pasted token instead of starting a callback server. Opt-in only; never inferred. */
   headless?: boolean;
+  /** Called right before a question about the login is shown: the API address when it differs from
+   * the one signed in to, or the account for a pasted login. A caller that runs a spinner stops it
+   * here, so the spinner does not redraw over the question. */
+  beforeConfirmation?: () => void;
 }
 
 /**
