@@ -207,7 +207,7 @@ function reduceValue(key: string, value: unknown, keepList: KeepList): unknown {
 }
 
 /** Single-token identifier (tool, model, id): the only free-form string allowed inside a kept container. */
-const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
+export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
 
 /**
  * A kept key keeps its string verbatim. A container (array/object) under a kept key keeps scalars and
@@ -218,6 +218,26 @@ function reduceKept(key: string, value: unknown): unknown {
     return value;
   }
   return reduceNested(key, value);
+}
+
+function reduceKey(key: string, field: string): string {
+  return NESTED_IDENTIFIER_RE.test(key) ? key : placeholder(field);
+}
+
+// Own-property check: a placeholder or real key must not collide with an inherited name such as "constructor".
+function setReducedEntry(out: Record<string, unknown>, key: string, value: unknown): void {
+  if (!Object.prototype.hasOwnProperty.call(out, key)) {
+    out[key] = value;
+    return;
+  }
+  const prev = out[key];
+  if (typeof prev === 'number' && typeof value === 'number') {
+    out[key] = prev + value;
+  } else if (isPlainObject(prev) && isPlainObject(value)) {
+    for (const k of Object.keys(value)) setReducedEntry(prev, k, value[k]);
+  } else {
+    out[key] = value;
+  }
 }
 
 function reduceNested(key: string, value: unknown): unknown {
@@ -233,7 +253,7 @@ function reduceNested(key: string, value: unknown): unknown {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const entryKey of Object.keys(value)) {
-      out[entryKey] = reduceNested(entryKey, value[entryKey]);
+      setReducedEntry(out, reduceKey(entryKey, key), reduceNested(entryKey, value[entryKey]));
     }
     return out;
   }
@@ -244,13 +264,14 @@ function reduceNested(key: string, value: unknown): unknown {
 export function reduceRecord<T extends Record<string, unknown>>(record: T, keepList: KeepList): T {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(record)) {
+    const outKey = reduceKey(key, 'key');
     try {
-      out[key] = reduceValue(key, record[key], keepList);
+      setReducedEntry(out, outKey, reduceValue(key, record[key], keepList));
     } catch (err) {
-      out[key] = FAILED;
+      setReducedEntry(out, outKey, FAILED);
       // AC15: the failure is logged outside debug mode too (the log file only), without content.
       logger.warn(
-        `[analytics-reduction] failed to reduce field "${key}": ${err instanceof Error ? err.name : 'UnknownError'}`
+        `[analytics-reduction] failed to reduce field "${outKey}": ${err instanceof Error ? err.name : 'UnknownError'}`
       );
     }
   }
