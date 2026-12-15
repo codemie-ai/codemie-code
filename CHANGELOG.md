@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file, following [Keep
 - On a machine with the local folder, a repeated or late Copilot CLI session end is no longer stored a second time and adds no summary, and the usage rows and summary rebuilt from the folder carry the session id and the developer's identity
 - On a machine with the local folder, Copilot CLI and Copilot Chat no longer block a prompt or a tool call when the local proxy does not take the event: the event is dropped with one line in the CodeMie log; the block texts of an internal error name the log file and `codemie proxy doctor`, and `codemie proxy doctor` reports a local proxy that failed to start, with its reason and log, while hooks wait 30 s before starting it again
 - `codemie analytics` and `codemie analytics sync run` no longer read a `~/.codemie/sessions` that cannot be listed as empty: `codemie analytics` fails with the error, and the run's line is `fail export JSON report not built …` with the marker kept and exit 1
+- On Windows, stopping the proxy daemon (`codemie proxy stop` / `restart` / `connect`, `codemie analytics sync install` / `uninstall`, a hook replacing an older daemon) no longer signals a process whose id Windows gave to another program: the daemon's `/health` must prove it first; a stale state is cleared without a signal, and a process that cannot be proven is left running with an error naming it and the cause
 
 ## [0.17.8] - 2026-12-11
 

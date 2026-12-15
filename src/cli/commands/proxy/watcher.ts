@@ -12,6 +12,7 @@
  */
 import { logger } from '../../../utils/logger.js';
 import { checkProxyHealth, ProxyHealthResult } from './health-check.js';
+import { GIVE_UP_PREFIX } from './health-reasons.js';
 
 export interface WatcherCallbacks {
   /** Tear down the current proxy and re-listen on the same pinned port. */
@@ -128,7 +129,7 @@ export class ProxyWatcher {
       if (this.restartAttempts >= this.maxRestartAttempts) {
         this.restartsExhausted = true;
         await this.callbacks.onGiveUp(
-          `Proxy did not recover after ${this.maxRestartAttempts} restart attempts. ` +
+          `${GIVE_UP_PREFIX} ${this.maxRestartAttempts} restart attempts. ` +
           `Last reason: ${result.reason ?? 'unknown'}`
         );
         return;

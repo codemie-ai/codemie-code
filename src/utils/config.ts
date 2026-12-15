@@ -1066,7 +1066,7 @@ export class ConfigLoader {
   }
 
   /**
-   * Identity rules for a saved global profile. An explicit `key: undefined` counts as omitted.
+   * Identity rules for a saved global profile, and for the workspace of a project save. An explicit `key: undefined` counts as omitted.
    * - An update that supplies none of the trio keeps the stored values.
    * - `codeMieProject: null` stores "off CodeMie" and drops the URL and integration.
    * - A partial update on the same CodeMie origin (a setup step that was skipped or failed)
@@ -1422,8 +1422,8 @@ export class ConfigLoader {
   }
 
   /**
-   * Initialize project config with optional overrides
-   * Creates .codemie/ directory and initial multi-provider config file
+   * Save a profile to the project config and make it active. Creates .codemie/ and the file when missing; an existing
+   * file keeps its other profiles and every other key (assistants, skills, analytics), and its workspace is merged.
    */
   static async initProjectConfig(
     workingDir: string,
@@ -1452,32 +1452,36 @@ export class ConfigLoader {
 
     const configPath = path.join(configDir, 'codemie-cli.config.json');
 
-    // This rewrite builds the file from scratch, so carry over the analytics setting an earlier
-    // `codemie setup` saved here (EPMCDME-17748); a missing file has none to carry, an unreadable one stops the rewrite.
-    let analytics: MultiProviderConfig['analytics'];
+    // An unreadable file is never rewritten: a guess would turn a parse error into a lost team-wide config.
+    let existing: Record<string, unknown> = {};
     try {
-      const existing = JSON.parse(await fs.readFile(configPath, 'utf-8')) as Record<string, unknown>;
-      const value = existing['analytics'];
-      if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        analytics = value as MultiProviderConfig['analytics'];
-      }
+      const parsed: unknown = JSON.parse(await fs.readFile(configPath, 'utf-8'));
+      if (isPlainObject(parsed)) existing = parsed;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        // Present but unreadable or not JSON: the setting cannot be told, and writing a guess would turn a parse
-        // error into a committed team-wide opt-in or opt-out. Leave the file as it is, like the flag writer does.
         throw new ConfigurationError(`Config file at ${configPath} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
       }
     }
 
-    const config: MultiProviderConfig = {
+    const profiles = isPlainObject(existing['profiles']) ? existing['profiles'] : {};
+    // Tooling keys merge; the identity trio follows the global save's rules, so an integration of another project
+    // is never carried over.
+    const storedWorkspace: Record<string, unknown> = isPlainObject(existing['workspace']) ? existing['workspace'] : {};
+    const storedTooling = Object.fromEntries(
+      Object.entries(storedWorkspace).filter(([key]) => !(IDENTITY_KEYS as readonly string[]).includes(key))
+    );
+    const mergedWorkspace = {
+      ...storedTooling,
+      ...this.removeUndefined(this.withCarriedIdentity(workspace as ProviderProfile, storedWorkspace as ProviderProfile))
+    };
+
+    const config = {
+      ...existing,
       version: 2,
       activeProfile: profileName,
-      profiles: {
-        [profileName]: profile as any
-      },
-      ...(Object.keys(this.removeUndefined(workspace)).length > 0 ? { workspace } : {}),
-      ...(analytics ? { analytics } : {})
-    };
+      profiles: { ...profiles, [profileName]: profile },
+      ...(Object.keys(mergedWorkspace).length > 0 ? { workspace: mergedWorkspace } : {})
+    } as MultiProviderConfig;
 
     await fs.writeFile(
       configPath,
