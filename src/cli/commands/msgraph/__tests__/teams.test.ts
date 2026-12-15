@@ -239,7 +239,32 @@ describe('teams group', () => {
     expect(calls[0].body).toMatchObject({ subject: 'Heads up' });
     calls.length = 0;
     await run(['members', 'team-1'], () => ({ json: { value: [] } }));
-    expect(calls[0].path).toBe('/v1.0/teams/team-1/members');
+    // Through the team's group, which Group.Read.All covers (msgraph.js parity); /teams/{id}/members needs a scope the sign-in lacks.
+    expect(calls[0].path).toBe('/v1.0/groups/team-1/members/microsoft.graph.user');
+  });
+
+  it('members <team> shapes the group users it gets back, with --json and --fields', async () => {
+    const sink = await run(['members', 'team-1', '--json'], () => ({
+      json: { value: [{ id: 'u1', displayName: 'Bo', mail: 'bo@a.example', userPrincipalName: 'bo@a.example', extraRaw: 'no' }, { id: 'u2', displayName: 'Cy', mail: null, userPrincipalName: 'cy@a.example' }] },
+    }));
+    expect(JSON.parse(sink.out)).toEqual({
+      items: [
+        { id: 'u1', name: 'Bo', email: 'bo@a.example', roles: [] },
+        { id: 'u2', name: 'Cy', email: 'cy@a.example', roles: [] },
+      ],
+    });
+  });
+
+  it('read leaves out deleted messages and placeholders', async () => {
+    const sink = await run(['read', 'chat-1', '--json'], () => ({
+      json: {
+        value: [
+          { id: 'gone', createdDateTime: '2026-12-02T10:00:00Z', deletedDateTime: '2026-12-02T11:00:00Z', body: { content: '' } },
+          { id: 'live', createdDateTime: '2026-12-01T10:00:00Z', from: { user: { displayName: 'Bo' } }, body: { contentType: 'text', content: 'hi' } },
+        ],
+      },
+    }));
+    expect((JSON.parse(sink.out) as { items: Array<{ id: string }> }).items.map((i) => i.id)).toEqual(['live']);
   });
 
   it('read names the missing scope before any request', async () => {

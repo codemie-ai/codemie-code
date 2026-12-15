@@ -6,35 +6,28 @@
 
 import type { Command } from 'commander';
 import { ensureScopes, grantedScopes, hasScope, type ScopeNeed } from '../auth/scopes.js';
-import { createTokenProvider, type LoginDeps } from '../auth/login.js';
-import { getMsgraphEnv, type MsgraphEnv } from '../env.js';
 import { MsgraphError, formatErrorLine, invalidInput } from '../errors.js';
-import { createGraphClient, type TokenSource } from '../graph/send.js';
 import { buildTarget } from '../graph/target.js';
 import {
   addOutputFlags,
   declareCommand,
   fmtLocal,
   getShaper,
-  parseFields,
+  pickFields,
   processSink,
   registerShaper,
   resolveListFlags,
   runAction,
+  toUtcIso,
   writeJson,
   type OutputSink,
   type Shaped,
 } from '../output.js';
+import { createRuntime, type GroupDeps, type Runtime } from '../runtime.js';
+import { daysAgo, parseDays } from '../time.js';
 import { DRIVE_ITEM_FIELDS, shapeDriveItem, type RawDriveItem } from './drive-item.js';
 
-/** What a test replaces; production passes none. */
-export interface SearchGroupDeps {
-  env?: MsgraphEnv;
-  sink?: OutputSink;
-  fetch?: typeof fetch;
-  tokens?: TokenSource;
-  login?: LoginDeps;
-}
+export type SearchGroupDeps = GroupDeps;
 
 type Kind = 'mail' | 'chats' | 'files';
 
@@ -93,7 +86,7 @@ function shapeHit(raw: RawHit): Shaped {
     kind: raw.kind,
     id: clean(r.id ?? raw.hitId),
     title: clean(r.subject ?? null),
-    at: r.receivedDateTime ?? r.createdDateTime ?? null,
+    at: toUtcIso(r.receivedDateTime ?? r.createdDateTime) ?? null,
     by: clean(sender?.name ?? sender?.address ?? r.from?.user?.displayName ?? null),
     url: r.webLink ?? null,
     summary: clean(raw.summary ?? r.summary ?? r.bodyPreview ?? null),
@@ -121,13 +114,11 @@ interface KindError {
   message: string;
 }
 
+/** The user's query is KQL as typed; `--from` is quoted so it stays one property value, `--days` a date bound. */
 function kqlFor(spec: KindSpec, query: string, from: string | undefined, days: number | undefined): string {
   const parts = [query.trim()];
-  if (from) parts.push(`${spec.fromProp}:${from}`);
-  if (days !== undefined) {
-    const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-    parts.push(`${spec.dateProp}>=${since}`);
-  }
+  if (from) parts.push(`${spec.fromProp}:"${from.replace(/["\\]/g, '')}"`);
+  if (days !== undefined) parts.push(`${spec.dateProp}>=${daysAgo(days).toISOString().slice(0, 10)}`);
   return parts.join(' ');
 }
 
@@ -141,98 +132,109 @@ function parseKinds(raw: string | undefined): Kind[] {
   return [...new Set(wanted)] as Kind[];
 }
 
-function parseDays(raw: string | undefined): number | undefined {
-  if (raw === undefined) return undefined;
-  if (!/^\d+$/.test(raw.trim()) || Number.parseInt(raw, 10) < 1) throw invalidInput('--days must be a positive whole number.');
-  return Number.parseInt(raw, 10);
-}
-
 interface SearchResponse {
   value?: Array<{ hitsContainers?: Array<{ hits?: Array<{ hitId?: string; summary?: string; resource?: RawResource }> }> }>;
 }
 
+interface KindHits {
+  kind: Kind;
+  hits: RawHit[];
+}
+
+interface SearchInput {
+  query: string;
+  from: string | undefined;
+  days: number | undefined;
+  size: number;
+}
+
+/** The kinds the token can search; each other kind becomes a `scope_not_granted` entry, and none at all exits 2. */
+function splitByScope(token: string, kinds: readonly Kind[]): { runnable: Kind[]; errors: KindError[] } {
+  const errors: KindError[] = [];
+  const runnable: Kind[] = [];
+  const scopes = grantedScopes(token);
+  const granted = scopes ? new Set(scopes.map((s) => s.toLowerCase())) : undefined;
+  for (const kind of kinds) {
+    if (granted && !KINDS[kind].needs.every((need) => hasScope(granted, need))) {
+      errors.push({ kind, code: 'scope_not_granted', message: `The signed-in token does not carry the scope for ${kind} search.` });
+    } else {
+      runnable.push(kind);
+    }
+  }
+  if (runnable.length === 0) ensureScopes(token, kinds.flatMap((k) => KINDS[k].needs));
+  return { runnable, errors };
+}
+
+/** One kind's search request; a Graph failure becomes that kind's error entry instead of failing the command (AC12). */
+async function searchKind(rt: Runtime, kind: Kind, input: SearchInput): Promise<KindHits | KindError> {
+  const spec = KINDS[kind];
+  try {
+    const response = await rt.client.send({
+      method: 'POST',
+      url: buildTarget(rt.env, '/search/query'),
+      body: { kind: 'json', value: { requests: [{ entityTypes: [spec.entity], query: { queryString: kqlFor(spec, input.query, input.from, input.days) }, from: 0, size: input.size }] } },
+      isRead: true,
+    });
+    const hits = ((response.data as SearchResponse | undefined)?.value ?? []).flatMap((v) => v.hitsContainers ?? []).flatMap((c) => c.hits ?? []);
+    return { kind, hits: hits.map((h) => ({ ...h, kind })) };
+  } catch (error) {
+    if (!(error instanceof MsgraphError)) throw error;
+    return { kind, code: error.code, message: error.message };
+  }
+}
+
+interface SearchRaw {
+  json?: boolean;
+  fields?: string;
+  in?: string;
+  kinds?: string;
+  from?: string;
+  days?: string;
+  limit?: string;
+}
+
+/** `search <query>`: one request per kind in parallel, hits merged in the order of --in, failures listed per kind. */
+async function runSearch(query: string, raw: SearchRaw, deps: SearchGroupDeps, sink: OutputSink): Promise<void> {
+  const flags = resolveListFlags('search', raw);
+  const kinds = parseKinds(raw.in ?? raw.kinds);
+  const days = parseDays(raw.days);
+  if (!query.trim()) throw invalidInput('The search query is empty.');
+  const from = raw.from?.trim() || undefined;
+  if (from && /\s/.test(from)) throw invalidInput('--from must be one address, without spaces.');
+
+  const rt = createRuntime(deps);
+  const { runnable, errors } = splitByScope(await rt.tokens.getToken(), kinds);
+  const settled = await Promise.all(runnable.map((kind) => searchKind(rt, kind, { query, from, days, size: flags.limit })));
+  const results = settled.filter((r): r is KindHits => 'hits' in r);
+  errors.push(...settled.filter((r): r is KindError => 'code' in r));
+  const failure = errors.find((e) => e.code !== 'scope_not_granted');
+  if (results.length === 0 && failure) throw new MsgraphError(failure.code === 'not_signed_in' ? 'not_signed_in' : 'graph_error', failure.message);
+
+  const shaper = getShaper('search hit');
+  const order = (k: Kind): number => kinds.indexOf(k);
+  const items = results
+    .sort((a, b) => order(a.kind) - order(b.kind))
+    .flatMap((r) => r.hits)
+    .map((h) => shaper.shape(h));
+  errors.sort((a, b) => order(a.kind) - order(b.kind));
+
+  if (raw.json) {
+    writeJson(sink, { query, results: items.map((i) => pickFields(i, flags.fields)), errors: errors.map((e) => ({ kind: e.kind, message: e.message })) });
+    return;
+  }
+  for (const item of items) sink.writeOut(`${shaper.line(item)}\n`);
+  if (items.length === 0) sink.writeOut('No results.\n');
+  for (const e of errors) sink.writeErr(`${formatErrorLine(new MsgraphError(e.code === 'scope_not_granted' ? 'scope_not_granted' : 'graph_error', `${e.kind}: ${e.message}`))}\n`);
+}
+
+/** Registers `codemie msgraph search <query>`. */
 export function registerSearchGroup(parent: Command, deps: SearchGroupDeps = {}): void {
   const sink = deps.sink ?? processSink;
-
   addOutputFlags(parent.command('search <query>').description('Search mail, Teams chats and files (one request per kind)'))
     .option('--in <list>', `Comma list of ${KIND_NAMES.join(', ')} (default all)`)
     .option('--kinds <list>', 'Alias of --in')
     .option('--from <who>', 'Only items from this sender (an email address)')
     .option('--days <n>', 'Only items from the last n days')
     .option('--limit <n>', 'Hits per kind (default 10, at most 50)')
-    .action(async (query: string, raw: { json?: boolean; fields?: string; in?: string; kinds?: string; from?: string; days?: string; limit?: string }) =>
-      runAction(raw.json === true, async () => {
-        const flags = resolveListFlags('search', raw);
-        const kinds = parseKinds(raw.in ?? raw.kinds);
-        const days = parseDays(raw.days);
-        if (!query.trim()) throw invalidInput('The search query is empty.');
-        const from = raw.from?.trim() || undefined;
-        if (from && /\s/.test(from)) throw invalidInput('--from must be one address, without spaces.');
-
-        const env = deps.env ?? getMsgraphEnv();
-        const tokens = deps.tokens ?? createTokenProvider(env, { ...(deps.fetch ? { fetch: deps.fetch } : {}), ...deps.login });
-        const client = createGraphClient(env, tokens, deps.fetch ? { fetch: deps.fetch } : {});
-        const token = await tokens.getToken();
-
-        const errors: KindError[] = [];
-        const runnable: Kind[] = [];
-        const scopes = grantedScopes(token);
-        const granted = scopes ? new Set(scopes.map((s) => s.toLowerCase())) : undefined;
-        for (const kind of kinds) {
-          if (granted && !KINDS[kind].needs.every((need) => hasScope(granted, need))) {
-            errors.push({ kind, code: 'scope_not_granted', message: `The signed-in token does not carry the scope for ${kind} search.` });
-          } else {
-            runnable.push(kind);
-          }
-        }
-        if (runnable.length === 0) ensureScopes(token, kinds.flatMap((k) => KINDS[k].needs));
-
-        const settled = await Promise.all(
-          runnable.map(async (kind): Promise<{ kind: Kind; hits: RawHit[] } | KindError> => {
-            const spec = KINDS[kind];
-            try {
-              const response = await client.send({
-                method: 'POST',
-                url: buildTarget(env, '/search/query'),
-                body: { kind: 'json', value: { requests: [{ entityTypes: [spec.entity], query: { queryString: kqlFor(spec, query, from, days) }, from: 0, size: flags.limit }] } },
-                isRead: true,
-              });
-              const hits = ((response.data as SearchResponse | undefined)?.value ?? []).flatMap((v) => v.hitsContainers ?? []).flatMap((c) => c.hits ?? []);
-              return { kind, hits: hits.map((h) => ({ ...h, kind })) };
-            } catch (error) {
-              if (!(error instanceof MsgraphError)) throw error;
-              return { kind, code: error.code, message: error.message };
-            }
-          })
-        );
-
-        const results = settled.filter((r): r is { kind: Kind; hits: RawHit[] } => 'hits' in r);
-        errors.push(...settled.filter((r): r is KindError => 'code' in r));
-        if (results.length === 0 && errors.some((e) => e.code !== 'scope_not_granted')) {
-          const first = errors.find((e) => e.code !== 'scope_not_granted') as KindError;
-          throw new MsgraphError(first.code === 'not_signed_in' ? 'not_signed_in' : 'graph_error', first.message);
-        }
-
-        const shaper = getShaper('search hit');
-        const fields = parseFields('search hit', raw.fields);
-        const order = (k: Kind): number => kinds.indexOf(k);
-        const items = results
-          .sort((a, b) => order(a.kind) - order(b.kind))
-          .flatMap((r) => r.hits)
-          .map((h) => shaper.shape(h));
-        errors.sort((a, b) => order(a.kind) - order(b.kind));
-
-        if (raw.json) {
-          writeJson(sink, {
-            query,
-            results: items.map((i) => (fields ? Object.fromEntries(fields.filter((f) => f in i).map((f) => [f, i[f]])) : i)),
-            errors: errors.map((e) => ({ kind: e.kind, message: e.message })),
-          });
-          return;
-        }
-        for (const item of items) sink.writeOut(`${shaper.line(item)}\n`);
-        if (items.length === 0) sink.writeOut('No results.\n');
-        for (const e of errors) sink.writeErr(`${formatErrorLine(new MsgraphError(e.code === 'scope_not_granted' ? 'scope_not_granted' : 'graph_error', `${e.kind}: ${e.message}`))}\n`);
-      }, sink)
-    );
+    .action(async (query: string, raw: SearchRaw) => runAction(raw.json === true, () => runSearch(query, raw, deps, sink), sink));
 }

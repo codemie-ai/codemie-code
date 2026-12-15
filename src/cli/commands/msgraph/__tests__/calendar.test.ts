@@ -5,7 +5,7 @@
  */
 
 import { Command } from 'commander';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveMsgraphEnv } from '../env.js';
 import type { OutputSink } from '../output.js';
 import { registerCalendarGroup } from '../groups/calendar.js';
@@ -116,11 +116,16 @@ describe('calendar group', () => {
   });
 
   it('respond without --yes prints only the dry run and sends nothing (AC14, AC16)', async () => {
-    const sink = await run(['respond', 'ev1', 'accept', '--comment', 'See you'], { '/accept': null });
+    const sink = await run(['respond', 'ev1', 'accept', '--comment', 'See you'], { '/me/events/ev1': timed, '/accept': null });
     const doc = JSON.parse(sink.out) as { sent: boolean; would: Record<string, unknown>; next: string };
     expect(doc.sent).toBe(false);
-    expect(doc.would).toMatchObject({ event: 'ev1', response: 'accept', comment: 'See you' });
-    expect(calls).toHaveLength(0);
+    // The dry run names the invite, not just its id, so the user sees what they would answer.
+    expect(doc.would).toMatchObject({
+      event: { id: 'ev1', subject: 'Planning', start: '2026-12-20T09:00:00.000Z', organizer: { name: 'Ann', email: 'ann@a.example' } },
+      response: 'accept',
+      comment: 'See you',
+    });
+    expect(calls.map((c) => c.method)).toEqual(['GET']);
     expect(process.exitCode).toBeUndefined();
   });
 
@@ -151,7 +156,40 @@ describe('calendar group', () => {
     const done = await run([...args, '--yes'], { '/me/events': { id: 'new1', subject: 'Sync', webLink: 'https://o/new1' } });
     expect(JSON.parse(done.out)).toMatchObject({ sent: true, id: 'new1', subject: 'Sync' });
     expect(calls[0]).toMatchObject({ method: 'POST' });
-    expect(calls[0].body).toMatchObject({ subject: 'Sync', start: { dateTime: '2026-12-20T09:00', timeZone: 'Europe/Kyiv' }, attendees: [{ emailAddress: { address: 'bob@a.example' }, type: 'required' }] });
+    expect(calls[0].body).toMatchObject({ subject: 'Sync', start: { dateTime: '2026-12-20T09:00:00', timeZone: 'Europe/Kyiv' }, attendees: [{ emailAddress: { address: 'bob@a.example' }, type: 'required' }] });
+  });
+
+  it.each([
+    [['--start', '2026-02-30T09:00', '--end', '2026-03-01T09:30'], /--start is not a real date/],
+    [['--start', '2026-12-20T24:00', '--end', '2026-12-21T09:30'], /--start is not a real date/],
+    [['--start', '2026-12-20T10:00', '--end', '2026-12-20T09:30'], /--end must be after --start/],
+  ])('create refuses an impossible or reversed time before any request (CR-020): %j', async (times, message) => {
+    const bad = await run(['create', '--subject', 'Sync', ...times, '--yes'], { '/me/events': { id: 'x' } });
+    expect(process.exitCode).toBe(1);
+    expect(bad.err).toMatch(message);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('events refuses a day that does not exist instead of rolling it over (CR-020)', async () => {
+    const bad = await run(['events', '--from', '2026-02-30']);
+    expect(process.exitCode).toBe(1);
+    expect(bad.err).toMatch(/--from is not a real date/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('availability without a window still has one at 23:59:30 local time (CR-017)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 20, 23, 59, 30));
+      const sink = await run(['availability', '--json'], { '/me/calendarView': { value: [] } });
+      expect(process.exitCode).toBeUndefined();
+      const doc = JSON.parse(sink.out) as { start: string; end: string; free: boolean };
+      expect(doc.free).toBe(true);
+      expect(Date.parse(doc.end)).toBeGreaterThan(Date.parse(doc.start));
+      expect(Date.parse(doc.end)).toBe(new Date(2026, 11, 21).getTime());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('create refuses a missing or malformed time before any request', async () => {
@@ -159,6 +197,19 @@ describe('calendar group', () => {
     expect(process.exitCode).toBe(1);
     expect(bad.err).toMatch(/--start/);
     expect(calls).toHaveLength(0);
+  });
+
+  it('availability leaves out events that do not block time: free holds and cancelled meetings', async () => {
+    const hold = { ...timed, id: 'h1', subject: 'Holiday', showAs: 'free' };
+    const cancelled = { ...timed, id: 'c1', subject: 'Dropped', isCancelled: true, showAs: 'busy' };
+    const free = await run(['availability', '--start', '2026-12-20T00:00', '--end', '2026-12-20T23:59', '--json'], { '/me/calendarView': { value: [hold, cancelled] } });
+    expect(JSON.parse(free.out)).toMatchObject({ free: true, busy: [] });
+    expect(calls[0].search).toContain('isCancelled');
+
+    const busy = await run(['availability', '--start', '2026-12-20T00:00', '--end', '2026-12-20T23:59', '--json'], { '/me/calendarView': { value: [hold, { ...timed, showAs: 'busy' }] } });
+    const doc = JSON.parse(busy.out) as { free: boolean; busy: Array<{ subject: string; showAs: string }> };
+    expect(doc.free).toBe(false);
+    expect(doc.busy).toEqual([expect.objectContaining({ subject: 'Planning', showAs: 'busy' })]);
   });
 
   it('availability reports busy slots, or that you are free', async () => {

@@ -161,6 +161,17 @@ describe('deadline (AC27)', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('a write the deadline stops before it is sent is a definite failure, not an unknown outcome', async () => {
+    const env = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TEST_GRAPH: origin, MSGRAPH_TOTAL_TIMEOUT_MS: '1000' }, false);
+    let clock = 0;
+    const client = createGraphClient(env, { getToken: async () => 'tok-1' }, { now: () => clock });
+    clock = 5000; // the command time is used up before the write starts
+    const error = await failure(client.send({ method: 'POST', url: buildTarget(env, '/me/sendMail'), body: { kind: 'json', value: {} } }));
+    expect(error.outcomeUnknown).toBe(false);
+    expect(error.message).toMatch(/nothing was sent/);
+    expect(seen).toHaveLength(0);
+  });
+
   it('cuts an in-flight write at the deadline as an unknown outcome', async () => {
     handler = () => undefined; // never answers
     const { env, client } = setup({ MSGRAPH_TOTAL_TIMEOUT_MS: '300', MSGRAPH_REQUEST_TIMEOUT_MS: '5000' });
@@ -217,6 +228,27 @@ describe('pre-authorised upload URL (AC32)', () => {
   });
 });
 
+describe('answers', () => {
+  it('carries the HTTP status of a Graph error, so callers never parse the message', async () => {
+    handler = (_r, res) => reply(res, 404, { error: { message: 'gone' } });
+    const { env, client } = setup();
+    const error = await failure(client.getJson(buildTarget(env, '/me/messages/x')));
+    expect(error.status).toBe(404);
+    expect(error.message).toContain('gone');
+  });
+
+  it('getJson turns an empty or non-JSON 2xx body into a graph_error instead of undefined (CR-015)', async () => {
+    handler = (_r, res) => {
+      res.writeHead(200);
+      res.end();
+    };
+    const { env, client } = setup();
+    const error = await failure(client.getJson(buildTarget(env, '/me')));
+    expect(error.code).toBe('graph_error');
+    expect(error.message).toMatch(/without a JSON body/);
+  });
+});
+
 describe('request shaping, paging and download', () => {
   it('sends the UTC Prefer header and ConsistencyLevel for $search', async () => {
     const { env, client } = setup();
@@ -227,7 +259,20 @@ describe('request shaping, paging and download', () => {
     expect(seen[1].headers.consistencylevel).toBeUndefined();
   });
 
-  it('follows nextLink up to the limit and reports the continuation', async () => {
+  it('follows nextLink up to the limit and reports the continuation when the limit ends a page', async () => {
+    handler = (req, res) => {
+      const page = req.url.includes('skip=1') ? 2 : 1;
+      reply(res, 200, { value: [{ n: page * 10 }, { n: page * 10 + 1 }], '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/messages?skip=${page}` });
+    };
+    const { env, client } = setup();
+    const result = await client.page<{ n: number }>(buildTarget(env, '/me/messages'), { limit: 4 });
+    expect(result.items.map((i) => i.n)).toEqual([10, 11, 20, 21]);
+    expect(result.nextLink?.origin).toBe(origin);
+    expect(result.more).toBe(true);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('gives no continuation for a page cut part way, which would skip the rest of that page', async () => {
     handler = (req, res) => {
       const page = req.url.includes('skip=1') ? 2 : 1;
       reply(res, 200, { value: [{ n: page * 10 }, { n: page * 10 + 1 }], '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/messages?skip=${page}` });
@@ -235,8 +280,8 @@ describe('request shaping, paging and download', () => {
     const { env, client } = setup();
     const result = await client.page<{ n: number }>(buildTarget(env, '/me/messages'), { limit: 3 });
     expect(result.items.map((i) => i.n)).toEqual([10, 11, 20]);
-    expect(result.nextLink?.origin).toBe(origin);
-    expect(seen).toHaveLength(2);
+    expect(result.nextLink).toBeUndefined();
+    expect(result.more).toBe(true);
   });
 
   it('refuses a nextLink to another host', async () => {

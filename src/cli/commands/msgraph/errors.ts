@@ -1,7 +1,10 @@
 /**
  * Typed errors of the `codemie msgraph` family. Every failure a command reports is a {@link MsgraphError}: a named
- * code, the exit code that code maps to, and an optional hint, so later modules never match on message wording.
+ * code, the exit code that code maps to, an optional hint and, for a Graph answer, its HTTP status, so later modules
+ * never match on message wording.
  */
+
+import { CodeMieError } from '@/utils/errors.js';
 
 export type MsgraphErrorCode =
   | 'not_signed_in'
@@ -26,22 +29,27 @@ export interface MsgraphErrorOptions {
   hint?: string;
   /** A write whose result is not known (timeout, reset, 5xx): never re-sent. */
   outcomeUnknown?: boolean;
+  /** The HTTP status Graph answered with, when the error is a Graph answer. */
+  status?: number;
   cause?: unknown;
 }
 
-export class MsgraphError extends Error {
+export class MsgraphError extends CodeMieError {
   readonly code: MsgraphErrorCode;
   readonly exitCode: 1 | 2 | 3;
   readonly hint?: string;
   readonly outcomeUnknown: boolean;
+  readonly status?: number;
 
   constructor(code: MsgraphErrorCode, message: string, options: MsgraphErrorOptions = {}) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    super(message);
     this.name = 'MsgraphError';
     this.code = code;
     this.exitCode = MSGRAPH_EXIT_CODES[code];
     this.hint = options.hint;
     this.outcomeUnknown = options.outcomeUnknown ?? false;
+    this.status = options.status;
+    if (options.cause !== undefined) this.cause = options.cause;
   }
 }
 
@@ -51,6 +59,11 @@ export function notSignedIn(message: string, hint: string = SIGN_IN_HINT): Msgra
 
 export function invalidInput(message: string, hint?: string): MsgraphError {
   return new MsgraphError('invalid_input', message, { hint });
+}
+
+/** The HTTP status of a Graph answer an error carries; undefined for any other failure. */
+export function graphStatus(error: unknown): number | undefined {
+  return error instanceof MsgraphError ? error.status : undefined;
 }
 
 /** One stderr line for an error: `<message>` plus ` (<hint>)` when there is one. */

@@ -13,11 +13,19 @@ export type Query = Readonly<Record<string, QueryValue>>;
 
 const REAL_GRAPH_ORIGIN = 'https://graph.microsoft.com';
 
-/** Percent-encode one path segment; a dot-only segment is encoded too so it can never climb a directory. */
+/**
+ * Percent-encode one path segment (an id or a name a user typed). An empty or dot-only value is refused: the URL
+ * parser treats `.`, `..` and their `%2e` forms as dot segments and would climb out of the intended resource.
+ */
 export function encodeSegment(value: string | number): string {
   const text = String(value);
-  if (text === '.' || text === '..') return text.replace(/\./g, '%2E');
+  if (text === '' || /^\.+$/.test(text)) throw invalidInput(`"${text}" is not a valid id or name.`);
   return encodeURIComponent(text).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/** A value inside an OData string literal (`'…'`): single quotes are doubled. */
+export function odataString(value: string): string {
+  return value.replace(/'/g, "''");
 }
 
 /** Tagged template: every interpolated value becomes one encoded segment, the literal parts stay as written. */

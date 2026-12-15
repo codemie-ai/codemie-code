@@ -97,10 +97,11 @@ function graphMessage(status: number, data: unknown): string {
   return typeof message === 'string' && message ? `Graph answered ${status}: ${message.slice(0, 300)}` : `Graph answered ${status}.`;
 }
 
-function unknownOutcome(reason: string): MsgraphError {
+function unknownOutcome(reason: string, status?: number): MsgraphError {
   return new MsgraphError('graph_error', `The outcome of this write is unknown (${reason}).`, {
     hint: OUTCOME_UNKNOWN_HINT,
     outcomeUnknown: true,
+    status,
   });
 }
 
@@ -111,11 +112,16 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
   const deadlineAt = now() + env.totalTimeoutMs;
   const remainingMs = (): number => deadlineAt - now();
 
+  /**
+   * Called before an attempt is made, so a write stopped here was not sent: every earlier attempt of it ended in a
+   * definite refusal (401, 429), never in an unknown outcome.
+   */
   function checkDeadline(isWrite: boolean): void {
     if (remainingMs() <= 0) {
-      throw isWrite
-        ? unknownOutcome('the command time limit was reached')
-        : new MsgraphError('graph_error', 'The command time limit was reached before Graph answered.');
+      throw new MsgraphError(
+        'graph_error',
+        isWrite ? 'The command time limit was reached before the write was sent; nothing was sent.' : 'The command time limit was reached before Graph answered.'
+      );
     }
   }
 
@@ -270,14 +276,21 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
         await waitBeforeRetry(retryAfterMs(response.headers.get('retry-after'), tries - 1), status);
         continue;
       }
-      if (isWrite && status >= 500) throw unknownOutcome(`Graph answered ${status}`);
+      if (isWrite && status >= 500) throw unknownOutcome(`Graph answered ${status}`, status);
       const failureData = responseAs === 'json' ? response.data : undefined;
-      throw new MsgraphError('graph_error', preauthorised ? `The upload request failed with ${status}.` : `${label}: ${graphMessage(status, failureData)}`);
+      throw new MsgraphError('graph_error', preauthorised ? `The upload request failed with ${status}.` : `${label}: ${graphMessage(status, failureData)}`, {
+        status,
+      });
     }
   }
 
+  /** A GET whose answer must be a JSON object; an empty or unreadable 2xx body is a `graph_error`, never undefined. */
   async function getJson<T>(url: URL, headers?: Readonly<Record<string, string>>): Promise<T> {
-    return (await send({ method: 'GET', url, headers })).data as T;
+    const response = await send({ method: 'GET', url, headers });
+    if (response.data === null || typeof response.data !== 'object') {
+      throw new MsgraphError('graph_error', `GET ${url.pathname}: Graph answered ${response.status} without a JSON body.`, { status: response.status });
+    }
+    return response.data as T;
   }
 
   async function getText(url: URL, accept = 'text/plain'): Promise<string> {
@@ -302,7 +315,9 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
       const link = body?.['@odata.nextLink'];
       const next: URL | undefined = link ? validateNextLink(env, link) : undefined;
       if (items.length >= options.limit) {
-        return { items: items.slice(0, options.limit), nextLink: next, total, more: next !== undefined || items.length > options.limit };
+        // A page cut part way has no resumable link: its nextLink starts after the whole page, skipping the rest of it.
+        const cutMidPage = items.length > options.limit;
+        return { items: items.slice(0, options.limit), nextLink: cutMidPage ? undefined : next, total, more: next !== undefined || cutMidPage };
       }
       current = next;
     }
@@ -333,7 +348,7 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
         continue;
       }
       if (response.status >= 200 && response.status < 300) return response.data as Uint8Array;
-      throw new MsgraphError('graph_error', `The download failed with ${response.status}.`);
+      throw new MsgraphError('graph_error', `The download failed with ${response.status}.`, { status: response.status });
     }
     throw new MsgraphError('graph_error', 'Too many download redirects.');
   }

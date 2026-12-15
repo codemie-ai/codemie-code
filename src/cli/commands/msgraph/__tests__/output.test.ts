@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveMsgraphEnv } from '../env.js';
 import { MsgraphError } from '../errors.js';
 import {
@@ -8,6 +8,8 @@ import {
   encodePageToken,
   errorDocument,
   fmtLocal,
+  pageTop,
+  processSink,
   registerShaper,
   resolveListFlags,
   resolveListTarget,
@@ -98,6 +100,33 @@ describe('--fields (AC10)', () => {
     expect(error.exitCode).toBe(1);
     expect(error.message).toContain('bogus');
     expect(error.message).toContain('id, name, at');
+  });
+});
+
+describe('page size', () => {
+  it('splits a limit evenly over the fewest pages, so the last page ends on the limit', () => {
+    expect(pageTop(10, 100)).toBe('10');
+    expect(pageTop(100, 100)).toBe('100');
+    expect(pageTop(150, 100)).toBe('75');
+    expect(pageTop(200, 100)).toBe('100');
+    expect(pageTop(120, 50)).toBe('40');
+    expect(pageTop(400, 50)).toBe('50');
+  });
+});
+
+describe('terminal output', () => {
+  it('drops control characters from text written by others, keeping tabs and newlines', () => {
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      processSink.writeOut('a\u001b]8;;https://evil\u0007Invoice\u001b]8;;\u0007\t\u001b[2Jb\u009b31m\n');
+      processSink.writeErr('x\u001b[31my\n');
+      expect(out).toHaveBeenCalledWith('a]8;;https://evilInvoice]8;;\t[2Jb31m\n');
+      expect(err).toHaveBeenCalledWith('x[31my\n');
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
   });
 });
 

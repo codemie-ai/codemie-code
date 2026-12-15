@@ -242,6 +242,29 @@ describe('msgraph sign-in', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('a forced refresh asked for while a plain lookup is running is not handed the rejected token', async () => {
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, access_token: 'rejected', expires_at: NOW_S + 3000 }));
+      fetchMock.mockResolvedValue(jsonResponse(200, { access_token: 'renewed', refresh_token: 'rt2', expires_in: 3600 }));
+      const provider = createTokenProvider(env, deps);
+      expect(await provider.getToken()).toBe('rejected');
+
+      // One request starts a plain lookup; another, just answered 401, asks for a forced refresh at the same time.
+      const [plain, forced] = await Promise.all([provider.getToken(), provider.getToken({ forceRefresh: true })]);
+
+      expect(plain).toBe('rejected');
+      expect(forced).toBe('renewed');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats a token answer of JSON null as a failed sign-in, not a crash (CR-013)', async () => {
+      await writeFile(cachePath, JSON.stringify(legacyExpired));
+      fetchMock.mockResolvedValue(new Response('null', { status: 200, headers: { 'content-type': 'application/json' } }));
+      const quiet = resolveMsgraphEnv({}, false);
+      const error = (await createTokenProvider(quiet, deps).getToken().catch((e: unknown) => e)) as MsgraphError;
+      expect(error).toBeInstanceOf(MsgraphError);
+      expect(error).toMatchObject({ code: 'not_signed_in', exitCode: 2 });
+    });
+
     it('never opens a browser when no prompt is possible, and points at auth login (AC6)', async () => {
       const quiet = resolveMsgraphEnv({}, false);
       const error = (await createTokenProvider(quiet, deps).getToken().catch((e: unknown) => e)) as MsgraphError;

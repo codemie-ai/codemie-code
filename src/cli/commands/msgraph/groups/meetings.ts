@@ -7,37 +7,16 @@
 
 import { stat } from 'node:fs/promises';
 import type { Command } from 'commander';
-import { decodeJwtPayload, ensureScopes, type ScopeNeed } from '../auth/scopes.js';
-import { createTokenProvider, type LoginDeps } from '../auth/login.js';
-import { getMsgraphEnv, type MsgraphEnv } from '../env.js';
-import { MsgraphError, invalidInput } from '../errors.js';
-import { createGraphClient, type GraphClient, type TokenSource } from '../graph/send.js';
-import { buildTarget, encodeSegment } from '../graph/target.js';
-import {
-  addOutputFlags,
-  declareCommand,
-  emitList,
-  processSink,
-  registerShaper,
-  resolveListFlags,
-  runAction,
-  toUtcIso,
-  writeJson,
-  type OutputSink,
-  type Shaped,
-} from '../output.js';
+import { decodeJwtPayload, type ScopeNeed } from '../auth/scopes.js';
+import { MsgraphError, graphStatus, invalidInput } from '../errors.js';
+import { buildTarget, encodeSegment, odataString } from '../graph/target.js';
+import { addOutputFlags, declareCommand, emitList, fmtZoned, processSink, registerShaper, resolveListFlags, runAction, toUtcIso, writeJson, type OutputSink, type Shaped } from '../output.js';
+import { authorise, createRuntime, type GroupDeps, type Runtime } from '../runtime.js';
+import { DAY_MS, parseDay } from '../time.js';
 import { writeLocalFile } from '../write.js';
 
-/** What a test replaces; production passes none. */
-export interface MeetingsGroupDeps {
-  env?: MsgraphEnv;
-  sink?: OutputSink;
-  fetch?: typeof fetch;
-  tokens?: TokenSource;
-  login?: LoginDeps;
-}
+export type MeetingsGroupDeps = GroupDeps;
 
-const DAY_MS = 86_400_000;
 const LIST_NEEDS: readonly ScopeNeed[] = [['Calendars.Read', 'Calendars.ReadWrite']];
 const TRANSCRIPT_NEEDS: readonly ScopeNeed[] = ['OnlineMeetings.Read', 'OnlineMeetingTranscript.Read.All'];
 const INSIGHT_NEEDS: readonly ScopeNeed[] = ['OnlineMeetings.Read', 'OnlineMeetingAiInsight.Read.All'];
@@ -51,20 +30,6 @@ interface RawMeeting {
   isOnlineMeeting?: boolean;
   onlineMeeting?: { joinUrl?: string } | null;
   organizer?: { emailAddress?: { name?: string; address?: string } };
-}
-
-const pad2 = (n: number): string => String(n).padStart(2, '0');
-
-/** `2026-11-20 12:00 (UTC+3)`: the local time with its offset, as `msgraph.js` printed calendar times. */
-function fmtZoned(iso: string | null): string {
-  if (!iso) return 'N/A';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const offset = -date.getTimezoneOffset();
-  const abs = Math.abs(offset);
-  const minutes = abs % 60;
-  const label = offset === 0 ? 'UTC' : `UTC${offset < 0 ? '-' : '+'}${Math.floor(abs / 60)}${minutes ? `:${pad2(minutes)}` : ''}`;
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())} (${label})`;
 }
 
 function person(a: { name?: string; address?: string } | undefined): string | null {
@@ -89,34 +54,6 @@ registerShaper('meeting', {
 });
 declareCommand({ command: 'meetings list', shaper: 'meeting', defaultLimit: 10, hardCap: 200, scopes: LIST_NEEDS });
 
-/** Graph's HTTP status inside a client error message ("Graph answered 404"), when there is one. */
-function statusOf(error: unknown): number | undefined {
-  if (!(error instanceof MsgraphError)) return undefined;
-  const match = /Graph answered (\d{3})/.exec(error.message);
-  return match ? Number.parseInt(match[1], 10) : undefined;
-}
-
-function oq(value: string): string {
-  return value.replace(/'/g, "''");
-}
-
-function parseDay(value: string, flag: string): Date {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(new Date(`${value}T00:00:00Z`).getTime())) throw invalidInput(`${flag} must be a date, YYYY-MM-DD.`);
-  return new Date(`${value}T00:00:00Z`);
-}
-
-interface Runtime {
-  env: MsgraphEnv;
-  tokens: TokenSource;
-  client: GraphClient;
-}
-
-function runtimeOf(deps: MeetingsGroupDeps): Runtime {
-  const env = deps.env ?? getMsgraphEnv();
-  const tokens = deps.tokens ?? createTokenProvider(env, { ...(deps.fetch ? { fetch: deps.fetch } : {}), ...deps.login });
-  return { env, tokens, client: createGraphClient(env, tokens, deps.fetch ? { fetch: deps.fetch } : {}) };
-}
-
 /** The domain of the signed-in account, from the token's `upn` claim; undefined when it cannot be read. */
 function ownDomain(token: string): string | undefined {
   const claims = decodeJwtPayload(token);
@@ -130,11 +67,11 @@ interface Resolved {
 
 async function meetingByJoinUrl(rt: Runtime, joinUrl: string): Promise<string | undefined> {
   try {
-    const data = await rt.client.getJson<{ value?: Array<{ id?: string }> }>(buildTarget(rt.env, '/me/onlineMeetings', { $filter: `joinWebUrl eq '${oq(joinUrl)}'` }));
+    const data = await rt.client.getJson<{ value?: Array<{ id?: string }> }>(buildTarget(rt.env, '/me/onlineMeetings', { $filter: `joinWebUrl eq '${odataString(joinUrl)}'` }));
     return data.value?.[0]?.id;
   } catch (error) {
     // Graph answers 403 or 404 for a meeting someone else organised.
-    if (statusOf(error) === 403 || statusOf(error) === 404) return undefined;
+    if (graphStatus(error) === 403 || graphStatus(error) === 404) return undefined;
     throw error;
   }
 }
@@ -167,7 +104,7 @@ async function resolveMeeting(rt: Runtime, ref: string, token: string): Promise<
     const meeting = await rt.client.getJson<{ id?: string }>(buildTarget(rt.env, `/me/onlineMeetings/${encodeSegment(ref)}`, { $select: 'id' }));
     if (meeting.id) return { meetingId: meeting.id };
   } catch (error) {
-    const status = statusOf(error);
+    const status = graphStatus(error);
     if (status !== 400 && status !== 404) throw error;
   }
   const event = await rt.client.getJson<RawMeeting>(buildTarget(rt.env, `/me/events/${encodeSegment(ref)}`, { $select: 'subject,isOnlineMeeting,onlineMeeting,organizer' }));
@@ -198,16 +135,15 @@ function transcriptCommand(parent: Command, deps: MeetingsGroupDeps, sink: Outpu
           const exists = await stat(flags.out).then(() => true, () => false);
           if (exists) throw invalidInput(`"${flags.out}" already exists; use --force to overwrite it.`);
         }
-        const rt = runtimeOf(deps);
-        const token = await rt.tokens.getToken();
-        ensureScopes(token, TRANSCRIPT_NEEDS);
+        const rt = createRuntime(deps);
+        const token = await authorise(rt, TRANSCRIPT_NEEDS);
         const { meetingId } = await resolveMeeting(rt, ref, token);
         const base = `/me/onlineMeetings/${encodeSegment(meetingId)}/transcripts`;
         let list: { value?: Array<{ id?: string; createdDateTime?: string }> };
         try {
           list = await rt.client.getJson(buildTarget(rt.env, base));
         } catch (error) {
-          if (statusOf(error) === 403) {
+          if (graphStatus(error) === 403) {
             throw new MsgraphError('graph_error', 'Graph refused the transcript list. It needs the OnlineMeetingTranscript.Read.All permission and that you organised the meeting.', { cause: error });
           }
           throw error;
@@ -283,7 +219,7 @@ async function insightGet<T>(rt: Runtime, path: string): Promise<T> {
   try {
     return await rt.client.getJson<T>(buildTarget(rt.env, path));
   } catch (error) {
-    if (statusOf(error) !== 404) throw error;
+    if (graphStatus(error) !== 404) throw error;
     return rt.client.getJson<T>(buildTarget(rt.env, path, undefined, 'beta'));
   }
 }
@@ -295,9 +231,8 @@ function insightsCommand(parent: Command, deps: MeetingsGroupDeps, sink: OutputS
     .option('--json', 'Print the stable JSON shape')
     .action(async (ref: string, flags: { json?: boolean }) =>
       runAction(flags.json === true, async () => {
-        const rt = runtimeOf(deps);
-        const token = await rt.tokens.getToken();
-        ensureScopes(token, INSIGHT_NEEDS);
+        const rt = createRuntime(deps);
+        const token = await authorise(rt, INSIGHT_NEEDS);
         const { meetingId } = await resolveMeeting(rt, ref, token);
         const me = await rt.client.getJson<{ id?: string }>(buildTarget(rt.env, '/me', { $select: 'id' }));
         if (!me.id) throw new MsgraphError('graph_error', 'Graph did not return your user id.');
@@ -306,7 +241,7 @@ function insightsCommand(parent: Command, deps: MeetingsGroupDeps, sink: OutputS
         try {
           list = await insightGet(rt, base);
         } catch (error) {
-          const status = statusOf(error);
+          const status = graphStatus(error);
           if (status === 403) {
             throw new MsgraphError('graph_error', 'AI insights need a Microsoft 365 Copilot licence (and transcription or recording enabled for the meeting).', { cause: error });
           }
@@ -352,8 +287,8 @@ export function registerMeetingsGroup(parent: Command, deps: MeetingsGroupDeps =
         const start = raw.from !== undefined ? parseDay(raw.from, '--from') : new Date(now.getTime() - 7 * DAY_MS);
         const end = raw.to !== undefined ? new Date(parseDay(raw.to, '--to').getTime() + DAY_MS) : now;
         if (end.getTime() <= start.getTime()) throw invalidInput('The end of the window must be after its start.');
-        const rt = runtimeOf(deps);
-        ensureScopes(await rt.tokens.getToken(), LIST_NEEDS);
+        const rt = createRuntime(deps);
+        await authorise(rt, LIST_NEEDS);
         const query = {
           startDateTime: start.toISOString(),
           endDateTime: end.toISOString(),

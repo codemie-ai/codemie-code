@@ -1,25 +1,15 @@
 /**
- * Command `me`: the signed-in user's profile. It is also the reference for wiring a group: take the env once,
- * build one token provider and one Graph client per run, call `ensureScopes`, shape the answer, and run the whole
+ * Command `me`: the signed-in user's profile. It is also the reference for wiring a group: validate the flags, take
+ * one runtime per run (`createRuntime`), `authorise` the scopes the command needs, shape the answer, and run the whole
  * action inside `runAction` so any failure becomes one stderr line (or error document) and an exit code.
  */
 
 import type { Command } from 'commander';
-import { ensureScopes } from '../auth/scopes.js';
-import { createTokenProvider, type LoginDeps } from '../auth/login.js';
-import { getMsgraphEnv, type MsgraphEnv } from '../env.js';
-import { createGraphClient, type TokenSource } from '../graph/send.js';
 import { buildTarget } from '../graph/target.js';
-import { addOutputFlags, getShaper, parseFields, processSink, registerShaper, runAction, writeJson, type OutputSink, type Shaped } from '../output.js';
+import { addOutputFlags, getShaper, parseFields, pickFields, processSink, registerShaper, runAction, writeJson, type Shaped } from '../output.js';
+import { authorise, createRuntime, type GroupDeps } from '../runtime.js';
 
-/** What a test replaces; production passes none. */
-export interface MeGroupDeps {
-  env?: MsgraphEnv;
-  sink?: OutputSink;
-  fetch?: typeof fetch;
-  tokens?: TokenSource;
-  login?: LoginDeps;
-}
+export type MeGroupDeps = GroupDeps;
 
 interface RawMe {
   id?: string;
@@ -58,16 +48,12 @@ export function registerMeGroup(parent: Command, deps: MeGroupDeps = {}): void {
   addOutputFlags(parent.command('me').description('Show your own profile')).action(async (flags: { json?: boolean; fields?: string }) =>
     runAction(flags.json === true, async () => {
       const fields = parseFields('me', flags.fields);
-      const env = deps.env ?? getMsgraphEnv();
-      const tokens = deps.tokens ?? createTokenProvider(env, { ...(deps.fetch ? { fetch: deps.fetch } : {}), ...deps.login });
-      const client = createGraphClient(env, tokens, deps.fetch ? { fetch: deps.fetch } : {});
-
-      ensureScopes(await tokens.getToken(), ['User.Read']);
-      const raw = await client.getJson<RawMe>(buildTarget(env, '/me', { $select: 'id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation' }));
+      const rt = createRuntime(deps);
+      await authorise(rt, ['User.Read']);
+      const raw = await rt.client.getJson<RawMe>(buildTarget(rt.env, '/me', { $select: 'id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation' }));
       const shaper = getShaper('me');
       const shaped = shaper.shape(raw);
-      const kept = fields ? Object.fromEntries(Object.entries(shaped).filter(([key]) => fields.includes(key))) : shaped;
-      if (flags.json) writeJson(sink, kept);
+      if (flags.json) writeJson(sink, pickFields(shaped, fields));
       else sink.writeOut(`${shaper.line(shaped)}\n`);
     }, sink)
   );

@@ -5,19 +5,31 @@
  */
 
 import type { Command } from 'commander';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { stripControlChars } from './body.js';
 import type { MsgraphEnv } from './env.js';
 import { MsgraphError, formatErrorLine, invalidInput } from './errors.js';
 import type { ScopeNeed } from './auth/scopes.js';
 import { buildTarget, splitTarget, type ApiVersion } from './graph/target.js';
+
+// Time helpers live in time.ts; re-exported because every shaper formats times.
+export { fmtLocal, fmtZoned, toUtcIso } from './time.js';
 
 export interface OutputSink {
   writeOut(text: string): void;
   writeErr(text: string): void;
 }
 
+/**
+ * The terminal. Text from Graph (subjects, names, chat topics, transcripts) is written by other people, so control
+ * characters are removed before anything reaches it: an escape sequence in a subject must not drive the terminal.
+ * JSON keeps its data: JSON.stringify already escapes C0 controls, and only DEL and C1 controls (0x7f-0x9f, which
+ * JSON.stringify leaves raw and which include the single-byte CSI) are dropped.
+ */
 export const processSink: OutputSink = {
-  writeOut: (text) => void process.stdout.write(text),
-  writeErr: (text) => void process.stderr.write(text),
+  writeOut: (text) => void process.stdout.write(stripControlChars(text)),
+  writeErr: (text) => void process.stderr.write(stripControlChars(text)),
 };
 
 export type Shaped = Record<string, unknown>;
@@ -131,7 +143,8 @@ export function writeJson(sink: OutputSink, value: unknown): void {
   sink.writeOut(`${JSON.stringify(value)}\n`);
 }
 
-function pick(item: Shaped, fields: string[] | undefined): Shaped {
+/** Keep only `fields` of a shaped item, in the order asked for; all of it when no `--fields` was given. */
+export function pickFields(item: Shaped, fields: readonly string[] | undefined): Shaped {
   if (!fields) return item;
   return Object.fromEntries(fields.filter((f) => f in item).map((f) => [f, item[f]]));
 }
@@ -149,6 +162,14 @@ export interface EmitListInput {
   more?: boolean;
 }
 
+/**
+ * `$top` for a list of `limit` items when Graph serves at most `max` per page: the even split of `limit` over the
+ * fewest pages, so a page boundary falls on `limit` and the `--page` token resumes exactly after the last item shown.
+ */
+export function pageTop(limit: number, max: number): string {
+  return String(Math.ceil(limit / Math.ceil(limit / max)));
+}
+
 /** Print a list: compact text with a footer when cut, or `{items, total?, next?}` with `--json`. */
 export function emitList(input: EmitListInput, sink: OutputSink = processSink): void {
   const declaration = getDeclaration(input.command);
@@ -158,7 +179,7 @@ export function emitList(input: EmitListInput, sink: OutputSink = processSink): 
   const cut = cutByLimit || input.more === true || input.nextToken !== undefined || (input.total !== undefined && input.total > shown.length);
 
   if (input.flags.json) {
-    const doc: Record<string, unknown> = { items: shown.map((item) => pick(item, input.flags.fields)) };
+    const doc: Record<string, unknown> = { items: shown.map((item) => pickFields(item, input.flags.fields)) };
     if (input.total !== undefined) doc.total = input.total;
     if (input.nextToken !== undefined) doc.next = input.nextToken;
     writeJson(sink, doc);
@@ -225,6 +246,10 @@ export function errorDocument(error: MsgraphError): {
 
 /** Print an error (stderr line, or the document on stdout with `--json`) and return its exit code. */
 export function reportError(error: unknown, json: boolean, sink: OutputSink = processSink): 1 | 2 | 3 {
+  if (!(error instanceof MsgraphError)) {
+    // Not a failure the family names: keep the details for the debug log, show the user one line.
+    logger.debug('[msgraph] unexpected error', ...sanitizeLogArgs({ name: (error as Error)?.name, message: (error as Error)?.message, stack: (error as Error)?.stack }));
+  }
   const known =
     error instanceof MsgraphError ? error : new MsgraphError('graph_error', error instanceof Error ? error.message : 'Unexpected error');
   if (json) writeJson(sink, errorDocument(known));
@@ -239,25 +264,4 @@ export async function runAction(json: boolean, action: () => Promise<void>, sink
   } catch (error) {
     process.exitCode = reportError(error, json, sink);
   }
-}
-
-/** `YYYY-MM-DD HH:MM <zone>` in the local zone, as `msgraph.js` prints times; `N/A` when there is no value. */
-export function fmtLocal(iso: string | undefined | null): string {
-  if (!iso) return 'N/A';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso.slice(0, 16).replace('T', ' ');
-  const stamp = date.toLocaleString('sv-SE').slice(0, 16);
-  const zone = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(date).find((p) => p.type === 'timeZoneName')?.value ?? '';
-  return `${stamp} ${zone}`.trim();
-}
-
-/** A Graph time (a string, or `{dateTime, timeZone}`) as ISO-8601 UTC (`…Z`); undefined when absent or unreadable. */
-export function toUtcIso(value: string | { dateTime?: string; timeZone?: string } | undefined | null): string | undefined {
-  const text = typeof value === 'string' ? value : value?.dateTime;
-  if (!text) return undefined;
-  const zone = typeof value === 'string' ? 'UTC' : (value?.timeZone ?? 'UTC');
-  const zoned = /[zZ]|[+-]\d{2}:?\d{2}$/.test(text) ? text : zone.toUpperCase() === 'UTC' ? `${text}Z` : undefined;
-  if (zoned === undefined) return undefined;
-  const date = new Date(zoned);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }

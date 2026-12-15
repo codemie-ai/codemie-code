@@ -77,21 +77,46 @@ describe('msgraph mail writes (fake Graph)', () => {
     const definite = await spawnMsgraph({ graph, args: [...SEND, '--attach', file, '--yes'] });
     expect(definite.code).toBe(1);
     expect(graph.requests.some((r) => r.method === 'DELETE' && r.path === '/v1.0/me/messages/draft-2')).toBe(true);
+
+    // Sent: the draft's id is not reported, because Outlook re-identifies the message in Sent Items.
+    graph.on('POST', '/v1.0/me/messages/draft-2/send', { status: 202 });
+    const sent = await spawnMsgraph({ graph, args: [...SEND, '--attach', file, '--yes'] });
+    expect(sent.code).toBe(0);
+    const doc = JSON.parse(sent.stdout) as Record<string, unknown>;
+    expect(doc).toMatchObject({ sent: true });
+    expect(doc).not.toHaveProperty('id');
   });
 
   it('uploads a large attachment in chunks, never prints the upload URL, and does not re-send a 5xx chunk (AC32)', async () => {
     const big = join(dir, 'big.bin');
-    writeFileSync(big, Buffer.alloc(3_100_000, 7));
+    writeFileSync(big, Buffer.alloc(3_200_000, 7)); // above 3 MiB: an upload session
     const secretUrl = () => `${graph.origin}/upload/abc?sig=SECRETSIG`;
     graph.on('POST', '/v1.0/me/messages', { status: 201, json: { id: 'draft-3', webLink: 'w' } });
     graph.on('POST', '/v1.0/me/messages/draft-3/attachments/createUploadSession', () => ({ status: 200, json: { uploadUrl: secretUrl() } }));
     graph.on('PUT', '/upload/abc', { status: 503, text: 'down' });
     graph.on('POST', '/v1.0/me/messages/draft-3/send', { status: 202 });
+    graph.on('DELETE', '/v1.0/me/messages/draft-3', { status: 204 });
     const result = await spawnMsgraph({ graph, args: [...SEND, '--attach', big, '--yes'] });
     expect(result.code).toBe(1);
     expect(graph.requests.filter((r) => r.method === 'PUT')).toHaveLength(1);
     expect(graph.requests.some((r) => r.path.endsWith('/send'))).toBe(false);
     expect(result.stdout + result.stderr).not.toContain('SECRETSIG');
     expect(result.stderr).toContain('draft-3');
+  });
+
+  it('deletes the draft when an attachment fails, and says nothing was sent instead of an unknown outcome (CR-018)', async () => {
+    const file = join(dir, 'att.txt');
+    writeFileSync(file, 'tiny');
+    graph.on('POST', '/v1.0/me/messages', { status: 201, json: { id: 'draft-4', webLink: 'w' } });
+    graph.on('POST', '/v1.0/me/messages/draft-4/attachments', { status: 413, json: { error: { message: 'too large' } } });
+    graph.on('DELETE', '/v1.0/me/messages/draft-4', { status: 204 });
+    const result = await spawnMsgraph({ graph, args: [...SEND, '--attach', file, '--yes'] });
+    expect(result.code).toBe(1);
+    const doc = JSON.parse(result.stdout) as { status: string; error: { message: string; outcome_unknown?: boolean } };
+    expect(doc.error.message).toMatch(/Nothing was sent/);
+    expect(doc.error.outcome_unknown).toBeUndefined();
+    expect(graph.requests.some((r) => r.method === 'DELETE' && r.path === '/v1.0/me/messages/draft-4')).toBe(true);
+    expect(graph.requests.some((r) => r.path.endsWith('/send'))).toBe(false);
+    expect(result.stderr).toContain('Draft draft-4 was deleted.');
   });
 });

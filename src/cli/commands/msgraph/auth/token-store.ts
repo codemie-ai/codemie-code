@@ -39,6 +39,8 @@ export interface ReadCacheOptions extends CacheFileOptions {
 }
 
 const DEFAULT_RETRY_DELAY_MS = 150;
+/** Unix seconds of 9999-12-31: an `expires_at` beyond it (or below zero) was not written as seconds by any client. */
+const MAX_EXPIRES_AT_S = 253_402_300_799;
 
 export function defaultCachePath(): string {
   return join(homedir(), '.ms_graph_token_cache.json');
@@ -65,6 +67,7 @@ function asTokenCache(value: unknown): TokenCache | null {
   const record = value as Record<string, unknown>;
   if (typeof record.access_token !== 'string' || record.access_token === '') return null;
   if (typeof record.expires_at !== 'number' || !Number.isFinite(record.expires_at)) return null;
+  if (record.expires_at < 0 || record.expires_at > MAX_EXPIRES_AT_S) return null;
   const optional = (key: string): string | undefined => (typeof record[key] === 'string' ? (record[key] as string) : undefined);
   const cache: TokenCache = { access_token: record.access_token, expires_at: record.expires_at };
   const refresh = optional('refresh_token');

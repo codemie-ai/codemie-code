@@ -48,6 +48,13 @@ describe('msgraph foundation (fake Graph)', () => {
     }
   );
 
+  it('reports a refused value as the JSON error document on stdout when --json is given', async () => {
+    const result = await spawnMsgraph({ args: ['me', '--json'], env: { CODEMIE_MSGRAPH_TEST_GRAPH: 'http://example.com' } });
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: 'error', error: { code: 'invalid_input', message: expect.stringMatching(/loopback/) } });
+    expect(graph.requests).toHaveLength(0);
+  });
+
   it('refuses `auth login` under the fake-Graph switch with no request (AC22)', async () => {
     const result = await spawnMsgraph({ graph, args: ['auth', 'login'] });
     expect(result.code).toBe(1);

@@ -62,6 +62,12 @@ function secondsLeft(cache: TokenCache, deps: LoginDeps): number {
   return cache.expires_at - nowSeconds(deps);
 }
 
+/** Lifetime of a new token: Graph's `expires_in` when it is a sane number of seconds, otherwise one hour. */
+function lifetimeSeconds(tokens: TokenResponse): number {
+  const value = tokens.expires_in;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 86_400 ? Math.floor(value) : 3600;
+}
+
 /** POST a token request. `secrets` (an authorization or refresh token) are scrubbed from any message built from the answer. */
 async function postToken(
   env: MsgraphEnv,
@@ -83,11 +89,13 @@ async function postToken(
   }
   let parsed: TokenResponse = {};
   try {
-    parsed = (await response.json()) as TokenResponse;
+    const body: unknown = await response.json();
+    // `null`, an array or a bare value is as useless as no JSON at all.
+    if (body !== null && typeof body === 'object' && !Array.isArray(body)) parsed = body as TokenResponse;
   } catch {
     // Not JSON: handled below as a failed exchange.
   }
-  if (!response.ok || !parsed.access_token) {
+  if (!response.ok || typeof parsed.access_token !== 'string' || !parsed.access_token) {
     let detail = sanitize(parsed.error_description ?? '');
     for (const secret of secrets) if (secret) detail = detail.split(secret).join('[redacted]');
     throw notSignedIn(
@@ -178,7 +186,7 @@ export async function performLogin(env: MsgraphEnv, options: LoginOptions = {}, 
     const cache: TokenCache = {
       access_token: accessToken,
       refresh_token: tokens.refresh_token ?? '',
-      expires_at: nowSeconds(deps) + (tokens.expires_in ?? 3600),
+      expires_at: nowSeconds(deps) + lifetimeSeconds(tokens),
       username: await lookupUsername(env, accessToken, deps),
       client_id: env.clientId,
     };
@@ -200,7 +208,7 @@ async function refreshCache(env: MsgraphEnv, cache: TokenCache, deps: LoginDeps)
   const next: TokenCache = {
     access_token: tokens.access_token as string,
     refresh_token: tokens.refresh_token || refreshToken,
-    expires_at: nowSeconds(deps) + (tokens.expires_in ?? 3600),
+    expires_at: nowSeconds(deps) + lifetimeSeconds(tokens),
     username: cache.username ?? '',
     client_id: env.clientId,
   };
@@ -233,44 +241,50 @@ export function createTokenProvider(env: MsgraphEnv, deps: LoginDeps = {}): Toke
   const margin = env.loginAllowed ? REFRESH_MARGIN_S : 0;
   let lastToken: string | undefined;
   // Parallel requests (search) share one refresh or sign-in, so a rotating refresh token is redeemed once.
-  let inflight: Promise<string> | undefined;
+  let inflight: { promise: Promise<string>; forced: boolean } | undefined;
 
-  const resolveToken = async (options: { forceRefresh?: boolean }): Promise<string> => {
-    {
-      const forced = options.forceRefresh === true;
-      // A forced refresh replaces the token the server rejected, unless another process already did.
-      const usable = (cache: TokenCache): boolean =>
-        secondsLeft(cache, deps) > margin && !(forced && (lastToken === undefined || cache.access_token === lastToken));
-      const remember = (token: string): string => (lastToken = token);
+  const resolveToken = async (forced: boolean): Promise<string> => {
+    // A forced refresh replaces the token the server rejected, unless another process already did.
+    const usable = (cache: TokenCache): boolean =>
+      secondsLeft(cache, deps) > margin && !(forced && (lastToken === undefined || cache.access_token === lastToken));
+    const remember = (token: string): string => (lastToken = token);
 
-      let lookup = await read();
+    let lookup = await read();
+    if (lookup.ok && usable(lookup.cache)) return remember(lookup.cache.access_token);
+
+    if (lookup.ok) {
+      lookup = await read();
       if (lookup.ok && usable(lookup.cache)) return remember(lookup.cache.access_token);
-
-      if (lookup.ok) {
-        lookup = await read();
-        if (lookup.ok && usable(lookup.cache)) return remember(lookup.cache.access_token);
-      }
-
-      if (lookup.ok && lookup.cache.refresh_token && env.loginAllowed) {
-        try {
-          return remember((await refreshCache(env, lookup.cache, deps)).access_token);
-        } catch (error) {
-          // A refresh the server refused falls through to a browser sign-in, when one is allowed.
-          if (!env.canPrompt) throw error;
-        }
-      }
-
-      if (env.canPrompt && env.loginAllowed) return remember((await performLogin(env, {}, deps)).access_token);
-      throw signedOutError(lookup);
     }
+
+    if (lookup.ok && lookup.cache.refresh_token && env.loginAllowed) {
+      try {
+        return remember((await refreshCache(env, lookup.cache, deps)).access_token);
+      } catch (error) {
+        // A refresh the server refused falls through to a browser sign-in, when one is allowed.
+        if (!env.canPrompt) throw error;
+      }
+    }
+
+    if (env.canPrompt && env.loginAllowed) return remember((await performLogin(env, {}, deps)).access_token);
+    throw signedOutError(lookup);
   };
 
   return {
     getToken(options = {}): Promise<string> {
-      inflight ??= resolveToken(options).finally(() => {
-        inflight = undefined;
+      const forced = options.forceRefresh === true;
+      // Join a lookup already running, unless this caller needs a forced refresh and that lookup is not one: it could
+      // hand back the very token the server just rejected. Then run the forced refresh after it, still one at a time.
+      if (inflight && (inflight.forced || !forced)) return inflight.promise;
+      const previous = inflight?.promise.then(
+        () => undefined,
+        () => undefined
+      );
+      const promise = (previous ? previous.then(() => resolveToken(forced)) : resolveToken(forced)).finally(() => {
+        if (inflight?.promise === promise) inflight = undefined;
       });
-      return inflight;
+      inflight = { promise, forced };
+      return promise;
     },
   };
 }

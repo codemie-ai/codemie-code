@@ -78,6 +78,8 @@ describe('search and graph groups', () => {
     expect(doc.query).toBe('budget');
     expect(doc.results.map((i) => i.kind)).toEqual(['mail', 'chats', 'files']);
     expect(doc.results[0].id).toBe('AAMk1');
+    // A file hit's ref is the contract's drives/<d>/items/<i> form that drive info|download take.
+    expect(doc.results[2]).toMatchObject({ kind: 'files', id: 'd1', title: 'budget.xlsx', ref: 'drives/dr/items/d1', at: '2026-12-03T10:00:00.000Z' });
     expect(JSON.stringify(doc)).not.toMatch(/<c0>|<ddd\/>|<\/c0>/);
     expect(JSON.stringify(doc)).not.toContain('@odata');
   });
@@ -86,7 +88,7 @@ describe('search and graph groups', () => {
     await run(['search', 'plan', '--in', 'mail', '--from', 'bo@x.com', '--days', '7'], () => ({ json: { value: [] } }));
     const q = calls[0].body?.requests?.[0].query.queryString ?? '';
     expect(q).toContain('plan');
-    expect(q).toContain('from:bo@x.com');
+    expect(q).toContain('from:"bo@x.com"');
     expect(q).toMatch(/received>=\d{4}-\d{2}-\d{2}/);
   });
 

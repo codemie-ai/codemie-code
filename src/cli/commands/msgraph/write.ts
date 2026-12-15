@@ -15,6 +15,11 @@ export const DRY_RUN_NEXT =
 
 const EMAIL = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),;:"\\[\]]+$/;
 
+/** Commander collector of a repeatable option: `--to a --to b` gives `['a', 'b']`. */
+export function collect(value: string, previous: string[] = []): string[] {
+  return [...previous, value];
+}
+
 /** Split comma-separated (and repeated) values and validate each address; nothing given is an empty list. */
 export function parseRecipients(raw: string | readonly string[] | undefined, flag: string): string[] {
   const values = raw === undefined ? [] : typeof raw === 'string' ? [raw] : raw;
@@ -144,7 +149,7 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
       return { sent: false };
     }
     if (options.env.headless) {
-      throw new MsgraphError('write_refused', 'Sending is refused in this unattended run (CODEMIE_MSGRAPH_HEADLESS is set).', {
+      throw new MsgraphError('write_refused', 'Sending is refused in this unattended run (CODEMIE_MSGRAPH_HEADLESS or CODEMIE_NO_PROMPTS=1 is set).', {
         hint: 'Create a draft instead (mail draft) and let the user send it.',
       });
     }

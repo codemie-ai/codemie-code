@@ -1,6 +1,6 @@
 /** The drive-item shaper (`id, name, folder, size, at, by, url, ref`), used for the file hits of `search`. */
 
-import { registerShaper, type Shaped } from '../output.js';
+import { registerShaper, toUtcIso, type Shaped } from '../output.js';
 
 export interface RawDriveItem {
   id?: string;
@@ -15,7 +15,10 @@ export interface RawDriveItem {
 
 export const DRIVE_ITEM_FIELDS = ['id', 'name', 'folder', 'size', 'at', 'by', 'url', 'ref'] as const;
 
-/** `ref` names the item for later calls as `<driveId>/<itemId>`; `folder` is true for a folder. */
+/**
+ * `ref` names the item for later calls in the contract's form `drives/<driveId>/items/<itemId>`, one of the three
+ * `<ref>` forms `drive info|download` accept; `folder` is true for a folder.
+ */
 export function shapeDriveItem(raw: RawDriveItem): Shaped {
   const driveId = raw.parentReference?.driveId;
   return {
@@ -23,10 +26,10 @@ export function shapeDriveItem(raw: RawDriveItem): Shaped {
     name: raw.name ?? null,
     folder: raw.folder !== undefined,
     size: raw.size ?? null,
-    at: raw.lastModifiedDateTime ?? null,
+    at: toUtcIso(raw.lastModifiedDateTime) ?? null,
     by: raw.lastModifiedBy?.user?.displayName ?? raw.lastModifiedBy?.user?.email ?? null,
     url: raw.webUrl ?? null,
-    ref: driveId && raw.id ? `${driveId}/${raw.id}` : null,
+    ref: driveId && raw.id ? `drives/${driveId}/items/${raw.id}` : null,
   };
 }
 

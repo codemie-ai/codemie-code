@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveMsgraphEnv } from '../env.js';
 import type { OutputSink } from '../output.js';
 import { authVerdict, registerMailGroup } from '../groups/mail.js';
+import { prependToBody } from '../groups/mail-write.js';
 import { makeJwt } from './test-utils.js';
 
 function makeSink(): OutputSink & { out: string; err: string } {
@@ -48,7 +49,7 @@ describe('mail read group', () => {
     process.exitCode = undefined;
   });
 
-  async function run(args: string[], routes: Record<string, unknown>): Promise<ReturnType<typeof makeSink>> {
+  async function run(args: string[], routes: Record<string, unknown>, token = makeJwt({ scp: 'Mail.Read Mail.ReadWrite Mail.Send' })): Promise<ReturnType<typeof makeSink>> {
     const sink = makeSink();
     const fetchMock = async (input: string | URL | Request): Promise<Response> => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
@@ -61,7 +62,7 @@ describe('mail read group', () => {
       env,
       sink,
       fetch: fetchMock as unknown as typeof fetch,
-      tokens: { getToken: async () => makeJwt({ scp: 'Mail.Read Mail.ReadWrite Mail.Send' }) },
+      tokens: { getToken: async () => token },
     });
     await program.parseAsync(['msgraph', 'mail', ...args], { from: 'user' });
     return sink;
@@ -108,6 +109,34 @@ describe('mail read group', () => {
     expect(all.out).not.toContain('must-not-leak');
   });
 
+  it('refuses a dot-only id before any request, instead of reading /me (CR-016)', async () => {
+    const sink = await run(['read', '..', '--json'], thread);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(sink.out)).toMatchObject({ status: 'error', error: { code: 'invalid_input' } });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reply dry run shows who the reply goes to, as Outlook addresses it; reply-all leaves you out of Cc', async () => {
+    const original = {
+      ...message('m9', '2026-12-02T10:00:00Z', 'Question'),
+      subject: 'Budget',
+      toRecipients: [{ emailAddress: { address: 'me@a.example' } }, { emailAddress: { address: 'bob@a.example' } }],
+      ccRecipients: [{ emailAddress: { address: 'cy@a.example' } }, { emailAddress: { address: 'ann@a.example' } }],
+    };
+    const token = makeJwt({ scp: 'Mail.Read Mail.ReadWrite Mail.Send', upn: 'Me@a.example' });
+    const one = await run(['reply', 'm9', '--text', 'Yes'], { '/me/messages/m9': original }, token);
+    expect(JSON.parse(one.out)).toMatchObject({ sent: false, would: { reply_to: 'm9', to: ['ann@a.example'], cc: [], subject: 'RE: Budget', text: 'Yes' } });
+
+    const all = await run(['reply', 'm9', '--all', '--text', 'Yes'], { '/me/messages/m9': original }, token);
+    expect(JSON.parse(all.out).would).toMatchObject({ to: ['ann@a.example'], cc: ['bob@a.example', 'cy@a.example'] });
+
+    // A reply to your own message goes to you, as Outlook addresses it (seen live).
+    const own = { ...original, from: { emailAddress: { address: 'me@a.example' } } };
+    const mine = await run(['reply', 'm9', '--all', '--text', 'Yes'], { '/me/messages/m9': own }, token);
+    expect(JSON.parse(mine.out).would).toMatchObject({ to: ['me@a.example'], cc: ['bob@a.example', 'cy@a.example', 'ann@a.example'] });
+    expect(calls.every((c) => c.startsWith('/v1.0/me/messages/m9?'))).toBe(true);
+  });
+
   it('exits 1 listing the valid fields for an unknown field (AC10)', async () => {
     const sink = await run(['read', 'm2', '--json', '--fields', 'bogus'], thread);
     expect(process.exitCode).toBe(1);
@@ -122,6 +151,15 @@ describe('mail read group', () => {
     expect(calls[0]).toContain('%24top=10');
     expect(decodeURIComponent(calls[0]).replace(/\+/g, ' ')).toContain('isRead eq false');
     expect(decodeURIComponent(calls[0]).replace(/\+/g, ' ')).toContain("from/emailAddress/address eq 'ann@a.example'");
+  });
+});
+
+describe('prependToBody', () => {
+  it('puts the new text inside the reply draft body, above the quoted message', () => {
+    expect(prependToBody('<p>New</p>', '<html><head></head><body dir="ltr"><div>Quoted</div></body></html>')).toBe(
+      '<html><head></head><body dir="ltr"><p>New</p><div>Quoted</div></body></html>'
+    );
+    expect(prependToBody('<p>New</p>', '<div>Quoted</div>')).toBe('<p>New</p><div>Quoted</div>');
   });
 });
 

@@ -4,7 +4,6 @@
  */
 
 import { newText } from '../body.js';
-import { MsgraphError } from '../errors.js';
 import type { ScopeNeed } from '../auth/scopes.js';
 import { declareCommand, fmtLocal, registerShaper, toUtcIso, type Shaped } from '../output.js';
 
@@ -12,6 +11,8 @@ export const CHAT_READ: readonly ScopeNeed[] = [['Chat.Read', 'Chat.ReadWrite']]
 export const CHAT_WRITE: readonly ScopeNeed[] = ['Chat.ReadWrite'];
 export const CHANNEL_READ: readonly ScopeNeed[] = ['ChannelMessage.Read.All'];
 export const CHANNEL_WRITE: readonly ScopeNeed[] = ['ChannelMessage.Send'];
+/** Team members are read through the team's group (as `msgraph.js` did), which the sign-in scope set covers. */
+export const GROUP_READ: readonly ScopeNeed[] = ['Group.Read.All'];
 /** The chat cap, also the most `--to` and `--with` look through. */
 export const CHAT_CAP = 200;
 /** The hard cap of `teams read` and `teams channel`. */
@@ -52,12 +53,15 @@ export interface RawTeam {
   resourceProvisioningOptions?: string[];
 }
 
+/** A chat member (`conversationMember`: email, userId, roles) or a team's group member (a user: mail, UPN). */
 export interface RawMember {
   id?: string;
   displayName?: string;
   email?: string;
   userId?: string;
   roles?: string[];
+  mail?: string | null;
+  userPrincipalName?: string;
 }
 
 export interface RawUser {
@@ -99,13 +103,6 @@ function messageLine(item: Shaped): string {
 /** Deleted messages and system placeholders are not replies a person wrote. */
 export function isLive(message: RawMessage): boolean {
   return message.messageType !== 'unknownFutureValue' && !message.deletedDateTime;
-}
-
-/** MsgraphError carries no HTTP status; the status is read from the message, as in people.ts and meetings.ts. */
-export function statusOf(error: unknown): number | undefined {
-  if (!(error instanceof MsgraphError)) return undefined;
-  const match = /Graph answered (\d{3})/.exec(error.message);
-  return match ? Number.parseInt(match[1], 10) : undefined;
 }
 
 registerShaper('chat', {
@@ -176,7 +173,12 @@ registerShaper('member', {
   fields: ['id', 'name', 'email', 'roles'],
   shape(raw) {
     const member = raw as RawMember;
-    return { id: member.userId ?? member.id ?? null, name: member.displayName ?? null, email: member.email ?? null, roles: member.roles ?? [] };
+    return {
+      id: member.userId ?? member.id ?? null,
+      name: member.displayName ?? null,
+      email: member.email ?? member.mail ?? member.userPrincipalName ?? null,
+      roles: member.roles ?? [],
+    };
   },
   line: (item) => `${String(item.name ?? '')} <${String(item.email ?? '')}>${Array.isArray(item.roles) && item.roles.length > 0 ? `  (${item.roles.join(', ')})` : ''}`,
 });
@@ -202,4 +204,4 @@ declareCommand({ command: 'teams list', shaper: 'team', defaultLimit: 50, hardCa
 declareCommand({ command: 'teams list channels', shaper: 'channel', defaultLimit: 50, hardCap: 500, scopes: [] });
 declareCommand({ command: 'teams channel', shaper: 'channel post', defaultLimit: 30, hardCap: MESSAGE_CAP, scopes: CHANNEL_READ });
 declareCommand({ command: 'teams replies', shaper: 'chat message', defaultLimit: 50, hardCap: CHAT_CAP, scopes: CHANNEL_READ });
-declareCommand({ command: 'teams members', shaper: 'member', defaultLimit: 50, hardCap: 500, scopes: [] });
+declareCommand({ command: 'teams members', shaper: 'member', defaultLimit: 50, hardCap: 500, scopes: GROUP_READ });

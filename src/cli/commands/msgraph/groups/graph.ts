@@ -4,21 +4,13 @@
  */
 
 import type { Command } from 'commander';
-import { createTokenProvider, type LoginDeps } from '../auth/login.js';
-import { getMsgraphEnv, type MsgraphEnv } from '../env.js';
+import { getMsgraphEnv } from '../env.js';
 import { invalidInput } from '../errors.js';
-import { createGraphClient, type TokenSource } from '../graph/send.js';
 import { parseGraphGetPath } from '../graph/target.js';
-import { processSink, runAction, writeJson, type OutputSink } from '../output.js';
+import { processSink, runAction, writeJson } from '../output.js';
+import { createRuntime, type GroupDeps } from '../runtime.js';
 
-/** What a test replaces; production passes none. */
-export interface GraphGroupDeps {
-  env?: MsgraphEnv;
-  sink?: OutputSink;
-  fetch?: typeof fetch;
-  tokens?: TokenSource;
-  login?: LoginDeps;
-}
+export type GraphGroupDeps = GroupDeps;
 
 export function registerGraphGroup(parent: Command, deps: GraphGroupDeps = {}): void {
   const sink = deps.sink ?? processSink;
@@ -31,16 +23,15 @@ export function registerGraphGroup(parent: Command, deps: GraphGroupDeps = {}): 
     .option('--top <n>', 'Add $top')
     .action(async (path: string, raw: { select?: string; top?: string }) =>
       runAction(false, async () => {
-        const env = deps.env ?? getMsgraphEnv();
-        const url = parseGraphGetPath(env, path);
+        // The path is checked before anything else, so a refused one never reaches sign-in or Graph (AC13).
+        const url = parseGraphGetPath(deps.env ?? getMsgraphEnv(), path);
         if (raw.select !== undefined) url.searchParams.set('$select', raw.select);
         if (raw.top !== undefined) {
           if (!/^\d+$/.test(raw.top.trim()) || Number.parseInt(raw.top, 10) < 1) throw invalidInput('--top must be a positive whole number.');
           url.searchParams.set('$top', String(Number.parseInt(raw.top, 10)));
         }
-        const tokens = deps.tokens ?? createTokenProvider(env, { ...(deps.fetch ? { fetch: deps.fetch } : {}), ...deps.login });
-        const client = createGraphClient(env, tokens, deps.fetch ? { fetch: deps.fetch } : {});
-        writeJson(sink, await client.getJson<unknown>(url));
+        const rt = createRuntime(deps);
+        writeJson(sink, await rt.client.getJson<unknown>(url));
       }, sink)
     );
 }

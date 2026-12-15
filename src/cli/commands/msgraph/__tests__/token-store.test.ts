@@ -73,6 +73,8 @@ describe('token cache', () => {
     ['an empty access token', { access_token: '', expires_at: 1 }],
     ['no expiry', { access_token: 'at' }],
     ['a non-numeric expiry', { access_token: 'at', expires_at: 'soon' }],
+    ['an expiry past year 9999 (CR-014)', { access_token: 'at', expires_at: 1e300 }],
+    ['a negative expiry', { access_token: 'at', expires_at: -5 }],
     ['a JSON array', []],
   ])('treats a file with %s as partial', async (_label, body) => {
     await writeFile(path, JSON.stringify(body));

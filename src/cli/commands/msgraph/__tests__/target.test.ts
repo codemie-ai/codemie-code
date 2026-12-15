@@ -52,12 +52,12 @@ describe('request target builder', () => {
     expect(url.searchParams.has('skip')).toBe(false);
   });
 
-  it('encodes dot-only segments so they cannot climb out of the version prefix', () => {
-    expect(encodeSegment('..')).toBe('%2E%2E');
-    expect(encodeSegment('.')).toBe('%2E');
+  it('refuses empty and dot-only segments, which the URL parser would collapse (CR-016)', () => {
+    for (const bad of ['', '.', '..', '...']) expect(invalid(() => encodeSegment(bad)).code).toBe('invalid_input');
     expect(encodeSegment('a/b?c#d')).toBe('a%2Fb%3Fc%23d');
-    // The URL parser treats %2E as a dot, so the builder's prefix check is what stops the climb.
-    expect(invalid(() => buildTarget(real, graphPath`/me/${'..'}/${'..'}/${'..'}`)).code).toBe('invalid_input');
+    expect(encodeSegment('a.b')).toBe('a.b');
+    // `mail read ..` must not turn /me/messages/.. into a request for /me/.
+    expect(invalid(() => buildTarget(real, graphPath`/me/messages/${'..'}`)).code).toBe('invalid_input');
   });
 
   it('refuses a path that would leave the version prefix', () => {

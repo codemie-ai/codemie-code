@@ -71,6 +71,7 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
         const lookup = await readTokenCache(env.clientId, { path: deps.login?.cachePath ?? defaultCachePath() });
         if (!lookup.ok) throw notSignedIn(describeMissing(lookup));
         const { cache } = lookup;
+        // readTokenCache keeps expires_at within year 9999, so this always formats.
         const expiresAt = new Date(cache.expires_at * 1000).toISOString();
         const expired = cache.expires_at * 1000 <= Date.now();
         if (flags.json) {
