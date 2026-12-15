@@ -196,6 +196,54 @@ describe('sweepToFolder', () => {
     expect(folderText('off.otel_logs.jsonl')).toContain('psql acme_bank_prod');
   });
 
+  describe('native telemetry that arrives after its stamped session was moved (EPMCDME-19108)', () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'event.name', value: { stringValue: 'tool_result' } },
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+
+    async function moveStamped(): Promise<Awaited<ReturnType<typeof modules>>> {
+      const m = await modules();
+      await m.appendSpool('on', 'hooks', hookLine({ ...EVENTS('on')[0], analytics_reduction: true }) + '\n', undefined, { reduced: true });
+      await m.appendSpool('on', 'logsJson', native + '\n');
+      age('on');
+      past();
+      await m.sweepToFolder();
+      expect(spoolFilesOf('on')).toEqual([]);
+      vi.setSystemTime(start);
+      return m;
+    }
+
+    /** A later native line of the session: its own bytes, so its own line id. */
+    const later = native.replace('tool_result', 'tool_decision');
+    const secondLine = (): string => folderText('on.otel_logs.jsonl').split('\n')[1];
+
+    it('is reduced by the stamp on the hook records already in the folder', async () => {
+      const m = await moveStamped();
+      await m.appendSpool('on', 'logsJson', later + '\n');
+      age('on');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
+      expect(secondLine()).not.toContain('acme');
+    });
+
+    it('is reduced even when an unstamped hook batch arrived with it', async () => {
+      const m = await moveStamped();
+      await m.appendSpool('on', 'hooks', hookLine({ ...EVENTS('on')[1], event_id: 'e3' }) + '\n', undefined, { reduced: false });
+      await m.appendSpool('on', 'logsJson', later + '\n');
+      age('on');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
+      expect(secondLine()).not.toContain('acme');
+    });
+  });
+
   it('a session with .bin streams: no file of them in the folder, their cursors at their sizes once moved', async () => {
     await writeSession('s1', { hooks: EVENTS('s1') });
     const m = await modules();

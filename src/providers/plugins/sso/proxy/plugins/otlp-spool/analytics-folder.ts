@@ -27,8 +27,9 @@ import { isSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 import { encodeHookRecord, addLineId, decodeHookRecord, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
 import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile, withSpoolRoot } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
-import { createStatus, readStatus, writeStatus } from './session-status.js';
-import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
+import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
+import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
+import { readHookReduction } from './spool-files.js';
 import { deleteSession, isPastGrace } from './sweep.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
@@ -225,6 +226,35 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
   });
 }
 
+/**
+ * The reduction decision of a session about to be moved (EPMCDME-19108). `on` first, so a stamp wins over a later
+ * unstamped batch: the status's bound decision, or the stamp on a hook record already in the folder (native data that
+ * arrived after its hooks were moved, the spool status gone with them). Then `off` when the hooks were scanned (in
+ * local mode, a project bind, or a settled hold). Then a one-time scan of the spool hooks, persisted. Then `off` when
+ * the folder hooks decoded to a record. Otherwise nothing has decided yet: `unbound`. Caller holds the session lock.
+ */
+async function folderReductionLocked(
+  sessionId: string,
+  status: SessionStatus,
+  spool: SpoolState,
+  _now: number
+): Promise<'on' | 'off' | 'unbound'> {
+  if (status.reduction) return 'on';
+  const folderRecords = await readFolderHookRecords(sessionId);
+  if (folderRecords.some((record) => record['analytics_reduction'] === true)) return 'on';
+  if (status.reductionScanned || status.projectScanned || status.reductionSettled) return 'off';
+  if (spool.streams.hooks.size > 0) {
+    const reduced = await readHookReduction(sessionId);
+    if (reduced) status.reduction = true;
+    status.reductionScanned = true;
+    await writeStatus(sessionId, status);
+    return reduced ? 'on' : 'off';
+  }
+  if (folderRecords.length > 0) return 'off';
+  // No decision yet: fail closed until the bounded hold below replaces this.
+  return 'on';
+}
+
 /** A session found in the spool with no marker: dropped when excluded, else moved when past its grace. */
 async function startMove(sessionId: string): Promise<void> {
   const marker = await withSessionLock(sessionId, async (): Promise<MoveMarker | null> => {
@@ -253,7 +283,8 @@ async function startMove(sessionId: string): Promise<void> {
       upto[stream] = spool.streams[stream].size;
       from[stream] = Math.min(status.cursors[stream], upto[stream]);
     }
-    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: status.reduction === true };
+    const decision = await folderReductionLocked(sessionId, status, spool, Date.now());
+    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: decision === 'on' };
     await writeJsonFileAtomic(markerPath(sessionId), written, { directoryMode: 0o700 });
     return written;
   });
@@ -354,8 +385,8 @@ export async function resolveMarkers(): Promise<void> {
 }
 
 /**
- * The `type`, `timestamp`, `event_id`, `is_final` and `ended_at` of each hook record in the session's hooks file of
- * the analytics folder (`event_id`, `is_final` and `ended_at` when the record holds them); a
+ * The `type`, `timestamp`, `event_id`, `is_final`, `ended_at` and `analytics_reduction` of each hook record in the
+ * session's hooks file of the analytics folder (each of the last four only when the record holds it); a
  * line that does not decode is skipped, a file that is missing or cannot be read answers none. Takes no session lock;
  * never throws.
  */
