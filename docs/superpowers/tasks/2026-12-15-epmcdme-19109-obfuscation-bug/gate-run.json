@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19109_obfuscation-bug",
+  "head": "7d1788a4d5b628c8dfff4ca0b36c7b1614670d69",
+  "runner": "npm",
+  "started_at": "2026-12-15T12:47:52Z",
+  "completed_at": "2026-12-15T12:59:09Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "command": "npm run license-check",
+      "status": "PASS",
+      "duration_ms": 1470,
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "command": "npm run lint",
+      "status": "PASS",
+      "duration_ms": 3380,
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "command": "npm run typecheck",
+      "status": "PASS",
+      "duration_ms": 3851,
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "command": "npm run build",
+      "status": "PASS",
+      "duration_ms": 8710,
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "command": "npx vitest run --project unit",
+      "status": "PASS",
+      "duration_ms": 168530,
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "command": "npx vitest run --project cli",
+      "status": "PASS",
+      "duration_ms": 50777,
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "command": "npm run validate:secrets",
+      "status": "SKIPPED",
+      "duration_ms": 621,
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\" - scanner only checks staged changes; nothing staged. CI secrets-detection runs it for real. To run locally, stage the branch changes or run gitleaks against the merge-base range with Docker running."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "command": "npm run commitlint:last",
+      "status": "PASS",
+      "duration_ms": 401,
+      "exit_code": 0,
+      "notes": "Guide gate covers only HEAD~1..HEAD; commitlint-range covers the full branch"
+    },
+    {
+      "id": "precommit",
+      "source": "guide",
+      "command": "npm run check:pre-commit",
+      "status": "PASS",
+      "duration_ms": 6303,
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "command": "npm run ci",
+      "status": "PASS",
+      "duration_ms": 232729,
+      "exit_code": 0
+    },
+    {
+      "id": "hook-eslint",
+      "source": "hook",
+      "command": "npx eslint --max-warnings=0 --no-warn-ignored src/cli/commands/__tests__/setup-reduction.test.ts src/cli/commands/setup.ts src/migrations/004-skills-assistants-top-level.migration.ts src/migrations/__tests__/migrations-001-004.migration.test.ts src/utils/__tests__/analytics-reduction-setting.test.ts src/utils/__tests__/config-project-override.test.ts src/utils/__tests__/config.migration.test.ts src/utils/analytics-reduction-setting.ts",
+      "status": "PASS",
+      "duration_ms": 2030,
+      "exit_code": 0,
+      "notes": "lint-staged *.ts eslint step from .husky/pre-commit, run over the branch diff .ts files"
+    },
+    {
+      "id": "hook-vitest-related",
+      "source": "hook",
+      "command": "npx vitest related --run --exclude 'tests/integration/agent-*.test.ts' --exclude tests/integration/cli-commands/models.test.ts src/cli/commands/__tests__/setup-reduction.test.ts src/cli/commands/setup.ts src/migrations/004-skills-assistants-top-level.migration.ts src/migrations/__tests__/migrations-001-004.migration.test.ts src/utils/__tests__/analytics-reduction-setting.test.ts src/utils/__tests__/config-project-override.test.ts src/utils/__tests__/config.migration.test.ts src/utils/analytics-reduction-setting.ts",
+      "status": "PASS",
+      "duration_ms": 197296,
+      "exit_code": 0,
+      "notes": "lint-staged *.ts vitest related step from .husky/pre-commit, run over the branch diff .ts files"
+    },
+    {
+      "id": "commitlint-range",
+      "source": "hook",
+      "command": "npx --no -- commitlint --from cabe67b2846b3d5ecd12237c42e651f827ba5a6f --to HEAD --verbose",
+      "status": "PASS",
+      "duration_ms": 782,
+      "exit_code": 0,
+      "notes": "commit-msg hook (commitlint) applied to every commit in merge_base..HEAD"
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml",
+      "status": "N/A",
+      "notes": "Reusable workflow codemie-ai/ci-workflows reusable-secrets-detection.yml runs only in GitHub Actions; local equivalent secrets gate self-skipped. Only CI can settle this."
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "status": "N/A",
+      "notes": "Needs windows-latest runner; unit+cli suites pass on darwin. Local repro per guide: convert files to CRLF and re-run vitest. Only CI can settle this."
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml",
+      "status": "N/A",
+      "notes": "Lints the PR title, which does not exist yet; branch commits pass commitlint-range. Settled when the PR is opened."
+    }
+  ],
+  "failures": {}
+}
