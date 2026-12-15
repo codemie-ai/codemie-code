@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { SyncIdentityMissingError } from '@/utils/errors.js';
+
 import { formatLogLine } from '../run-sync.js';
 import { parseLastFailure, parseLastRun, runStatus } from '../status.js';
 import type { StatusDeps } from '../status.js';
@@ -51,6 +53,9 @@ function makeDeps(overrides: Partial<StatusDeps> = {}): Harness {
     readSettingsRaw: async () => null,
     readLog: async () => null,
     readMarker: async () => null,
+    reductionStatus: async () => 'off globally',
+    readEmailMarker: async () => null,
+    resolveIdentity: async () => 'new@example.com',
     now: () => NOW,
     print: (line: string): void => {
       printed.push(line);
@@ -530,5 +535,50 @@ describe('runStatus — the lines of the machine\'s collection', () => {
       'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report',
       '  Sync email:            dev@example.com',
     ]);
+  });
+});
+
+describe('runStatus — a change of the sync email', () => {
+  const NOTE = '  Note: sync email changed from old@example.com to new@example.com: the sessions of the lookback go out under new@example.com too';
+  const deliveredUnderOld = async () => ({ email: 'old@example.com' });
+
+  it('a webhook-only machine prints the note while the last delivery\'s email differs from the one resolved now', async () => {
+    const { deps, printed } = makeDeps({ readEmailMarker: deliveredUnderOld });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.at(-1)).toBe(NOTE);
+  });
+
+  it('a local machine prints the note beside its Sync email row', async () => {
+    const { deps, printed } = makeDeps({
+      readEmailMarker: deliveredUnderOld,
+      collectionLines: async () => ['Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report', '  Sync email:            new@example.com'],
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed).toContain('  Sync email:            new@example.com');
+    expect(printed.at(-1)).toBe(NOTE);
+  });
+
+  it.each([
+    ['a delivery under the new email (case aside)', async () => ({ email: 'New@Example.com' })],
+    ['no marker', async () => null],
+  ])('%s → no note', async (_case, readEmailMarker) => {
+    const { deps, printed } = makeDeps({ readEmailMarker });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.some((line) => line.includes('sync email changed'))).toBe(false);
+  });
+
+  it('no sync email resolves now → no note, status still answers 0', async () => {
+    const { deps, printed } = makeDeps({
+      readEmailMarker: deliveredUnderOld,
+      resolveIdentity: async () => {
+        throw new SyncIdentityMissingError();
+      },
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.some((line) => line.includes('Note:') || line.includes('sync email changed'))).toBe(false);
   });
 });

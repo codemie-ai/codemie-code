@@ -21,6 +21,7 @@ import {
   SESSION_END_TYPE,
   lateSessionEndSkip,
   recoverMissingSessionEnds,
+  repeatedRunEnd,
   scheduleCopilotUsageEnrichment,
 } from './otlp-spool/copilot-usage-enrichment.js';
 import { sweepIntervalMs } from './otlp-spool/spool-config.js';
@@ -35,22 +36,37 @@ class LocalAnalyticsInterceptor implements ProxyInterceptor {
   private sweeping?: Promise<void>;
   /** The hook batches that were accepted and not written: they get no after-write step. */
   private readonly notWritten = new WeakSet<object>();
+  /** The late ends not written whose run holds no final summary: the end their usage pass reads the shutdown after. */
+  private readonly lateEndPasses = new WeakMap<object, Record<string, unknown>>();
   private readonly intake;
 
   constructor(admits: () => Promise<boolean>) {
     this.intake = createOtlpIntake({
       projectNamesOf: () => undefined,
-      // Under the session lock: the lead's rule first, then a late end hook of a Copilot CLI session whose end the
-      // sweep already recovered, found in the spool or, once the session has moved, in the analytics folder.
+      // Under the session lock: the lead's rule first, then a late end hook of a Copilot CLI session whose run already
+      // holds an end — a hook end or one the sweep recovered — in the spool or, once the session has moved, in the
+      // analytics folder.
       skipHooksWrite: (sessionId, agentName, batchEvents) => async () => {
-        const skip =
-          !(await admits()) ||
-          ((await lateSessionEndSkip(agentName, sessionId, batchEvents, () => readFolderHookRecords(sessionId))?.()) ?? false);
+        const folder = () => readFolderHookRecords(sessionId);
+        let skip = !(await admits());
+        if (!skip) {
+          const repeated = await repeatedRunEnd(agentName, sessionId, batchEvents, folder);
+          if (repeated && !repeated.summarized) this.lateEndPasses.set(batchEvents, repeated.end);
+          skip = repeated !== undefined || ((await lateSessionEndSkip(agentName, sessionId, batchEvents, folder)?.()) ?? false);
+        }
         if (skip) this.notWritten.add(batchEvents);
         return skip;
       },
       afterHooksWrite: async (sessionId, agentName, batchEvents) => {
-        if (this.notWritten.has(batchEvents)) return;
+        if (this.notWritten.has(batchEvents)) {
+          // A late end not written still gets the run's final summary when none is held: the pass reads the shutdown
+          // that follows the run's first end, under the identity of the late end, and finds an earlier pass's summary.
+          const heldEnd = this.lateEndPasses.get(batchEvents);
+          if (heldEnd) {
+            scheduleCopilotUsageEnrichment(agentName, [{ ...batchEvents[0], timestamp: heldEnd['timestamp'] }], () => readFolderHookRecords(sessionId));
+          }
+          return;
+        }
         // Copilot writes its token rollup only after the sessionEnd hook exits: read it from here.
         scheduleCopilotUsageEnrichment(agentName, batchEvents, () => readFolderHookRecords(sessionId));
         // Nothing is forwarded here, so the end of a session is marked when its hook is written.

@@ -1,6 +1,7 @@
 /**
  * The move into the analytics folder: a session past its grace leaves the local spool for the analytics folder, its hook
- * events as OTLP hook records and its JSON telemetry as it came, every line carrying its line id — the folder file's
+ * events as OTLP hook records and its JSON telemetry as it came (reduced by the native keep-list when the session's hooks
+ * bound reduction on, as the forwarder sends it), every line carrying its line id — the folder file's
  * name and a hash of the spool line, the same at every move of that line. A move is written down first
  * (`<sessionId>.moving` in the folder), so a move cut at any step repeats to the same files. The folder is only
  * appended to.
@@ -22,13 +23,14 @@ import {
   folderFileName,
   type FolderStream,
 } from './analytics-folder-paths.js';
-import { isSessionExcluded } from './analytics-exclusion-mark.js';
+import { isSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 import { encodeHookRecord, addLineId, decodeHookRecord, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
 import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile, withSpoolRoot } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
 import { createStatus, readStatus, writeStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
 import { deleteSession, isPastGrace } from './sweep.js';
+import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
 /** The spool streams a move copies, each into its folder stream; the `.bin` streams are not copied. */
 const MOVED_STREAMS = ['hooks', 'logsJson', 'metricsJson', 'tracesJson'] as const;
@@ -49,6 +51,8 @@ interface MoveMarker {
   upto: Record<MovedStream, number>;
   /** The time of an event whose own `timestamp` does not parse. */
   nowMs: number;
+  /** The session's hooks bound reduction on (EPMCDME-17748): its JSON telemetry is reduced as it is copied. */
+  reduced?: boolean;
 }
 
 let sweeping = false;
@@ -194,8 +198,15 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
     });
   });
   if ((await fileSize(folderPath(sessionId, 'hooks'))) === 0) return;
+  // A marker written before it carried the decision takes it from the session's status.
+  const reduced = marker.reduced ?? (await readStatus(sessionId))?.reduction === true;
   for (const stream of ['logsJson', 'metricsJson', 'tracesJson'] as const) {
-    await copyStream(sessionId, stream, marker, (line, lineId) => addLineId(line, lineId));
+    await copyStream(sessionId, stream, marker, (line, lineId) => {
+      if (!reduced) return addLineId(line, lineId);
+      // Fail closed, as the forwarder: a record that cannot be reduced is not copied.
+      const reducedLine = reduceOtlpJsonRecord(line);
+      return reducedLine === undefined ? null : addLineId(reducedLine, lineId);
+    });
   }
 }
 
@@ -242,7 +253,7 @@ async function startMove(sessionId: string): Promise<void> {
       upto[stream] = spool.streams[stream].size;
       from[stream] = Math.min(status.cursors[stream], upto[stream]);
     }
-    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs };
+    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: status.reduction === true };
     await writeJsonFileAtomic(markerPath(sessionId), written, { directoryMode: 0o700 });
     return written;
   });

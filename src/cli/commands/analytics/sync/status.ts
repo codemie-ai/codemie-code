@@ -5,7 +5,8 @@
  * scheduler, the current settings (lookback, include-external policy), and a per-target
  * block for each configured delivery target (webhook host only / git repository, redacted)
  * with that target's own last run (or last failure, for git) parsed from the shared run log
- * and its own last successful send/push (its own marker). A run-log line with no
+ * and its own last successful send/push (its own marker), then, while the email of the last delivery (the email
+ * marker) differs from the sync email resolved now, the same sentence the run log's `warn` line carries. A run-log line with no
  * ` target=<id>` suffix is either a run-wide `fail setup` (resolved before any target was
  * chosen), which counts for every target, or a line written by the previous single-target
  * version, which is the webhook's. Every side effect is
@@ -25,8 +26,9 @@ import { SyncTargetMissingError } from '@/utils/errors.js';
 
 import { loadSyncSettings } from './config-store.js';
 import { lookbackText, webhookHost } from './format.js';
-import { readMarker } from './marker.js';
+import { readMarker, readSyncEmailMarker, sameSyncEmail, syncEmailChangeSentence, type SyncEmailMarker } from './marker.js';
 import { errorMessage, redactSecrets } from './redact.js';
+import { reductionStatusText } from './reduction-status.js';
 import { readSyncSettingsRaw } from './settings-raw.js';
 import type { TargetId } from './run-sync.js';
 import { createRealSchedulerDeps, createScheduler, ownedKeptNames, resolveSchedulerName } from './scheduler/index.js';
@@ -49,6 +51,12 @@ export interface StatusDeps {
    * read) — status never fails over a missing/unreadable log; it just reports "never". */
   readLog(): Promise<string | null>;
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
+  /** The `Prompt reduction:` text (`./reduction-status.ts`); never throws. */
+  reductionStatus(): Promise<string>;
+  /** The email marker; `null` when there is none or it does not read. */
+  readEmailMarker(): Promise<SyncEmailMarker | null>;
+  /** The sync email the next run would deliver under; throws when none resolves. */
+  resolveIdentity(): Promise<string>;
   now(): Date;
   print(line: string): void;
   /** The lines of the machine's collection, printed after the first line of an installed status; none when absent. */
@@ -64,7 +72,7 @@ export interface LastRun {
 // Matches a run-log line's `<ISO> <outcome> ...` prefix (see `run-sync.ts#formatLogLine`):
 // `ok sent <name> <bytes>` | `skip <reason>` | `fail <category> <detail>`, with an optional
 // trailing ` target=<id>` (single leading space, very end of line). Lines that don't start
-// this way (legacy collector lines, stack traces) are ignored.
+// this way (a `warn` line of a sync email change, legacy collector lines, stack traces) are ignored.
 const LAST_RUN_LINE = /^(\S+) ((?:ok sent|skip|fail \w+).*)$/;
 
 // Strips a trailing ` target=<id>` from an already-matched outcome so it never leaks into
@@ -247,8 +255,16 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   deps.print(`  Run time:              ${settings.at} local`);
   deps.print(`  Lookback window:       ${lookbackText(settings)}`);
   deps.print(`  Include external:      ${settings.includeExternal}`);
+  deps.print(`  Prompt reduction:      ${await deps.reductionStatus()}`);
 
   await printTargets(deps, settings, log, now);
+
+  // The next run has not delivered under the email resolved now yet: no email resolved, no note.
+  const delivered = await deps.readEmailMarker();
+  const current = await deps.resolveIdentity().catch(() => null);
+  if (delivered !== null && current !== null && !sameSyncEmail(delivered.email, current)) {
+    deps.print(`  Note: ${syncEmailChangeSentence(delivered.email, current)}`);
+  }
 
   return 0;
 }
@@ -276,6 +292,9 @@ export function createRealStatusDeps(): StatusDeps {
     readSettingsRaw: () => readSyncSettingsRaw(),
     readLog: readSyncLog,
     readMarker: (target: TargetId, now: Date) => readMarker(now, target === 'git' ? gitMarkerPath() : undefined),
+    reductionStatus: reductionStatusText,
+    readEmailMarker: () => readSyncEmailMarker(),
+    resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
     now: () => new Date(),
     print: (line: string): void => {
       console.log(line);

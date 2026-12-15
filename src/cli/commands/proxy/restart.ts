@@ -20,6 +20,8 @@ import {
   spawnForProfile,
 } from './launch-daemon.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
@@ -66,11 +68,15 @@ async function prepareStopped(opts: ProxyRestartOptions, replacing: Replacing): 
 }
 
 /** A hook can cold-start a daemon between the stop and the spawn; stop it so the recorded port is free. */
-async function stopRacingDaemon(): Promise<void> {
-  const { running } = await checkStatus();
-  if (running) {
-    await stopDaemon();
-  }
+async function stopRacingDaemon(state: DaemonState): Promise<void> {
+  const { running, state: racing } = await checkStatus();
+  if (!running || !racing) return;
+  await stopOrFail(
+    state,
+    racing,
+    '[restart] The daemon started during the restart could not be stopped',
+    `Proxy was stopped, but a daemon started meanwhile on port ${racing.port} as pid ${racing.pid} could not be stopped`
+  );
 }
 
 /** Both post-stop failures leave nothing running; a plain restart would then drop what a restart keeps. */
@@ -90,6 +96,40 @@ function portMismatchError(state: DaemonState, actualPort: number): ToolExecutio
     `Proxy could not rebind port ${state.port}; it came up on ${actualPort} and was stopped.`,
     `Free port ${state.port}`
   );
+}
+
+/**
+ * Stops a daemon the restart meets after stopping the user's. One that cannot be stopped is still running: the stop's
+ * own error is logged, not embedded, because its advice to re-run the command would restart that daemon and drop the
+ * recorded port.
+ */
+async function stopOrFail(state: DaemonState, daemon: DaemonState, logMessage: string, reason: string): Promise<void> {
+  try {
+    await stopDaemon();
+  } catch (error) {
+    // The message, not the Error: an Error has no own enumerable fields, so sanitizing it as an object leaves `{}`.
+    const cause = error instanceof Error ? error.message : String(error);
+    logger.warn(logMessage, ...sanitizeLogArgs({ pid: daemon.pid, port: daemon.port, cause }));
+    throw new ToolExecutionError(
+      'proxy-daemon',
+      `${reason} (its cause is in the CodeMie log). If the process at pid ${daemon.pid} is the CodeMie proxy ` +
+      '(on Windows, Task Manager shows it as node.exe running CodeMie), end it, else restart the machine; ' +
+      `then free port ${state.port} and run: codemie proxy start --port ${state.port} --profile ${state.profile} ` +
+      'and reconnect the client (codemie proxy connect).'
+    );
+  }
+}
+
+/** The new daemon came up on another port: stop it and fail, naming what the restart lost. */
+async function rejectPortMismatch(state: DaemonState, newDaemon: DaemonState): Promise<never> {
+  // Clients are configured for the recorded port; do not leave a daemon elsewhere.
+  await stopOrFail(
+    state,
+    newDaemon,
+    '[restart] The daemon on the unexpected port could not be stopped',
+    `Proxy could not rebind port ${state.port}; it came up on ${newDaemon.port} as pid ${newDaemon.pid} and could not be stopped`
+  );
+  throw portMismatchError(state, newDaemon.port);
 }
 
 function spawnFailedError(state: DaemonState, error: unknown): ToolExecutionError {
@@ -176,7 +216,7 @@ async function prepareRunning(
   const recordOptions = opts.profile ? { profileDir: await profileDirToRecord(profile) } : {};
   return async () => {
     await stopDaemon();
-    await stopRacingDaemon();
+    await stopRacingDaemon(state);
 
     let daemonState: DaemonState;
     try {
@@ -194,11 +234,7 @@ async function prepareRunning(
       throw spawnFailedError(state, error);
     }
 
-    if (daemonState.port !== state.port) {
-      // Clients are configured for the recorded port; do not leave a daemon elsewhere.
-      await stopDaemon();
-      throw portMismatchError(state, daemonState.port);
-    }
+    if (daemonState.port !== state.port) await rejectPortMismatch(state, daemonState);
     // `profile` is the one the daemon was just spawned for (equal to daemonState.profile).
     if (await shouldWriteConnectionRecord(opts.profile)) {
       await writeConnectionRecord(daemonState, profile, recordOptions);
@@ -222,6 +258,7 @@ function daemonChanged(
  * status is read and the profile prepared before the daemon lock; under it the status is read again,
  * and a daemon that changed in between fails the restart, touching nothing. Once the restarted daemon
  * runs, outside the lock, the clients move to their named keys as at `proxy start`.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function restartProxy(opts: ProxyRestartOptions): Promise<void> {
   const before = await readDaemonStatus();
