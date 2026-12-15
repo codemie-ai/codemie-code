@@ -1057,6 +1057,19 @@ describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', 
 
     expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
   });
+
+  it('holdOrSettleReductionLocked: unbound while the hold lasts, then settled fail-closed (EPMCDME-19108)', async () => {
+    const { holdOrSettleReductionLocked } = await import('../spool-io.js');
+    const { createStatus, readStatus } = await import('../session-status.js');
+    const status = createStatus();
+    const now = Date.now();
+
+    expect(await holdOrSettleReductionLocked(SESSION, status, now)).toBe('unbound');
+    expect((await readStatus(SESSION))?.unboundSince).toBe(now);
+    expect(await holdOrSettleReductionLocked(SESSION, status, now + 30_000)).toBe('unbound');
+    expect(await holdOrSettleReductionLocked(SESSION, status, now + 2 * 60_000)).toBe('off');
+    expect(await readStatus(SESSION)).toMatchObject({ reductionSettled: true });
+  });
 });
 
 describe('appendSpool — the reduction decision without a project (local mode, EPMCDME-19108)', () => {

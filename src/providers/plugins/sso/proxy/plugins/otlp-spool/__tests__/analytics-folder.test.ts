@@ -244,6 +244,54 @@ describe('sweepToFolder', () => {
     });
   });
 
+  describe('native telemetry of a session with no reduction decision is held, then settled fail-closed (EPMCDME-19108)', () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+
+    /** A folder hooks file whose only line does not decode, and native logs in the spool: nothing has decided reduction. */
+    async function undecided(): Promise<Awaited<ReturnType<typeof modules>>> {
+      vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '1');
+      const m = await modules();
+      mkdirSync(folderDir(), { recursive: true });
+      writeFileSync(join(folderDir(), 'u.hooks.jsonl'), 'not a hook record\n');
+      await m.appendSpool('u', 'logsJson', native + '\n');
+      age('u');
+      past();
+      await m.sweepToFolder();
+      return m;
+    }
+
+    it('is not moved while the hold lasts: no folder logs, the session kept in the spool, the hold recorded', async () => {
+      const m = await undecided();
+
+      expect(existsSync(join(folderDir(), 'u.otel_logs.jsonl'))).toBe(false);
+      expect(spoolFilesOf('u')).toContain('u.otel_logs.ndjson');
+      expect((await m.readStatus('u'))?.unboundSince).toEqual(expect.any(Number));
+    });
+
+    it('past the hold window with a project opted in, it is moved reduced', async () => {
+      const m = await undecided();
+      const { addOptedInProject } = await import('@/utils/analytics-reduction-setting.js');
+      await addOptedInProject(join(home, 'some-project'));
+      past(64);
+
+      await m.sweepToFolder();
+
+      expect(folderText('u.otel_logs.jsonl')).not.toContain('acme');
+      expect(spoolFilesOf('u')).toEqual([]);
+    });
+
+    it('past the hold window with reduction off everywhere, it is moved whole', async () => {
+      const m = await undecided();
+      past(64);
+
+      await m.sweepToFolder();
+
+      expect(folderText('u.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+    });
+  });
+
   it('a session with .bin streams: no file of them in the folder, their cursors at their sizes once moved', async () => {
     await writeSession('s1', { hooks: EVENTS('s1') });
     const m = await modules();

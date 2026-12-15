@@ -393,12 +393,27 @@ export async function appendSpool(
 async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
   if (status.reduction) return { reduction: 'on' };
   if (status.projectScanned || status.reductionSettled) return {};
+  const decision = await holdOrSettleReductionLocked(sessionId, status, now);
+  return decision === 'off' ? {} : { reduction: decision };
+}
+
+/**
+ * The bounded hold of a session whose reduction decision is still unbound, shared by the forwarder's snapshots and the
+ * analytics folder move (EPMCDME-19108). The first call records `unboundSince` and answers `unbound`; past
+ * `heldRetentionMs()` the decision is settled fail-closed (see `reductionFieldLocked`), persisted as `reductionSettled`
+ * and answered `on` or `off`. Caller holds the session lock and has already found no bound decision.
+ */
+export async function holdOrSettleReductionLocked(
+  sessionId: string,
+  status: SessionStatus,
+  now: number = Date.now()
+): Promise<'on' | 'off' | 'unbound'> {
   if (status.unboundSince === undefined) {
     status.unboundSince = now;
     await writeStatus(sessionId, status);
-    return { reduction: 'unbound' };
+    return 'unbound';
   }
-  if (now - status.unboundSince < heldRetentionMs()) return { reduction: 'unbound' };
+  if (now - status.unboundSince < heldRetentionMs()) return 'unbound';
 
   const optedIn = await readOptedInProjects();
   const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
@@ -407,7 +422,7 @@ async function reductionFieldLocked(sessionId: string, status: SessionStatus, no
   delete status.unboundSince;
   await writeStatus(sessionId, status);
   logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
-  return reduce ? { reduction: 'on' } : {};
+  return reduce ? 'on' : 'off';
 }
 
 export interface PendingBytes {

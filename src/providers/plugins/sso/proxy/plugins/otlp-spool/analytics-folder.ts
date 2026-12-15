@@ -30,6 +30,7 @@ import { withSessionLock } from './session-lock.js';
 import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
 import { readHookReduction } from './spool-files.js';
+import { holdOrSettleReductionLocked } from './spool-io.js';
 import { deleteSession, isPastGrace } from './sweep.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
@@ -231,13 +232,14 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
  * unstamped batch: the status's bound decision, or the stamp on a hook record already in the folder (native data that
  * arrived after its hooks were moved, the spool status gone with them). Then `off` when the hooks were scanned (in
  * local mode, a project bind, or a settled hold). Then a one-time scan of the spool hooks, persisted. Then `off` when
- * the folder hooks decoded to a record. Otherwise nothing has decided yet: `unbound`. Caller holds the session lock.
+ * the folder hooks decoded to a record. Otherwise nothing has decided yet: the bounded hold answers `unbound` until it
+ * settles. Caller holds the session lock.
  */
 async function folderReductionLocked(
   sessionId: string,
   status: SessionStatus,
   spool: SpoolState,
-  _now: number
+  now: number
 ): Promise<'on' | 'off' | 'unbound'> {
   if (status.reduction) return 'on';
   const folderRecords = await readFolderHookRecords(sessionId);
@@ -251,8 +253,9 @@ async function folderReductionLocked(
     return reduced ? 'on' : 'off';
   }
   if (folderRecords.length > 0) return 'off';
-  // No decision yet: fail closed until the bounded hold below replaces this.
-  return 'on';
+  // EPMCDME-19108: nothing decided yet (e.g. a folder hooks file that does not decode). The session is held, bounded
+  // like the forwarder's unbound hold, and settled fail-closed past it, never copied unreduced meanwhile.
+  return holdOrSettleReductionLocked(sessionId, status, now);
 }
 
 /** A session found in the spool with no marker: dropped when excluded, else moved when past its grace. */
@@ -284,6 +287,11 @@ async function startMove(sessionId: string): Promise<void> {
       from[stream] = Math.min(status.cursors[stream], upto[stream]);
     }
     const decision = await folderReductionLocked(sessionId, status, spool, Date.now());
+    if (decision === 'unbound') {
+      // EPMCDME-19108: no marker, the session stays in the spool until a hook decides or the hold settles.
+      logger.debug('[analytics-folder] move held: the reduction decision is unbound', ...sanitizeLogArgs({ sessionId }));
+      return null;
+    }
     const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: decision === 'on' };
     await writeJsonFileAtomic(markerPath(sessionId), written, { directoryMode: 0o700 });
     return written;
