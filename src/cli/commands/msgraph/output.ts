@@ -160,6 +160,8 @@ export interface EmitListInput {
   nextToken?: string;
   /** More exist beyond these items even without a token. */
   more?: boolean;
+  /** Replaces "use --limit / --page" in the footer, for a list the shared flags do not page. */
+  hint?: string;
 }
 
 /**
@@ -187,7 +189,7 @@ export function emitList(input: EmitListInput, sink: OutputSink = processSink): 
   }
   for (const item of shown) sink.writeOut(`${shaper.line(item)}\n`);
   if (cut) {
-    sink.writeOut(`(${shown.length} of ${input.total ?? 'more'} — use --limit / --page)\n`);
+    sink.writeOut(`(${shown.length} of ${input.total ?? 'more'} — ${input.hint ?? 'use --limit / --page'})\n`);
     if (input.nextToken !== undefined) sink.writeOut(`next: ${input.nextToken}\n`);
   }
 }
