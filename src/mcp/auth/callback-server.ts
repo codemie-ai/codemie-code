@@ -41,19 +41,19 @@ export class OAuthCallbackError extends Error {
 
 const MAX_CALLBACK_FIELD_LENGTH = 200;
 
-const SECURITY_HEADERS = {
+export const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'",
   'X-Content-Type-Options': 'nosniff',
 } as const;
 
 /** Strip control characters and cap the length of untrusted callback text. */
-function sanitize(text: string): string {
+export function sanitize(text: string): string {
   // eslint-disable-next-line no-control-regex
   const stripped = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
   return Array.from(stripped).slice(0, MAX_CALLBACK_FIELD_LENGTH).join('');
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
