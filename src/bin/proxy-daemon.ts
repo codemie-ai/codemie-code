@@ -16,11 +16,14 @@ import { DesktopTelemetryRuntime } from '../telemetry/runtime/DesktopTelemetryRu
 import { DesktopRepositoryResolver } from '../telemetry/runtime/DesktopRepositoryResolver.js';
 import { getCurrentCliVersion } from '../utils/cli-updater.js';
 import { logger } from '../utils/logger.js';
+import { createErrorContext, getErrorMessage } from '../utils/errors.js';
+import { sanitizeLogArgs } from '../utils/security.js';
 import { parseProjectBinding } from '../utils/project-binding.js';
 import { installSystemProxyDispatcher } from '../utils/system-proxy-dispatcher.js';
 import { ProxyWatcher } from '../cli/commands/proxy/watcher.js';
 import { DAEMON_CONSENT_PROTOCOL, daemonStartedAt, readConnectionRecord } from '../cli/commands/proxy/daemon-manager.js';
 import { startAwaitingLoginListener, type AwaitingLoginListener } from '../cli/commands/proxy/awaiting-login-listener.js';
+import { RESTART_FAILED_PREFIX, RESTART_IN_PROGRESS_REASON } from '../cli/commands/proxy/health-reasons.js';
 import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors.js';
 import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
 import { startDetachedSsoLogin, type DetachedLoginOutcome } from '../providers/plugins/sso/sso.detached-login.js';
@@ -164,15 +167,38 @@ function persistState(patch: Record<string, unknown>): Promise<void> {
   return write;
 }
 
-/** Removes the state file only while it names this process: a successor's state, or one unreadable, is left. */
-async function unlinkOwnState(): Promise<void> {
+/** Whether the state file names this process; an unreadable one does not. */
+async function stateIsOwn(): Promise<boolean> {
   let state: unknown;
   try {
     state = JSON.parse(await readFile(stateFile!, 'utf-8'));
   } catch {
-    return;
+    return false;
   }
-  if ((state as { pid?: unknown } | null)?.pid === process.pid) await unlink(stateFile!);
+  return (state as { pid?: unknown } | null)?.pid === process.pid;
+}
+
+/** Removes the state file only while it names this process: a successor's state, or one unreadable, is left. */
+async function unlinkOwnState(): Promise<void> {
+  if (await stateIsOwn()) await unlink(stateFile!);
+}
+
+/** Marks the state unhealthy with `healthReason`, only while the state file names this process; a write that fails is logged. */
+async function markNoListener(healthReason: string, unrecorded: string): Promise<void> {
+  try {
+    if (await stateIsOwn()) await persistState({ health: 'unhealthy', healthReason });
+  } catch (writeError) {
+    logger.warn(`[proxy-daemon] ${unrecorded}`, ...sanitizeLogArgs(createErrorContext(writeError)));
+  }
+}
+
+/**
+ * Marks the state unhealthy after an in-process restart that left no listener, so a stop on Windows does not take the
+ * refused port for a dead daemon; with `listenerError` the reason names the sign-in listener's failure too.
+ */
+async function markRestartFailed(error: unknown, listenerError?: unknown): Promise<void> {
+  const listener = listenerError === undefined ? '' : `; the sign-in listener failed: ${getErrorMessage(listenerError)}`;
+  await markNoListener(`${RESTART_FAILED_PREFIX} ${getErrorMessage(error)}${listener}`, 'the failed restart was not recorded');
 }
 
 /**
@@ -186,7 +212,7 @@ async function promptSignIn(): Promise<string> {
     await markAnalyticsAuthInvalid('proxy daemon holds the port without SSO credentials', config.targetApiUrl);
     outcome = await startDetachedSsoLogin(config.targetApiUrl);
   } catch (error) {
-    logger.warn(`[proxy-daemon] Starting the browser sign-in failed: ${error instanceof Error ? error.message : String(error)}`);
+    logger.warn(`[proxy-daemon] Starting the browser sign-in failed: ${getErrorMessage(error)}`);
   }
   return sessionExpiredMessage(outcome);
 }
@@ -246,12 +272,14 @@ async function cleanup(): Promise<void> {
 
 async function restartProxy(): Promise<void> {
   const heldListener = awaitingLogin;
+  // The port refuses connections until the new listener binds: a stop on Windows meanwhile must not take it for a dead daemon.
+  await markNoListener(RESTART_IN_PROGRESS_REASON, 'the restart in progress was not recorded');
   try {
     await awaitingLogin?.stop();
     awaitingLogin = undefined;
     await proxy.stop();
   } catch (error) {
-    logger.warn(`[proxy-daemon] proxy.stop() during restart failed: ${error instanceof Error ? error.message : String(error)}`);
+    logger.warn(`[proxy-daemon] proxy.stop() during restart failed: ${getErrorMessage(error)}`);
   }
   // Pin to the port we already bound so Claude Desktop's URL stays valid.
   config.pinnedPort = true;
@@ -265,14 +293,21 @@ async function restartProxy(): Promise<void> {
       await proxy.stop().catch(stopError => {
         logger.warn(`[proxy-daemon] Cleanup after failed recovery: ${String(stopError)}`);
       });
-      awaitingLogin = await startAwaitingLoginListener({
-        port: config.port,
-        host: config.host as string,
-        pinnedPort: true,
-        message: 'Proxy recovery failed after sign-in. Automatic recovery will retry on this port.',
-        gatewayKey, // no sign-in prompt here: the user has just signed in
-      });
+      try {
+        awaitingLogin = await startAwaitingLoginListener({
+          port: config.port,
+          host: config.host as string,
+          pinnedPort: true,
+          message: 'Proxy recovery failed after sign-in. Automatic recovery will retry on this port.',
+          gatewayKey, // no sign-in prompt here: the user has just signed in
+        });
+      } catch (listenerError) {
+        await markRestartFailed(error, listenerError);
+        throw listenerError;
+      }
       await persistState({ url: awaitingLogin.url, ...healthPatch() });
+    } else {
+      await markRestartFailed(error);
     }
     throw error;
   }
