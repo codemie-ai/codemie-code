@@ -59,13 +59,23 @@ export interface PageResult<T> {
   more: boolean;
 }
 
+/** A 2xx download answer, read chunk by chunk; each chunk re-arms the idle timeout. */
+export interface DownloadBody {
+  chunks: AsyncIterable<Uint8Array>;
+  /** Bytes the server announced; undefined when absent, invalid or counting an encoded body. */
+  contentLength?: number;
+}
+
+export type DownloadConsumer = (body: DownloadBody) => Promise<void>;
+
 export interface GraphClient {
   readonly env: MsgraphEnv;
   send(request: SendRequest): Promise<GraphResponse>;
   getJson<T>(url: URL, headers?: Readonly<Record<string, string>>): Promise<T>;
   getText(url: URL, accept?: string): Promise<string>;
   page<T>(url: URL, options: PageOptions): Promise<PageResult<T>>;
-  download(url: URL): Promise<Uint8Array>;
+  /** Streams a file's bytes to `consume`; resolves once it has. 429/503 on the bearer hop are retried before any byte. */
+  download(url: URL, consume: DownloadConsumer): Promise<void>;
   /** Milliseconds left in the command deadline. */
   remainingMs(): number;
 }
@@ -96,6 +106,28 @@ export function retryAfterMs(header: string | null, tryIndex: number, nowMs: num
   const at = HTTP_DATE.test(value) ? Date.parse(value) : Number.NaN;
   if (Number.isFinite(at)) return Math.min(Math.max(at - nowMs, 0), MAX_RETRY_AFTER_MS);
   return DEFAULT_WAITS_MS[Math.min(tryIndex, DEFAULT_WAITS_MS.length - 1)];
+}
+
+/** The announced size, unless absent, invalid or counting an encoded (compressed) body. */
+function announcedLength(headers: Headers): number | undefined {
+  if (headers.get('content-encoding')?.trim()) return undefined;
+  const value = headers.get('content-length')?.trim() ?? '';
+  return /^\d+$/.test(value) ? Number.parseInt(value, 10) : undefined;
+}
+
+async function* readChunks(body: ReadableStream<Uint8Array> | null, onChunk: () => void): AsyncGenerator<Uint8Array> {
+  if (!body) return;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      onChunk();
+      yield value;
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
 }
 
 function graphMessage(status: number, data: unknown): string {
@@ -178,7 +210,8 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
     init: RequestInit,
     responseAs: 'json' | 'text' | 'bytes',
     isWrite: boolean,
-    redirect: 'error' | 'manual'
+    redirect: 'error' | 'manual',
+    consume?: DownloadConsumer
   ): Promise<GraphResponse> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -192,6 +225,10 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
     arm();
     try {
       const response = await doFetch(target, { ...init, redirect, signal: controller.signal });
+      if (consume && response.status >= 200 && response.status < 300) {
+        await consume({ chunks: readChunks(response.body, arm), contentLength: announcedLength(response.headers) });
+        return { status: response.status, headers: response.headers, data: undefined };
+      }
       const chunks: Uint8Array[] = [];
       if (response.body) {
         const reader = response.body.getReader();
@@ -218,8 +255,9 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
       }
       return { status: response.status, headers: response.headers, data };
     } catch (error) {
-      if (error instanceof MsgraphError) throw error;
       const timedOut = controller.signal.aborted;
+      // A consumer failure that is not an abort surfaces as it is; an abort maps to the timeout below.
+      if (error instanceof MsgraphError || (consume && !timedOut)) throw error;
       if (isWrite) throw unknownOutcome(timedOut ? (deadlineCut ? 'the command time limit was reached' : 'the request timed out') : 'the connection failed');
       if (timedOut && deadlineCut) throw new DeadlineHit();
       throw new MsgraphError('graph_error', timedOut ? 'The request to Graph timed out.' : 'The request to Graph could not be completed (network error).');
@@ -332,16 +370,17 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
     return { items, total, more: false };
   }
 
-  async function download(url: URL): Promise<Uint8Array> {
+  async function download(url: URL, consume: DownloadConsumer): Promise<void> {
     let target = url.href;
     let bearer = true;
+    let tries = 0;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       checkDeadline(false);
       const headers = new Headers({ Accept: '*/*' });
       if (bearer) headers.set('Authorization', `Bearer ${await tokens.getToken()}`);
       let response: GraphResponse;
       try {
-        response = await attempt(target, { method: 'GET', headers }, 'bytes', false, 'manual');
+        response = await attempt(target, { method: 'GET', headers }, 'bytes', false, 'manual', consume);
       } catch (error) {
         if (error instanceof DeadlineHit) throw new MsgraphError('graph_error', 'The command time limit was reached.');
         throw error;
@@ -355,7 +394,13 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
         bearer = false;
         continue;
       }
-      if (response.status >= 200 && response.status < 300) return response.data as Uint8Array;
+      if (response.status >= 200 && response.status < 300) return;
+      tries += 1;
+      if (bearer && (response.status === 429 || response.status === 503) && tries < MAX_TRIES) {
+        await waitBeforeRetry(retryAfterMs(response.headers.get('retry-after'), tries - 1, now()), response.status);
+        hop -= 1;
+        continue;
+      }
       throw new MsgraphError('graph_error', `The download failed with ${response.status}.`, { status: response.status });
     }
     throw new MsgraphError('graph_error', 'Too many download redirects.');
