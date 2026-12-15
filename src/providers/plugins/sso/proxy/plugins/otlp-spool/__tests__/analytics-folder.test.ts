@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -13,6 +13,8 @@ type FsCall = { fn: 'appendFile' | 'truncate' | 'unlink'; path: string; data?: s
 const fsCalls: FsCall[] = [];
 /** Runs before each recorded call reaches the file system; a throw fails that call. */
 let beforeFsCall: ((call: FsCall) => Promise<void> | void) | undefined;
+/** A readFile of this path rejects with EACCES, as a file that exists but cannot be read. */
+let unreadablePath: string | undefined;
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>();
@@ -23,7 +25,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       await beforeFsCall?.(call);
       return (real[fn] as (...a: unknown[]) => Promise<unknown>)(...args);
     };
-  return { ...real, appendFile: wrap('appendFile'), truncate: wrap('truncate'), unlink: wrap('unlink') };
+  const readFile = ((...args: Parameters<typeof real.readFile>) =>
+    unreadablePath !== undefined && String(args[0]) === unreadablePath
+      ? Promise.reject(Object.assign(new Error('EACCES: injected'), { code: 'EACCES' }))
+      : real.readFile(...args)) as typeof real.readFile;
+  return { ...real, appendFile: wrap('appendFile'), readFile, truncate: wrap('truncate'), unlink: wrap('unlink') };
 });
 
 const MINUTE = 60_000;
@@ -128,6 +134,7 @@ beforeEach(() => {
   vi.setSystemTime(start);
   fsCalls.length = 0;
   beforeFsCall = undefined;
+  unreadablePath = undefined;
 });
 
 afterEach(async () => {
@@ -249,12 +256,11 @@ describe('sweepToFolder', () => {
       await m.appendSpool('on', 'logsJson', later + '\n');
       age('on');
       past();
-      const folderHooks = join(folderDir(), 'on.hooks.jsonl');
-      chmodSync(folderHooks, 0o200);
+      unreadablePath = join(folderDir(), 'on.hooks.jsonl');
       try {
         await m.sweepToFolder();
       } finally {
-        chmodSync(folderHooks, 0o600);
+        unreadablePath = undefined;
       }
 
       expect(folderText('on.otel_logs.jsonl').split('\n').slice(0, -1)).toHaveLength(1);

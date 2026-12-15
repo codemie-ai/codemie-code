@@ -4,18 +4,24 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync } from 'node:fs';
 import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const state = vi.hoisted(() => ({ root: '', failNextAppend: false }));
+const state = vi.hoisted(() => ({ root: '', failNextAppend: false, unreadable: '' }));
 
-// Real fs, except appendFile can be told to reject once (the bytes-landing step of appendSpool).
+// Real fs, except appendFile can be told to reject once (the bytes-landing step of appendSpool),
+// and readFile rejects with EACCES for the path in `state.unreadable`.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    readFile: ((...args: Parameters<typeof actual.readFile>) => {
+      if (state.unreadable && String(args[0]) === state.unreadable) {
+        return Promise.reject(Object.assign(new Error('EACCES: simulated unreadable file'), { code: 'EACCES' }));
+      }
+      return actual.readFile(...args);
+    }) as typeof actual.readFile,
     appendFile: (...args: Parameters<typeof actual.appendFile>): Promise<void> => {
       if (state.failNextAppend) {
         state.failNextAppend = false;
@@ -1124,11 +1130,11 @@ describe('appendSpool — the reduction decision without a project (local mode, 
     const { appendSpool } = await import('../spool-io.js');
     const { readStatus } = await import('../session-status.js');
     await writeFile(file('hooks.ndjson'), stampedLine());
-    chmodSync(file('hooks.ndjson'), 0o200);
+    state.unreadable = file('hooks.ndjson');
     try {
       expect(await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false })).toBe(true);
     } finally {
-      chmodSync(file('hooks.ndjson'), 0o600);
+      state.unreadable = '';
     }
 
     expect((await readStatus(SESSION))?.reductionScanned).toBeUndefined();
