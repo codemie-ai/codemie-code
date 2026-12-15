@@ -4,7 +4,7 @@
  * `drive-transfer.ts`; groups do not import each other.
  */
 
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import type { ScopeNeed } from '../auth/scopes.js';
@@ -27,7 +27,9 @@ import {
   type OutputSink,
 } from '../output.js';
 import { authorise, createRuntime, type GroupDeps } from '../runtime.js';
-import { invalidInput } from '../errors.js';
+import { MsgraphError, invalidInput } from '../errors.js';
+import { PathSecurityError } from '@/utils/errors.js';
+import { isPathWithinDirectory } from '@/utils/paths.js';
 import { resolveDownloadOut, runWrite } from '../write.js';
 import { shapeDriveItem, type RawDriveItem } from './drive-item.js';
 import { pathTarget, withDriveId } from './drive-location.js';
@@ -63,7 +65,7 @@ function addList(drive: Command, deps: DriveGroupDeps, sink: OutputSink): void {
 
 /** Registers `drive info`. */
 function addInfo(drive: Command, deps: DriveGroupDeps, sink: OutputSink): void {
-  addOutputFlags(drive.command('info <ref>').description('Show one item: a OneDrive path starting with /, drives/<driveId>/items/<itemId>, or an item id')).action(
+  addOutputFlags(drive.command('info <ref>').description('Show one item: a OneDrive path (contains /), drives/<driveId>/items/<itemId>, or an item id')).action(
     async (ref: string, raw: { json?: boolean; fields?: string }) =>
       runAction(raw.json === true, async () => {
         const fields = parseFields('drive item', raw.fields);
@@ -105,15 +107,23 @@ interface UploadFlags {
 
 /** The local file's real path (a regular file only) and the full destination path, `/` meaning "keep the file name". */
 async function uploadInputs(file: string, dest: string, cwd: string): Promise<{ local: string; dest: string }> {
-  const local = path.resolve(cwd, file);
+  const resolved = path.resolve(cwd, file);
+  let local = resolved;
   let regular = false;
   try {
+    local = await realpath(resolved);
     regular = (await stat(local)).isFile();
   } catch {
     regular = false;
   }
   if (!regular) throw invalidInput(`Cannot upload "${file}": not a regular file.`);
-  return { local, dest: dest.endsWith('/') ? `${dest}${path.basename(local)}` : dest };
+  if (!isPathWithinDirectory(await realpath(cwd), local)) {
+    throw new MsgraphError('invalid_input', `"${file}" is outside the working directory.`, {
+      hint: 'Copy the file into the working directory, or run the command from the folder it belongs in.',
+      cause: new PathSecurityError(file, 'Outside the working directory'),
+    });
+  }
+  return { local, dest: dest.endsWith('/') ? `${dest}${path.basename(resolved)}` : dest };
 }
 
 /** Registers `drive upload`. */

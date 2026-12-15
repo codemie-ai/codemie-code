@@ -118,6 +118,9 @@ describe('onenote group', () => {
     calls = [];
     await run(['search', 'plan'], () => ({ json: { value: [PAGE] } }));
     expect(calls[0].path).toBe('/v1.0/me/onenote/pages');
-    expect(calls[0].search).toContain('search=plan');
+    expect(calls[0].search).toContain('search=%22plan%22');
+    calls = [];
+    await run(['search', 'release "plan"'], () => ({ json: { value: [PAGE] } }));
+    expect(new URLSearchParams(calls[0].search).get('$search')).toBe('"release \\"plan\\""');
   });
 });

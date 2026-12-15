@@ -24,7 +24,10 @@ export interface Downloaded {
   name: string;
 }
 
-/** The item a `<ref>` names, with the Graph path it was read from (`target`); a 404 on a bare id gets a path hint. */
+/**
+ * The item a `<ref>` names, with the Graph path it was read from (`target`); a 404 on a bare id gets a path hint.
+ * @throws {MsgraphError} the read's Graph or network error (a 404 on a bare id carries a OneDrive-path hint).
+ */
 export async function getItem(rt: Runtime, ref: string): Promise<TransferItem> {
   const { target, form } = resolveRef(ref);
   try {
@@ -41,6 +44,9 @@ export async function getItem(rt: Runtime, ref: string): Promise<TransferItem> {
 /**
  * Save an item's content to a local file: `out` is a folder, a file path or nothing (the working directory `cwd`).
  * A folder, an unsafe name or an existing file is refused before any byte is read from Graph or written.
+ * @throws {MsgraphError} `invalid_input` for a folder item, an `out` outside the working directory or with no
+ *   folder, an unsafe metadata name, or an existing target; `graph_error` when the transfer fails or is incomplete
+ *   (nothing is saved); the transport's timeout or network error.
  */
 export async function downloadItem(rt: Runtime, item: TransferItem, out: string | undefined, cwd: string): Promise<Downloaded> {
   if (item.folder !== undefined) throw invalidInput(`"${item.name ?? item.id ?? 'the item'}" is a folder; download a file.`);
@@ -61,7 +67,11 @@ export const ABSENT = 'absent';
 export const CONFLICT_HINT = 'Nothing was replaced. Run the dry run again and show the user the new state.';
 const STOPPED = 'The upload stopped before its last part; nothing was replaced.';
 
-/** What an upload to `dest` would do: replace what is there (with its eTag as `ifMatch`) or create (`absent`). */
+/**
+ * What an upload to `dest` would do: replace what is there (with its eTag as `ifMatch`) or create (`absent`).
+ * @throws {MsgraphError} `invalid_input` when `dest` is a folder; `graph_error` when Graph returns no eTag; any
+ *   Graph error other than a 404 (which means `absent`).
+ */
 export async function previewUpload(rt: Runtime, loc: DriveLocation, dest: string): Promise<{ effect: string; ifMatch: string }> {
   try {
     const item = await rt.client.getJson<RawDriveItem & { eTag?: string }>(buildTarget(rt.env, pathTarget(loc, dest), { $select: ITEM_SELECT }));
@@ -117,6 +127,9 @@ async function putLarge(rt: Runtime, base: string, file: string, size: number, i
  * Upload a local file to `dest` (a full path inside the drive). `ifMatch` is the eTag it must still replace, or
  * `absent` to create only. Up to {@link SINGLE_PUT_MAX} bytes is one PUT, more goes through an upload session. The
  * check and the write are one request: the eTag is never re-read here.
+ * @throws {MsgraphError} `conflict` on a 409 or 412 (the file changed or appeared since the dry run; nothing was
+ *   replaced); `graph_error` when no upload session is returned or a session stops before its last part; the
+ *   transport's timeout or network error.
  */
 export async function uploadFile(rt: Runtime, loc: DriveLocation, file: string, dest: string, ifMatch: string): Promise<Shaped> {
   const size = (await stat(file)).size;

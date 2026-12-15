@@ -193,14 +193,14 @@ One request per kind (mail, Teams chats, files).
 codemie msgraph drive list
 codemie msgraph drive list /Documents/Reports --limit 100
 codemie msgraph drive info /Documents/report.xlsx
-codemie msgraph drive download ITEM_ID --out ./downloads
+codemie msgraph drive download ITEM_ID --out ./report.xlsx
 # Upload: the dry run prints the --if-match value to use
 codemie msgraph drive upload ./deck.pptx /Documents/deck.pptx
 codemie msgraph drive upload ./deck.pptx /Documents/deck.pptx --yes --if-match ETAG_OR_absent
 ```
 
-A `<ref>` is a OneDrive path starting with `/`, an item id, or `drives/<driveId>/items/<itemId>`.
-`--out` must stay inside the working directory.
+A `<ref>` is a OneDrive path (any value containing `/`), an item id, or `drives/<driveId>/items/<itemId>`.
+`--out` is an existing folder or a file path, and must stay inside the working directory. An upload's local file must too.
 
 ## SharePoint (read and download only)
 

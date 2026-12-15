@@ -13,6 +13,7 @@ function siteSegment(id: string): string {
   return encodeSegment(id).replace(/%2C/g, ',');
 }
 
+/** The Graph path of a drive: the own drive, a drive by id, or a site's default library. */
 export function driveBase(loc: DriveLocation): string {
   if (loc.kind === 'me') return '/me/drive';
   if (loc.kind === 'drive') return `/drives/${encodeSegment(loc.id)}`;
@@ -27,17 +28,18 @@ export function pathTarget(loc: DriveLocation, path: string): string {
   return `${base}/root:/${segments.map(encodeSegment).join('/')}:`;
 }
 
+/** The Graph path of the item with this id inside the drive. */
 export function itemTarget(loc: DriveLocation, id: string): string {
   return `${driveBase(loc)}/items/${encodeSegment(id)}`;
 }
 
 const REF = /^drives\/([^/]+)\/items\/([^/]+)$/;
 
-/** `drives/<driveId>/items/<itemId>`, a path starting with `/` in the own drive, or a bare item id in the own drive. */
+/** `drives/<driveId>/items/<itemId>`, a OneDrive path (any other value containing `/`) in the own drive, or a bare item id in the own drive. */
 export function resolveRef(ref: string): { target: string; form: 'ref' | 'path' | 'id' } {
   const named = REF.exec(ref);
   if (named) return { target: itemTarget({ kind: 'drive', id: named[1] }, named[2]), form: 'ref' };
-  if (ref.startsWith('/')) return { target: pathTarget({ kind: 'me' }, ref), form: 'path' };
+  if (ref.includes('/')) return { target: pathTarget({ kind: 'me' }, ref), form: 'path' };
   return { target: itemTarget({ kind: 'me' }, ref), form: 'id' };
 }
 

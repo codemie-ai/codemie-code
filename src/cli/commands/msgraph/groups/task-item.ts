@@ -4,7 +4,7 @@
  */
 
 import { registerShaper, toUtcIso, type Shaped } from '../output.js';
-import { fmtZoned, isoDay } from '../time.js';
+import { dayIfMidnight, fmtDayOrZoned } from '../time.js';
 
 type GraphDue = string | { dateTime?: string; timeZone?: string } | null | undefined;
 
@@ -42,21 +42,18 @@ export interface TaskRecord {
   description?: string | null;
 }
 
-const MIDNIGHT = /T00:00:00\.000Z$/;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-
 /** A due as a plain day (midnight UTC) or UTC ISO; null when absent. An unreadable value is kept as Graph wrote it. */
 export function dueValue(raw: GraphDue): string | null {
   const text = typeof raw === 'string' ? raw : raw?.dateTime;
   if (!text) return null;
   const iso = toUtcIso(raw ?? undefined);
   if (iso === undefined) return text;
-  return MIDNIGHT.test(iso) ? isoDay(iso) : iso;
+  return dayIfMidnight(iso);
 }
 
 /** A day as it is, any other due as the zoned local time. */
 export function fmtDue(due: string | null): string {
-  return due !== null && DAY.test(due) ? due : fmtZoned(due);
+  return fmtDayOrZoned(due);
 }
 
 function plannerStatus(percent: number | undefined): string {
@@ -64,6 +61,7 @@ function plannerStatus(percent: number | undefined): string {
   return (percent ?? 0) > 0 ? 'inProgress' : 'notStarted';
 }
 
+/** The shared task record of a Planner task; `names` resolves the plan and bucket names. */
 export function fromPlanner(raw: RawPlannerTask, names: { plan: string; buckets: ReadonlyMap<string, string> }): TaskRecord {
   const record: TaskRecord = {
     id: raw.id ?? null,
@@ -79,6 +77,7 @@ export function fromPlanner(raw: RawPlannerTask, names: { plan: string; buckets:
   return record;
 }
 
+/** The shared task record of a To Do task in the list called `listName`. */
 export function fromTodo(raw: RawTodoTask, listName: string): TaskRecord {
   return {
     id: raw.id ?? null,

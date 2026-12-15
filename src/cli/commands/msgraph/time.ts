@@ -116,3 +116,16 @@ export function fmtZoned(value: Date | string | null | undefined): string {
 export function isoDay(dateTime: string): string {
   return dateTime.slice(0, 10);
 }
+
+const MIDNIGHT_UTC = /T00:00:00\.000Z$/;
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The due rule: a UTC ISO time at midnight is a plain `YYYY-MM-DD` day, any other time stays UTC ISO. */
+export function dayIfMidnight(iso: string): string {
+  return MIDNIGHT_UTC.test(iso) ? isoDay(iso) : iso;
+}
+
+/** A plain day as it is, any other time as the zoned local time. */
+export function fmtDayOrZoned(value: string | null): string {
+  return value !== null && DAY_ONLY.test(value) ? value : fmtZoned(value);
+}

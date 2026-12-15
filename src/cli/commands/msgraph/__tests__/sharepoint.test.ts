@@ -53,7 +53,7 @@ describe('sharepoint group', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function run(args: string[], handler: Handler): Promise<ReturnType<typeof makeSink>> {
+  async function run(args: string[], handler: Handler, runEnv = env): Promise<ReturnType<typeof makeSink>> {
     const sink = makeSink();
     const fetchMock = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
@@ -66,7 +66,7 @@ describe('sharepoint group', () => {
     };
     const program = new Command().exitOverride();
     registerSharepointGroup(program.command('msgraph'), {
-      env,
+      env: runEnv,
       sink,
       cwd: dir,
       fetch: fetchMock as unknown as typeof fetch,
@@ -154,6 +154,41 @@ describe('sharepoint group', () => {
     expect(calls.map((c) => c.path)).toEqual(['/v1.0/me/followedSites', '/v1.0/sites']);
     expect(calls[1].search).toContain('search=*');
     expect((JSON.parse(sink.out) as { items: Array<{ id: string; name: string; url: string }> }).items[0]).toEqual({ id: 'S2', name: 'All', url: 'u2' });
+  });
+
+  it('a recursive walk over a folder with a next page says it was cut and names --path', async () => {
+    const paged: Handler = (call) => (call.path.endsWith('/root/children') ? { json: { value: [file('f1', 'a.txt')], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/next' } } : { status: 404 });
+    const sink = await run(['list', 'D1', '--recursive'], paged);
+    expect(sink.out).toMatch(/--max.*--path/);
+  });
+
+  it('download keeps going past the command limit under the transfer limit', async () => {
+    const limited = resolveMsgraphEnv({ MSGRAPH_TOTAL_TIMEOUT_MS: '100', MSGRAPH_TRANSFER_TIMEOUT_MS: '2000', MSGRAPH_REQUEST_TIMEOUT_MS: '60' }, false);
+    const sink = await run(
+      ['download', 'drives/D1/items/f1'],
+      (c) => {
+        if (!c.path.endsWith('/content')) return { json: file('f1', 'a.txt', { parentReference: { driveId: 'D1' } }) };
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const started = Date.now();
+        const body = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            timer = setInterval(() => {
+              if (Date.now() - started >= 250) {
+                clearInterval(timer);
+                controller.close();
+              } else controller.enqueue(new TextEncoder().encode('x'));
+            }, 20);
+          },
+          cancel(): void {
+            clearInterval(timer);
+          },
+        });
+        return { body };
+      },
+      limited
+    );
+    expect(process.exitCode).toBeUndefined();
+    expect(sink.out).toContain('Saved');
   });
 
   it('download saves through the shared writer', async () => {

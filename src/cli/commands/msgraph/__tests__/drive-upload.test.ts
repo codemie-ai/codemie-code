@@ -4,7 +4,7 @@
  * @group unit
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -32,6 +32,7 @@ interface Call {
 interface Reply {
   status?: number;
   json?: unknown;
+  delayMs?: number;
 }
 
 type Handler = (call: Call) => Reply;
@@ -70,6 +71,7 @@ describe('drive upload', () => {
       };
       calls.push(call);
       const reply = handler(call);
+      if (reply.delayMs) await new Promise((resolve) => setTimeout(resolve, reply.delayMs));
       return new Response(JSON.stringify(reply.json ?? {}), { status: reply.status ?? 200 });
     };
     const program = new Command().exitOverride();
@@ -212,6 +214,32 @@ describe('drive upload', () => {
     await run(['upload', 'missing.bin', '/x', '--yes', '--if-match', 'absent'], () => ({ status: 200 }));
     expect(process.exitCode).toBe(1);
     expect(calls).toEqual([]);
+  });
+
+  it('a file outside the working directory, or a link pointing outside, is refused before any request', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'msgraph-drive-out-'));
+    try {
+      await writeFile(join(other, 'secret.txt'), 'secret');
+      await run(['upload', join(other, 'secret.txt'), '/x', '--yes', '--if-match', 'absent', '--json'], () => ({ status: 200 }));
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
+      await symlink(join(other, 'secret.txt'), join(dir, 'link.txt'));
+      const sink = await run(['upload', 'link.txt', '/x', '--yes', '--if-match', 'absent', '--json'], () => ({ status: 200 }));
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(sink.out).error.code).toBe('invalid_input');
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  it('an upload session past the command limit but inside the transfer limit completes', async () => {
+    await file('big.bin', 4_000_001);
+    const env = resolveMsgraphEnv({ MSGRAPH_TOTAL_TIMEOUT_MS: '150', MSGRAPH_TRANSFER_TIMEOUT_MS: '5000' }, false);
+    const inner = sessionDrive();
+    const sink = await run(['upload', 'big.bin', '/big.bin', '--yes', '--if-match', 'absent', '--json'], (call) => ({ ...inner(call), delayMs: chunk(call) ? 80 : 0 }), env);
+    expect(process.exitCode).toBeUndefined();
+    expect(JSON.parse(sink.out)).toMatchObject({ sent: true, id: 'N1' });
   });
 
   it('a failure on chunk 2 of 4 deletes the session and says nothing was replaced', async () => {

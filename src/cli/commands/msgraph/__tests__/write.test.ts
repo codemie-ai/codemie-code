@@ -281,6 +281,15 @@ describe('precondition, conflict and checkAt', () => {
     expect(perform).not.toHaveBeenCalled();
   });
 
+  it('a blank --if-match is refused like a missing one', async () => {
+    for (const blank of ['', '  ']) {
+      const perform = vi.fn(async () => ({}));
+      const error = await failure(runWrite({ env, sink, yes: true, precondition: precondition(blank), would: () => ({}), perform }));
+      expect(error.exitCode).toBe(1);
+      expect(perform).not.toHaveBeenCalled();
+    }
+  });
+
   it('headless plus --yes without a value is write_refused', async () => {
     const error = await failure(runWrite({ env: headlessEnv, sink, yes: true, precondition: precondition(undefined), would: () => ({}), perform: async () => ({}) }));
     expect(error.code).toBe('write_refused');

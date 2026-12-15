@@ -202,7 +202,7 @@ export function registerOnenoteGroup(parent: Command, deps: OnenoteGroupDeps = {
     name: 'search',
     arg: '<query>',
     description: 'Search your pages by text',
-    route: (q) => ({ path: `${ROOT}/pages`, query: { $search: q } }),
+    route: (q) => ({ path: `${ROOT}/pages`, query: { $search: `"${q.replace(/"/g, '\\"')}"` } }),
   });
   addCreate(one, deps, sink);
 }

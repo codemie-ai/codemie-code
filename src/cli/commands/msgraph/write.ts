@@ -222,7 +222,7 @@ function mapSaveError(error: unknown, target: string, interrupted: boolean, forc
     return invalidInput(forceFlag ? `"${target}" already exists; use --force to overwrite it.` : `"${target}" already exists.`);
   }
   if (error instanceof DownloadSizeMismatchError) return new MsgraphError('graph_error', 'The download is incomplete; nothing was saved.', { cause: error });
-  if (interrupted || (error as { name?: string } | null)?.name === 'AbortError') {
+  if (interrupted) {
     return new MsgraphError('graph_error', 'The transfer was interrupted; nothing was saved.', { cause: error });
   }
   if (error instanceof PathSecurityError) return invalidInput(`Cannot write "${target}".`);
@@ -248,6 +248,8 @@ export async function writeLocalFile(
   try {
     return await saveStream(toSource(data), target, { force: options.force === true, signal: trap.signal, created });
   } catch (error) {
+    // A timer abort from the client is not a user interrupt: it propagates so the client maps it to its timeout error.
+    if (!trap.interrupted && (error as { name?: string } | null)?.name === 'AbortError') throw error;
     throw mapSaveError(error, target, trap.interrupted, options.forceFlag === true);
   } finally {
     trap.release();
@@ -327,7 +329,7 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
         hint: 'Create a draft instead (mail draft) and let the user send it.',
       });
     }
-    if (options.precondition && options.precondition.given === undefined) {
+    if (options.precondition && !options.precondition.given?.trim()) {
       throw invalidInput('--yes needs --if-match.', 'Run the command without --yes first; it prints the --if-match value.');
     }
   }

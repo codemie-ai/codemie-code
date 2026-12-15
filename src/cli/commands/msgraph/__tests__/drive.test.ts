@@ -83,7 +83,7 @@ describe('drive group', () => {
   };
 
   it('the three ref forms resolve the same item for info', async () => {
-    for (const ref of ['/Docs/a.txt', 'drives/D1/items/I1', 'I1']) {
+    for (const ref of ['/Docs/a.txt', 'Docs/a.txt', 'drives/D1/items/I1', 'I1']) {
       const sink = await run(['info', ref, '--json'], itemHandler());
       expect(JSON.parse(sink.out)).toMatchObject({ id: 'I1', name: 'a.txt', folder: false, size: 5, by: 'Ann', ref: 'drives/D1/items/I1' });
     }
@@ -155,8 +155,8 @@ describe('drive group', () => {
 
   it('a stall past the request limit fails and leaves no file', async () => {
     const env = resolveMsgraphEnv({ MSGRAPH_REQUEST_TIMEOUT_MS: '60', MSGRAPH_TRANSFER_TIMEOUT_MS: '5000' }, false);
-    await run(
-      ['download', 'I1'],
+    const sink = await run(
+      ['download', 'I1', '--json'],
       (call) => {
         if (!content(call)) return { json: ITEM };
         const body = new ReadableStream<Uint8Array>({
@@ -170,6 +170,8 @@ describe('drive group', () => {
       env
     );
     expect(process.exitCode).toBe(1);
+    expect(JSON.parse(sink.out).error.message).toMatch(/timed out/);
+    expect(sink.out).not.toMatch(/interrupted/);
     expect(await readdir(dir)).toEqual([]);
   });
 
@@ -200,6 +202,34 @@ describe('drive group', () => {
     );
     expect(process.exitCode).toBeUndefined();
     expect((await readFile(join(dir, 'a.txt'), 'utf8')).length).toBeGreaterThan(3);
+  });
+
+  it('a download past the transfer limit fails with the time limit, not an interrupt, and leaves no file', async () => {
+    const env = resolveMsgraphEnv({ MSGRAPH_TOTAL_TIMEOUT_MS: '100', MSGRAPH_TRANSFER_TIMEOUT_MS: '300', MSGRAPH_REQUEST_TIMEOUT_MS: '60' }, false);
+    const sink = await run(
+      ['download', 'I1', '--json'],
+      (call) => {
+        if (!content(call)) return { json: ITEM };
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            timer = setInterval(() => controller.enqueue(enc('x')), 20);
+            call.signal?.addEventListener('abort', () => {
+              clearInterval(timer);
+              controller.error(new DOMException('aborted', 'AbortError'));
+            });
+          },
+          cancel(): void {
+            clearInterval(timer);
+          },
+        });
+        return { body };
+      },
+      env
+    );
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(sink.out).error.message).toMatch(/time limit/);
+    expect(await readdir(dir)).toEqual([]);
   });
 
   it('a 429 on the first hop is retried', async () => {
