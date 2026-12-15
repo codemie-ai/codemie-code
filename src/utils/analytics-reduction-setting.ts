@@ -94,45 +94,88 @@ function detectIndent(raw: string): string | number {
   return match ? match[0] : raw.includes('\n') ? 2 : 0;
 }
 
-/** Sets `analytics.promptReduction`, keeping every other key, the file's indentation and its trailing newline. */
-async function writeFlag(file: string, value: boolean): Promise<void> {
+/** A missing or analytics-only file with no `version`: the shape that gets `version: 2` when versioning is asked for. */
+function needsVersion(base: Record<string, unknown>): boolean {
+  return !('version' in base) && Object.keys(base).every((key) => key === 'analytics');
+}
+
+/**
+ * Sets `analytics.promptReduction`, keeping every other key, the file's indentation and its trailing newline.
+ * With `versionAnalyticsOnly`, a missing or analytics-only file without `version` also gets `version: 2` as its first
+ * key: released CLI 0.17.6-0.17.8 accept a project file without profiles only when it carries `version: 2`.
+ */
+async function writeFlag(file: string, value: boolean, options: { versionAnalyticsOnly?: boolean } = {}): Promise<void> {
   const parsed = await readConfigObject(file);
   if (parsed.kind === 'unreadable') {
     throw new ConfigurationError(`Config file at ${file} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
   }
   const base = parsed.kind === 'ok' ? parsed.value : {};
   const analytics = isRecord(base['analytics']) ? base['analytics'] : {};
-  const next = { ...base, analytics: { ...analytics, promptReduction: value } };
+  const versioned = options.versionAnalyticsOnly === true && needsVersion(base) ? { version: 2 } : {};
+  const next = { ...versioned, ...base, analytics: { ...analytics, promptReduction: value } };
   const indent = parsed.kind === 'ok' ? detectIndent(parsed.raw) : 0;
   const trailing = parsed.kind === 'ok' && /\r?\n$/.test(parsed.raw) ? '\n' : '';
   await writeFileAtomic(file, JSON.stringify(next, null, indent) + trailing);
 }
 
-/** Turns reduction on for one project; touches only `analytics.promptReduction`. Off is `removeProjectReductionFlag`. */
+/**
+ * Turns reduction on for one project; touches only `analytics.promptReduction`, plus `version: 2` on a new or
+ * analytics-only file so released CLI 0.17.6+ can read it (the file is committed for the whole team).
+ * Off is `removeProjectReductionFlag`.
+ */
 export async function writeProjectReductionFlag(projectDir: string): Promise<void> {
-  await writeFlag(projectConfigFile(projectDir), true);
+  await writeFlag(projectConfigFile(projectDir), true, { versionAnalyticsOnly: true });
+}
+
+/**
+ * Adds `version: 2` as the first key of an existing analytics-only project file that has no `version` (the shape
+ * unreleased builds wrote), keeping its indentation and trailing newline, so released CLI 0.17.6+ can read it.
+ * Resolves true when the file was changed; a missing, unreadable, versioned or otherwise-shaped file is left alone.
+ */
+export async function addProjectConfigVersion(projectDir: string): Promise<boolean> {
+  const file = projectConfigFile(projectDir);
+  const parsed = await readConfigObject(file);
+  if (parsed.kind !== 'ok' || !('analytics' in parsed.value) || !needsVersion(parsed.value)) return false;
+  const trailing = /\r?\n$/.test(parsed.raw) ? '\n' : '';
+  await writeFileAtomic(file, JSON.stringify({ version: 2, ...parsed.value }, null, detectIndent(parsed.raw)) + trailing);
+  return true;
+}
+
+async function deleteFile(file: string): Promise<void> {
+  try {
+    await fs.unlink(file);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
 }
 
 /**
  * Removes `analytics.promptReduction` from one project's config (and `analytics` when that leaves it empty), keeping
  * every other key, the indentation and the trailing newline; a missing file or key changes nothing. The project config
  * is often committed for the whole team, so turning a project off never writes `false` into it: the global setting
- * applies again. An unreadable file is left untouched and an error thrown.
+ * applies again. When nothing but `version` would remain (the file setup wrote), the file is deleted instead, so no
+ * bare `{"version":2}` is left to commit. Resolves true when the file was deleted. An unreadable file is left
+ * untouched and an error thrown.
  */
-export async function removeProjectReductionFlag(projectDir: string): Promise<void> {
+export async function removeProjectReductionFlag(projectDir: string): Promise<boolean> {
   const file = projectConfigFile(projectDir);
   const parsed = await readConfigObject(file);
-  if (parsed.kind === 'missing') return;
+  if (parsed.kind === 'missing') return false;
   if (parsed.kind === 'unreadable') {
     throw new ConfigurationError(`Config file at ${file} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
   }
   const analytics = parsed.value['analytics'];
-  if (!isRecord(analytics) || !('promptReduction' in analytics)) return;
+  if (!isRecord(analytics) || !('promptReduction' in analytics)) return false;
   const { promptReduction: _removed, ...restAnalytics } = analytics;
   const { analytics: _analytics, ...rest } = parsed.value;
   const next = Object.keys(restAnalytics).length > 0 ? { ...parsed.value, analytics: restAnalytics } : rest;
+  if (Object.keys(next).every((key) => key === 'version')) {
+    await deleteFile(file);
+    return true;
+  }
   const trailing = /\r?\n$/.test(parsed.raw) ? '\n' : '';
   await writeFileAtomic(file, JSON.stringify(next, null, detectIndent(parsed.raw)) + trailing);
+  return false;
 }
 
 /** Sets reduction on or off globally (off stores an explicit `false`). */
