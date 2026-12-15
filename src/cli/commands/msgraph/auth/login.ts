@@ -15,7 +15,7 @@ import { MAX_TRIES, retryAfterMs } from '../graph/send.js';
 import { defaultCachePath, readTokenCache, writeTokenCache, type CacheLookup, type TokenCache } from './token-store.js';
 
 const LOGIN_HOST = 'https://login.microsoftonline.com';
-/// Refresh when this many seconds or fewer remain, as `msgraph.js` does.
+/// Refresh when this many seconds or fewer remain, as the former skill script did.
 const REFRESH_MARGIN_S = 60;
 
 /** Everything sign-in touches outside the process, replaceable in tests. All members are optional. */
@@ -216,7 +216,7 @@ export async function performLogin(env: MsgraphEnv, options: LoginOptions = {}, 
       client_id: env.clientId,
     };
     const previous = await readTokenCache(env.clientId, { path: deps.cachePath ?? defaultCachePath(), retryDelayMs: deps.retryDelayMs });
-    // The file is shared with msgraph.js: say so when this sign-in replaces one of another client id.
+    // The file is shared with the former skill script: say so when this sign-in replaces one of another client id.
     if (!previous.ok && previous.reason === 'client_mismatch') log('Replacing the saved sign-in of another Microsoft client id.');
     await writeTokenCache(cache, { path: deps.cachePath });
     return cache;

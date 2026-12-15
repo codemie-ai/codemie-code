@@ -358,7 +358,7 @@ function addMembers(teams: Command, deps: TeamsGroupDeps, sink: OutputSink): voi
         const rt = createRuntime(deps);
         await authorise(rt, raw.chat ? CHAT_READ : GROUP_READ);
         // A team's id is its group's id: /groups/{id}/members needs only Group.Read.All, which the sign-in requests,
-        // where /teams/{id}/members would need TeamMember.Read.All, which it does not (msgraph.js parity).
+        // where /teams/{id}/members would need TeamMember.Read.All, which it does not (as the former skill script did).
         const first = (): URL =>
           raw.chat
             ? buildTarget(rt.env, `/me/chats/${encodeSegment(id)}/members`)

@@ -16,7 +16,7 @@ import { runAction, type OutputSink } from '../output.js';
 import { authorise, createRuntime, type GroupDeps, type Runtime } from '../runtime.js';
 import { collect, describeAttachments, parseRecipients, resolveBody, runWrite, type ResolvedBody } from '../write.js';
 
-/** Below 3 MiB an attachment travels inside the draft request; Graph takes upload sessions from 3 MB (msgraph.js parity). */
+/** Below 3 MiB an attachment travels inside the draft request; Graph takes upload sessions from 3 MB (as the former skill script did). */
 const INLINE_ATTACHMENT_MAX = 3 * 1024 * 1024;
 const ATTACHMENT_MAX = 150 * 1024 * 1024;
 

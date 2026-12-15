@@ -1,10 +1,10 @@
 /**
- * The token cache `~/.ms_graph_token_cache.json`, shared with the legacy `msgraph.js` script.
+ * The token cache `~/.ms_graph_token_cache.json`, shared with the former skill script.
  * Written through `writePrivateJson` (temp file created 0600, chmod, rename); read tolerantly because the legacy
  * script still writes it in place.
  *
  * Security exception: the access and refresh tokens are stored as plaintext JSON (mode 0600), not in CredentialStore,
- * because this file is shared with the legacy `msgraph.js` script and existing sign-ins must keep working (story
+ * because this file is shared with the former skill script and existing sign-ins must keep working (story
  * AC5, NG5). See "Documented exceptions" in .ai-run/guides/security/security-practices.md.
  */
 
@@ -20,7 +20,7 @@ export interface TokenCache {
   /** Unix seconds. */
   expires_at: number;
   username?: string;
-  /** Absent in a cache written by `msgraph.js`; accepted then only for the default client. */
+  /** Absent in a cache written by the former skill script; accepted then only for the default client. */
   client_id?: string;
 }
 

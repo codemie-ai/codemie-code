@@ -1,7 +1,7 @@
 /**
  * Group `calendar`: `events`, `event`, `availability`, and the two writes `create` and `respond`, which go through the
  * write gate. Every request asks Graph for UTC times; the text form prints them in the local zone with an offset
- * label (`2026-11-20 12:00 (UTC+3)`) and all-day events by date, as `msgraph.js` did.
+ * label (`2026-11-20 12:00 (UTC+3)`) and all-day events by date, as the former skill script did.
  */
 
 import type { Command } from 'commander';

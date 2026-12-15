@@ -85,7 +85,7 @@ export function toUtcIso(value: string | { dateTime?: string; timeZone?: string 
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-/** `YYYY-MM-DD HH:MM <zone>` in the local zone, as `msgraph.js` prints times; `N/A` when there is no value. */
+/** `YYYY-MM-DD HH:MM <zone>` in the local zone, as the former skill script printed times; `N/A` when there is no value. */
 export function fmtLocal(iso: string | undefined | null): string {
   if (!iso) return 'N/A';
   const date = new Date(iso);
@@ -98,7 +98,7 @@ export function fmtLocal(iso: string | undefined | null): string {
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
 /**
- * `2026-11-20 12:00 (UTC+3)`: the local time with its offset, as `msgraph.js` printed calendar times. The label is
+ * `2026-11-20 12:00 (UTC+3)`: the local time with its offset, as the former skill script printed calendar times. The label is
  * `UTC` at offset zero and carries minutes only when there are some; an unreadable value is returned as it is.
  */
 export function fmtZoned(value: Date | string | null | undefined): string {
