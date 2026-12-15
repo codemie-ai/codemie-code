@@ -108,7 +108,7 @@ Product-level contract the implementation and the skill must agree on. The comma
 
 | Shape | Fields |
 |---|---|
-| mail | `id, conversation, subject, from{name,email}, to[{name,email}], at, preview, text` (new part of the body only, unless `--full`), `files[]`, `invite, auth` (`internal\|pass\|fail\|none`)`, url` |
+| mail | `id, conversation, subject, from{name,email}, to[{name,email}], at, preview, text` (new part of the body only, unless `--full`), `files[]`, `invite, auth` (`pass\|fail\|none`: the receiving server's own verdict, DMARC first; `none` when it gave none, as for internal mail)`, url` |
 | event | `id, subject, start, end, allDay, organizer{name,email}, attendees[{name,email,response}], location, online{joinUrl}, response, cancelled, url` |
 | chat | `id, kind` (`oneOnOne\|group\|meeting`)`, topic, members[{name,email}], last{at,from,text≤200}, url` |
 | chat message | `id, at, from, text, files[]` |

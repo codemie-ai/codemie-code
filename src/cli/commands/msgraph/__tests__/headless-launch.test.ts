@@ -11,6 +11,11 @@ import { AgentCLI } from '@/agents/core/AgentCLI.js';
 import type { AgentAdapter } from '@/agents/core/types.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { ProviderRegistry } from '@/providers/core/registry.js';
+import { CodexPluginMetadata } from '@/agents/plugins/codex/codex.plugin.js';
+import { CodexAcpPluginMetadata } from '@/agents/plugins/codex/codex-acp.plugin.js';
+import { OpenCodePluginMetadata } from '@/agents/plugins/opencode/opencode.plugin.js';
+import { OpenCodeAcpPluginMetadata } from '@/agents/plugins/opencode/opencode-acp.plugin.js';
+import { CodeMieCodePluginMetadata } from '@/agents/plugins/codemie-code.plugin.js';
 
 describe('isMsgraphHeadlessLaunch', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -39,6 +44,13 @@ describe('isMsgraphHeadlessLaunch', () => {
     expect(isMsgraphHeadlessLaunch({}, ['review -p code'])).toBe(false);
   });
 
+  it("is true for the agent's own batch subcommand, wherever it stands, and only for that agent's", () => {
+    expect(isMsgraphHeadlessLaunch({}, ['exec', 'fix the build'], ['exec', 'e'])).toBe(true);
+    expect(isMsgraphHeadlessLaunch({}, ['--model', 'm', 'run', 'summarise'], ['run'])).toBe(true);
+    expect(isMsgraphHeadlessLaunch({}, ['exec', 'fix the build'])).toBe(false);
+    expect(isMsgraphHeadlessLaunch({}, ['run the tests'], ['run'])).toBe(false);
+  });
+
   it('is false for a plain launch, and for CODEMIE_NO_PROMPTS other than 1', () => {
     vi.stubEnv('CODEMIE_NO_PROMPTS', '0');
     expect(isMsgraphHeadlessLaunch({})).toBe(false);
@@ -48,7 +60,7 @@ describe('isMsgraphHeadlessLaunch', () => {
 
 type HandleRun = (args: string[], options: Record<string, unknown>) => Promise<void>;
 
-function adapter(run: AgentAdapter['run']): AgentAdapter {
+function adapter(run: AgentAdapter['run'], batchSubcommands?: readonly string[]): AgentAdapter {
   return {
     name: 'test-agent',
     displayName: 'test-agent',
@@ -61,6 +73,7 @@ function adapter(run: AgentAdapter['run']): AgentAdapter {
       cliCommand: 'test-agent',
       envMapping: {},
       supportedProviders: [],
+      batchSubcommands,
     },
     install: async () => {},
     uninstall: async () => {},
@@ -103,13 +116,13 @@ describe('AgentCLI.handleRun - msgraph headless variable', () => {
     vi.unstubAllEnvs();
   });
 
-  async function launch(options: Record<string, unknown>): Promise<Record<string, string>> {
-    const cli = new AgentCLI(adapter(run)) as unknown as {
+  async function launch(options: Record<string, unknown>, args: string[] = [], batchSubcommands?: readonly string[]): Promise<Record<string, string>> {
+    const cli = new AgentCLI(adapter(run, batchSubcommands)) as unknown as {
       handleRun: HandleRun;
       validateCompatibility: (config: unknown) => boolean;
     };
     vi.spyOn(cli, 'validateCompatibility').mockReturnValue(true);
-    await cli.handleRun([], options);
+    await cli.handleRun(args, options);
     return run.mock.calls.at(-1)?.[1] as Record<string, string>;
   }
 
@@ -124,6 +137,19 @@ describe('AgentCLI.handleRun - msgraph headless variable', () => {
   it('sets it for CODEMIE_NO_PROMPTS=1', async () => {
     vi.stubEnv('CODEMIE_NO_PROMPTS', '1');
     expect((await launch({}))[MSGRAPH_HEADLESS_ENV]).toBe('1');
+  });
+
+  it("sets it for the agent's batch subcommand, as codemie-codex exec", async () => {
+    expect((await launch({}, ['exec', 'fix the build'], ['exec', 'e']))[MSGRAPH_HEADLESS_ENV]).toBe('1');
+    expect(await launch({}, ['fix the build'], ['exec', 'e'])).not.toHaveProperty(MSGRAPH_HEADLESS_ENV);
+  });
+
+  it('declares the batch subcommands of Codex and OpenCode, and none for their editor (ACP) variants', () => {
+    expect(CodexPluginMetadata.batchSubcommands).toEqual(['exec', 'e']);
+    expect(OpenCodePluginMetadata.batchSubcommands).toEqual(['run']);
+    expect(CodeMieCodePluginMetadata.batchSubcommands).toEqual(['run']);
+    expect(CodexAcpPluginMetadata.batchSubcommands).toBeUndefined();
+    expect(OpenCodeAcpPluginMetadata.batchSubcommands).toBeUndefined();
   });
 
   it('does not set it for a launch that is only auto-silent (no TTY, ACP)', async () => {

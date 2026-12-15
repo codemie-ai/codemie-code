@@ -79,6 +79,14 @@ describe('mail read group', () => {
     },
   };
 
+  it('says in text mode when a thread was cut at its 500-message cap', async () => {
+    const many = Array.from({ length: 501 }, (_v, i) => message(`m${i}`, new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(), `Note ${i}`));
+    const cut = await run(['read', 'm2', '--thread'], { ...thread, '/me/messages': { value: many } });
+    expect(cut.out).toMatch(/more than 500 messages; only the first 500 are shown\)\n$/);
+    const whole = await run(['read', 'm2', '--thread'], thread);
+    expect(whole.out).not.toMatch(/only the first/);
+  });
+
   it('reads a thread oldest first with new text only and the auth verdict (AC11)', async () => {
     const sink = await run(['read', 'm2', '--thread', '--json'], thread);
     const items = (JSON.parse(sink.out) as { items: Array<Record<string, unknown>> }).items;
@@ -179,5 +187,10 @@ describe('authVerdict', () => {
   });
   it('reports fail when the receiver recorded a failure', () => {
     expect(authVerdict([{ name: 'authentication-results', value: 'mx.microsoft.com 1; dmarc=fail; spf=pass' }])).toBe('fail');
+    expect(authVerdict([{ name: 'authentication-results', value: 'mx.microsoft.com 1; spf=fail; dkim=pass' }])).toBe('fail');
+  });
+  it("follows the receiver's DMARC verdict over a failed SPF, as for forwarded mail", () => {
+    expect(authVerdict([{ name: 'authentication-results', value: 'mx.microsoft.com 1; spf=fail; dkim=pass; dmarc=pass action=none' }])).toBe('pass');
+    expect(authVerdict([{ name: 'authentication-results', value: 'mx.microsoft.com 1; spf=pass; dkim=pass; dmarc=fail action=quarantine' }])).toBe('fail');
   });
 });

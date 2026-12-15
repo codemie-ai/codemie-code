@@ -65,8 +65,11 @@ export function authVerdict(headers: readonly InternetHeader[] | undefined): Aut
   const id = head.trim().split(/\s+/)[0] ?? '';
   if (!id || id.includes('=') || !isReceiverAuthservId(id)) return 'none';
   const result = (method: string): string | undefined => new RegExp(`(?:^|[\\s;])${method}=(\\w+)`, 'i').exec(top.value ?? '')?.[1]?.toLowerCase();
-  if (['dmarc', 'dkim', 'spf'].some((m) => result(m) === 'fail')) return 'fail';
-  return result('dmarc') === 'pass' ? 'pass' : 'none';
+  // The receiver's DMARC verdict decides when it gave one: DMARC passes on an aligned DKIM signature even where
+  // SPF fails, as it does for forwarded mail.
+  const dmarc = result('dmarc');
+  if (dmarc === 'pass' || dmarc === 'fail') return dmarc;
+  return ['dkim', 'spf'].some((m) => result(m) === 'fail') ? 'fail' : 'none';
 }
 
 interface Address {
@@ -236,7 +239,10 @@ function addRead(mail: Command, deps: MailGroupDeps, sink: OutputSink): void {
         const ordered = [...result.items].sort((a, b) => Date.parse(a.receivedDateTime ?? '') - Date.parse(b.receivedDateTime ?? ''));
         const shaped = ordered.map((m) => shapeMail(m, full, true));
         if (raw.json) writeJson(sink, { items: shaped.map((m) => pickFields(m, fields)), ...(result.more ? { truncated: true } : {}) });
-        else sink.writeOut(`${shaped.map(mailText).join('\n\n----\n\n')}\n`);
+        else {
+          sink.writeOut(`${shaped.map(mailText).join('\n\n----\n\n')}\n`);
+          if (result.more) sink.writeOut(`(the thread has more than ${THREAD_CAP} messages; only the first ${THREAD_CAP} are shown)\n`);
+        }
       }, sink)
     );
 }

@@ -11,6 +11,7 @@ import type { MsgraphEnv } from '../env.js';
 import { type MsgraphError, invalidInput, notSignedIn } from '../errors.js';
 import { startLoopback, type SignalSource } from './loopback.js';
 import { SCOPE_STRING, decodeJwtPayload } from './scopes.js';
+import { MAX_TRIES, retryAfterMs } from '../graph/send.js';
 import { defaultCachePath, readTokenCache, writeTokenCache, type CacheLookup, type TokenCache } from './token-store.js';
 
 const LOGIN_HOST = 'https://login.microsoftonline.com';
@@ -30,6 +31,8 @@ export interface LoginDeps {
   /** Reads the cache for a client id; defaults to the file at `cachePath`. */
   readCache?: (clientId: string) => Promise<CacheLookup>;
   retryDelayMs?: number;
+  /** Waits out a throttled token request; defaults to a timer. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface LoginOptions {
@@ -80,7 +83,7 @@ function tenantMatches(tenant: string, accessToken: string): boolean {
 const GRAPH_AUDIENCES = new Set(['00000003-0000-0000-c000-000000000000', 'https://graph.microsoft.com', 'https://graph.microsoft.com/']);
 
 /** Whether a token was issued for the real Microsoft Graph (its audience), as opposed to a test fixture's token. */
-function isGraphIssuedToken(accessToken: string): boolean {
+export function isGraphIssuedToken(accessToken: string): boolean {
   const aud = decodeJwtPayload(accessToken)?.aud;
   return typeof aud === 'string' && GRAPH_AUDIENCES.has(aud.toLowerCase());
 }
@@ -94,15 +97,21 @@ async function postToken(
 ): Promise<TokenResponse> {
   if (!env.loginAllowed) throw invalidInput('Sign-in is not available while CODEMIE_MSGRAPH_TEST_GRAPH is set.');
   let response: Response;
-  try {
-    response = await (deps.fetch ?? fetch)(tokenUrl(env), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-      body: new URLSearchParams(body).toString(),
-      signal: AbortSignal.timeout(env.requestTimeoutMs),
-    });
-  } catch (error) {
-    throw notSignedIn(`The sign-in service could not be reached (${(error as Error).name || 'network error'}).`);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      response = await (deps.fetch ?? fetch)(tokenUrl(env), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams(body).toString(),
+        signal: AbortSignal.timeout(env.requestTimeoutMs),
+      });
+    } catch (error) {
+      throw notSignedIn(`The sign-in service could not be reached (${(error as Error).name || 'network error'}).`);
+    }
+    // A throttled request was not processed, so it is sent again after the wait Retry-After asks for (AC23).
+    if (response.status !== 429 || attempt >= MAX_TRIES) break;
+    const wait = retryAfterMs(response.headers.get('retry-after'), attempt - 1, (deps.now ?? Date.now)());
+    await (deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(wait);
   }
   let parsed: TokenResponse = {};
   try {

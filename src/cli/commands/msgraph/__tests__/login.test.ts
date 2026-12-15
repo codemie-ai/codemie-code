@@ -191,6 +191,26 @@ describe('msgraph sign-in', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('waits out a throttled token request (429, Retry-After) and tries again, at most 3 times', async () => {
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, expires_at: NOW_S + 59 }));
+      const throttled = (): Response => new Response('{}', { status: 429, headers: { 'retry-after': '3' } });
+      const waits: number[] = [];
+      const withSleep = { ...deps, sleep: async (ms: number) => void waits.push(ms) };
+      // No prompt: a refresh that keeps failing must not fall back to the browser sign-in.
+      const quiet = resolveMsgraphEnv({}, false);
+      fetchMock.mockResolvedValueOnce(throttled()).mockResolvedValueOnce(jsonResponse(200, { access_token: 'fresh', expires_in: 3600 }));
+      expect(await createTokenProvider(quiet, withSleep).getToken()).toBe('fresh');
+      expect(waits).toEqual([3000]);
+
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, expires_at: NOW_S + 59 }));
+      fetchMock.mockReset();
+      waits.length = 0;
+      fetchMock.mockImplementation(async () => throttled());
+      await expect(createTokenProvider(quiet, withSleep).getToken()).rejects.toMatchObject({ code: 'not_signed_in' });
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(waits).toEqual([3000, 3000, 3000]);
+    });
+
     it('refreshes under 60 s and rewrites a legacy cache with client_id', async () => {
       await writeFile(cachePath, JSON.stringify({ ...legacyExpired, expires_at: NOW_S + 59 }));
       fetchMock.mockResolvedValue(jsonResponse(200, { access_token: 'fresh', refresh_token: 'rotated', expires_in: 3600 }));

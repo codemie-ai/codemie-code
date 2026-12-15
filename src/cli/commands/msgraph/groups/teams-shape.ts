@@ -142,12 +142,18 @@ registerShaper('channel post', {
       from: sender(message.from),
       subject: message.subject ?? null,
       text: textOf(message),
-      replies: message.replies ? message.replies.filter(isLive).map((r) => ({ at: atOf(r.createdDateTime), from: sender(r.from), text: textOf(r) })) : null,
+      replies: message.replies
+        ? message.replies
+            .filter(isLive)
+            .sort((a, b) => Date.parse(a.createdDateTime ?? '') - Date.parse(b.createdDateTime ?? ''))
+            .map((r) => ({ at: atOf(r.createdDateTime), from: sender(r.from), text: textOf(r) }))
+        : null,
     };
   },
+  // With --replies each post is followed by its replies, oldest first, indented under it.
   line(item) {
-    const replies = Array.isArray(item.replies) ? ` (${item.replies.length} replies)` : '';
-    return `${messageLine(item)}${replies}  [${String(item.id)}]`;
+    const replies = Array.isArray(item.replies) ? (item.replies as Shaped[]) : [];
+    return [`${messageLine(item)}  [${String(item.id)}]`, ...replies.map((reply) => `    └─ ${messageLine(reply)}`)].join('\n');
   },
 });
 

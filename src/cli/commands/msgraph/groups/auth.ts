@@ -3,12 +3,13 @@
  * Graph token to be valid: they read, write or remove the shared token cache directly.
  */
 
+import { readFile } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { decodeJwtPayload, grantedScopes } from '../auth/scopes.js';
 import { clearTokenCache, defaultCachePath, readTokenCache, type CacheLookup } from '../auth/token-store.js';
-import { createTokenProvider, performLogin, type LoginDeps } from '../auth/login.js';
+import { createTokenProvider, isGraphIssuedToken, performLogin, type LoginDeps } from '../auth/login.js';
 import { getMsgraphEnv, type MsgraphEnv } from '../env.js';
-import { notSignedIn } from '../errors.js';
+import { invalidInput, notSignedIn } from '../errors.js';
 import { processSink, runAction, writeJson, type OutputSink } from '../output.js';
 
 /** What a test replaces; production passes none. */
@@ -32,6 +33,24 @@ function describeMissing(lookup: Extract<CacheLookup, { ok: false }>): string {
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
+}
+
+/**
+ * Under the fake-Graph switch, logout removes only a test fixture's sign-in. The cache file is shared with the
+ * `msgraph` skill, so a real Microsoft sign-in, or one it cannot tell apart from one (an opaque token), stays.
+ */
+async function refuseRealLogoutUnderFake(env: MsgraphEnv, path: string): Promise<void> {
+  if (env.loginAllowed) return;
+  let token: unknown;
+  try {
+    token = (JSON.parse(await readFile(path, 'utf8')) as { access_token?: unknown }).access_token;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+  }
+  const fixture = typeof token === 'string' && decodeJwtPayload(token) !== null && !isGraphIssuedToken(token);
+  if (!fixture) {
+    throw invalidInput('The saved sign-in is a real Microsoft sign-in, which logout leaves alone while CODEMIE_MSGRAPH_TEST_GRAPH is set.', 'Unset CODEMIE_MSGRAPH_TEST_GRAPH to sign out.');
+  }
 }
 
 /** A JWT time claim (seconds since the epoch) as an ISO instant, or null. */
@@ -68,7 +87,9 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
     .option('--json', 'Print the stable JSON shape')
     .action(async (flags: { json?: boolean }) =>
       runAction(flags.json === true, async () => {
-        await clearTokenCache({ path: deps.login?.cachePath ?? defaultCachePath() });
+        const path = deps.login?.cachePath ?? defaultCachePath();
+        await refuseRealLogoutUnderFake(envOf(), path);
+        await clearTokenCache({ path });
         if (flags.json) writeJson(sink, { status: 'signed_out' });
         else sink.writeOut('Signed out.\n');
       }, sink)

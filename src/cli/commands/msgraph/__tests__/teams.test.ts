@@ -225,6 +225,8 @@ describe('teams group', () => {
     expect(doc.items.map((i) => i.id)).toEqual(['new']);
     expect(doc.items[0].files).toEqual(['a.pdf']);
     expect(calls[0].search).toContain('%24top=30');
+    // Ordered by creation, so a message edited today but written earlier cannot end the window early.
+    expect(decodeURIComponent(calls[0].search).replaceAll('+', ' ')).toContain('$orderby=createdDateTime desc');
 
     calls.length = 0;
     await run(['channel', 'team-1', 'ch-1', '--replies'], () => ({ json: { value: [] } }));
@@ -265,6 +267,48 @@ describe('teams group', () => {
       },
     }));
     expect((JSON.parse(sink.out) as { items: Array<{ id: string }> }).items.map((i) => i.id)).toEqual(['live']);
+  });
+
+  it('channel --days keeps the next page: posts are not ordered by creation, so an old one ends nothing', async () => {
+    const recent = new Date(Date.now() - 3_600_000).toISOString();
+    const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const page = { value: [{ id: 'old', createdDateTime: old, body: { content: 'o' } }, { id: 'new', createdDateTime: recent, body: { content: 'n' } }], '@odata.nextLink': `${env.graphV1}/teams/team-1/channels/ch-1/messages?$skiptoken=p2` };
+    const sink = await run(['channel', 'team-1', 'ch-1', '--days', '2', '--limit', '2', '--json'], () => ({ json: page }));
+    const doc = JSON.parse(sink.out) as { items: Array<Record<string, unknown>>; next?: string };
+    expect(doc.items.map((i) => i.id)).toEqual(['new']);
+    expect(doc.next).toBeTruthy();
+  });
+
+  it('channel --replies prints each reply under its post, oldest first', async () => {
+    const post = {
+      id: 'p1',
+      createdDateTime: '2026-12-10T09:00:00Z',
+      from: { user: { displayName: 'Ann' } },
+      body: { content: 'Plan?' },
+      replies: [
+        { id: 'r2', createdDateTime: '2026-12-10T11:00:00Z', from: { user: { displayName: 'Cid' } }, body: { content: 'Second' } },
+        { id: 'r1', createdDateTime: '2026-12-10T10:00:00Z', from: { user: { displayName: 'Bob' } }, body: { content: 'First' } },
+        { id: 'r0', createdDateTime: '2026-12-10T10:30:00Z', deletedDateTime: '2026-12-10T10:31:00Z', body: { content: '' } },
+      ],
+    };
+    const sink = await run(['channel', 'team-1', 'ch-1', '--replies'], () => ({ json: { value: [post] } }));
+    const lines = sink.out.split('\n').filter(Boolean);
+    expect(lines[0]).toMatch(/Ann: Plan\?/);
+    expect(lines[1]).toMatch(/^ {4}└─ .*Bob: First$/);
+    expect(lines[2]).toMatch(/^ {4}└─ .*Cid: Second$/);
+    expect(lines).toHaveLength(3);
+  });
+
+  it('list names both scopes when the token carries neither, and does not fall back without Group.Read.All', async () => {
+    const neither = await run(['list'], () => ({ json: { value: [] } }), 'Chat.Read');
+    expect(process.exitCode).toBe(2);
+    expect(neither.err).toContain('Team.ReadBasic.All or Group.Read.All');
+    expect(calls).toHaveLength(0);
+
+    process.exitCode = undefined;
+    await run(['list'], (c) => (c.path.endsWith('/me/joinedTeams') ? { status: 403 } : { json: { value: [] } }), 'Team.ReadBasic.All');
+    expect(process.exitCode).toBe(1);
+    expect(calls.map((c) => c.path)).toEqual(['/v1.0/me/joinedTeams']);
   });
 
   it('list <team> names Group.Read.All when the token lacks it, before any request', async () => {

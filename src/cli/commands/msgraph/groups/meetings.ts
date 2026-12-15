@@ -5,7 +5,7 @@
  * who organised it (and when that is someone outside your organisation).
  */
 
-import { stat } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { decodeJwtPayload, type ScopeNeed } from '../auth/scopes.js';
 import { MsgraphError, graphStatus, invalidInput } from '../errors.js';
@@ -13,7 +13,7 @@ import { buildTarget, encodeSegment, odataString } from '../graph/target.js';
 import { addOutputFlags, declareCommand, emitList, fmtZoned, processSink, registerShaper, resolveListFlags, runAction, toUtcIso, writeJson, type OutputSink, type Shaped } from '../output.js';
 import { authorise, createRuntime, type GroupDeps, type Runtime } from '../runtime.js';
 import { DAY_MS, parseDay } from '../time.js';
-import { writeLocalFile } from '../write.js';
+import { resolveOutPath, writeLocalFile } from '../write.js';
 
 export type MeetingsGroupDeps = GroupDeps;
 
@@ -128,11 +128,13 @@ function transcriptCommand(parent: Command, deps: MeetingsGroupDeps, sink: Outpu
     .option('--vtt', 'WebVTT instead of plain text')
     .option('--out <file>', 'Write the transcript to this file instead of printing it')
     .option('--force', 'With --out, overwrite an existing file')
-    .option('--json', 'Report an error as a JSON document on stdout')
+    .option('--json', 'Print the stable JSON shape')
     .action(async (ref: string, flags: { vtt?: boolean; out?: string; force?: boolean; json?: boolean }) =>
       runAction(flags.json === true, async () => {
-        if (flags.out !== undefined && !flags.force) {
-          const exists = await stat(flags.out).then(() => true, () => false);
+        // The destination is checked before any request: inside the working directory, and new unless --force.
+        const target = flags.out !== undefined ? await resolveOutPath(flags.out) : undefined;
+        if (target !== undefined && !flags.force) {
+          const exists = await lstat(target).then(() => true, () => false);
           if (exists) throw invalidInput(`"${flags.out}" already exists; use --force to overwrite it.`);
         }
         const rt = createRuntime(deps);
@@ -151,12 +153,15 @@ function transcriptCommand(parent: Command, deps: MeetingsGroupDeps, sink: Outpu
         const newest = [...(list.value ?? [])].filter((t) => t.id).sort((a, b) => Date.parse(b.createdDateTime ?? '') - Date.parse(a.createdDateTime ?? ''))[0];
         if (!newest?.id) throw new MsgraphError('graph_error', 'This meeting has no transcript (it may not have been recorded, or it is still being processed).');
         const text = await rt.client.getText(buildTarget(rt.env, `${base}/${encodeSegment(newest.id)}/content`), flags.vtt ? 'text/vtt' : 'text/plain');
-        if (flags.out !== undefined) {
-          await writeLocalFile(flags.out, text, { force: flags.force });
-          sink.writeOut(`Transcript saved to ${flags.out}\n`);
+        const about = { meeting: meetingId, transcript: newest.id, created_at: toUtcIso(newest.createdDateTime) ?? null, format: flags.vtt ? 'vtt' : 'text' };
+        if (target !== undefined) {
+          await writeLocalFile(target, text, { force: flags.force });
+          if (flags.json) writeJson(sink, { ...about, saved_to: target, bytes: Buffer.byteLength(text) });
+          else sink.writeOut(`Transcript saved to ${target}\n`);
           return;
         }
-        sink.writeOut(text.endsWith('\n') ? text : `${text}\n`);
+        if (flags.json) writeJson(sink, { ...about, text });
+        else sink.writeOut(text.endsWith('\n') ? text : `${text}\n`);
       }, sink)
     );
 }

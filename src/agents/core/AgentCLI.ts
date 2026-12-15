@@ -472,9 +472,10 @@ export class AgentCLI {
       finalizeLaunchIdentity(launchIdentity, providerEnv);
       providerEnv.CODEMIE_CLI_VERSION = this.version;
 
-      // Runs nobody can answer (--task, --silent, CODEMIE_NO_PROMPTS=1, the agent's -p print mode) refuse msgraph
-      // `--yes` writes. A value the user already set, 0 included, is inherited, so nothing is assigned over it (AC30).
-      if (isMsgraphHeadlessLaunch(options, args) && !process.env[MSGRAPH_HEADLESS_ENV]) {
+      // Runs nobody can answer (--task, --silent, CODEMIE_NO_PROMPTS=1, the agent's -p print mode or its batch
+      // subcommand) refuse msgraph `--yes` writes. A value the user already set, 0 included, is inherited, so
+      // nothing is assigned over it (AC30).
+      if (isMsgraphHeadlessLaunch(options, args, this.adapter.metadata?.batchSubcommands) && !process.env[MSGRAPH_HEADLESS_ENV]) {
         providerEnv[MSGRAPH_HEADLESS_ENV] = '1';
       }
 

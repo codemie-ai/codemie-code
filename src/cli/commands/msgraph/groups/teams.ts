@@ -24,6 +24,7 @@ import {
   type ListFlags,
   type OutputSink,
 } from '../output.js';
+import { grantedScopes } from '../auth/scopes.js';
 import { authorise, createRuntime, type GroupDeps, type Runtime } from '../runtime.js';
 import { DAY_MS, parseDays } from '../time.js';
 import { collect, parseRecipients, resolveBody, runWrite, type ResolvedBody } from '../write.js';
@@ -48,12 +49,23 @@ const CHAT_PAGE = 50;
 const SELF_CHAT = '48:notes';
 const CHAT_SELECT = 'id,topic,chatType,lastUpdatedDateTime,webUrl';
 const CHAT_EXPAND = 'members,lastMessagePreview';
-/** Keep the messages created within the last `days` days; the page is newest first, so a shorter page ends the result. */
+/**
+ * Keep the messages created within the last `days` days. `cut` (an older message was dropped) ends the result only
+ * where the list is ordered by creation time, newest first.
+ */
 function withinDays<T extends { createdDateTime?: string }>(items: T[], days: number | undefined): { items: T[]; cut: boolean } {
   if (days === undefined) return { items, cut: false };
   const since = Date.now() - days * DAY_MS;
   const kept = items.filter((m) => Date.parse(m.createdDateTime ?? '') >= since);
   return { items: kept, cut: kept.length < items.length };
+}
+
+/** Whether the token carries every scope of `needs` (a token that lists none is not judged here). */
+function carries(token: string, needs: readonly string[]): boolean {
+  const scopes = grantedScopes(token);
+  if (!scopes) return true;
+  const granted = new Set(scopes.map((scope) => scope.toLowerCase()));
+  return needs.every((need) => granted.has(need.toLowerCase()));
 }
 
 function pageSize(flags: ListFlags): string {
@@ -160,8 +172,9 @@ function addRead(teams: Command, deps: TeamsGroupDeps, sink: OutputSink): void {
         const days = parseDays(raw.days);
         const rt = createRuntime(deps);
         await authorise(rt, CHAT_READ);
-        // Graph answers 400 when $select is used on chat messages: only $top is sent.
-        const first = (): URL => buildTarget(rt.env, `/me/chats/${encodeSegment(chat)}/messages`, { $top: pageSize(flags) });
+        // Graph answers 400 when $select is used on chat messages. Its default order is by last change, so an old
+        // message edited today would come first: ordered by creation, an older message ends the --days window.
+        const first = (): URL => buildTarget(rt.env, `/me/chats/${encodeSegment(chat)}/messages`, { $top: pageSize(flags), $orderby: 'createdDateTime desc' });
         const result = await rt.client.page<RawMessage>(resolveListTarget(rt.env, 'teams read', flags.page, first), { limit: flags.limit });
         const recent = withinDays(result.items.filter(isLive), days);
         const more = recent.cut ? false : result.more;
@@ -235,8 +248,9 @@ function addList(teams: Command, deps: TeamsGroupDeps, sink: OutputSink): void {
         const command = team === undefined ? 'teams list' : 'teams list channels';
         const flags = resolveListFlags(command, raw);
         const rt = createRuntime(deps);
-        // Channels of a team are read with Group.Read.All, so a token without it exits 2 naming the scope.
-        await authorise(rt, team !== undefined ? GROUP_READ : []);
+        // Channels of a team are read with Group.Read.All; your teams with Team.ReadBasic.All, or Group.Read.All
+        // through /me/memberOf. A token without the scope exits 2 naming it.
+        const token = await authorise(rt, team !== undefined ? GROUP_READ : [['Team.ReadBasic.All', 'Group.Read.All']]);
         if (team !== undefined) {
           const first = (): URL => buildTarget(rt.env, `/teams/${encodeSegment(team)}/channels`, { $select: 'id,displayName,description' });
           const result = await rt.client.page<RawTeam>(resolveListTarget(rt.env, command, flags.page, first), { limit: flags.limit });
@@ -247,7 +261,7 @@ function addList(teams: Command, deps: TeamsGroupDeps, sink: OutputSink): void {
         try {
           items = (await rt.client.page<RawTeam>(buildTarget(rt.env, '/me/joinedTeams', { $select: 'id,displayName,description' }), { limit: 5000 })).items;
         } catch (error) {
-          if (graphStatus(error) !== 403) throw error;
+          if (graphStatus(error) !== 403 || !carries(token, ['Group.Read.All'])) throw error;
           // /me/joinedTeams needs Team.ReadBasic.All; /me/memberOf (Group.Read.All) lists every group, so keep the teams.
           const all = await rt.client.page<RawTeam>(buildTarget(rt.env, '/me/memberOf', { $select: 'id,displayName,description,resourceProvisioningOptions', $top: '999' }), { limit: 50_000 });
           items = all.items.filter((g) => Array.isArray(g.resourceProvisioningOptions) && g.resourceProvisioningOptions.includes('Team'));
@@ -270,9 +284,9 @@ function addChannel(teams: Command, deps: TeamsGroupDeps, sink: OutputSink): voi
         await authorise(rt, CHANNEL_READ);
         const first = (): URL => buildTarget(rt.env, `/teams/${encodeSegment(team)}/channels/${encodeSegment(channel)}/messages`, { $top: pageSize(flags), ...(raw.replies ? { $expand: 'replies' } : {}) });
         const result = await rt.client.page<RawMessage>(resolveListTarget(rt.env, 'teams channel', flags.page, first), { limit: flags.limit });
+        // Channel posts cannot be ordered by creation time, so --days filters each page and the next page stays open.
         const recent = withinDays(result.items.filter(isLive), days);
-        const more = recent.cut ? false : result.more;
-        emitList({ command: 'teams channel', items: [...recent.items].reverse(), flags, nextToken: result.nextLink && !recent.cut ? pageTokenFor('teams channel', result.nextLink) : undefined, more }, sink);
+        emitList({ command: 'teams channel', items: [...recent.items].reverse(), flags, nextToken: result.nextLink ? pageTokenFor('teams channel', result.nextLink) : undefined, more: result.more }, sink);
       }, sink)
     );
 }

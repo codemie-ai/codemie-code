@@ -3,7 +3,7 @@
  * @group unit
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -90,6 +90,25 @@ describe('auth and me groups', () => {
       amr: ['pwd', 'mfa'],
       scopes: ['User.Read', 'Mail.Read'],
     });
+  });
+
+  it('auth logout under the fake-Graph switch leaves a real Microsoft sign-in, and removes a fixture one', async () => {
+    const fake = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TEST_GRAPH: 'http://127.0.0.1:9' }, false);
+    for (const [accessToken, kept] of [
+      [makeJwt({ aud: '00000003-0000-0000-c000-000000000000' }), true],
+      ['opaque-token', true],
+      [makeJwt({ upn: 'a@b.example' }), false],
+    ] as const) {
+      process.exitCode = undefined;
+      writeFileSync(cachePath, JSON.stringify({ access_token: accessToken, refresh_token: 'r', expires_at: 1, username: 'a@b.example' }));
+      const program = new Command().exitOverride();
+      const sink = makeSink();
+      registerAuthGroup(program.command('msgraph'), { env: fake, sink, login: { cachePath } });
+      await program.parseAsync(['msgraph', 'auth', 'logout'], { from: 'user' });
+      expect(existsSync(cachePath)).toBe(kept);
+      expect(process.exitCode).toBe(kept ? 1 : undefined);
+      if (kept) expect(sink.err).toMatch(/real Microsoft sign-in/);
+    }
   });
 
   it('auth logout --json reports the result as JSON', async () => {

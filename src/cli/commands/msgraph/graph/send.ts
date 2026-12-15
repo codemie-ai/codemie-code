@@ -77,7 +77,7 @@ export interface GraphClientDeps {
 }
 
 /** One first attempt plus three retries (AC23). */
-const MAX_TRIES = 4;
+export const MAX_TRIES = 4;
 const MAX_RETRY_AFTER_MS = 60_000;
 const DEFAULT_WAITS_MS: readonly number[] = [2000, 4000];
 const DEFAULT_MAX_PAGES = 100;

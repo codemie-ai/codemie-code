@@ -5,11 +5,11 @@
  * @group unit
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveMsgraphEnv } from '../env.js';
 import type { OutputSink } from '../output.js';
 import { registerMeetingsGroup } from '../groups/meetings.js';
@@ -40,9 +40,12 @@ describe('meetings and people groups', () => {
   beforeEach(async () => {
     calls = [];
     process.exitCode = undefined;
-    dir = await mkdtemp(join(tmpdir(), 'msgraph-meet-'));
+    dir = await realpath(await mkdtemp(join(tmpdir(), 'msgraph-meet-')));
+    // `--out` must stay inside the working directory: the temp folder plays it.
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     process.exitCode = undefined;
     await rm(dir, { recursive: true, force: true });
   });
@@ -118,6 +121,44 @@ describe('meetings and people groups', () => {
       process.exitCode = undefined;
       await run('meetings', ['transcript', JOIN, '--out', file, '--force'], transcriptRoutes);
       expect(await readFile(file, 'utf8')).toBe('Ann: hello\nBob: hi');
+    });
+
+    it('refuses an --out path outside the working directory before any request', async () => {
+      const outside = await realpath(await mkdtemp(join(tmpdir(), 'msgraph-outside-')));
+      try {
+        for (const out of [join(outside, 't.txt'), '../t.txt']) {
+          process.exitCode = undefined;
+          calls.length = 0;
+          const sink = await run('meetings', ['transcript', JOIN, '--out', out, '--force'], transcriptRoutes);
+          expect(process.exitCode).toBe(1);
+          expect(sink.err).toMatch(/outside the working directory/);
+          expect(calls).toHaveLength(0);
+        }
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('with --force replaces a link at the --out path instead of writing through it', async () => {
+      const outside = await realpath(await mkdtemp(join(tmpdir(), 'msgraph-outside-')));
+      try {
+        const victim = join(outside, 'victim.txt');
+        await writeFile(victim, 'untouched');
+        await symlink(victim, join(dir, 'link.txt'));
+        await run('meetings', ['transcript', JOIN, '--out', 'link.txt', '--force'], transcriptRoutes);
+        expect(await readFile(victim, 'utf8')).toBe('untouched');
+        expect((await lstat(join(dir, 'link.txt'))).isSymbolicLink()).toBe(false);
+        expect(await readFile(join(dir, 'link.txt'), 'utf8')).toBe('Ann: hello\nBob: hi');
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('prints a JSON document with --json, printed or saved', async () => {
+      const printed = await run('meetings', ['transcript', JOIN, '--json'], transcriptRoutes);
+      expect(JSON.parse(printed.out)).toEqual({ meeting: 'mid1', transcript: 't1', created_at: '2026-12-02T10:00:00.000Z', format: 'text', text: 'Ann: hello\nBob: hi' });
+      const saved = await run('meetings', ['transcript', JOIN, '--json', '--vtt', '--out', 't.vtt'], transcriptRoutes);
+      expect(JSON.parse(saved.out)).toEqual({ meeting: 'mid1', transcript: 't1', created_at: '2026-12-02T10:00:00.000Z', format: 'vtt', saved_to: join(dir, 't.vtt'), bytes: 18 });
     });
 
     it('explains that only the organiser gets the transcript when a join link matches none of your meetings', async () => {
