@@ -3,6 +3,7 @@ import { initMsgraphEnv } from './env.js';
 import { MsgraphError } from './errors.js';
 import { registerAuthGroup } from './groups/auth.js';
 import { registerCalendarGroup } from './groups/calendar.js';
+import { registerDriveGroup } from './groups/drive.js';
 import { registerGraphGroup } from './groups/graph.js';
 import { registerMailGroup } from './groups/mail.js';
 import { registerMeGroup } from './groups/me.js';
@@ -38,6 +39,7 @@ export function createMsgraphCommand(): Command {
   registerPeopleGroup(cmd);
   registerMeetingsGroup(cmd);
   registerTeamsGroup(cmd);
+  registerDriveGroup(cmd);
   registerSearchGroup(cmd);
   registerGraphGroup(cmd);
 
