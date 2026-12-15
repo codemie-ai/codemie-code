@@ -130,7 +130,20 @@ export class CodeMieSSO {
     }
 
     // 4. Wait for callback with timeout and abort signal
-    return this.waitForCallback(config.timeout || 120000, this.abortController!.signal);
+    const result = await this.waitForCallback(config.timeout || 120000, this.abortController!.signal);
+    if (!result.success) return result;
+
+    // The same checks as a pasted login, before anything is stored. Without an API address in the
+    // callback, parseSSOToken falls back to the signed-in address, so that is the one checked here.
+    const parsed: ParsedSSOToken = {
+      apiUrl: result.apiUrl ?? ensureApiBase(this.codeMieUrl),
+      ...(result.cookies ? { cookies: result.cookies } : {}),
+      ...(result.jwt ? { jwt: result.jwt } : {}),
+    };
+    if (!(await confirmPastedLogin(parsed, this.codeMieUrl, this.abortController!.signal))) {
+      return { success: false, error: NOT_CONFIRMED_MESSAGE };
+    }
+    return result;
   }
 
   /**

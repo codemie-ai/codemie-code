@@ -41,6 +41,11 @@ vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
   fetchCodeMieUserInfo,
 }));
 vi.mock('open', () => ({ default: (...a: unknown[]) => openMock(...a) }));
+// On Windows the browser login opens its URL with explorer.exe through spawn: never launch it from a test
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('child_process')>()),
+  spawn: vi.fn(() => ({ unref: () => undefined })),
+}));
 vi.mock('@/utils/analytics-auth-status.js', () => ({ clearAnalyticsAuthStatus: vi.fn() }));
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn() }));
 
@@ -57,11 +62,14 @@ vi.mock('../sso.paste-prompt.js', () => ({ promptForPastedToken, ABORT_MESSAGE: 
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
 import { resolveSSOAuthForUrl } from '../auth/index.js';
+import { ConfigurationError } from '@/utils/errors.js';
 
 beforeEach(() => {
   retrieveSSOCredentials.mockReset().mockResolvedValue(null);
   retrieveJWTCredentials.mockReset().mockResolvedValue(null);
   fetchCodeMieUserInfo.mockReset().mockResolvedValue({ email: 'u@test.com' });
+  // Every browser login passes the confirmation unless a test says otherwise
+  confirmPastedLogin.mockReset().mockResolvedValue(true);
 });
 
 function makeJwt(exp: number): string {
@@ -232,6 +240,66 @@ describe('CodeMieSSO.authenticate storage — JWT fallback', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('CodeMieSSO.authenticate browser login confirmation', () => {
+  const codeMieUrl = 'https://codemie.example.com';
+  const apiUrl = `${codeMieUrl}/code-assistant-api`;
+  const cookies = { _oauth2_proxy: 'x' };
+
+  beforeEach(() => {
+    storeSSOCredentials.mockReset();
+    storeJWTCredentials.mockReset();
+    confirmPastedLogin.mockReset().mockResolvedValue(true);
+  });
+
+  async function browserLoginWith(result: Record<string, unknown>) {
+    const sso = new CodeMieSSO();
+    vi.spyOn(sso as never, 'startLocalServer').mockResolvedValue(1234 as never);
+    vi.spyOn(sso as never, 'waitForCallback').mockResolvedValue(result as never);
+    return sso.authenticate({ codeMieUrl, quiet: true });
+  }
+
+  it('checks the callback login with the same confirmation as a pasted login, before storing it', async () => {
+    await browserLoginWith({ success: true, apiUrl, cookies });
+
+    expect(confirmPastedLogin).toHaveBeenCalledTimes(1);
+    expect(confirmPastedLogin.mock.calls[0][0]).toMatchObject({ apiUrl, cookies });
+    expect(confirmPastedLogin.mock.calls[0][1]).toBe(codeMieUrl);
+    expect(confirmPastedLogin.mock.invocationCallOrder[0]).toBeLessThan(storeSSOCredentials.mock.invocationCallOrder[0]);
+  });
+
+  it('stores nothing and reports the decline when the login is not confirmed', async () => {
+    confirmPastedLogin.mockResolvedValue(false);
+
+    const result = await browserLoginWith({ success: true, apiUrl, cookies });
+
+    expect(result).toMatchObject({ success: false, error: 'Login not confirmed. No credentials were stored.' });
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+    expect(storeJWTCredentials).not.toHaveBeenCalled();
+  });
+
+  it('reports a refusal from the confirmation and stores nothing', async () => {
+    confirmPastedLogin.mockRejectedValue(new ConfigurationError('The backend names a different API address for this login.'));
+
+    const result = await browserLoginWith({ success: true, apiUrl: 'https://api.other.example.org', cookies });
+
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('different API address') });
+    expect(storeSSOCredentials).not.toHaveBeenCalled();
+  });
+
+  it('checks the signed-in address when the callback names no API address', async () => {
+    await browserLoginWith({ success: true, cookies });
+
+    expect(confirmPastedLogin.mock.calls[0][0]).toMatchObject({ apiUrl });
+  });
+
+  it('asks nothing about a failed callback', async () => {
+    const result = await browserLoginWith({ success: false, error: 'Missing token parameter in OAuth callback' });
+
+    expect(confirmPastedLogin).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: false, error: 'Missing token parameter in OAuth callback' });
   });
 });
 

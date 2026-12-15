@@ -1,14 +1,17 @@
 /**
- * Tests for the account confirmation shown before a pasted headless login is stored.
+ * Tests for the confirmation shown before a login is stored, whether it was pasted or came from the
+ * browser callback. With a terminal: the API address is asked when it is not the one signed in to,
+ * then the account. Without one: only the signed-in address is accepted, and nothing is asked.
  * @group unit
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { fetchCodeMieUserInfo, withVerifiedOwner, resolveSSOAuthForUrl, prompt } = vi.hoisted(() => ({
+const { fetchCodeMieUserInfo, withVerifiedOwner, resolveSSOAuthForUrl, prompt, isNonInteractive } = vi.hoisted(() => ({
   fetchCodeMieUserInfo: vi.fn(),
   withVerifiedOwner: vi.fn(),
   resolveSSOAuthForUrl: vi.fn(),
   prompt: vi.fn(),
+  isNonInteractive: vi.fn(),
 }));
 
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
@@ -21,22 +24,29 @@ vi.mock('@/providers/core/credential-owner.js', async (importOriginal) => ({
 }));
 vi.mock('../auth/index.js', () => ({ resolveSSOAuthForUrl }));
 vi.mock('inquirer', () => ({ default: { prompt } }));
+vi.mock('@/utils/interactive.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/interactive.js')>()),
+  isNonInteractiveEnvironment: isNonInteractive,
+}));
 
 import { confirmPastedLogin } from '../sso.owner-confirm.js';
+import { ConfigurationError } from '@/utils/errors.js';
 
 const URL_TYPED = 'https://codemie.example.com';
 const parsed = { apiUrl: 'https://codemie.example.com/code-assistant-api', cookies: { _oauth2_proxy: 'x' } };
+const OTHER_ADDRESS = { ...parsed, apiUrl: 'https://api.other.example.org' };
 
 function output(): string {
   return (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0])).join('\n');
 }
 
-function question(): string {
-  return prompt.mock.calls[0][0][0].message;
+function question(index = 0): string {
+  return prompt.mock.calls[index][0][0].message;
 }
 
 describe('confirmPastedLogin', () => {
   beforeEach(() => {
+    isNonInteractive.mockReturnValue(false);
     fetchCodeMieUserInfo.mockReset().mockResolvedValue({ email: 'new@test.com' });
     withVerifiedOwner.mockReset();
     resolveSSOAuthForUrl.mockReset().mockResolvedValue(null);
@@ -77,12 +87,6 @@ describe('confirmPastedLogin', () => {
 
     expect(output()).toContain('could not be verified');
     expect(prompt).toHaveBeenCalledTimes(1);
-  });
-
-  it('warns when the API host differs from the address signed in to', async () => {
-    await confirmPastedLogin({ ...parsed, apiUrl: 'https://api.other.example.org' }, URL_TYPED);
-    expect(output()).toContain('api.other.example.org');
-    expect(output()).toContain('differs');
   });
 
   it('flags a different stored account as a replacement', async () => {
@@ -135,5 +139,87 @@ describe('confirmPastedLogin', () => {
     controller.abort();
     await expect(confirmPastedLogin(parsed, URL_TYPED, controller.signal)).rejects.toThrow('Authentication cancelled by user');
     expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('asks no API-address question when the address is the one signed in to', async () => {
+    await confirmPastedLogin(parsed, URL_TYPED);
+
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(question()).toBe('Store this login?');
+  });
+
+  describe('when the API address differs from the one signed in to', () => {
+    it('asks about the address first and defaults the answer to No', async () => {
+      await confirmPastedLogin(OTHER_ADDRESS, URL_TYPED);
+
+      expect(question(0)).toBe('Send this login to https://api.other.example.org?');
+      expect(prompt.mock.calls[0][0][0].default).toBe(false);
+      expect(output()).toContain('different API address');
+      expect(output()).toContain('https://api.other.example.org');
+    });
+
+    it('sends nothing to that address and stores nothing when declined', async () => {
+      prompt.mockResolvedValue({ confirmed: false });
+
+      await expect(confirmPastedLogin(OTHER_ADDRESS, URL_TYPED)).resolves.toBe(false);
+
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+    });
+
+    it('looks the account up at that address only after it is confirmed, then asks about the account', async () => {
+      prompt.mockResolvedValueOnce({ confirmed: true }).mockResolvedValueOnce({ confirmed: true });
+
+      await expect(confirmPastedLogin(OTHER_ADDRESS, URL_TYPED)).resolves.toBe(true);
+
+      expect(fetchCodeMieUserInfo).toHaveBeenCalledWith(
+        'https://api.other.example.org',
+        OTHER_ADDRESS.cookies,
+        expect.objectContaining({ followRedirects: false, emailOnly: true })
+      );
+      const [addressPrompt, accountPrompt] = prompt.mock.invocationCallOrder;
+      const lookup = fetchCodeMieUserInfo.mock.invocationCallOrder[0];
+      expect(addressPrompt).toBeLessThan(lookup);
+      expect(lookup).toBeLessThan(accountPrompt);
+      expect(question(1)).toBe('Store this login?');
+    });
+
+    it('maps Ctrl+C at the address question to the cancel message without any request', async () => {
+      prompt.mockRejectedValue(Object.assign(new Error('x'), { name: 'ExitPromptError' }));
+
+      await expect(confirmPastedLogin(OTHER_ADDRESS, URL_TYPED)).rejects.toThrow('Authentication cancelled by user');
+      expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('without a terminal to ask', () => {
+    beforeEach(() => {
+      isNonInteractive.mockReturnValue(true);
+    });
+
+    it('accepts the signed-in address without asking or looking the account up', async () => {
+      await expect(confirmPastedLogin(parsed, URL_TYPED)).resolves.toBe(true);
+
+      expect(prompt).not.toHaveBeenCalled();
+      expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+    });
+
+    it('refuses a different API address before any request carries the login there', async () => {
+      await expect(confirmPastedLogin(OTHER_ADDRESS, URL_TYPED)).rejects.toBeInstanceOf(ConfigurationError);
+
+      expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    it('names the refused address and says to sign in from a terminal', async () => {
+      await expect(confirmPastedLogin(OTHER_ADDRESS, URL_TYPED)).rejects.toThrow(
+        'different API address for this login (https://api.other.example.org). Sign in from a terminal to confirm it.'
+      );
+    });
+
+    it('refuses when the signed-in address does not parse, since nothing can match it', async () => {
+      await expect(confirmPastedLogin(parsed, 'not a url')).rejects.toThrow('different API address');
+      expect(fetchCodeMieUserInfo).not.toHaveBeenCalled();
+    });
   });
 });
