@@ -3464,6 +3464,52 @@ describe('proxy restart', () => {
     expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
   });
 
+  it('names the racing daemon\'s pid and port and the restore command when a daemon started during the restart could not be stopped', async () => {
+    const { ToolExecutionError } = await import('@/utils/errors.js');
+    const { daemon, spawner, command } = await setup({ running: true, state: runningState });
+    const racing = { ...runningState, pid: 6262, port: 4002 };
+    // The read under the lock: the daemon being restarted; the re-check after its stop: a daemon a hook started.
+    vi.mocked(daemon.checkStatus)
+      .mockReset()
+      .mockResolvedValueOnce({ running: true, state: runningState })
+      .mockResolvedValueOnce({ running: true, state: racing })
+      .mockResolvedValue({ running: false, state: null });
+    const { logger } = await import('@/utils/logger.js');
+    const warnSpy = vi.spyOn(logger, 'warn');
+    vi.mocked(daemon.stopDaemon)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new ToolExecutionError(
+        'proxy-daemon',
+        'the process at pid 6262 could not be confirmed as the proxy daemon (no answer), so it was not stopped; ' +
+          'if Task Manager shows it as node.exe running CodeMie, end it, else restart Windows; then run the command again'
+      ));
+
+    await expect(command.parseAsync(['restart'], { from: 'user' })).rejects.toThrow('process.exit:1');
+
+    const calls = warnSpy.mock.calls;
+    warnSpy.mockRestore();
+    const output = errorOutput().replace(/\s+/g, ' ');
+    expect(output).toContain(
+      'Proxy was stopped, but a daemon started meanwhile on port 4002 as pid 6262 could not be stopped ' +
+        '(its cause is in the CodeMie log)'
+    );
+    expect(output).toContain('If the process at pid 6262 is the CodeMie proxy');
+    expect(output).toContain('then free port 4001 and run: codemie proxy start --port 4001 --profile work');
+    expect(calls).toContainEqual([
+      '[restart] The daemon started during the restart could not be stopped',
+      expect.objectContaining({
+        pid: 6262,
+        port: 4002,
+        cause: expect.stringContaining('the process at pid 6262 could not be confirmed as the proxy daemon (no answer)'),
+      }),
+    ]);
+    expect(output.split('Tool proxy-daemon failed')).toHaveLength(2);
+    expect(output).not.toContain('run the command again');
+    expect(output).not.toContain('Nothing is running now');
+    expect(spawner.spawnDaemon).not.toHaveBeenCalled();
+    expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
+  });
+
   it('names the lost identity and the restore command when the re-spawn fails', async () => {
     const { spawner, command } = await setup({ running: true, state: runningState });
     vi.mocked(spawner.spawnDaemon).mockRejectedValue(new Error('Daemon failed to start within 5 seconds'));
