@@ -233,9 +233,10 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
  * stamp on a hook record already in the folder (native data that arrived after its hooks were moved, the spool status
  * gone with them); the folder is read only when neither of the first two answered. A folder hooks file that cannot be
  * read answers `unbound`, so the session waits in the spool for the next sweep. Then `off` when the hooks were scanned
- * (in local mode, a project bind, or a settled hold), or when the folder hooks decoded to records and no line failed to
- * decode. Otherwise nothing has decided yet: the bounded hold answers `unbound` until it settles. Caller holds the
- * session lock.
+ * (in local mode, a project bind, or a settled hold) and no folder line failed to decode, or when the folder hooks
+ * decoded to records and no line failed to decode, or when the hold settled. Otherwise nothing has decided yet (a
+ * folder line that does not decode may have been the stamped one): the bounded hold answers `unbound` until it
+ * settles. Caller holds the session lock.
  */
 async function folderReductionLocked(
   sessionId: string,
@@ -259,7 +260,10 @@ async function folderReductionLocked(
     return 'unbound';
   }
   if (folder.records.some((record) => record['analytics_reduction'] === true)) return 'on';
-  if (status.reductionScanned || status.projectScanned || status.reductionSettled) return 'off';
+  // A folder line that does not decode may have been the stamped one, so the scanned flags do not answer `off` over it;
+  // only a settled hold does, so a session is not held twice.
+  const undecided = folder.undecodable > 0 && !status.reductionSettled;
+  if (!undecided && (status.reductionScanned || status.projectScanned || status.reductionSettled)) return 'off';
   if (folder.records.length > 0 && folder.undecodable === 0) return 'off';
   // EPMCDME-19108: nothing decided yet (a folder hooks file with a line that does not decode, which may have been the
   // stamped one). The session is held, bounded like the forwarder's unbound hold, and settled fail-closed past it,

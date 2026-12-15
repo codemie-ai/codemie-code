@@ -405,11 +405,16 @@ async function recoverRun(
 
   const endedMs = Date.parse(shutdown.timestamp);
   const runTemplate = newestFirst.find((r) => timeOf(r) >= startMs && timeOf(r) <= endedMs) ?? template;
-  const end = recoveryEnd(existing, records, runTemplate, sessionId, shutdown);
-  if (!end) {
+  const recovered = recoveryEnd(existing, records, runTemplate, sessionId, shutdown);
+  if (!recovered) {
     logger.warn('[otlp-ingest] copilot usage recovery skipped: unsafe session id');
     return;
   }
+  // The recovered end is built from TEMPLATE_FIELDS, which carries no reduction stamp: the run's hook-time decision,
+  // or else the session's bound one (as in flushDeferredUsage), is put on the line itself, so it is stamped, binds the
+  // decision on append and is what the usage rows scheduled below follow.
+  const reduced = runTemplate['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
+  const end = reduced ? { ...recovered, analytics_reduction: true } : recovered;
   if (!existing) {
     const line = JSON.stringify({
       agentName: COPILOT_CLI_OTLP_AGENT,

@@ -292,6 +292,28 @@ describe('sweepToFolder', () => {
       expect(existsSync(join(folderDir(), 'torn.otel_logs.jsonl'))).toBe(false);
       expect(spoolFilesOf('torn')).toContain('torn.otel_logs.ndjson');
     });
+
+    it('is held, not copied whole, when a folder hook line does not decode and a later unstamped hooks append marked the session scanned', async () => {
+      vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '1');
+      const m = await modules();
+      await m.appendSpool('torn', 'hooks', hookLine(EVENTS('torn')[0]) + '\n', undefined, { reduced: false });
+      age('torn');
+      past();
+      await m.sweepToFolder();
+      expect(spoolFilesOf('torn')).toEqual([]);
+      vi.setSystemTime(start);
+      appendFileSync(join(folderDir(), 'torn.hooks.jsonl'), '{"resourceLogs":[{"torn\n');
+      // The spool status went with the move: this append binds a fresh one, scanned, with no decision.
+      await m.appendSpool('torn', 'hooks', hookLine({ ...EVENTS('torn')[1], event_id: 'e3' }) + '\n', undefined, { reduced: false });
+      await m.appendSpool('torn', 'logsJson', native + '\n');
+      age('torn');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(existsSync(join(folderDir(), 'torn.otel_logs.jsonl'))).toBe(false);
+      expect(spoolFilesOf('torn')).toContain('torn.otel_logs.ndjson');
+    });
   });
 
   describe('a spool hooks file written before the decision was bound in the status (EPMCDME-19108)', () => {
