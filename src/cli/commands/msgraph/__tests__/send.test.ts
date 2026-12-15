@@ -449,4 +449,77 @@ describe('streaming download', () => {
       })
     ).rejects.toBe(boom);
   });
+
+  it('maps a connection failure before any response to the network error', async () => {
+    const env = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TEST_GRAPH: origin }, false);
+    const failingFetch = (async () => {
+      throw new TypeError('fetch failed');
+    }) as typeof fetch;
+    const client = createGraphClient(env, { getToken: async () => 'tok-1' }, { fetch: failingFetch });
+    const error = await failure(client.download(buildTarget(env, '/file'), collectInto([])));
+    expect(error.code).toBe('graph_error');
+    expect(error.message).toMatch(/network error/);
+  });
+
+  it('maps a reset in the middle of the body to the network error', async () => {
+    const { env, client } = stubbedClient([
+      () => {
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller): void {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new TextEncoder().encode('ab'));
+            } else controller.error(new TypeError('terminated'));
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+    ]);
+    const parts: string[] = [];
+    const error = await failure(client.download(buildTarget(env, '/file'), collectInto(parts)));
+    expect(error.message).toMatch(/network error/);
+    expect(parts).toEqual(['ab']);
+  });
+
+  it('cancels the body when the consumer throws before reading', async () => {
+    let cancelled = false;
+    const { env, client } = stubbedClient([
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller): void {
+              controller.enqueue(new Uint8Array([1]));
+            },
+            cancel(): void {
+              cancelled = true;
+            },
+          }),
+          { status: 200 }
+        ),
+    ]);
+    const boom = new Error('refused early');
+    await expect(
+      client.download(buildTarget(env, '/file'), async () => {
+        throw boom;
+      })
+    ).rejects.toBe(boom);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelled).toBe(true);
+  });
+
+  it('keeps contentLength for an identity encoding and drops an unsafe integer', async () => {
+    const lengths: Array<number | undefined> = [];
+    const { env, client } = stubbedClient([
+      () => pulledStream(['A'], [], { 'content-length': '1', 'content-encoding': 'identity' }),
+      () => pulledStream(['A'], [], { 'content-length': '99999999999999999999' }),
+    ]);
+    for (let i = 0; i < 2; i += 1) {
+      await client.download(buildTarget(env, '/file'), async (body) => {
+        lengths.push(body.contentLength);
+        await collectInto([])(body);
+      });
+    }
+    expect(lengths).toEqual([1, undefined]);
+  });
 });

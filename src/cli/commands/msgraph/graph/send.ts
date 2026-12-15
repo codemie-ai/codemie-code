@@ -110,17 +110,27 @@ export function retryAfterMs(header: string | null, tryIndex: number, nowMs: num
 
 /** The announced size, unless absent, invalid or counting an encoded (compressed) body. */
 function announcedLength(headers: Headers): number | undefined {
-  if (headers.get('content-encoding')?.trim()) return undefined;
+  const encoding = headers.get('content-encoding')?.trim().toLowerCase();
+  if (encoding && encoding !== 'identity') return undefined;
   const value = headers.get('content-length')?.trim() ?? '';
-  return /^\d+$/.test(value) ? Number.parseInt(value, 10) : undefined;
+  const length = /^\d+$/.test(value) ? Number.parseInt(value, 10) : undefined;
+  return length !== undefined && Number.isSafeInteger(length) ? length : undefined;
 }
 
-async function* readChunks(body: ReadableStream<Uint8Array> | null, onChunk: () => void): AsyncGenerator<Uint8Array> {
+/** A read failure the timeout did not cause is a network error, as for every other call; a timeout abort stays raw. */
+async function* readChunks(body: ReadableStream<Uint8Array> | null, onChunk: () => void, aborted: () => boolean): AsyncGenerator<Uint8Array> {
   if (!body) return;
   const reader = body.getReader();
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      let result: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        if (aborted()) throw error;
+        throw new MsgraphError('graph_error', 'The request to Graph could not be completed (network error).');
+      }
+      const { done, value } = result;
       if (done) return;
       onChunk();
       yield value;
@@ -223,10 +233,17 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
       timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(env.requestTimeoutMs, left)));
     };
     arm();
+    let consuming = false;
     try {
       const response = await doFetch(target, { ...init, redirect, signal: controller.signal });
       if (consume && response.status >= 200 && response.status < 300) {
-        await consume({ chunks: readChunks(response.body, arm), contentLength: announcedLength(response.headers) });
+        consuming = true;
+        try {
+          await consume({ chunks: readChunks(response.body, arm, () => controller.signal.aborted), contentLength: announcedLength(response.headers) });
+        } finally {
+          // A consumer that stopped before reading leaves the body unlocked: release the connection now.
+          if (response.body && !response.body.locked) response.body.cancel().catch(() => undefined);
+        }
         return { status: response.status, headers: response.headers, data: undefined };
       }
       const chunks: Uint8Array[] = [];
@@ -257,7 +274,7 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
     } catch (error) {
       const timedOut = controller.signal.aborted;
       // A consumer failure that is not an abort surfaces as it is; an abort maps to the timeout below.
-      if (error instanceof MsgraphError || (consume && !timedOut)) throw error;
+      if (error instanceof MsgraphError || (consuming && !timedOut)) throw error;
       if (isWrite) throw unknownOutcome(timedOut ? (deadlineCut ? 'the command time limit was reached' : 'the request timed out') : 'the connection failed');
       if (timedOut && deadlineCut) throw new DeadlineHit();
       throw new MsgraphError('graph_error', timedOut ? 'The request to Graph timed out.' : 'The request to Graph could not be completed (network error).');
