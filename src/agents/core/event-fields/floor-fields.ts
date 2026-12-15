@@ -33,6 +33,25 @@ export interface FloorSnapshot {
 
 export const FLOOR_ENV_VAR = 'SDLC_ANALYTICS_FLOOR';
 
+/**
+ * The event fields only this reader and the floor decision records may set. A hook's own input never carries
+ * them: `stripFloorFields` drops them on arrival, so prompt reduction, which keeps these names, only ever sees
+ * values that passed this reader's shape checks.
+ */
+export const FLOOR_EVENT_FIELDS: readonly string[] = ['floor', 'floor_kind', 'floor_outcome', 'floor_start', 'floor_seq', 'floor_cli'];
+
+/** `input` without the floor event fields; the same object when it has none. */
+export function stripFloorFields<T extends object>(input: T): T {
+  if (!FLOOR_EVENT_FIELDS.some((key) => Object.prototype.hasOwnProperty.call(input, key))) {
+    return input;
+  }
+  const kept: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  for (const key of FLOOR_EVENT_FIELDS) {
+    delete kept[key];
+  }
+  return kept as T;
+}
+
 /** Larger than any value the floor writes; a bigger one is not the floor's. */
 const MAX_RAW_LENGTH = 4096;
 const MAX_KEYS = 20;

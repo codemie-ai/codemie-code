@@ -500,6 +500,32 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
       expect(forwarded).not.toHaveProperty('floor');
       expect(forwarded.git_head_end).toBe('abc123def456');
     });
+
+    it.each(['Stop', 'UserPromptSubmit', 'PreToolUse'])(
+      'drops floor fields that arrive on the raw %s input, so only the floor reader sets them',
+      async (hookEventName) => {
+        vi.stubEnv('SDLC_ANALYTICS_FLOOR', '');
+        const raw = {
+          floor: { v: 1, repo: '/home/jane/acme-bank', note: 'acme bank contract' },
+          floor_kind: '/home/jane/acme-bank',
+          floor_outcome: 'acme bank contract',
+          floor_start: '/home/jane',
+          floor_seq: 3,
+          floor_cli: { gh: '/home/jane/acme-bank' },
+        };
+
+        await plugin.processOtlpEvent(
+          JSON.stringify(hookEvent({ hook_event_name: hookEventName, tool_name: 'Bash', prompt: 'hi', ...raw })),
+          { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+        );
+
+        for (const event of forwardedEvents()) {
+          for (const key of Object.keys(raw)) {
+            expect(event).not.toHaveProperty(key);
+          }
+        }
+      }
+    );
   });
 
   it('preserves agent_id/agent_type already present on the raw event (SubagentStop)', async () => {

@@ -28,7 +28,7 @@ import { parsePromptFields } from '@/agents/core/ticket-parser.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
 import { resolveEnvFields } from '@/agents/core/event-fields/env-fields.js';
-import { resolveFloorFields } from '@/agents/core/event-fields/floor-fields.js';
+import { resolveFloorFields, stripFloorFields } from '@/agents/core/event-fields/floor-fields.js';
 import { resolveIdentityCandidateFields, resolveProjectAtCwd } from '@/agents/core/event-fields/identity-fields.js';
 import {
   resolveGitCommitFields,
@@ -169,7 +169,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
 
   protected parseHookInput(raw: string): HookInput | null {
     const parsed: unknown = JSON.parse(raw);
-    return isClaudeCodeHookInput(parsed) ? parsed : null;
+    // The floor fields come only from the floor reader (resolveFloorFields, openFloorDecisionCheck), never from the input.
+    return isClaudeCodeHookInput(parsed) ? stripFloorFields(parsed) : null;
   }
 
   protected async isTracked(hookInput: HookInput): Promise<boolean> {
