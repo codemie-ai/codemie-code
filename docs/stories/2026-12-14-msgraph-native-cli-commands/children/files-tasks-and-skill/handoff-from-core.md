@@ -35,6 +35,7 @@ A Planner PATCH needs the task's `@odata.etag` in `If-Match`. Answer a 412 with 
 - `teams members <team>` returns member ids only. With the requested scopes, Graph hides user names on `/groups/{id}/members` (`User.ReadBasic.All` is not requested), and `/teams/{id}/members` answers 403 (it needs `TeamMember.Read.All`). `msgraph.js` has the same gap. `--chat` members are complete.
 - The mail `auth` verdict is `pass | fail | none` only: `internal` was never checked against a live mailbox.
 - The success path of the meeting transcript download was not exercised against live Graph.
+- `meetings transcript` and `meetings insights` find a meeting through `/me/onlineMeetings`, so they serve only meetings the user organised, as `msgraph.js` does. An attendee gets an error that says so and suggests asking the organiser. Attendee access would need another Graph path and was left out of this story.
 
 ## When removing `msgraph.js` (AC10, AC11)
 
