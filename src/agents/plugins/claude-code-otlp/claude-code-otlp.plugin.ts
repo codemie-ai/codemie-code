@@ -76,6 +76,7 @@ import { readClaudeOrganization } from './event-fields/claude-org.js';
 import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
+import { consumeCommandExpansion, recordCommandExpansion } from './command-marker.js';
 import { resolveCommandFields } from './event-fields/command-fields.js';
 import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { resolvePromptSource, stripInjectedContext } from './event-fields/prompt-fields.js';
@@ -623,6 +624,9 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       return { decision: 'forward', payload: [] };
     }
 
+    // UserPromptSubmit runs in another process: leave it the proof that Claude Code expanded a command.
+    await recordCommandExpansion(hookInput.session_id, hookInput.prompt_id);
+
     return {
       decision: 'forward',
       payload: [{
@@ -781,13 +785,16 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       const prompt = typeof hookInput.prompt === 'string' ? hookInput.prompt : '';
       const typed = stripInjectedContext(prompt);
       const cleaned = stripPastedContentTags(typed);
+      // A leading slash alone proves nothing (`/tmp is full`): it is a command only once Claude Code
+      // expanded it. Always a string, so the reduction never re-derives a name from the first word.
+      const isCommand = await consumeCommandExpansion(hookInput.session_id, hookInput.prompt_id);
       return {
         decision: 'forward',
         payload: [{
           ...hookInput,
           ...parsePromptFields(typed),
           prompt_length: prompt.length,
-          ...resolveCommandFields(typed),
+          command_name: isCommand ? resolveCommandFields(typed).command_name : '',
           ...(cleaned !== prompt && { prompt: cleaned }),
           prompt_source: resolvePromptSource(prompt),
         }],
