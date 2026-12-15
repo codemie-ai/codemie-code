@@ -95,7 +95,7 @@ Background sessions are the ones the proxy daemon collects: native Claude Code, 
 
 **What the commands print.** `proxy status` reports the destination after its `Project` line (the daemon's own project, which labels model requests). With one saved it prints `Analytics project: <project> (environment <environment URL>)`, whatever the daemon's profile; when no login of that environment is signed in as the destination's owner, `Background sessions are held (<n> session(s) held): no login for environment <URL> is signed in as the destination's owner — run: codemie proxy connect --profile <p>`; then the consent answer for the project (`Consent for project <P>: yes`, `Consent for project <P>: no — its governed sessions are not sent`, the earlier "all folders" agreement, or `not answered`) and `<n> governed session(s) waiting for consent` with the command that releases them. A saved destination that cannot be read prints `Background destination cannot be read (<path>); background sessions are held until it is saved again — run: codemie proxy connect`. A home with a connection record and nothing saved yet (upgraded from an earlier version) prints `Analytics project: <name> (profile <p>)` for the recorded profile and `Background destination not saved yet — run codemie proxy connect to save it`; a home with neither prints `No background destination — run codemie proxy connect to choose one; background sessions are held until then`. While the running daemon was started by an older CLI it adds that the daemon does not know a stored consent "no", with `codemie proxy restart`. Nothing is printed when no analytics connector is connected. `proxy start`, `proxy connect`, `proxy restart` and `codemie proxy doctor` (under `Analytics connectors`) print the same report.
 
-On a machine whose destination is the local folder, `proxy status` prints the local side in place of `Profile:` and `Project:` — the stored sessions, the scheduled job, a hook or a job whose recorded Node or script is gone or belongs to another CLI, a client found and not set up, the last run and the last delivery per target, and one line per session (`<id> · local folder · moved <time> | not moved yet | move not finished · last delivery <target>: <time> | not delivered yet`); `move not finished` means the session's move into the folder is not finished: while its move marker is there the daily run leaves the session out and the line reads `not delivered yet`, and a marker that stays is cleared by `codemie analytics sync uninstall`. `codemie proxy doctor` shows the same rows under `Local analytics` in place of the sign-in and delivery sections, `codemie proxy analytics status` after its connector sections, and every hint names the `codemie analytics sync install` line the team lead shared.
+On a machine whose destination is the local folder, `proxy status` prints the local side in place of `Profile:` and `Project:` — the stored sessions, the scheduled job, a hook or a job whose recorded Node or script is gone or belongs to another CLI, a client found and not set up, the last run and the last delivery per target, and one row that counts the sessions of the lookback by state (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`, the states with sessions only, or `… could not be counted`); `codemie proxy doctor --verbose` and `codemie proxy analytics status` print one line per session (when a part of them cannot be read — the sync settings, a target's last-sent marker, the local spool or the move markers — `codemie proxy analytics status` fails with that error and exits 1, and `--json` prints no document) (`<id> · local folder · moved <time> | not moved yet | move not finished · last delivery <target>: <time> | not delivered yet`); `move not finished` means the session's move into the folder is not finished: while its move marker is there the daily run leaves the session out and the line reads `not delivered yet`, and a marker that stays is cleared by `codemie analytics sync uninstall`. `codemie proxy doctor` shows the same rows under `Local analytics` in place of the sign-in and delivery sections, `codemie proxy analytics status` after its connector sections, and every hint names the `codemie analytics sync install` line the team lead shared.
 
 ### Consent per project
 
@@ -131,6 +131,51 @@ codemie analytics sync run                 # send now
 
 See [Analytics Sync](ANALYTICS-SYNC.md) for the team-lead and developer steps, and
 [the local folder](ANALYTICS-SYNC.md#the-local-folder) for a team with no CodeMie backend.
+
+### Hide prompts in analytics (prompt reduction)
+
+By default analytics carries the text of your prompts, tool input and output, file paths and branch names. Prompt reduction (EPMCDME-17748) is an opt-in setting that sends only a fixed list of safe fields instead.
+
+**What is sent:** event, tool, command, skill and agent type names (including MCP tool names); model names and usage figures; token counts and other numbers; session and project identifiers; ticket and merge or pull request numbers; the repository name and git remote.
+
+**What is hidden** (replaced by `REDACTED:<FIELD>`, for example `REDACTED:TOOL-INPUT`): prompt text, tool input and responses, file paths and transcript paths, session titles, error messages and descriptions, and any field added later.
+
+How individual values are reduced:
+
+| Value | Sent as |
+|---|---|
+| A prompt starting with a command | `/review-pr !456 · Put review-pr on the job`: the command name plus the ticket and MR references found in the whole prompt; when other text was removed, one of three fixed phrases naming the command follows (`Put <name> on the job`, `Handed it over to <name>`, `Let <name> run the show`, picked from the session id so a session keeps one wording), and none when nothing was (`/review-pr !456` typed alone is sent as it is) |
+| A prompt without a command | the ticket and MR references only, followed by ` · Chatted with the agent` when other text was removed, or `Chatted with the agent` alone when there are no references |
+| An automatic prompt (hook, task or continuation notice) | its bare marker; the continuation notice becomes `This session is being continued from a previous conversation` |
+| Ticket and MR references | Jira-style keys in either case (`EPMCDME-123`), GitHub `#24` and `org/repo#24` (sent as `repo#24`, without the organization), Azure DevOps `AB#123`, GitLab `!456`, and the path word and number of a request URL (`pull/24`, `merge_requests/77`; also `merge-requests`, `pull-requests`, `pullrequests`, `pullrequest`), and of an issue URL (`issues/31`, `work_items/33`) |
+| The git branch | its ticket keys (`feature/acme-EPMCDME-5` becomes `EPMCDME-5`); `REDACTED:BRANCH` when there are none |
+| `main`, `master`, `develop`, `dev`, `qa`, `test`, `testing`, `perf`, `stage`, `staging`, `prod` | sent as they are, when the whole branch name is exactly one of these |
+| The project path | the folder name in the local report |
+
+Look-alikes are not kept: `/usr/bin/node`, `#fff` and `# Plan` are not read as a command or a reference, though a word such as `step-2` is read as a ticket key. Ticket attribution is computed from the raw prompt and branch **before** reduction, so it is the same with reduction on or off.
+
+**Turn it on.** Run `codemie setup`; the last step is **Analytics privacy**. It shows what is sent and hidden and the current setting, then asks "Hide prompts in analytics?":
+
+- *Off*, *On for all projects*, or *On for this project only (<project>)*.
+- With "all projects" already on you can *Keep on*, turn it *Off*, or choose *Turn off globally, on for the current project only*.
+- "On for this project only" saves the flag in `.codemie/codemie-cli.config.json`; commit it to apply it to your team. Repositories that ignore `.codemie` need that file force-added.
+- *Off* turns off the current project too, and lists any other project that stays on. For the project it removes `promptReduction` from `.codemie/codemie-cli.config.json` rather than writing `false`, so a committed file never turns reduction off for the rest of the team; commit the change only if the team agrees.
+
+You can also set `analytics.promptReduction` yourself; see [CONFIGURATION.md](CONFIGURATION.md#analytics-privacy-prompt-reduction). Reduction is on if the global **or** the project setting is on.
+
+**Where it applies.** The same rules cover every route: hook collectors (Claude Code, Copilot CLI, Copilot Chat), native OTLP from `--claude-otlp`, Claude Desktop (Cowork), the Copilot usage enrichment, managed-agent session metrics (error text and branch), skill events (branch; the skill source is not sent), the branch header of model requests through the proxy, the local report and `analytics sync` (native OTLP included, in the local folder mode too). The hook decides once per session from the project config (it reads every `.codemie` from the working directory up to the repository root, so a package inside a monorepo is covered), and the background proxy follows that decision for the session's native telemetry.
+
+**Things to know:**
+
+- **Protobuf is dropped.** Native OTLP sent as `http/protobuf` cannot be reduced field by field, so those records are skipped for reduced sessions, with one log line naming the fix. The setup step offers to switch the connection to `http/json`.
+- **Conversation history is not reduced.** Managed agents still upload full conversations to CodeMie conversation history; reduction covers analytics only.
+- **Nothing already stored changes.** Data spooled, synced or stored before you turned reduction on is not rewritten.
+- **Claude Desktop (Cowork) has no hook to read a project's config.** Cowork reads the session's own working directory (and the list of opted-in projects in `~/.codemie/analytics-reduction-projects.json`); a session with no known working directory follows the global setting alone, and an unreadable list counts as "on".
+- **Unreadable settings fail closed.** A config file or project list that cannot be read counts as "on".
+- **Reduced event ids are keyed** with a local random key (`~/.codemie/analytics-event-key`), so they cannot be guessed from a prompt.
+- **The local report** is reduced by default when reduction is on; `codemie analytics --unreduced` shows the full data for you (see [ANALYTICS-REPORT.md](ANALYTICS-REPORT.md#prompt-reduction)). `analytics sync` is always reduced.
+
+**Check it.** Run Claude Code in the project and send `/review-pr !456 secret notes`; the recorded prompt should read `/review-pr !456 · ` and one of the three command phrases. A plain prompt should read `Chatted with the agent`. To turn it off, run `codemie setup` and choose *Off*.
 
 ## Deprecated and removed forms
 

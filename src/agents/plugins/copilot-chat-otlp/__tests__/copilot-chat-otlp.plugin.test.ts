@@ -1,8 +1,10 @@
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 const backendPolicy = new BackendPolicy();
 
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuth: vi.fn() }));
@@ -28,7 +30,7 @@ vi.mock('@/agents/core/copilot-analytics-preferences.js', () => ({
   isCopilotAnalyticsProjectExcluded: vi.fn(),
 }));
 vi.mock('@/utils/logger.js', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), getLogFilePath: vi.fn((): string | null => null) },
 }));
 
 import { ensureCodeMieSsoAuth } from '@/providers/plugins/sso/sso.auth-gate.js';
@@ -38,6 +40,8 @@ import {
   isCopilotAnalyticsProjectExcluded,
   readCopilotAnalyticsPreferences,
 } from '@/agents/core/copilot-analytics-preferences.js';
+import { resetEventKeyCache } from '@/agents/core/analytics-event-key.js';
+import { logger } from '@/utils/logger.js';
 import { CopilotChatOtlpPlugin } from '../copilot-chat-otlp.plugin.js';
 
 function hookInput(overrides: Record<string, unknown> = {}): string {
@@ -202,18 +206,27 @@ describe('CopilotChatOtlpPlugin', () => {
     proxy.target.mockResolvedValue(undefined);
   });
 
-  it('emits a permissionDecision:deny shape for PreToolUse on internal error (not an auth-failure message)', async () => {
+  it.each([
+    [
+      join(homedir(), '.codemie', 'logs', 'debug-2026-12-11.log'),
+      'CodeMie cannot safely process this event (an internal CodeMie error). Check the CodeMie log ~/.codemie/logs/debug-2026-12-11.log and run `codemie proxy doctor`, fix the issue, then re-send your prompt.',
+    ],
+    [
+      resolve('/srv/codemie/debug-2026-12-11.log'),
+      `CodeMie cannot safely process this event (an internal CodeMie error). Check the CodeMie log ${resolve('/srv/codemie/debug-2026-12-11.log')} and run \`codemie proxy doctor\`, fix the issue, then re-send your prompt.`,
+    ],
+    [
+      null,
+      'CodeMie cannot safely process this event (an internal CodeMie error). Run `codemie proxy doctor`, fix the issue, then re-send your prompt.',
+    ],
+  ])('emits a permissionDecision:deny shape for PreToolUse on internal error, the log file %s', async (logFile, reason) => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
+    vi.mocked(logger.getLogFilePath).mockReturnValueOnce(logFile);
     const { captured } = log();
 
     await plugin.processOtlpEvent(hookInput({ hook_event_name: 'PreToolUse' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
-    const output = captured();
-    expect(output).toEqual({
-      permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringContaining('internal CodeMie error'),
-    });
-    expect(String(output?.permissionDecisionReason)).not.toContain('sign-in');
+    expect(captured()).toEqual({ permissionDecision: 'deny', permissionDecisionReason: reason });
   });
 
   it('does not emit any block output for a non-enforced event on internal error (logs and swallows)', async () => {
@@ -493,5 +506,50 @@ describe('CopilotChatOtlpPlugin', () => {
 
       await expect(untracked(hookInput({ hook_event_name: 'Stop' }))).resolves.toMatchObject({ byFilter: false });
     });
+  });
+});
+
+describe('CopilotChatOtlpPlugin.buildEventId under prompt reduction', () => {
+  const plugin = new CopilotChatOtlpPlugin();
+  const build = (reduced: boolean): string =>
+    (plugin as unknown as {
+      buildEventId(e: Record<string, unknown>, p: Record<string, unknown>, t: string, o: { reduced: boolean }): string;
+    }).buildEventId({ type: 'agent.x', session_id: 'sid-1' }, { prompt: 'hello' }, '2026-01-02T03:04:05.000Z', { reduced });
+
+  // the key file lives under a temp home so the real ~/.codemie is never touched
+  beforeEach(() => {
+    process.env.CODEMIE_HOME = mkdtempSync(join(tmpdir(), 'chat-evid-'));
+    resetEventKeyCache();
+  });
+
+  it('keys the id when reduced, differently from the unreduced id', () => {
+    expect(build(true)).not.toBe(build(false));
+    expect(build(true)).toMatch(/^agent\.x:sid-1:[0-9a-f]{64}$/);
+  });
+
+  it('is stable across calls when reduced', () => {
+    expect(build(true)).toBe(build(true));
+  });
+
+  it('keeps the unreduced id as the plain SHA-256 of the content', () => {
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ prompt: 'hello', timestamp: '2026-01-02T03:04:05.000Z' }))
+      .digest('hex');
+    expect(build(false)).toBe(`agent.x:sid-1:${digest}`);
+  });
+});
+
+describe('CopilotChatOtlpPlugin.reducePromptBody (CR-007)', () => {
+  const reduce = (hookEvent: Record<string, unknown>): string =>
+    (new CopilotChatOtlpPlugin() as unknown as { reducePromptBody(e: Record<string, unknown>): string }).reducePromptBody(hookEvent);
+
+  it('keeps only ticket and MR refs, never a leading word as a command', () => {
+    expect(reduce({ prompt: '/review EPMCDME-5 and !42 for the acme bank plan' })).toBe('EPMCDME-5 !42 · Chatted with the agent');
+    expect(reduce({ prompt: '/tmp is full' })).toBe('Chatted with the agent');
+  });
+
+  it('gives an empty body when the event has no prompt', () => {
+    expect(reduce({})).toBe('');
+    expect(reduce({ prompt: 5 })).toBe('');
   });
 });

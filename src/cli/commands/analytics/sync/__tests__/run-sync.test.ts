@@ -9,6 +9,7 @@ import { ExportTooLargeError, SyncGitError, SyncIdentityMissingError } from '@/u
 import { runSync } from '../run-sync.js';
 import type { SyncDeps, TargetId } from '../run-sync.js';
 import type { GitSettings, SyncFiles, SyncReport, SyncSettings } from '../types.js';
+import type { SyncEmailMarker } from '../marker.js';
 import type { AnalyticsSource } from '../../sources/types.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -61,6 +62,8 @@ function makeDeps(overrides: Partial<SyncDeps> = {}): Harness {
     deliver: async () => {},
     readMarker: async () => null,
     writeMarker: async () => {},
+    readEmailMarker: async () => null,
+    writeEmailMarker: async () => {},
     appendLog: async (line: string): Promise<void> => {
       logged.push(line);
     },
@@ -634,6 +637,98 @@ describe('runSync', () => {
   });
 });
 
+describe('runSync — a change of the sync email', () => {
+  const CHANGE = 'warn sync email changed from old@x.com to Jane.Doe@x.com: the sessions of the lookback go out under Jane.Doe@x.com too';
+
+  it('a run whose email differs from the marker → the warn line once before the lines of its two targets, each delivered under the new email', async () => {
+    const deliveries: Array<[TargetId, string]> = [];
+    const writeEmailMarker = vi.fn(async () => {});
+    const { deps, printed, logged } = makeDeps({
+      loadSettings: async () => BOTH_SETTINGS,
+      readEmailMarker: async () => ({ email: 'old@x.com' }),
+      deliver: async (target, _settings, email) => {
+        deliveries.push([target, email]);
+      },
+      writeEmailMarker,
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed[0]).toBe(`2026-10-29T00:00:00.000Z ${CHANGE}`);
+    expect(logged[0]).toBe(`2026-10-29T00:00:00.000Z ${CHANGE}`);
+    expect(printed.filter((line) => line.includes('sync email changed'))).toHaveLength(1);
+    expect(printed.slice(1).map((line) => line.split(' target=')[1])).toEqual(['webhook', 'git']);
+    expect(deliveries).toEqual([['webhook', 'Jane.Doe@x.com'], ['git', 'Jane.Doe@x.com']]);
+    expect(writeEmailMarker).toHaveBeenCalledWith({ email: 'Jane.Doe@x.com' });
+  });
+
+  it('a delivery that fails on every target → the email marker not written, the next run logs the change again', async () => {
+    let stored: SyncEmailMarker | null = { email: 'old@x.com' };
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => BOTH_SETTINGS,
+      readEmailMarker: async () => stored,
+      writeEmailMarker: async (marker) => {
+        stored = marker;
+      },
+      deliver: async () => {
+        throw new Error('connection refused');
+      },
+    });
+
+    expect(await runSync(deps)).toBe(1);
+    expect(stored).toEqual({ email: 'old@x.com' });
+    printed.length = 0;
+
+    expect(await runSync(deps)).toBe(1);
+    expect(printed[0]).toBe(`2026-10-29T00:00:00.000Z ${CHANGE}`);
+  });
+
+  it.each([
+    ['an email that differs only in case and spaces', { email: ' jane.doe@X.COM ' }],
+    ['no marker', null],
+  ])('%s → no warn line, the marker written with the run\'s email', async (_case, stored) => {
+    const writeEmailMarker = vi.fn(async () => {});
+    const { deps, printed } = makeDeps({ readEmailMarker: async () => stored, writeEmailMarker });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed.some((line) => line.includes('sync email changed'))).toBe(false);
+    expect(writeEmailMarker).toHaveBeenCalledWith({ email: 'Jane.Doe@x.com' });
+  });
+
+  it('a time marker kept (a part not built) → the email marker still written after the delivery', async () => {
+    const writeMarker = vi.fn(async () => {});
+    const writeEmailMarker = vi.fn(async () => {});
+    const { deps, printed } = makeDeps({
+      buildOtlpFiles: async () => {
+        throw new Error('disk gone');
+      },
+      writeMarker,
+      writeEmailMarker,
+    });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(printed[0]).toContain(' fail export OTLP files not built, the marker stays and the next run tries them again: disk gone (sent ');
+    expect(writeMarker).not.toHaveBeenCalled();
+    expect(writeEmailMarker).toHaveBeenCalledWith({ email: 'Jane.Doe@x.com' });
+  });
+
+  it('an email marker that cannot be written → a warning on the target\'s line, exit 0', async () => {
+    const { deps, printed } = makeDeps({
+      writeEmailMarker: async () => {
+        throw new Error('read-only file system');
+      },
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(printed[0]).toBe(
+      `2026-10-29T00:00:00.000Z ok sent ${REPORT.fileName} ${REPORT.bytes.length} (warning: sync email marker not saved, the next run compares the email with the one before: read-only file system) target=webhook`
+    );
+  });
+});
+
 describe('runSync — the files of a run', () => {
   const BASE = 'codemie-analytics-jane-doe-x-com-18de50db-2026-10-29';
   let home: string;
@@ -873,6 +968,55 @@ describe('runSync — the files of a run', () => {
         `${records[0]} (not a JSON object), ${records[1]} (not a JSON object), ${records[2]} (not a JSON object), ` +
         `${records[3]} (not a JSON object), ${records[4]} (not a JSON object)) target=webhook`
     );
+  });
+
+  it('a sessions folder that cannot be listed → the folder sent, fail export naming the report and the error, the marker kept, exit 1', async () => {
+    const { buildSyncReport } = await import('../report-builder.js');
+    const source: AnalyticsSource = {
+      load: async () => {
+        throw Object.assign(new Error(`EACCES: permission denied, scandir '${join(home, 'sessions')}'`), { code: 'EACCES' });
+      },
+    };
+    folderSession('s1', ['{"resourceLogs":[]}']);
+    const { deps, printed } = await harness({ source, buildReport: buildSyncReport });
+
+    expect(await runSync(deps)).toBe(1);
+
+    expect(delivered).toEqual([['webhook', [`${BASE}.otlp.jsonl.gz`]]]);
+    expect(printed[0]).toBe(
+      `2026-10-29T00:00:00.000Z fail export JSON report not built, the marker stays and the next run tries it again: EACCES: permission denied, scandir '${join(home, 'sessions')}' (sent ${BASE}.otlp.jsonl.gz ${deliveredSizes[0]}) target=webhook`
+    );
+    expect(markers).toEqual([]);
+  });
+
+  it('a changed sync email → every session of the window in one file under the new email and its user.email', async () => {
+    const hookLine = (ms: number) => JSON.stringify({
+      resourceLogs: [{
+        resource: { attributes: [] },
+        scopeLogs: [{ logRecords: [{ attributes: [
+          { key: 'event_type', value: { stringValue: 'agent.session.start' } },
+          { key: 'timestamp', value: { stringValue: new Date(ms).toISOString() } },
+        ] }] }],
+      }],
+    });
+    folderSession('s-before', [hookLine(NOW.getTime() - 5 * HOUR_MS)]);
+    folderSession('s-after', [hookLine(NOW.getTime() - 2 * HOUR_MS)]);
+    const sent: Array<{ email: string; name: string; text: string }> = [];
+    const { deps } = await harness({
+      buildReport: async () => null,
+      readEmailMarker: async () => ({ email: 'old@x.com' }),
+      deliver: async (_target, _settings, email, reports) => {
+        for (const report of reports) sent.push({ email, name: report.fileName, text: gunzipSync(report.bytes).toString('utf-8') });
+      },
+    });
+
+    expect(await runSync(deps)).toBe(0);
+
+    expect(sent.map(({ email, name }) => [email, name])).toEqual([['Jane.Doe@x.com', `${BASE}.otlp.jsonl.gz`]]);
+    expect(sent[0].text).toContain(new Date(NOW.getTime() - 5 * HOUR_MS).toISOString());
+    expect(sent[0].text).toContain(new Date(NOW.getTime() - 2 * HOUR_MS).toISOString());
+    expect(sent[0].text).toContain('{"key":"user.email","value":{"stringValue":"Jane.Doe@x.com"}}');
+    expect(sent[0].text).not.toContain('old@x.com');
   });
 
   it('the real loader and source: a broken record beside a good session → ok sent with the report, the record named by its path', async () => {

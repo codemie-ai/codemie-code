@@ -20,6 +20,12 @@
  *   `<ISO> fail <setup|export|send> <redacted detail> target=<id>`
  *   `<ISO> fail export <part> not built, …: <error> (sent <what the ok line names>) (warning: …) target=<id>`, the
  *   same ` (warning: …)` parts as an `ok sent` line
+ * A run whose sync email differs from the one the email marker holds also logs, once and before its targets' lines,
+ *   `<ISO> warn sync email changed from <old> to <new>: the sessions of the lookback go out under <new> too`
+ * with no ` target=<id>` suffix; `status` reads no outcome from it. Every session of a target's window goes out under
+ * the run's email. The email marker (the email of the last delivery) is written after the run's first delivery that
+ * resolves, whether or not the target's time marker moves; a failed write is a warning on that target's line. A machine
+ * with no email marker yet is not flagged on its first change.
  * A whole part not built (the OTLP files or the JSON report, its builder having thrown) fails the target: what was
  * built is delivered and the line is the last shape above. An `ok sent` line carries ` (warning: <what>)` for a session
  * file that could not be read (the marker stays) and for what the run leaves out and names without keeping the marker
@@ -49,7 +55,15 @@ import { moveLocalSpool } from '@/cli/commands/shared/analytics-collection/local
 
 import { DEFAULT_LOOKBACK_DAYS, loadSyncSettings } from './config-store.js';
 import { realIdentityDeps, resolveSyncIdentity } from './identity.js';
-import { readMarker, writeMarker } from './marker.js';
+import {
+  readMarker,
+  readSyncEmailMarker,
+  sameSyncEmail,
+  syncEmailChangeSentence,
+  writeMarker,
+  writeSyncEmailMarker,
+  type SyncEmailMarker,
+} from './marker.js';
 import { includeExternalFor } from './policy.js';
 import { errorMessage, redactSecrets } from './redact.js';
 import { buildSyncReport, type SyncReportBuild } from './report-builder.js';
@@ -85,6 +99,9 @@ export interface SyncDeps {
   deliver(target: TargetId, settings: SyncSettings, email: string, reports: SyncReport[]): Promise<void>;
   readMarker(target: TargetId, now: Date): Promise<Date | null>;
   writeMarker(target: TargetId, at: Date): Promise<void>;
+  /** The email marker; `null` when no delivery of this CLI wrote one or it does not read. */
+  readEmailMarker(): Promise<SyncEmailMarker | null>;
+  writeEmailMarker(marker: SyncEmailMarker): Promise<void>;
   appendLog(line: string): Promise<void>;
   print(line: string): void;
   platform: NodeJS.Platform;
@@ -92,7 +109,7 @@ export interface SyncDeps {
   source: AnalyticsSource;
 }
 
-type Outcome = 'ok' | 'skip' | 'fail';
+type Outcome = 'ok' | 'skip' | 'fail' | 'warn';
 
 /** Format one log/print line: `<ISO> <outcome> <rest>`, with a trailing ` target=<id>` when
  * `target` is given, and any secret redacted. Line breaks in `rest` (multi-line git stderr)
@@ -143,24 +160,58 @@ function configuredTargets(settings: SyncSettings): TargetId[] {
   return targets;
 }
 
+/** The sync email of a run; `markerSaved` once the run wrote the email marker (or failed to). */
+interface RunEmail {
+  email: string;
+  markerSaved: boolean;
+}
+
+/** What every target of one run shares. */
+interface TargetRun {
+  deps: SyncDeps;
+  now: Date;
+  settings: SyncSettings;
+  runEmail: RunEmail;
+  includeExternal: boolean;
+  lookbackDays: number;
+}
+
+/**
+ * The run's email against the email marker, once per run: a different one (trimmed, lowercased) is a change, logged
+ * in one `warn` line; no marker is no change.
+ */
+async function runEmailOf(deps: SyncDeps, now: Date, email: string): Promise<RunEmail> {
+  const stored = await deps.readEmailMarker();
+  if (stored !== null && !sameSyncEmail(stored.email, email)) {
+    await emit(deps, now, 'warn', syncEmailChangeSentence(stored.email, email));
+  }
+  return { email, markerSaved: false };
+}
+
+/** Writes the email marker once per run, after its first delivery. Returns the warning suffix of a failed write. */
+async function saveEmailMarker(deps: SyncDeps, runEmail: RunEmail): Promise<string> {
+  if (runEmail.markerSaved) return '';
+  runEmail.markerSaved = true;
+  try {
+    await deps.writeEmailMarker({ email: runEmail.email });
+    return '';
+  } catch (err) {
+    return ` (warning: sync email marker not saved, the next run compares the email with the one before: ${errorMessage(err)})`;
+  }
+}
+
 /** Run one target end to end: its own window, report build, delivery and marker move, each
- * resulting in exactly one `emit`. The marker moves only when no part was left unbuilt and no session unread. Returns
+ * resulting in exactly one `emit`. Every session goes out under the run's email; the run's first delivery writes the
+ * email marker. The marker moves only when no part was left unbuilt and no session unread. Returns
  * whether the target failed: a delivery of a run with a part not built fails it. */
-async function runTarget(
-  deps: SyncDeps,
-  now: Date,
-  settings: SyncSettings,
-  email: string,
-  includeExternal: boolean,
-  lookbackDays: number,
-  target: TargetId
-): Promise<boolean> {
+async function runTarget(run: TargetRun, target: TargetId): Promise<boolean> {
+  const { deps, now, runEmail: { email } } = run;
   // A marker that cannot be read (EACCES, EISDIR) fails this target only: the loop in `run`
   // still attempts the next target, so one target's state never blocks another's delivery.
   let window: ReturnType<typeof dailyWindow>;
   try {
     const lastSent = await deps.readMarker(target, now);
-    window = dailyWindow(now, lastSent, lookbackDays);
+    window = dailyWindow(now, lastSent, run.lookbackDays);
   } catch (err) {
     await emit(deps, now, 'fail', `setup ${errorMessage(err)}`, target);
     return true;
@@ -174,7 +225,7 @@ async function runTarget(
     return true;
   }
 
-  const files = await buildFiles(deps, { window, email, includeExternal, now, baseName });
+  const files = await buildFiles(deps, { window, email, includeExternal: run.includeExternal, now, baseName });
   if (files.length === 0) {
     const [outcome, rest] = filesLine(files, window.label);
     await emit(deps, now, outcome, rest, target);
@@ -182,16 +233,17 @@ async function runTarget(
   }
 
   try {
-    await deps.deliver(target, settings, email, files);
+    await deps.deliver(target, run.settings, email, files);
   } catch (err) {
     await emit(deps, now, 'fail', deliveryFailureDetail(target, err), target);
     return true;
   }
+  const emailWarning = await saveEmailMarker(deps, run.runEmail);
 
   // A part not built or a session not read keeps the marker, so the next run covers this window again.
   const keepMarker = files.notBuilt !== undefined || files.warning !== undefined;
   const markerWarning = keepMarker ? '' : await moveMarker(deps, target, now);
-  const [outcome, rest] = filesLine(files, window.label, markerWarning);
+  const [outcome, rest] = filesLine(files, window.label, markerWarning + emailWarning);
   await emit(deps, now, outcome, rest, target);
   return outcome === 'fail';
 }
@@ -291,10 +343,11 @@ async function run(deps: SyncDeps, now: Date): Promise<number> {
   const email = await deps.resolveIdentity();
   const lookbackDays = settings.lookbackDays ?? DEFAULT_LOOKBACK_DAYS;
   const includeExternal = includeExternalFor(settings.includeExternal, deps.platform);
+  const runEmail = await runEmailOf(deps, now, email);
 
   let anyFailed = false;
   for (const target of targets) {
-    const failed = await runTarget(deps, now, settings, email, includeExternal, lookbackDays, target);
+    const failed = await runTarget({ deps, now, settings, runEmail, includeExternal, lookbackDays }, target);
     anyFailed = anyFailed || failed;
   }
 
@@ -377,6 +430,8 @@ export function realSyncDeps(): SyncDeps {
       target === 'git' ? readMarker(now, gitMarkerPath()) : readMarker(now),
     writeMarker: (target: TargetId, at: Date) =>
       target === 'git' ? writeMarker(at, gitMarkerPath()) : writeMarker(at),
+    readEmailMarker: () => readSyncEmailMarker(),
+    writeEmailMarker: (marker: SyncEmailMarker) => writeSyncEmailMarker(marker),
     appendLog: appendSyncLog,
     print: (line: string): void => {
       console.log(line);

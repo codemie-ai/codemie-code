@@ -48,6 +48,11 @@ export function parsePortOption(value: string | undefined, fallback: number): nu
   return parsed;
 }
 
+/**
+ * `codemie proxy start`: the profile's daemon adopted when it runs, else started; a local daemon or one an older CLI
+ * started is replaced.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
+ */
 export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   // Read before any status check, which can delete the state file the port is read from.
   const requestedPort = opts.port ? parsePortOption(opts.port, DEFAULT_DAEMON_PORT) : await requestedDaemonPort();
