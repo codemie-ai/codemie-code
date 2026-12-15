@@ -12,7 +12,14 @@
  * the config lists their names in VITEST_PRESERVE_ENV.
  */
 const ISOLATED_PREFIXES = ['CODEMIE_', 'ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'AWS_'];
-const ISOLATED_NAMES = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS']);
+const ISOLATED_NAMES = new Set([
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS',
+  // Set with the project's FORCE_COLOR, it makes every child Node print a warning on stderr.
+  'NO_COLOR',
+  // A git hook (lint-staged under pre-commit) exports these: a test's own git calls, and the CLI's, would act on the
+  // developer's repository instead of the sandbox.
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_PREFIX',
+]);
 
 const preserved = new Set(
   (process.env.VITEST_PRESERVE_ENV ?? '')
