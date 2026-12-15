@@ -1463,6 +1463,39 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
         expect(second?.fields).not.toHaveProperty('po');
       });
 
+      it('a fresh start with no login is kept until the session has a record, then sent ahead of the hook that makes it (EPMCDME-18043)', async () => {
+        const { readUnresolvedStart } = await import('../evidence/unresolved-start.js');
+        resolveHookCredentialsMock.mockResolvedValue(null);
+        await start();
+
+        expect(forwardToSpool).not.toHaveBeenCalled(); // not lost: no loss report either
+        expect(held()).toEqual([]);
+        expect(readRecords()).toEqual([]);
+        expect(await readUnresolvedStart('s1', 'fake')).toMatchObject({ payload: [{ type: 'a' }, { type: 'b' }] });
+
+        resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'https://api'));
+        forwardToSpool.mockResolvedValue(true);
+        (adapter as FakeAdapter).evaluate = async () => ({ decision: 'forward', payload: [{ session_id: 's1', type: 'prompt' }] });
+        await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
+
+        const sent = forwardToSpool.mock.calls[0][0] as Record<string, unknown>[];
+        expect(sent.map((e) => e['type'])).toEqual(['a', 'b', 'prompt']);
+        expect(readRecords()).toHaveLength(1);
+        expect(await readUnresolvedStart('s1', 'fake')).toBeUndefined(); // released once the batch was accepted
+      });
+
+      it('a hook that is not a fresh start with no login is not kept: nothing is held and the source stays uncommitted', async () => {
+        class NotAStart extends StampAdapter {}
+        adapter = new NotAStart();
+        resolveHookCredentialsMock.mockResolvedValue(null);
+        const { readUnresolvedStart } = await import('../evidence/unresolved-start.js');
+        await start();
+        expect(await readUnresolvedStart('s1', 'fake')).toBeUndefined();
+        expect(forwardToSpool).not.toHaveBeenCalled();
+        expect(held()).toEqual([]);
+        expect(finalize).toHaveBeenCalledWith(false);
+      });
+
       it('holds once when every attempt was refused', async () => {
         unreachable(true);
         (adapter as FakeAdapter).evaluate = async () => ({ decision: 'forward', payload: [{ session_id: 's1', type: 'a' }], retryOnce: true, finalize });

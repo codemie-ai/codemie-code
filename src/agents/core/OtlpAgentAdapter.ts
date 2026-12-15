@@ -307,12 +307,13 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
           logger.warn(`[${this.name}] owner not resolved yet; ${decision.payload.length} event(s) held for this login`);
           return { events: [], pendingStored: true };
         }
-        if (stamp.detail === PROJECT_UNRESOLVED && context.sessionId && this.holdsUntilDelivered(hookInput)) {
+        const startWaitsForRecord = stamp.detail === PROJECT_UNRESOLVED || stamp.reason === 'no_credentials';
+        if (startWaitsForRecord && context.sessionId && this.holdsUntilDelivered(hookInput)) {
           // A fresh start with no record would leave every later hook a session of unknown scope: let the session make its
-          // first record once the lookup works, and keep the start's events for that hook.
+          // first record once the lookup works (or the user signs in), and keep the start's events for that hook.
           await markOwnerlessSessionStart(context.sessionId);
           if (await this.holdUnresolvedStart(context, decision.payload, hookInput)) {
-            logger.warn(`[${this.name}] analytics project not resolved yet; ${decision.payload.length} session-start event(s) held until it is`);
+            logger.warn(`[${this.name}] ${stamp.reason === 'no_credentials' ? 'not signed in' : 'analytics project not resolved'} yet; ${decision.payload.length} session-start event(s) held until the session has a record`);
             return { events: [], pendingStored: true };
           }
         }
