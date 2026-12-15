@@ -12,20 +12,23 @@
  * The checks are client-side safeguards, not a binding: they rely on the user reading them.
  */
 
+import { StringDecoder } from 'node:string_decoder';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import { fetchCodeMieUserInfo } from '../../core/codemie-auth-helpers.js';
 import { normalizeOwnerEmail, withVerifiedOwner } from '../../core/credential-owner.js';
 import { resolveSSOAuthForUrl } from './auth/index.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
-import { isNonInteractiveEnvironment } from '../../../utils/interactive.js';
+import { hasInteractiveTerminal, isNonInteractiveEnvironment, NO_TTY_MESSAGE } from '../../../utils/interactive.js';
 import { ABORT_MESSAGE } from './sso.paste-prompt.js';
 import type { ParsedSSOToken } from './sso.token-parser.js';
 
 export const NOT_CONFIRMED_MESSAGE = 'Login not confirmed. No credentials were stored.';
 
 const OWNER_LOOKUP_TIMEOUT_MS = 5_000;
+/** Keys that answer a yes/no question. Enter and n decline, which is the default. */
+const YES_KEYS: ReadonlySet<string> = new Set(['y', 'Y']);
+const NO_KEYS: ReadonlySet<string> = new Set(['n', 'N', '\r', '\n']);
 
 /** The origin (scheme, host, port) of a URL, or '' when it does not parse or has no origin. */
 function originOf(url: string): string {
@@ -46,6 +49,70 @@ function isSignedInAddress(parsed: ParsedSSOToken, codeMieUrl: string): boolean 
 /** Refusal for a sign-in that has no terminal to ask: the address is not the one the user signed in to. */
 function unattendedAddressMessage(apiUrl: string): string {
   return `The backend names a different API address for this login (${apiUrl}). Sign in from a terminal to confirm it.`;
+}
+
+/**
+ * Ask a yes/no question on the terminal, defaulting to No, reading the key directly instead of through
+ * inquirer. inquirer ends the process on Ctrl+C before any rejection reaches the caller, so the cancel
+ * message never printed and the console mode was left changed. Here Ctrl+C rejects with ABORT_MESSAGE,
+ * the terminal mode is restored, and the caller's normal exit path runs.
+ *
+ * @throws ConfigurationError with NO_TTY_MESSAGE without a terminal, and with ABORT_MESSAGE on Ctrl+C,
+ *   Ctrl+D, closed input or an aborted signal.
+ */
+async function askYesNo(message: string, signal?: AbortSignal): Promise<boolean> {
+  if (!hasInteractiveTerminal()) throw new ConfigurationError(NO_TTY_MESSAGE);
+  if (signal?.aborted) throw new ConfigurationError(ABORT_MESSAGE);
+  const stdin = process.stdin;
+  const wasStarted = stdin.readableFlowing === true;
+  const wasRaw = stdin.isRaw ?? false;
+  stdin.setRawMode(true);
+  const decoder = new StringDecoder('utf8');
+
+  return new Promise<boolean>((resolve, reject) => {
+    const finish = (done: () => void): void => {
+      signal?.removeEventListener('abort', onAbort);
+      stdin.off('data', onData);
+      stdin.off('end', onEnd);
+      stdin.off('close', onEnd);
+      stdin.off('error', onEnd);
+      try {
+        stdin.setRawMode(wasRaw);
+      } catch {
+        // terminal already gone
+      }
+      // Pause only when this question started the stream; a caller already reading keeps it flowing
+      if (!wasStarted) stdin.pause();
+      process.stdout.write('\n');
+      done();
+    };
+
+    const onAbort = (): void => finish(() => reject(new ConfigurationError(ABORT_MESSAGE)));
+
+    // Input that closes before an answer is a cancel, not a decline
+    const onEnd = (): void => finish(() => reject(new ConfigurationError(ABORT_MESSAGE)));
+
+    const onData = (chunk: Buffer | string): void => {
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      // Arrow keys and Alt+key arrive as escape sequences, which are not an answer
+      if (text.includes('\u001b')) return;
+      for (const key of text) {
+        if (key === '\u0003' || key === '\u0004') {
+          return finish(() => reject(new ConfigurationError(ABORT_MESSAGE)));
+        }
+        if (YES_KEYS.has(key)) return finish(() => resolve(true));
+        if (NO_KEYS.has(key)) return finish(() => resolve(false));
+      }
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    stdin.on('close', onEnd);
+    stdin.on('error', onEnd);
+    stdin.resume();
+    process.stdout.write(`? ${message} (y/N) `);
+  });
 }
 
 /**
@@ -78,17 +145,7 @@ export async function confirmLoginAddress(
     '  Nothing has been sent to that address yet. Answer No unless you know it belongs to CodeMie.'
   ));
 
-  try {
-    const { confirmed } = await inquirer.prompt<{ confirmed: boolean }>([
-      { type: 'confirm', name: 'confirmed', message: `Send this login to ${parsed.apiUrl}?`, default: false },
-    ]);
-    return confirmed;
-  } catch (error) {
-    if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) {
-      throw new ConfigurationError(ABORT_MESSAGE);
-    }
-    throw error;
-  }
+  return askYesNo(`Send this login to ${parsed.apiUrl}?`, signal);
 }
 
 /**
@@ -179,18 +236,6 @@ export async function confirmPastedLogin(
     '  If someone else gave you this address or token, answer No: it would sign you in as their account.'
   ));
 
-  try {
-    const { confirmed } = await inquirer.prompt<{ confirmed: boolean }>([
-      { type: 'confirm', name: 'confirmed', message: replacement.kind === 'other-account' || replacement.kind === 'unknown-account'
-          ? 'Replace the stored login with this one?'
-          : 'Store this login?',
-        default: false },
-    ]);
-    return confirmed;
-  } catch (error) {
-    if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) {
-      throw new ConfigurationError(ABORT_MESSAGE);
-    }
-    throw error;
-  }
+  const replaces = replacement.kind === 'other-account' || replacement.kind === 'unknown-account';
+  return askYesNo(replaces ? 'Replace the stored login with this one?' : 'Store this login?', signal);
 }
