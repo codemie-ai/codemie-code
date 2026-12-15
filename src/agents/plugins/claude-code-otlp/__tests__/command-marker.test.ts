@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logger } from '@/utils/logger.js';
@@ -91,5 +91,54 @@ describe('command marker', () => {
     writeFileSync(join(codemieHome, 'analytics', 'state'), 'not a directory');
     await expect(recordCommandExpansion('s1', 'p1')).resolves.toBeUndefined();
     expect(await consumeCommandExpansion('s1', 'p1')).toBe(false);
+  });
+
+  it('still reports a command when the marker cannot be removed (CR-003)', async () => {
+    // A directory at the marker path makes stat succeed and unlink fail.
+    mkdirSync(join(markerDir(), 's1.p1'), { recursive: true });
+    expect(await consumeCommandExpansion('s1', 'p1')).toBe(true);
+  });
+
+  it('logs at debug level when an id disables the marker (CR-002)', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    try {
+      await recordCommandExpansion('s1', undefined);
+      await recordCommandExpansion('s1', '../evil');
+      const lines = debug.mock.calls.map((call) => String(call[0]));
+      expect(lines.some((line) => line.includes('no prompt_id'))).toBe(true);
+      expect(lines.some((line) => line.includes('unexpected shape'))).toBe(true);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('evil');
+    } finally {
+      debug.mockRestore();
+    }
+  });
+
+  describe('hook order contract (EPMCDME-19111)', () => {
+    it('finds the marker when the expansion hook ran first, as observed under claude -p', async () => {
+      await recordCommandExpansion('s1', 'p1');
+      expect(await consumeCommandExpansion('s1', 'p1', { graceMs: 250 })).toBe(true);
+    });
+
+    it('finds a marker that lands within the grace period when the submit hook ran first', async () => {
+      const late = setTimeout(() => { void recordCommandExpansion('s1', 'p1'); }, 80);
+      try {
+        expect(await consumeCommandExpansion('s1', 'p1', { graceMs: 600 })).toBe(true);
+      } finally {
+        clearTimeout(late);
+      }
+    });
+
+    it('fails closed once the grace period has passed with no marker', async () => {
+      const started = Date.now();
+      expect(await consumeCommandExpansion('s1', 'p1', { graceMs: 120 })).toBe(false);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+    });
+
+    it('does not wait when no grace period is given or the prompt id is unusable', async () => {
+      const started = Date.now();
+      expect(await consumeCommandExpansion('s1', 'p1')).toBe(false);
+      expect(await consumeCommandExpansion('s1', undefined, { graceMs: 5_000 })).toBe(false);
+      expect(Date.now() - started).toBeLessThan(500);
+    });
   });
 });

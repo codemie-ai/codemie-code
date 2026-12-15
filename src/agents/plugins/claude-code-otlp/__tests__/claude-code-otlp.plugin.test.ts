@@ -1869,6 +1869,28 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       expect(forwardedEvents()[0]['command_name']).toBe('simplify');
     });
 
+    it('keeps the command name when the expansion lands just after the submit started', async () => {
+      const late = setTimeout(() => { void run(expansion('p-late')); }, 80);
+      try {
+        await run(promptEvent('/simplify hello', { prompt_id: 'p-late' }));
+      } finally {
+        clearTimeout(late);
+      }
+
+      const submit = vi.mocked(forwardOtlpEventsToSpool).mock.calls
+        .flatMap((call) => call[0])
+        .find((event) => event['hook_event_name'] === 'UserPromptSubmit');
+      expect(submit?.['command_name']).toBe('simplify');
+    });
+
+    it('does not wait for a marker when the prompt does not read as a command', async () => {
+      const started = Date.now();
+      await run(promptEvent('fix the bug', { prompt_id: 'p-chat' }));
+
+      expect(Date.now() - started).toBeLessThan(200);
+      expect(forwardedEvents()[0]['command_name']).toBe('');
+    });
+
     it('gives an empty command_name when the submit is replayed, the marker being consumed', async () => {
       await run(expansion('p1'));
       await run(promptEvent('/simplify hello', { prompt_id: 'p1' }));
