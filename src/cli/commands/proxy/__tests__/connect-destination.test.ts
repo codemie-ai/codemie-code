@@ -25,7 +25,7 @@ vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
   resolveSSOAuthForUrl: vi.fn(),
 }));
-vi.mock('../daemon-manager.js', () => ({ readConnectionRecord: vi.fn(), readState: vi.fn(async () => null), stopDaemon: vi.fn() }));
+vi.mock('../daemon-manager.js', () => ({ readConnectionRecord: vi.fn(), readState: vi.fn(async () => null), isDaemonAlive: vi.fn(async () => false), stopDaemon: vi.fn() }));
 vi.mock('inquirer', () => ({ default: { prompt: vi.fn() } }));
 vi.mock('@/utils/interactive.js', () => ({ isNonInteractiveEnvironment: vi.fn(() => false) }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
@@ -220,6 +220,9 @@ describe('resolveConnectDestination — no destination stored', () => {
 
   it('a connection record without a destination: the record\'s profile, no prompt (AC18)', async () => {
     const s = await arrange({ profiles: ['work', 'prod'], record: 'prod' });
+    // EPMCDME-19029: with another SSO-backed profile active, only a run without a terminal keeps the record unasked.
+    const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
+    vi.mocked(isNonInteractiveEnvironment).mockReturnValueOnce(true);
     const { resolveConnectDestination } = await import('../connect-destination.js');
 
     const r = await resolveConnectDestination({ yes: false });
@@ -588,6 +591,9 @@ describe('resolveConnectDestination — a connection record naming a profile thi
   ])('%s: the not-SSO-backed error', async (_label, stored, found) => {
     if (stored) await store(WORK_DESTINATION);
     await arrangeGone();
+    // EPMCDME-19029: with another SSO-backed profile active, only a run without a terminal keeps the record unasked.
+    const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
+    if (!stored) vi.mocked(isNonInteractiveEnvironment).mockReturnValueOnce(true);
     if (found) {
       const { ConfigLoader } = await import('@/utils/config.js');
       vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({ name: 'gone' } as Awaited<ReturnType<typeof ConfigLoader.loadGlobalConfigProfile>>);
@@ -969,5 +975,185 @@ describe('activeSsoProfile (EPMCDME-19029)', () => {
 
     expect(active).toMatchObject({ name: 'prod', isSso: true, config: { name: 'prod' } });
     expect(ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'prod' });
+  });
+});
+
+describe('chooseConnectProfile — a recorded profile other than the SSO-backed active one (EPMCDME-19029)', () => {
+  /** `work` active, `prod` recorded, in a terminal, no daemon running unless `daemon` names its profile. */
+  async function arrangeStale(opts: { profiles?: string[]; daemon?: string; tty?: boolean } = {}) {
+    const s = await arrange({ profiles: opts.profiles ?? ['work', 'prod'], active: 'work', record: 'prod' });
+    const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
+    vi.mocked(isNonInteractiveEnvironment).mockReturnValue(opts.tty === false);
+    const { readState, isDaemonAlive } = await import('../daemon-manager.js');
+    vi.mocked(readState).mockResolvedValue(
+      opts.daemon ? ({ pid: 4242, port: 1, profile: opts.daemon, startedAt: '2026-12-15T00:00:00Z' } as Awaited<ReturnType<typeof readState>>) : null
+    );
+    vi.mocked(isDaemonAlive).mockResolvedValue(Boolean(opts.daemon));
+    return s;
+  }
+
+  const question = (prompt: ReturnType<typeof vi.fn>) => (prompt.mock.calls[0][0] as Array<Record<string, unknown>>)[0];
+
+  it('in a terminal: one list, the active profile preselected, each choice naming its role and project', async () => {
+    const s = await arrangeStale();
+    s.prompt.mockResolvedValueOnce({ profile: 'work' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(s.prompt).toHaveBeenCalledTimes(1);
+    expect(question(s.prompt)).toMatchObject({
+      message: 'Which profile should connect use?',
+      default: 'work',
+      choices: [
+        { name: 'work — active profile, reports to work-proj', value: 'work' },
+        { name: 'prod — last connect, reports to prod-proj', value: 'prod' },
+      ],
+    });
+    expect(r).toMatchObject({ profileSource: 'active', config: { name: 'work' } });
+    expect(r.recordNote).toBeUndefined();
+  });
+
+  it('in a terminal, the recorded profile picked: today\'s record result, with a note that it was kept at the prompt', async () => {
+    const s = await arrangeStale();
+    s.prompt.mockResolvedValueOnce({ profile: 'prod' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(r).toMatchObject({ profileSource: 'record', config: { name: 'prod' } });
+    expect(r.recordNote).toEqual({ active: 'work', destinationStored: false, keptAtPrompt: true });
+  });
+
+  it('a choice whose project cannot be looked up is labelled without one', async () => {
+    const s = await arrangeStale();
+    const { ConfigLoader } = await import('@/utils/config.js');
+    vi.mocked(ConfigLoader.analyticsProjectOf).mockImplementation(async (name) => {
+      if (name === 'prod') throw new Error('unreadable');
+      return name ? PROFILES[name]?.codeMieProject : undefined;
+    });
+    s.prompt.mockResolvedValueOnce({ profile: 'work' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    await chooseConnectProfile({ yes: false });
+
+    expect(question(s.prompt).choices).toEqual([
+      { name: 'work — active profile, reports to work-proj', value: 'work' },
+      { name: 'prod — last connect', value: 'prod' },
+    ]);
+  });
+
+  it.each(['ExitPromptError', 'AbortPromptError'])('the list closed with Ctrl+C (%s): no profile was chosen, nothing changed', async (name) => {
+    const s = await arrangeStale();
+    s.prompt.mockRejectedValueOnce(Object.assign(new Error('User force closed the prompt'), { name }));
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+    const { ConfigurationError } = await import('@/utils/errors.js');
+
+    const error = await chooseConnectProfile({ yes: false }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConfigurationError);
+    expect((error as Error).message).toBe('No profile was chosen. Nothing was changed.');
+  });
+
+  it.each([
+    ['--yes', { yes: true }, true, false],
+    ['no terminal', { yes: false }, false, false],
+    ['the setup reconnect (keepRecordedProfile)', { yes: false, keepRecordedProfile: true }, true, false],
+    ['a destination stored', { yes: false }, true, true],
+  ] as const)('%s: the recorded profile as today, no prompt, a note naming the active profile', async (_label, options, tty, stored) => {
+    if (stored) await store(WORK_DESTINATION);
+    const s = await arrangeStale({ tty });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile(options);
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(s.deprecate).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ profileSource: 'record', config: { name: 'prod' } });
+    expect(r.recordNote).toEqual({ active: 'work', destinationStored: stored, keptAtPrompt: false });
+  });
+
+  it('the active profile not SSO-backed: today\'s record result, no note', async () => {
+    const s = await arrangeStale();
+    const { ConfigLoader } = await import('@/utils/config.js');
+    const { ProviderRegistry } = await import('@/providers/index.js');
+    vi.mocked(ConfigLoader.load).mockImplementation(async (_cwd, options) => {
+      const name = (options as { name?: string } | undefined)?.name ?? 'work';
+      return (name === 'work' ? { ...PROFILES.work, provider: 'litellm' } : PROFILES[name]) as unknown as Awaited<ReturnType<typeof ConfigLoader.load>>;
+    });
+    vi.mocked(ProviderRegistry.getProvider).mockImplementation(
+      (name: string) => ({ name, authType: name === 'ai-run-sso' ? 'sso' : 'api-key' }) as ReturnType<typeof ProviderRegistry.getProvider>
+    );
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ profileSource: 'record', config: { name: 'prod' } });
+    expect(r.recordNote).toBeUndefined();
+  });
+
+  it('the recorded profile is the active one: today\'s record result, no note', async () => {
+    const s = await arrangeStale();
+    const { ConfigLoader } = await import('@/utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('prod');
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ profileSource: 'record', config: { name: 'prod' } });
+    expect(r.recordNote).toBeUndefined();
+  });
+
+  it('no profile named active (an SSO config made from the environment): today\'s record result, no note', async () => {
+    const s = await arrangeStale();
+    const { ConfigLoader } = await import('@/utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue(null as unknown as string);
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ profileSource: 'record', config: { name: 'prod' } });
+    expect(r.recordNote).toBeUndefined();
+  });
+
+  it('a daemon running on the active profile: the active profile, no question', async () => {
+    const s = await arrangeStale({ daemon: 'work' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ profileSource: 'active', config: { name: 'work' } });
+    expect(r.recordNote).toBeUndefined();
+  });
+
+  it('a daemon running on a third profile: the list offers it as the running proxy; picking it uses it', async () => {
+    const s = await arrangeStale({ profiles: ['work', 'prod', 'other'], daemon: 'other' });
+    s.prompt.mockResolvedValueOnce({ profile: 'other' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(question(s.prompt).choices).toEqual([
+      { name: 'work — active profile, reports to work-proj', value: 'work' },
+      { name: 'other — running proxy, reports to other-proj', value: 'other' },
+    ]);
+    expect(r).toMatchObject({ profileSource: 'chosen', config: { name: 'other' } });
+    expect(r.recordNote).toEqual({ active: 'work', destinationStored: false, keptAtPrompt: true });
+  });
+
+  it('a local-folder daemon is not a running profile: the list compares against the record', async () => {
+    const s = await arrangeStale({ daemon: 'work' });
+    const { readState } = await import('../daemon-manager.js');
+    vi.mocked(readState).mockResolvedValue({ pid: 4242, port: 1, profile: 'work', mode: 'local', startedAt: '' } as Awaited<ReturnType<typeof readState>>);
+    s.prompt.mockResolvedValueOnce({ profile: 'work' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    await chooseConnectProfile({ yes: false });
+
+    expect(s.prompt).toHaveBeenCalledTimes(1);
   });
 });

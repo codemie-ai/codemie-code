@@ -27,7 +27,7 @@ import {
   writeStoredDestination,
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { readConnectionRecord } from './daemon-manager.js';
+import { isDaemonAlive, readConnectionRecord, readState } from './daemon-manager.js';
 import { recordedProfileDir, type ProfileFoundIn } from './profile-scope.js';
 import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
@@ -82,6 +82,17 @@ export interface ConnectDestinationOptions {
   /** Client label and base command echoed in remediation messages. */
   clientLabel?: string;
   commandExample?: string;
+  /** Never ask on the record branch: the recorded profile is kept (the `codemie setup` reconnect). */
+  keepRecordedProfile?: boolean;
+}
+
+/** Why a recorded profile was used over the SSO-backed active profile; printed with the `Using profile` line. */
+export interface RecordedProfileNote {
+  /** The SSO-backed active profile that was not used. */
+  active: string;
+  destinationStored: boolean;
+  /** The user chose the recorded (or running) profile in the list. */
+  keptAtPrompt: boolean;
 }
 
 export interface ConnectProfileChoice {
@@ -96,6 +107,8 @@ export interface ConnectProfileChoice {
   profileDir?: string;
   /** Where the recorded profile was found (`recordedProfileDir`); absent for a profile built from the record. */
   foundIn?: ProfileFoundIn;
+  /** Set when the recorded profile was used while another SSO-backed profile is active. */
+  recordNote?: RecordedProfileNote;
 }
 
 export interface ConnectDestination {
@@ -310,12 +323,18 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
   }
   const record = (await readBackgroundChoice()).kind === 'local-folder' ? null : await readConnectionRecord();
   if (record?.profile) {
-    const found = await recordedProfileDir(record.profile);
-    if (stored && !found) {
-      return { config: profileConfigOfRecord(record.profile, stored), profileSource: 'record', stored };
-    }
-    const { config } = await resolveSsoProxyConfig(record.profile, label, example, found?.profileDir);
-    return { config, profileSource: 'record', stored, ...found };
+    const recorded = record.profile;
+    const fromRecord = async (): Promise<ConnectProfileChoice> => {
+      const found = await recordedProfileDir(recorded);
+      if (stored && !found) {
+        return { config: profileConfigOfRecord(recorded, stored), profileSource: 'record', stored };
+      }
+      const { config } = await resolveSsoProxyConfig(recorded, label, example, found?.profileDir);
+      return { config, profileSource: 'record', stored, ...found };
+    };
+    const active = await activeSsoProfile();
+    if (!active?.isSso || active.name === recorded) return fromRecord();
+    return chooseOverRecordedProfile({ recorded, active, stored, opts, label, example, fromRecord });
   }
   if (stored) {
     if (!opts.yes && (await listSsoProfileNames()).length === 0 && (await offerSsoProfileSetup())) {
@@ -342,6 +361,73 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
   }
   const { config } = await resolveSsoProxyConfig(await promptForProfile(names, example), label, example);
   return { config, profileSource: 'chosen', stored };
+}
+
+interface RecordedProfileDecision {
+  recorded: string;
+  active: ActiveSsoProfile;
+  stored: StoredDestination | null;
+  opts: ConnectDestinationOptions;
+  label: string;
+  example: string;
+  /** Today's record branch: the recorded profile, loaded from the folder it resolves in. */
+  fromRecord: () => Promise<ConnectProfileChoice>;
+}
+
+/** The profile of the running daemon of a profile (not the local folder's); `undefined` when none runs. */
+async function runningDaemonProfile(): Promise<string | undefined> {
+  try {
+    const state = await readState();
+    if (!state || state.mode === 'local' || !state.profile) return undefined;
+    return (await isDaemonAlive(state)) ? state.profile : undefined;
+  } catch (error) {
+    logger.debug('[connect] running daemon not readable', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    return undefined;
+  }
+}
+
+/** `, reports to <project>` for profile `name` (as {@link destinationOfProfile} takes it); '' when none or unreadable. */
+async function reportsToSuffix(name: string, config?: LoadedProfileConfig): Promise<string> {
+  try {
+    const loaded = config ?? (await ConfigLoader.load(process.cwd(), { name }));
+    const project = (await ConfigLoader.analyticsProjectOf(name))?.trim() || loaded.codeMieProject?.trim();
+    return project ? `, reports to ${sanitizeDisplayText(project)}` : '';
+  } catch (error) {
+    logger.debug('[connect] project of a profile not readable', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    return '';
+  }
+}
+
+/**
+ * The record branch when the recorded profile is not the SSO-backed active one. A daemon running on the active profile
+ * keeps it with no question. `--yes`, no terminal, the setup reconnect or a stored destination keep the recorded
+ * profile, with a note naming the active one. Otherwise one list asks: the active profile (preselected) or the running
+ * daemon's profile, else the recorded one.
+ */
+async function chooseOverRecordedProfile(d: RecordedProfileDecision): Promise<ConnectProfileChoice> {
+  const { recorded, active, stored, opts } = d;
+  const running = await runningDaemonProfile();
+  if (running === active.name) return { config: active.config, profileSource: 'active', stored };
+
+  const note = (keptAtPrompt: boolean): RecordedProfileNote => ({ active: active.name, destinationStored: Boolean(stored), keptAtPrompt });
+  if (stored || opts.yes || opts.keepRecordedProfile || isNonInteractiveEnvironment()) {
+    return { ...(await d.fromRecord()), recordNote: note(false) };
+  }
+
+  const other = running ?? recorded;
+  const labels = {
+    [active.name]: `${sanitizeDisplayText(active.name)} — active profile${await reportsToSuffix(active.name, active.config)}`,
+    [other]: `${sanitizeDisplayText(other)} — ${running ? 'running proxy' : 'last connect'}${await reportsToSuffix(other)}`,
+  };
+  const picked = await promptForProfile([active.name, other], d.example, {
+    message: 'Which profile should connect use?',
+    preselect: active.name,
+    labels,
+  });
+  if (picked === active.name) return { config: active.config, profileSource: 'active', stored };
+  if (picked === recorded) return { ...(await d.fromRecord()), recordNote: note(true) };
+  const { config } = await resolveSsoProxyConfig(picked, d.label, d.example);
+  return { config, profileSource: 'chosen', stored, recordNote: note(true) };
 }
 
 /**
