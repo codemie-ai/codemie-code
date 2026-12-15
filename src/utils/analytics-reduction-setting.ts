@@ -127,6 +127,20 @@ export async function writeProjectReductionFlag(projectDir: string): Promise<voi
   await writeFlag(projectConfigFile(projectDir), true, { versionAnalyticsOnly: true });
 }
 
+/**
+ * Adds `version: 2` as the first key of an existing analytics-only project file that has no `version` (the shape
+ * unreleased builds wrote), keeping its indentation and trailing newline, so released CLI 0.17.6+ can read it.
+ * Resolves true when the file was changed; a missing, unreadable, versioned or otherwise-shaped file is left alone.
+ */
+export async function addProjectConfigVersion(projectDir: string): Promise<boolean> {
+  const file = projectConfigFile(projectDir);
+  const parsed = await readConfigObject(file);
+  if (parsed.kind !== 'ok' || !('analytics' in parsed.value) || !needsVersion(parsed.value)) return false;
+  const trailing = /\r?\n$/.test(parsed.raw) ? '\n' : '';
+  await writeFileAtomic(file, JSON.stringify({ version: 2, ...parsed.value }, null, detectIndent(parsed.raw)) + trailing);
+  return true;
+}
+
 async function deleteFile(file: string): Promise<void> {
   try {
     await fs.unlink(file);
@@ -140,26 +154,28 @@ async function deleteFile(file: string): Promise<void> {
  * every other key, the indentation and the trailing newline; a missing file or key changes nothing. The project config
  * is often committed for the whole team, so turning a project off never writes `false` into it: the global setting
  * applies again. When nothing but `version` would remain (the file setup wrote), the file is deleted instead, so no
- * bare `{"version":2}` is left to commit. An unreadable file is left untouched and an error thrown.
+ * bare `{"version":2}` is left to commit. Resolves true when the file was deleted. An unreadable file is left
+ * untouched and an error thrown.
  */
-export async function removeProjectReductionFlag(projectDir: string): Promise<void> {
+export async function removeProjectReductionFlag(projectDir: string): Promise<boolean> {
   const file = projectConfigFile(projectDir);
   const parsed = await readConfigObject(file);
-  if (parsed.kind === 'missing') return;
+  if (parsed.kind === 'missing') return false;
   if (parsed.kind === 'unreadable') {
     throw new ConfigurationError(`Config file at ${file} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
   }
   const analytics = parsed.value['analytics'];
-  if (!isRecord(analytics) || !('promptReduction' in analytics)) return;
+  if (!isRecord(analytics) || !('promptReduction' in analytics)) return false;
   const { promptReduction: _removed, ...restAnalytics } = analytics;
   const { analytics: _analytics, ...rest } = parsed.value;
   const next = Object.keys(restAnalytics).length > 0 ? { ...parsed.value, analytics: restAnalytics } : rest;
   if (Object.keys(next).every((key) => key === 'version')) {
     await deleteFile(file);
-    return;
+    return true;
   }
   const trailing = /\r?\n$/.test(parsed.raw) ? '\n' : '';
   await writeFileAtomic(file, JSON.stringify(next, null, detectIndent(parsed.raw)) + trailing);
+  return false;
 }
 
 /** Sets reduction on or off globally (off stores an explicit `false`). */

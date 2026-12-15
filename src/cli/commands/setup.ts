@@ -23,6 +23,7 @@ import { getCodemiePath } from '../../utils/paths.js';
 import { resolveProjectRoot } from '../../utils/project-root.js';
 import {
   addOptedInProject,
+  addProjectConfigVersion,
   readOptedInProjects,
   readReductionFlag,
   removeOptedInProject,
@@ -593,6 +594,7 @@ async function promptReductionChoice(ctx: ReductionContext): Promise<ReductionCh
 /** Writes the chosen setting. Resolves false for Off (nothing further to offer), true when reduction is on. */
 async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionContext, progress: ReductionProgress): Promise<boolean> {
   if (reduction === 'keep') {
+    await versionProjectConfig(ctx);
     return true;
   }
   if (reduction === 'off') {
@@ -602,6 +604,7 @@ async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionCo
   if (reduction === 'global') {
     await writeGlobalReductionFlag(true);
     console.log(chalk.green('✓ Prompts hidden in analytics for all projects'));
+    await versionProjectConfig(ctx);
     return true;
   }
   // The project is written first: if that fails nothing has changed, instead of global being off with no project on.
@@ -622,6 +625,14 @@ async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionCo
   return true;
 }
 
+/** A project file that keeps reduction on gets `version: 2` when it lacks one, so released CLI 0.17.6+ can read it. */
+async function versionProjectConfig(ctx: ReductionContext): Promise<void> {
+  if (ctx.projectState !== 'on' || ctx.projectIsGlobal) return;
+  if (await addProjectConfigVersion(ctx.projectDir)) {
+    console.log(chalk.dim('  Added "version": 2 to .codemie/codemie-cli.config.json (commit it; teammates need CodeMie CLI 0.17.6 or later)'));
+  }
+}
+
 async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgress): Promise<void> {
   if (ctx.globalOn) {
     await writeGlobalReductionFlag(false);
@@ -629,12 +640,14 @@ async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgre
   }
   if (ctx.projectState === 'on' && !ctx.projectIsGlobal) {
     // The project config is often committed: the setting is removed, never set to false for the whole team.
-    await removeProjectReductionFlag(ctx.projectDir);
+    const deleted = await removeProjectReductionFlag(ctx.projectDir);
     progress.flagWritten = true;
     progress.flagTurnedOff = true;
     await removeOptedInProject(ctx.projectDir);
     console.log(chalk.green(`✓ Turned off for ${ctx.projectName}`));
-    console.log(chalk.dim('  Removed the setting from .codemie/codemie-cli.config.json'));
+    console.log(chalk.dim(deleted
+      ? '  Deleted .codemie/codemie-cli.config.json (commit the deletion)'
+      : '  Removed the setting from .codemie/codemie-cli.config.json'));
   } else if (ctx.projectState === 'unreadable' && !ctx.projectIsGlobal) {
     // An unreadable file is treated as on by every reader, so it is not "already off".
     console.log(chalk.yellow(`! The project config (${ctx.projectConfig}) is not valid JSON, so prompts stay hidden.`));
