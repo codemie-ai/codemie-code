@@ -51,6 +51,7 @@ describe('runAnalyticsReductionStep', () => {
     expect(path.isAbsolute(dir)).toBe(true);
     expect(addOptedInProject).toHaveBeenCalledWith(dir);
     expect(writeGlobalReductionFlag).not.toHaveBeenCalled();
+    expect(out).toContain('teammates need CodeMie CLI 0.17.6 or later');
   });
 
   it('with global on, offers no project choice and says the global setting applies', async () => {

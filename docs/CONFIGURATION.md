@@ -319,13 +319,15 @@ One optional key controls whether analytics sends prompts and project details. I
 
 ```json
 {
+  "version": 2,
   "analytics": { "promptReduction": true }
 }
 ```
 
 - Reduction is on if **either** file has `true`; a project cannot switch it off while the global setting is on. `false`, a missing key or a missing file means off.
 - A file that cannot be read counts as **on** (fail closed), with one warning in the log.
-- A project file may hold only this key (no profiles); `codemie setup` writes it that way when the project has no config yet. It does not change which profile is used.
+- A project file may hold only `version` and this key (no profiles). `codemie setup` writes `{"version": 2, "analytics": {...}}` when the project has no config yet, and deletes the file when turning the project off would leave nothing but `version`. An analytics-only file without `version` (written by unreleased builds) is still read. It does not change which profile is used.
+- CLI 0.17.6 to 0.17.8 read the versioned project file; CLI 0.17.5 or earlier reject any project file without profiles. Teammates who share a committed file need 0.17.6 or later.
 - `codemie setup` writes the key for you ("Analytics privacy" step). Any code that rewrites a project config must carry the `analytics` block over.
 
 Two more files under `~/.codemie/` belong to this feature:

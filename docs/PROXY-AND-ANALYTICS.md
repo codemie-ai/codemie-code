@@ -158,8 +158,10 @@ Look-alikes are not kept: `/usr/bin/node`, `#fff` and `# Plan` are not read as a
 
 - *Off*, *On for all projects*, or *On for this project only (<project>)*.
 - With "all projects" already on you can *Keep on*, turn it *Off*, or choose *Turn off globally, on for the current project only*.
-- "On for this project only" saves the flag in `.codemie/codemie-cli.config.json`; commit it to apply it to your team. Repositories that ignore `.codemie` need that file force-added.
-- *Off* turns off the current project too, and lists any other project that stays on. For the project it removes `promptReduction` from `.codemie/codemie-cli.config.json` rather than writing `false`, so a committed file never turns reduction off for the rest of the team; commit the change only if the team agrees.
+- "On for this project only" saves the flag in `.codemie/codemie-cli.config.json`; commit it to apply it to your team. Repositories that ignore `.codemie` need that file force-added. When the project has no config yet, the file is `{"version": 2, "analytics": {"promptReduction": true}}`.
+- *Off* turns off the current project too, and lists any other project that stays on. For the project it removes `promptReduction` from `.codemie/codemie-cli.config.json` rather than writing `false`, so a committed file never turns reduction off for the rest of the team; commit the change only if the team agrees. When nothing but `version` would be left, the file is deleted.
+
+**Teammates need CodeMie CLI 0.17.6 or later.** CLI 0.17.6 to 0.17.8 read the versioned project file setup writes. CLI 0.17.5 or earlier reject any project file without profiles, so a teammate on such a version gets a config error in that repository until they update.
 
 You can also set `analytics.promptReduction` yourself; see [CONFIGURATION.md](CONFIGURATION.md#analytics-privacy-prompt-reduction). Reduction is on if the global **or** the project setting is on.
 

@@ -615,7 +615,7 @@ async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionCo
     console.log(chalk.green('✓ Turned off for all projects'));
   }
   console.log(chalk.green(`✓ Prompts hidden in analytics for ${ctx.projectName}`));
-  console.log(chalk.dim('  Saved in .codemie/codemie-cli.config.json (commit it to apply for your team)'));
+  console.log(chalk.dim('  Saved in .codemie/codemie-cli.config.json (commit it to apply for your team; teammates need CodeMie CLI 0.17.6 or later)'));
   if (reduction === 'projectOnly') {
     await printProjectsStillOn();
   }
