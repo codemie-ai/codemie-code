@@ -213,6 +213,18 @@ describe('decodeHookRecord', () => {
     expect(decodeHookRecord('{"resourceSpans":[{"resource":{},"scopeSpans":[]}]}')).toBeNull();
     expect(decodeHookRecord('')).toBeNull();
   });
+
+  it('answers analytics_reduction for a record stamped at the top level or under raw (EPMCDME-19108)', () => {
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', analytics_reduction: true }, { nowMs: NOW })!)).toMatchObject({ analytics_reduction: true });
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', raw: { analytics_reduction: true, x: 1 } }, { nowMs: NOW })!)).toMatchObject({ analytics_reduction: true });
+  });
+
+  it('an unstamped record, or one stamped anything but true, holds no analytics_reduction', () => {
+    expect(decodeHookRecord(encodeHookRecord({ type: 't' }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', analytics_reduction: false }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', analytics_reduction: 'true' }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', raw: { analytics_reduction: false } }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+  });
 });
 
 describe('parseHookEnvelope', () => {

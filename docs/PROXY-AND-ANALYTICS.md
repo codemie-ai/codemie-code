@@ -158,8 +158,10 @@ Look-alikes are not kept: `/usr/bin/node`, `#fff` and `# Plan` are not read as a
 
 - *Off*, *On for all projects*, or *On for this project only (<project>)*.
 - With "all projects" already on you can *Keep on*, turn it *Off*, or choose *Turn off globally, on for the current project only*.
-- "On for this project only" saves the flag in `.codemie/codemie-cli.config.json`; commit it to apply it to your team. Repositories that ignore `.codemie` need that file force-added.
-- *Off* turns off the current project too, and lists any other project that stays on. For the project it removes `promptReduction` from `.codemie/codemie-cli.config.json` rather than writing `false`, so a committed file never turns reduction off for the rest of the team; commit the change only if the team agrees.
+- "On for this project only" saves the flag in `.codemie/codemie-cli.config.json`; commit it to apply it to your team. Repositories that ignore `.codemie` need that file force-added. When the project has no config yet, the file is `{"version": 2, "analytics": {"promptReduction": true}}`. When the project's file holds only `analytics` with no `version` (written by unreleased builds), *Keep on for all projects* and *On for all projects* add `"version": 2` to it; commit that change.
+- *Off* turns off the current project too, and lists any other project that stays on. For the project it removes `promptReduction` from `.codemie/codemie-cli.config.json` rather than writing `false`, so a committed file never turns reduction off for the rest of the team; commit the change only if the team agrees. When nothing but `version` would be left, the file is deleted and setup says so; commit the deletion.
+
+**Teammates need CodeMie CLI 0.17.6 or later.** CLI 0.17.6 to 0.17.8 read the versioned project file setup writes. CLI 0.17.5 or earlier reject any project file without profiles, so a teammate on such a version gets a config error in that repository until they update.
 
 You can also set `analytics.promptReduction` yourself; see [CONFIGURATION.md](CONFIGURATION.md#analytics-privacy-prompt-reduction). Reduction is on if the global **or** the project setting is on.
 
@@ -169,7 +171,8 @@ You can also set `analytics.promptReduction` yourself; see [CONFIGURATION.md](CO
 
 - **Protobuf is dropped.** Native OTLP sent as `http/protobuf` cannot be reduced field by field, so those records are skipped for reduced sessions, with one log line naming the fix. The setup step offers to switch the connection to `http/json`.
 - **Conversation history is not reduced.** Managed agents still upload full conversations to CodeMie conversation history; reduction covers analytics only.
-- **Nothing already stored changes.** Data spooled, synced or stored before you turned reduction on is not rewritten.
+- **The local folder is reduced at the move.** With the local folder as the destination (`analytics sync install`), a reduced session's native OTLP JSON is reduced as it is moved into `~/.codemie/analytics/sessions/`, so `analytics sync run` delivers it reduced. Native data that arrives after its session's hooks were moved takes the decision from the hook records already in the folder. When those records cannot decide it — the folder hooks file cannot be read, or one of its lines does not decode and no record is stamped — the native data stays in the local spool: an unreadable file holds it until the file can be read, an undecodable line until the hold window (`OTLP_HELD_RETENTION_MINUTES`, 24 hours by default) ends, after which it is moved reduced when reduction is on globally or for any project, and whole otherwise. Native data of a session with no hook record anywhere — none in the local spool and none in the folder — is not held: it is deleted once its grace ends, never moved.
+- **Nothing already stored changes.** Data spooled, synced or stored before you turned reduction on is not rewritten, and folder files already delivered are not rewritten either.
 - **Claude Desktop (Cowork) has no hook to read a project's config.** Cowork reads the session's own working directory (and the list of opted-in projects in `~/.codemie/analytics-reduction-projects.json`); a session with no known working directory follows the global setting alone, and an unreadable list counts as "on".
 - **Unreadable settings fail closed.** A config file or project list that cannot be read counts as "on".
 - **Reduced event ids are keyed** with a local random key (`~/.codemie/analytics-event-key`), so they cannot be guessed from a prompt.

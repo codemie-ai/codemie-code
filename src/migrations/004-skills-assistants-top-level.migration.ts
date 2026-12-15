@@ -39,6 +39,9 @@ class SkillsAssistantsTopLevelMigration implements Migration {
     const assistantsMissing = config.codemieAssistants === undefined;
 
     if (!skillsMissing && !assistantsMissing) return config;
+    // No profiles means nothing to move. Leave the file as it is, so an
+    // analytics-only project config the team commits never gets rewritten.
+    if (!config.profiles || Object.keys(config.profiles).length === 0) return config;
 
     const skillsMap = new Map<string, CodemieSkill>();
     const assistantsMap = new Map<string, CodemieAssistant>();
