@@ -51,27 +51,21 @@ describe('sessionState', () => {
     expect(sessionState({ ...base, failure: { reason: 'delivery_failed', nextAt: 1e20 } }).doctorDetail).toBe('delivery_failed');
   });
 
-  it.each(['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'] as const)(
+  it.each(['contract_unsupported', 'consent_invalid', 'requires_session'] as const)(
     'publication_stopped with %s: rejected by backend',
     (stopCode) => {
       expect(sessionState({ ...base, holdReason: 'publication_stopped', stopCode })).toEqual({ state: 'rejected', reason: stopCode });
     },
   );
 
-  it('publication_stopped with another code: not sent yet, doctor names the code', () => {
-    expect(sessionState({ ...base, holdReason: 'publication_stopped', stopCode: 'collection_disabled' })).toEqual({
-      state: 'not_sent',
-      reason: 'collection_disabled',
-      doctorDetail: 'collection_disabled',
-    });
+  // EPMCDME-18825: the proxy could not verify an answer the backend may have stored the data with; no refusal to report,
+  // and no "not sent yet" either: the stop is final.
+  it.each(['response_unverified', 'collection_disabled'] as const)('publication_stopped with %s: stopped, with the code', (stopCode) => {
+    expect(sessionState({ ...base, holdReason: 'publication_stopped', stopCode })).toEqual({ state: 'stopped', reason: stopCode });
   });
 
-  it('publication_stopped with an unreadable marker: not sent yet', () => {
-    expect(sessionState({ ...base, holdReason: 'publication_stopped' })).toEqual({
-      state: 'not_sent',
-      reason: 'publication_stopped',
-      doctorDetail: 'publication_stopped',
-    });
+  it('publication_stopped with an unreadable marker: stopped', () => {
+    expect(sessionState({ ...base, holdReason: 'publication_stopped' })).toEqual({ state: 'stopped', reason: 'publication_stopped' });
   });
 
   it('analytics_endpoint_mismatch: not sent yet, doctor says restart', () => {

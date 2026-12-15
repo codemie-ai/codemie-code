@@ -26,8 +26,12 @@ const STATE_TEXT: Record<SessionStateId, string> = {
   waiting_login: 'Waiting for login',
   waiting_consent: 'Waiting for consent',
   rejected: 'Rejected by backend',
+  stopped: 'Stopped',
   not_sent: 'Not sent yet',
 };
+
+/** Final states: their reason is part of the text in status and doctor alike, so a stop never reads as data on its way. */
+const REASONED: ReadonlySet<SessionLine['state']> = new Set(['rejected', 'stopped']);
 
 const WAITING: ReadonlySet<SessionLine['state']> = new Set(['waiting_login', 'waiting_consent']);
 
@@ -217,7 +221,7 @@ function lastDeliveryText(line: SessionLine, olderDaemon: boolean): string {
 
 function stateText(line: SessionLine, doctorDetail: string | undefined): string {
   let text = line.state ? STATE_TEXT[line.state] : 'no state';
-  if (line.state === 'rejected' && line.reason) text += ` (${sanitizeDisplayText(line.reason)})`;
+  if (REASONED.has(line.state) && line.reason) text += ` (${sanitizeDisplayText(line.reason)})`;
   text = line.command ? renderHint({ reason: text, command: sanitizeDisplayText(line.command) }) : text;
   return doctorDetail ? `${text} (${sanitizeDisplayText(doctorDetail)})` : text;
 }
