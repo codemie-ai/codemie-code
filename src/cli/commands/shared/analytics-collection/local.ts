@@ -53,6 +53,7 @@ function printRunning(state: DaemonState): void {
  * failed-start record and the start log removed (a record or log that cannot be removed is logged as a warning and the
  * teardown goes on). The analytics folder stays. Answers whether a local daemon state or
  * the local spool was there.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function removeLocalLeftovers(): Promise<boolean> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {

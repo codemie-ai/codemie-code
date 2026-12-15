@@ -288,7 +288,7 @@ export class AgentCLI {
 
         const hasNoConfig = !options.provider
           && !(await ConfigLoader.hasGlobalConfig())
-          && !(await ConfigLoader.hasLocalConfig(configDir));
+          && !(await ConfigLoader.hasLocalProfileStore(configDir));
 
         if (hasNoConfig) {
           config.provider = ProviderName.BEARER_AUTH;

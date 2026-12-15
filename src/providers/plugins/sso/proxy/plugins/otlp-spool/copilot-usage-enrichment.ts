@@ -12,6 +12,7 @@ import { readTranscriptFromAsync } from '@/agents/plugins/copilot-cli-otlp/copil
 import { deleteSessionStateFiles, readSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
 import { appendSpool } from './spool-io.js';
 import { listHookRecords, readHookRecordsLocked } from './copilot-usage-spool.js';
+import { readStatus } from './session-status.js';
 import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 
 export const copilotHookLifecycle: OtlpHookLifecycle = {
@@ -128,11 +129,13 @@ async function flushDeferredUsage(
   options: DeferredUsageOptions
 ): Promise<void> {
   const start = events.find((e) => e.type === 'session.start')?.data as { copilotVersion?: string } | undefined;
+  // The hook-time decision rides on the template; a template without it follows the session's bound decision.
+  const reduced = template['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
   // The models the stop pass already covered (its state is deleted only after this flush), so a model
   // first seen in this final slice gets its rates. Absent when the stop pass never recorded coverage:
   // then this pass attaches nothing, as before.
   const coveredModels = readSessionState(sessionId).priceMetaModels;
-  const wire = buildDeferredUsageEvents(template, events, start?.copilotVersion ?? '', { ...options, coveredModels });
+  const wire = buildDeferredUsageEvents(template, events, start?.copilotVersion ?? '', { ...options, reduced, coveredModels });
   if (wire.length === 0) return;
   await appendSpool(sessionId, 'hooks', wire
     .map((hookEvent) => JSON.stringify({ agentName: COPILOT_CLI_OTLP_AGENT, hookEvent: JSON.stringify(hookEvent) }))

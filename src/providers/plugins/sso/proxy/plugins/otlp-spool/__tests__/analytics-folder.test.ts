@@ -171,6 +171,31 @@ describe('sweepToFolder', () => {
     expect(spoolFilesOf('s1')).toEqual([]);
   });
 
+  it('reduces the native telemetry of a session its hooks bound reduction on, and keeps it whole otherwise (EPMCDME-17748)', async () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'event.name', value: { stringValue: 'tool_result' } },
+      { key: 'tool_name', value: { stringValue: 'Bash' } },
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+      { key: 'file_path', value: { stringValue: '/Users/dev/acme-bank-ledger/src/x.ts' } },
+    ] }] }] }] });
+    const m = await modules();
+    for (const [sessionId, reduced] of [['on', true], ['off', false]] as const) {
+      await m.appendSpool(sessionId, 'hooks', hookLine({ ...EVENTS(sessionId)[0], ...(reduced ? { analytics_reduction: true } : {}) }) + '\n', [], { reduced });
+      await m.appendSpool(sessionId, 'logsJson', native + '\n');
+      age(sessionId);
+    }
+    past();
+
+    await m.sweepToFolder();
+
+    const reducedLogs = folderText('on.otel_logs.jsonl');
+    expect(reducedLogs).not.toContain('acme');
+    expect(reducedLogs).toContain('REDACTED:FILE-PATH');
+    expect(reducedLogs).toContain('"Bash"');
+    expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(1);
+    expect(folderText('off.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+  });
+
   it('a session with .bin streams: no file of them in the folder, their cursors at their sizes once moved', async () => {
     await writeSession('s1', { hooks: EVENTS('s1') });
     const m = await modules();

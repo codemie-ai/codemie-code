@@ -6,6 +6,7 @@ import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { isOwnerAlive, processStartedAt } from '../../../utils/processes.js';
 import { fetchProxyHealth } from './health-check.js';
+import { provenOnWindows, readStateForStop, removeUnprovenStop, terminateGracefully } from './daemon-stop-identity.js';
 import { daemonEntry, launchDaemonProcess } from './daemon-process.js';
 
 export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon, isOlderVersionDaemon, lacksConsentProtocol } from './daemon-compat.js';
@@ -334,12 +335,14 @@ export async function seedConnectionRecord(
   }
 }
 
+/** Removes the state file; for the default state file the record of a not-proven stop goes with it. */
 export async function clearState(stateFile: string = DEFAULT_STATE_FILE): Promise<void> {
   try {
     await unlink(stateFile);
   } catch {
     // Already gone — no-op
   }
+  if (stateFile === DEFAULT_STATE_FILE) await removeUnprovenStop();
 }
 
 /** The daemon's status; the state of a daemon that is no longer alive is deleted. Called under the daemon lock only. */
@@ -432,48 +435,42 @@ export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
   return state;
 }
 
+export interface StopDaemonOptions {
+  /** False: SIGKILL at once, so an older daemon's last spool flush never sends under rules this CLI no longer applies; a Windows SIGTERM runs no shutdown work either. */
+  graceful?: boolean;
+  /** A hook's stop on Windows: a not-proven stop of the same daemon within 30 s is repeated from its record, no `/health` asked. */
+  unprovenPause?: boolean;
+}
+
 /**
- * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. With `graceful: false` it sends SIGKILL at once, so the
- * daemon runs none of its shutdown work (an older daemon's final spool flush would send under rules this CLI no
- * longer applies). Answers whether no daemon process of the state is left: false only when its pid is still alive after
- * the SIGKILL wait. The state is cleared once the daemon is gone; when it is not, a graceful stop clears it anyway (a
- * wedged daemon never blocks the next connect) and `graceful: false` keeps it, so a retry still finds that daemon.
+ * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. Answers false only when its pid is still alive after the
+ * SIGKILL wait. The state is cleared once the daemon is gone; when it is not, a graceful stop that sent its SIGKILL clears
+ * it anyway (a wedged daemon never blocks the next connect) and `graceful: false` keeps it, so a retry finds that daemon.
+ * On Windows a signal goes only to a daemon its `/health` proves, asked before each signal: a pid not the daemon is a
+ * stale state, cleared (true); one not proven is not signalled, its state kept; after SIGTERM a pid gone ends the stop (true).
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function stopDaemon(options: { graceful?: boolean } = {}): Promise<boolean> {
+export async function stopDaemon(options: StopDaemonOptions = {}): Promise<boolean> {
   const stateFile = DEFAULT_STATE_FILE;
   const state = await readState(stateFile);
-  if (!state) return true;
+  if (!state) {
+    await removeUnprovenStop();
+    return true;
+  }
 
   if (!(await isDaemonAlive(state))) {
     await clearState(stateFile);
     return true;
   }
+  const readCurrent = () => readStateForStop(stateFile);
+  if (process.platform === 'win32' && !(await provenOnWindows(state, readCurrent, options.unprovenPause === true))) {
+    await clearState(stateFile);
+    return true;
+  }
 
-  if (options.graceful !== false) {
-    // 1. Graceful: SIGTERM, wait up to 5s.
-    try {
-      process.kill(state.pid, 'SIGTERM');
-    } catch (error) {
-      // ESRCH: gone since the check; EPERM: the pid now belongs to another user — not our daemon either way
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ESRCH' && code !== 'EPERM') throw error;
-      await clearState(stateFile);
-      return true;
-    }
-    // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
-    for (let i = 0; i < 50; i++) {
-      await new Promise<void>(r => setTimeout(r, 100));
-      if (!isDaemonPidAlive(state.pid)) {
-        await clearState(stateFile);
-        return true;
-      }
-    }
-
-    // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
-    logger.warn(
-      '[daemon-manager] Daemon ignored SIGTERM; escalating to SIGKILL',
-      ...sanitizeLogArgs({ pid: state.pid })
-    );
+  if (options.graceful !== false && (await terminateGracefully(state, readCurrent, isDaemonPidAlive))) {
+    await clearState(stateFile);
+    return true;
   }
   try {
     process.kill(state.pid, 'SIGKILL');
