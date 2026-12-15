@@ -240,6 +240,21 @@ describe('HOOK_EVENT_KEEP_LIST: model usage and session summary', () => {
     expect(out.usage).toEqual(usage);
     expect(out.description).toBe('REDACTED:DESCRIPTION');
   });
+  it('keeps the floor decision, CLI and snapshot fields, and no free text inside them', () => {
+    const floor = { v: 1, repo: 'acme/web', start: 'k3x9a1', counts: { flows: { hold: 1 } }, cli: { gh: 'signed-in' } };
+    const decision = reduceHookEvent({
+      type: 'agent.floor.decision',
+      floor_kind: 'flows',
+      floor_outcome: 'hold',
+      floor_start: 'k3x9a1',
+      occurrence: 1,
+      floor_seq: 1,
+    }) as Record<string, unknown>;
+    expect(decision).toMatchObject({ floor_kind: 'flows', floor_outcome: 'hold', floor_start: 'k3x9a1', occurrence: 1, floor_seq: 1 });
+    const cli = reduceHookEvent({ type: 'agent.floor.cli', floor_cli: { gh: 'signed-in', glab: 'a note about acme bank' } }) as Record<string, unknown>;
+    expect(cli.floor_cli).toEqual({ gh: 'signed-in', glab: 'REDACTED:GLAB' });
+    expect((reduceHookEvent({ type: 'agent.session.stop', floor }) as Record<string, unknown>).floor).toEqual(floor);
+  });
   it('does not let free text ride along inside a kept list', () => {
     const out = reduceRecord({ commands: ['commit', 'summarise the acme bank contract for me'] }, HOOK_EVENT_KEEP_LIST);
     expect(out.commands).toEqual(['commit', 'REDACTED:COMMANDS']);

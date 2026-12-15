@@ -65,15 +65,18 @@ const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
       ...priceMetaPart(payload['price_meta'])
     ),
   'agent.session.compact.done': (payload) => keyed('compact-done', str(payload['timestamp'])),
-  // One record per floor decision: its occurrence number is the natural key, so a record re-sent by a
-  // sibling hook or after a lost cursor is the same row, never a second decision.
-  'agent.floor.decision': (payload) =>
-    keyed(
-      'floor',
-      str(payload['kind']),
-      str(payload['outcome']),
-      typeof payload['occurrence'] === 'number' ? String(payload['occurrence']) : ''
-    ),
+  // One record per floor decision. A decision of a named start of the floor is keyed by that start and its
+  // place in it, so a record re-sent by a sibling hook or after a lost cursor is the same row, and a later
+  // start's decision never takes an earlier one's id; a floor that names no start is keyed by the occurrence.
+  'agent.floor.decision': (payload) => {
+    const kind = str(payload['floor_kind']);
+    const outcome = str(payload['floor_outcome']);
+    const start = str(payload['floor_start']);
+    if (start && typeof payload['floor_seq'] === 'number') {
+      return keyed('floor', start, kind, outcome, String(payload['floor_seq']));
+    }
+    return keyed('floor', kind, outcome, typeof payload['occurrence'] === 'number' ? String(payload['occurrence']) : '');
+  },
   // The MR/PR CLI state is reported once per session: the first record wins.
   'agent.floor.cli': () => 'cli',
 };

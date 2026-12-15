@@ -430,22 +430,22 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
       const first = await sendHook('PreToolUse');
       expect(first.map((e) => e.type)).toEqual(['agent.tool.start', 'agent.floor.decision', 'agent.floor.cli']);
       expect(first[1]).toMatchObject({
-        kind: 'flows',
-        outcome: 'hold',
+        floor_kind: 'flows',
+        floor_outcome: 'hold',
         occurrence: 1,
         session_id: 'sid-1',
         repo_remote: 'org/repo',
         event_id: 'agent.floor.decision:sid-1:floor:flows:hold:1',
       });
       expect(typeof first[1].timestamp).toBe('string');
-      expect(first[2]).toMatchObject({ cli: { gh: 'signed-in' }, event_id: 'agent.floor.cli:sid-1:cli' });
+      expect(first[2]).toMatchObject({ floor_cli: { gh: 'signed-in' }, event_id: 'agent.floor.cli:sid-1:cli' });
 
       expect((await sendHook('PostToolUse')).map((e) => e.type)).toEqual(['agent.tool.end']);
 
       vi.stubEnv('SDLC_ANALYTICS_FLOOR', JSON.stringify({ ...floorValue, counts: { flows: { hold: 1, skip: 1 } } }));
       const third = await sendHook('PreToolUse');
       expect(third.map((e) => e.type)).toEqual(['agent.tool.start', 'agent.floor.decision']);
-      expect(third[1]).toMatchObject({ kind: 'flows', outcome: 'skip', occurrence: 1 });
+      expect(third[1]).toMatchObject({ floor_kind: 'flows', floor_outcome: 'skip', occurrence: 1 });
     });
 
     it('sends a decision again on the next hook when its batch was not taken', async () => {

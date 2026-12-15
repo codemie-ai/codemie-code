@@ -80,6 +80,14 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'story_id',
     'story_source',
     'ticket_mentions',
+    // Factory floor: the floor's snapshot (`floor`: repository name, start token, per-kind counts, MR/PR CLI
+    // states), a decision's work kind, outcome and start, and the CLI states. Names, enums and counts only, read
+    // and validated by `resolveFloorFields`; a kept container still keeps identifier-like strings alone.
+    'floor',
+    'floor_kind',
+    'floor_outcome',
+    'floor_start',
+    'floor_cli',
     // Repository name, git remote, reduced branch
     'cwd',
     'repo_remote',

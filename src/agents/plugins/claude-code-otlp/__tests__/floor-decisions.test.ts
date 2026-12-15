@@ -24,12 +24,19 @@ const floorEnv = (value: Record<string, unknown>): NodeJS.ProcessEnv => ({
   SDLC_ANALYTICS_FLOOR: JSON.stringify({ v: 1, ...value }),
 });
 
-const decision = (kind: string, outcome: string, occurrence: number): Record<string, unknown> => ({
+/** A decision record; one of a named start of the floor also carries the start and its place in that start. */
+const decision = (
+  kind: string,
+  outcome: string,
+  occurrence: number,
+  start?: { token: string; seq: number }
+): Record<string, unknown> => ({
   type: 'agent.floor.decision',
   session_id: 'sid-1',
-  kind,
-  outcome,
+  floor_kind: kind,
+  floor_outcome: outcome,
   occurrence,
+  ...(start ? { floor_start: start.token, floor_seq: start.seq } : {}),
 });
 
 /** One check whose send was accepted (or not), as a hook would run it. */
@@ -53,7 +60,7 @@ describe('openFloorDecisionCheck', () => {
       decision('flows', 'hold', 2),
       decision('prompts', 'ask', 1),
       decision('prompts', 'skip', 1),
-      { type: 'agent.floor.cli', session_id: 'sid-1', cli: { glab: 'signed-in', gh: 'missing' } },
+      { type: 'agent.floor.cli', session_id: 'sid-1', floor_cli: { glab: 'signed-in', gh: 'missing' } },
     ]);
   });
 
@@ -76,7 +83,7 @@ describe('openFloorDecisionCheck', () => {
     expect(second).toEqual(first);
     expect(first).toEqual([
       decision('flows', 'skip', 1),
-      { type: 'agent.floor.cli', session_id: 'sid-1', cli: { gh: 'signed-in' } },
+      { type: 'agent.floor.cli', session_id: 'sid-1', floor_cli: { gh: 'signed-in' } },
     ]);
   });
 
@@ -92,9 +99,9 @@ describe('openFloorDecisionCheck', () => {
     await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }));
 
     expect(await check(floorEnv({ start: 'bbbb2222', counts: { flows: { hold: 3 } } }))).toEqual([
-      decision('flows', 'hold', 3),
-      decision('flows', 'hold', 4),
-      decision('flows', 'hold', 5),
+      decision('flows', 'hold', 3, { token: 'bbbb2222', seq: 1 }),
+      decision('flows', 'hold', 4, { token: 'bbbb2222', seq: 2 }),
+      decision('flows', 'hold', 5, { token: 'bbbb2222', seq: 3 }),
     ]);
   });
 
@@ -102,7 +109,7 @@ describe('openFloorDecisionCheck', () => {
     await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 1 }, prompts: { ask: 1 } } }));
 
     expect(await check(floorEnv({ start: 'bbbb2222', counts: { prompts: { ask: 1 } } }))).toEqual([
-      decision('prompts', 'ask', 2),
+      decision('prompts', 'ask', 2, { token: 'bbbb2222', seq: 1 }),
     ]);
   });
 
@@ -110,7 +117,7 @@ describe('openFloorDecisionCheck', () => {
     await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }));
 
     expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 3 } } }))).toEqual([
-      decision('flows', 'hold', 3),
+      decision('flows', 'hold', 3, { token: 'aaaa1111', seq: 3 }),
     ]);
     expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 3 } } }))).toEqual([]);
   });
@@ -120,7 +127,19 @@ describe('openFloorDecisionCheck', () => {
 
     expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }))).toEqual([]);
     expect(await check(floorEnv({ start: 'bbbb2222', counts: { flows: { hold: 1 } } }))).toEqual([
-      decision('flows', 'hold', 3),
+      decision('flows', 'hold', 3, { token: 'bbbb2222', seq: 1 }),
+    ]);
+  });
+
+  // A lost cursor numbers the occurrences from one again; the start and the place in it stay, and so does the id.
+  it('sends a named start again with the same places in it after the cursor was lost', async () => {
+    const first = await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }));
+    rmSync(join(codemieHome, 'analytics', 'state', 'sid-1.floor.json'));
+
+    expect(await check(floorEnv({ start: 'aaaa1111', counts: { flows: { hold: 2 } } }))).toEqual(first);
+    expect(first).toEqual([
+      decision('flows', 'hold', 1, { token: 'aaaa1111', seq: 1 }),
+      decision('flows', 'hold', 2, { token: 'aaaa1111', seq: 2 }),
     ]);
   });
 

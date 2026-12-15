@@ -4,20 +4,24 @@
  * The floor keeps cumulative counts in `SDLC_ANALYTICS_FLOOR` (`resolveFloorFields`), which every hook
  * inherits. A snapshot on `Stop`/`SessionEnd` alone loses a hold followed by a killed terminal and does
  * not show when each decision happened, so every hook diffs the counts against what was already sent for
- * the session and adds one `agent.floor.decision` record (`kind`, `outcome`, `occurrence`) per new hold,
- * ask or skip, and one `agent.floor.cli` record (`cli`) per session once the floor knows the MR/PR CLI
- * state. The hook time is the record's timestamp: the first hook that sees a decision reports it.
+ * the session and adds one `agent.floor.decision` record (`floor_kind`, `floor_outcome`, `occurrence`) per
+ * new hold, ask or skip, and one `agent.floor.cli` record (`floor_cli`) per session once the floor knows the
+ * MR/PR CLI state. The `floor_` prefix keeps these fields apart from any hook field, so the prompt-reduction
+ * keep-list (`hook-event-keep-list.ts`) can keep them by name. The hook time is the record's timestamp: the first hook that sees a decision reports it.
  *
  * The floor's counts start again at every start of the floor (a resumed session runs in a new process,
  * and `/clear` empties them), so they can come back at or above what was sent. The floor names each
  * start with its `start` token: a token other than the cursor's starts every count from zero, while the
- * occurrence numbers go on, so a record keeps its id within a start and never takes an earlier one's.
- * A floor that writes no token is diffed as before, a count below the one last seen being a new start.
+ * occurrence numbers go on. A decision of a named start also carries `floor_start` and `floor_seq`, its
+ * place in that start's count, and its id is built from those two: a lost cursor numbers the occurrences
+ * from one again, yet a re-sent decision keeps its id and a later start's never takes an earlier one's.
+ * A floor that writes no token is diffed as before, a count below the one last seen being a new start,
+ * and its id is the occurrence.
  *
  * The cursor, `~/.codemie/analytics/state/<sessionId>.floor.json`, sits beside (and independent of) the
  * transcript parse state and is saved only after the batch was accepted, as the Cowork cursor is. It
- * takes no lock: two hooks that read the same cursor send the same occurrences, and the record's id is
- * its occurrence (`claude-code-otlp.event-id.ts`), so the backend keeps one row.
+ * takes no lock: two hooks that read the same cursor send the same records, with the same ids
+ * (`claude-code-otlp.event-id.ts`), so the backend keeps one row.
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -137,14 +141,21 @@ export async function openFloorDecisionCheck(
         const base = count >= seen ? seen : 0;
         const added = Math.min(count - base, MAX_RECORDS_PER_CHECK - events.length);
         for (let i = 1; i <= added; i++) {
-          events.push({ type: FLOOR_DECISION_EVENT_TYPE, session_id: sessionId, kind, outcome, occurrence: sent + i });
+          events.push({
+            type: FLOOR_DECISION_EVENT_TYPE,
+            session_id: sessionId,
+            floor_kind: kind,
+            floor_outcome: outcome,
+            occurrence: sent + i,
+            ...(floor.start !== undefined ? { floor_start: floor.start, floor_seq: base + i } : {}),
+          });
         }
         next.decisions[key] = { seen: base + added, sent: sent + added };
       }
     }
 
     if (!cursor.cliSent && Object.keys(floor.cli).length > 0) {
-      events.push({ type: FLOOR_CLI_EVENT_TYPE, session_id: sessionId, cli: floor.cli });
+      events.push({ type: FLOOR_CLI_EVENT_TYPE, session_id: sessionId, floor_cli: floor.cli });
       next.cliSent = true;
     }
 

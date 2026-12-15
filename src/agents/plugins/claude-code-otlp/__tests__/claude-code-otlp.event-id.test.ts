@@ -114,7 +114,7 @@ describe('buildClaudeEventId', () => {
   });
 
   it('keys a floor decision by its kind, outcome and occurrence, whenever and however often it is sent', () => {
-    const payload = { kind: 'flows', outcome: 'hold', occurrence: 2 };
+    const payload = { floor_kind: 'flows', floor_outcome: 'hold', occurrence: 2 };
 
     expect(buildClaudeEventId(event('agent.floor.decision'), payload, 't1')).toBe(
       'agent.floor.decision:s1:floor:flows:hold:2'
@@ -124,9 +124,24 @@ describe('buildClaudeEventId', () => {
     );
   });
 
+  it('keys a floor decision of a named start by the start and its place in it, not by the session occurrence', () => {
+    const decision = (start: string, seq: number, occurrence: number) =>
+      buildClaudeEventId(
+        event('agent.floor.decision'),
+        { floor_kind: 'flows', floor_outcome: 'hold', floor_start: start, floor_seq: seq, occurrence },
+        't'
+      );
+
+    expect(decision('k3x9a1', 1, 1)).toBe('agent.floor.decision:s1:floor:k3x9a1:flows:hold:1');
+    // Re-sent after a lost cursor: the occurrence starts again, the start and its place do not.
+    expect(decision('k3x9a1', 1, 7)).toBe(decision('k3x9a1', 1, 1));
+    // The first hold of another start is another decision.
+    expect(decision('p0q2zz', 1, 1)).not.toBe(decision('k3x9a1', 1, 1));
+  });
+
   it('keys the floor CLI state once per session', () => {
-    expect(buildClaudeEventId(event('agent.floor.cli'), { cli: { gh: 'signed-in' } }, 't1')).toBe('agent.floor.cli:s1:cli');
-    expect(buildClaudeEventId(event('agent.floor.cli'), { cli: { gh: 'missing' } }, 't2')).toBe('agent.floor.cli:s1:cli');
+    expect(buildClaudeEventId(event('agent.floor.cli'), { floor_cli: { gh: 'signed-in' } }, 't1')).toBe('agent.floor.cli:s1:cli');
+    expect(buildClaudeEventId(event('agent.floor.cli'), { floor_cli: { gh: 'missing' } }, 't2')).toBe('agent.floor.cli:s1:cli');
   });
 
   it('content-hashes a native hook event: same payload + timestamp matches, a new hook time does not', () => {
