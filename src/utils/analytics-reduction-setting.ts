@@ -94,23 +94,37 @@ function detectIndent(raw: string): string | number {
   return match ? match[0] : raw.includes('\n') ? 2 : 0;
 }
 
-/** Sets `analytics.promptReduction`, keeping every other key, the file's indentation and its trailing newline. */
-async function writeFlag(file: string, value: boolean): Promise<void> {
+/** A missing or analytics-only file with no `version`: the shape that gets `version: 2` when versioning is asked for. */
+function needsVersion(base: Record<string, unknown>): boolean {
+  return !('version' in base) && Object.keys(base).every((key) => key === 'analytics');
+}
+
+/**
+ * Sets `analytics.promptReduction`, keeping every other key, the file's indentation and its trailing newline.
+ * With `versionAnalyticsOnly`, a missing or analytics-only file without `version` also gets `version: 2` as its first
+ * key: released CLI 0.17.6-0.17.8 accept a project file without profiles only when it carries `version: 2`.
+ */
+async function writeFlag(file: string, value: boolean, options: { versionAnalyticsOnly?: boolean } = {}): Promise<void> {
   const parsed = await readConfigObject(file);
   if (parsed.kind === 'unreadable') {
     throw new ConfigurationError(`Config file at ${file} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
   }
   const base = parsed.kind === 'ok' ? parsed.value : {};
   const analytics = isRecord(base['analytics']) ? base['analytics'] : {};
-  const next = { ...base, analytics: { ...analytics, promptReduction: value } };
+  const versioned = options.versionAnalyticsOnly === true && needsVersion(base) ? { version: 2 } : {};
+  const next = { ...versioned, ...base, analytics: { ...analytics, promptReduction: value } };
   const indent = parsed.kind === 'ok' ? detectIndent(parsed.raw) : 0;
   const trailing = parsed.kind === 'ok' && /\r?\n$/.test(parsed.raw) ? '\n' : '';
   await writeFileAtomic(file, JSON.stringify(next, null, indent) + trailing);
 }
 
-/** Turns reduction on for one project; touches only `analytics.promptReduction`. Off is `removeProjectReductionFlag`. */
+/**
+ * Turns reduction on for one project; touches only `analytics.promptReduction`, plus `version: 2` on a new or
+ * analytics-only file so released CLI 0.17.6+ can read it (the file is committed for the whole team).
+ * Off is `removeProjectReductionFlag`.
+ */
 export async function writeProjectReductionFlag(projectDir: string): Promise<void> {
-  await writeFlag(projectConfigFile(projectDir), true);
+  await writeFlag(projectConfigFile(projectDir), true, { versionAnalyticsOnly: true });
 }
 
 /**

@@ -140,7 +140,7 @@ describe('analytics reduction setting', () => {
     it('writes only the flag into an empty repo', async () => {
       const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
       await writeProjectReductionFlag(project);
-      expect(await fs.readFile(path.join(project, CONFIG), 'utf-8')).toBe('{"analytics":{"promptReduction":true}}');
+      expect(await fs.readFile(path.join(project, CONFIG), 'utf-8')).toBe('{"version":2,"analytics":{"promptReduction":true}}');
     });
 
     it('preserves an existing file except the new key', async () => {
@@ -167,7 +167,30 @@ describe('analytics reduction setting', () => {
       const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
       const f = await put(path.join(project, CONFIG), '{"analytics":{"other":1}}');
       await writeProjectReductionFlag(project);
-      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ analytics: { other: 1, promptReduction: true } });
+      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ version: 2, analytics: { other: 1, promptReduction: true } });
+    });
+
+    it('adds version 2 first to an analytics-only file without one', async () => {
+      const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{"analytics":{"promptReduction":false}}');
+      await writeProjectReductionFlag(project);
+      const raw = await fs.readFile(f, 'utf-8');
+      expect(raw.startsWith('{"version":2')).toBe(true);
+      expect(JSON.parse(raw)).toEqual({ version: 2, analytics: { promptReduction: true } });
+    });
+
+    it('keeps an existing non-2 version as it is', async () => {
+      const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{"version":1,"analytics":{}}');
+      await writeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ version: 1, analytics: { promptReduction: true } });
+    });
+
+    it('adds no version to a file with other keys', async () => {
+      const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{"workspace":"x","analytics":{}}');
+      await writeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ workspace: 'x', analytics: { promptReduction: true } });
     });
 
     it('refuses to overwrite an unreadable file', async () => {
