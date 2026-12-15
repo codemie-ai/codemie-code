@@ -14,10 +14,12 @@ export const CLIENT_ID_ENV = 'CODEMIE_MSGRAPH_CLIENT_ID';
 export const TENANT_ENV = 'CODEMIE_MSGRAPH_TENANT';
 export const REQUEST_TIMEOUT_ENV = 'MSGRAPH_REQUEST_TIMEOUT_MS';
 export const TOTAL_TIMEOUT_ENV = 'MSGRAPH_TOTAL_TIMEOUT_MS';
+export const TRANSFER_TIMEOUT_ENV = 'MSGRAPH_TRANSFER_TIMEOUT_MS';
 
 const REAL_GRAPH_ORIGIN = 'https://graph.microsoft.com';
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_TOTAL_TIMEOUT_MS = 100_000;
+const DEFAULT_TRANSFER_TIMEOUT_MS = 570_000;
 const LOOPBACK_HOSTNAMES: readonly string[] = ['127.0.0.1', '[::1]', 'localhost'];
 const IDENTIFIER = /^[A-Za-z0-9._-]+$/;
 
@@ -39,6 +41,8 @@ export interface MsgraphEnv {
   readonly canPrompt: boolean;
   readonly requestTimeoutMs: number;
   readonly totalTimeoutMs: number;
+  /** The command limit of a file transfer (download, upload), which keeps receiving data for longer than other commands. */
+  readonly transferTimeoutMs: number;
 }
 
 type EnvSource = Readonly<Record<string, string | undefined>>;
@@ -90,6 +94,7 @@ export function resolveMsgraphEnv(source: EnvSource = process.env, canPrompt: bo
     canPrompt,
     requestTimeoutMs: positiveInt(source[REQUEST_TIMEOUT_ENV], DEFAULT_REQUEST_TIMEOUT_MS),
     totalTimeoutMs: positiveInt(source[TOTAL_TIMEOUT_ENV], DEFAULT_TOTAL_TIMEOUT_MS),
+    transferTimeoutMs: positiveInt(source[TRANSFER_TIMEOUT_ENV], DEFAULT_TRANSFER_TIMEOUT_MS),
   });
 }
 

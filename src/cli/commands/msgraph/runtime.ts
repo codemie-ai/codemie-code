@@ -17,6 +17,8 @@ export interface GroupDeps {
   fetch?: typeof fetch;
   tokens?: TokenSource;
   login?: LoginDeps;
+  /** The folder `--out` is resolved against; defaults to `process.cwd()`. */
+  cwd?: string;
 }
 
 export interface Runtime {
@@ -25,9 +27,15 @@ export interface Runtime {
   client: GraphClient;
 }
 
+export interface RuntimeOptions {
+  /** A file transfer: the command limit is `transferTimeoutMs` instead of `totalTimeoutMs`. */
+  transfer?: boolean;
+}
+
 /** One environment, token provider and Graph client for this command run. */
-export function createRuntime(deps: GroupDeps = {}): Runtime {
-  const env = deps.env ?? getMsgraphEnv();
+export function createRuntime(deps: GroupDeps = {}, options: RuntimeOptions = {}): Runtime {
+  const base = deps.env ?? getMsgraphEnv();
+  const env: MsgraphEnv = options.transfer ? Object.freeze({ ...base, totalTimeoutMs: base.transferTimeoutMs }) : base;
   const fetchDeps = deps.fetch ? { fetch: deps.fetch } : {};
   const tokens = deps.tokens ?? createTokenProvider(env, { ...fetchDeps, ...deps.login });
   return { env, tokens, client: createGraphClient(env, tokens, fetchDeps) };

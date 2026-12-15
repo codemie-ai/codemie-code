@@ -24,6 +24,7 @@ describe('resolveMsgraphEnv', () => {
     expect(env.canPrompt).toBe(true);
     expect(env.requestTimeoutMs).toBe(60_000);
     expect(env.totalTimeoutMs).toBe(100_000);
+    expect(env.transferTimeoutMs).toBe(570_000);
   });
 
   it('returns a frozen object', () => {
@@ -40,6 +41,7 @@ describe('resolveMsgraphEnv', () => {
         CODEMIE_MSGRAPH_TENANT: 'contoso.onmicrosoft.com',
         MSGRAPH_REQUEST_TIMEOUT_MS: '5000',
         MSGRAPH_TOTAL_TIMEOUT_MS: '9000',
+        MSGRAPH_TRANSFER_TIMEOUT_MS: '12000',
       },
       false
     );
@@ -47,6 +49,7 @@ describe('resolveMsgraphEnv', () => {
     expect(env.tenant).toBe('contoso.onmicrosoft.com');
     expect(env.requestTimeoutMs).toBe(5000);
     expect(env.totalTimeoutMs).toBe(9000);
+    expect(env.transferTimeoutMs).toBe(12000);
   });
 
   it('refuses a tenant that could change the login URL path', () => {
