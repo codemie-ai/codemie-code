@@ -4,6 +4,7 @@ import type { ProjectBindingState } from '@/utils/project-binding.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { getCodemiePath } from '@/utils/paths.js';
+import { resolveMainCheckoutRoot } from '@/utils/git-main-checkout.js';
 import { getCurrentCliVersion } from '@/utils/cli-updater.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
@@ -381,6 +382,10 @@ export async function findNearestConfigDir(startDir: string): Promise<string> {
  * the boundary is unknown) the walk continues to the filesystem root, so an opted-in non-git project is seen from
  * its subfolders. A config planted in a parent directory can only add reduction, never weaken it. Profile and
  * identity lookups use `findNearestConfigDir`, which keeps the worktree boundary.
+ *
+ * A linked git worktree also sees its main checkout's project config (appended last, once), because the main
+ * checkout's file may be git-ignored or uncommitted and so never reaches the worktree. Any git failure leaves the
+ * result as it would be without this step.
  */
 export async function findAllConfigDirs(startDir: string): Promise<string[]> {
   const root = await gitWorktreeRoot(startDir);
@@ -395,7 +400,18 @@ export async function findAllConfigDirs(startDir: string): Promise<string[]> {
     if (parent === dir) break;
     dir = parent;
   }
-  return dirs.length > 0 ? dirs : [startDir];
+  const result = dirs.length > 0 ? dirs : [startDir];
+  if (root) {
+    try {
+      const mainRoot = await resolveMainCheckoutRoot(root);
+      if (mainRoot && !result.includes(mainRoot) && await ConfigLoader.hasLocalConfig(mainRoot)) {
+        result.push(mainRoot);
+      }
+    } catch (error) {
+      logger.debug(`[event-fields] main checkout config lookup failed: ${errorName(error)}`);
+    }
+  }
+  return result;
 }
 
 /**
