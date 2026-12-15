@@ -111,3 +111,8 @@ export function fmtZoned(value: Date | string | null | undefined): string {
   const label = offset === 0 ? 'UTC' : `UTC${offset < 0 ? '-' : '+'}${Math.floor(abs / 60)}${minutes ? `:${pad2(minutes)}` : ''}`;
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())} (${label})`;
 }
+
+/** The `YYYY-MM-DD` day of a Graph date or date-time text (its first ten characters). */
+export function isoDay(dateTime: string): string {
+  return dateTime.slice(0, 10);
+}

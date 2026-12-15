@@ -24,6 +24,7 @@ import {
   type ListFlags,
   type OutputSink,
 } from '../output.js';
+import { lookupUser } from '../users.js';
 import { grantedScopes } from '../auth/scopes.js';
 import { authorise, createRuntime, type GroupDeps, type Runtime } from '../runtime.js';
 import { DAY_MS, parseDays } from '../time.js';
@@ -70,12 +71,6 @@ function carries(token: string, needs: readonly string[]): boolean {
 
 function pageSize(flags: ListFlags): string {
   return pageTop(flags.limit, CHAT_PAGE);
-}
-
-async function lookupUser(rt: Runtime, email: string): Promise<{ id: string; displayName: string }> {
-  const user = await rt.client.getJson<RawUser>(buildTarget(rt.env, `/users/${encodeSegment(email)}`, { $select: 'id,displayName' }));
-  if (!user.id) throw new MsgraphError('graph_error', `No user was found for ${email}.`);
-  return { id: user.id, displayName: user.displayName ?? email };
 }
 
 /**
