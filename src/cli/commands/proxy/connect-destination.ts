@@ -64,6 +64,20 @@ export const PROFILE_SOURCE_LABELS: Record<ConnectProfileSource, string> = {
 };
 
 /**
+ * The reason a recorded profile was used over the SSO-backed active profile, shown after the `Using profile` line with
+ * or without `--verbose`; '' when there is no note. `profile` is the profile used.
+ */
+export function recordedProfileHint(profile: string, note: RecordedProfileNote | undefined): string {
+  if (!note) return '';
+  const active = sanitizeDisplayText(note.active);
+  return (
+    `(from the existing proxy connection; the active profile is "${active}". To use it: codemie proxy connect --profile ${active})` +
+    (note.destinationStored ? ' Background analytics still go to the saved destination.' : '') +
+    (note.keptAtPrompt ? ` To stop this question: codemie profile switch ${sanitizeDisplayText(profile)}` : '')
+  );
+}
+
+/**
  * The background connectors: the targets the analytics aggregates set (Claude Code, the VS Code Claude Code extension,
  * Claude Desktop, Copilot Chat and Copilot CLI), whose sessions the proxy daemon collects. A connect with one of them
  * chooses, confirms and saves the background destination; one without (VS Code BYOK, Codex Desktop, oh-my-pi) runs on

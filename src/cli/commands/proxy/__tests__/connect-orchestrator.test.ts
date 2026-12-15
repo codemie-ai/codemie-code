@@ -2045,6 +2045,45 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(lines).toEqual(['Using profile: p']);
     });
 
+    describe('a recorded profile kept over another SSO-backed active profile (EPMCDME-19029)', () => {
+      async function withStaleRecord(): Promise<void> {
+        const { ConfigLoader } = await import('../../../../utils/config.js');
+        const { readConnectionRecord } = await import('../daemon-manager.js');
+        vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('act');
+        vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '' });
+      }
+      afterEach(async () => {
+        const { ConfigLoader } = await import('../../../../utils/config.js');
+        const { readConnectionRecord } = await import('../daemon-manager.js');
+        vi.mocked(ConfigLoader.getActiveProfileName).mockReset();
+        vi.mocked(readConnectionRecord).mockReset();
+      });
+
+      const HINT = '(from the existing proxy connection; the active profile is "act". To use it: codemie proxy connect --profile act)';
+
+      it('names the source and the active profile without --verbose', async () => {
+        await withStaleRecord();
+        const lines = await profileLinesFor({ targets: { claudeCodeOtlp: true }, yes: true });
+
+        expect(lines).toEqual([`Using profile: p ${HINT}`]);
+      });
+
+      it('keeps the (source: ...) suffix before the hint with --verbose', async () => {
+        await withStaleRecord();
+        const lines = await profileLinesFor({ targets: { claudeCodeOtlp: true }, yes: true, verbose: true });
+
+        expect(lines).toEqual([`Using profile: p (source: proxy connection) ${HINT}`]);
+      });
+
+      it('keepRecordedProfile (the setup reconnect) asks nothing and hands the hint to the analytics confirmation header', async () => {
+        await withStaleRecord();
+        await profileLinesFor({ targets: { claudeCodeOtlp: true }, keepRecordedProfile: true });
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+
+        expect(vi.mocked(promptAnalyticsConfirmation).mock.calls[0][0]).toEqual(expect.objectContaining({ profile: 'p', profileHint: HINT }));
+      });
+    });
+
     it('is omitted for a combined run that shows the confirmation prompt', async () => {
       const lines = await profileLinesFor({ targets: { vscode: true, claudeCodeOtlp: true } });
 

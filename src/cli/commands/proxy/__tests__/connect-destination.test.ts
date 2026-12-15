@@ -1157,3 +1157,30 @@ describe('chooseConnectProfile — a recorded profile other than the SSO-backed 
     expect(s.prompt).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('recordedProfileHint (EPMCDME-19029)', () => {
+  it('no note: empty', async () => {
+    const { recordedProfileHint } = await import('../connect-destination.js');
+
+    expect(recordedProfileHint('prod', undefined)).toBe('');
+  });
+
+  it.each([
+    [false, false, '(from the existing proxy connection; the active profile is "work". To use it: codemie proxy connect --profile work)'],
+    [true, false, '(from the existing proxy connection; the active profile is "work". To use it: codemie proxy connect --profile work) Background analytics still go to the saved destination.'],
+    [false, true, '(from the existing proxy connection; the active profile is "work". To use it: codemie proxy connect --profile work) To stop this question: codemie profile switch prod'],
+  ])('destinationStored=%s keptAtPrompt=%s', async (destinationStored, keptAtPrompt, expected) => {
+    const { recordedProfileHint } = await import('../connect-destination.js');
+
+    expect(recordedProfileHint('prod', { active: 'work', destinationStored, keptAtPrompt })).toBe(expected);
+  });
+
+  it('profile names are printed without control characters', async () => {
+    const { recordedProfileHint } = await import('../connect-destination.js');
+
+    const hint = recordedProfileHint('pr\u001b[2Kod', { active: 'wo\u0007rk', destinationStored: false, keptAtPrompt: true });
+
+    expect(hint).not.toContain('\u0007');
+    expect(hint).not.toContain('\u001b');
+  });
+});
