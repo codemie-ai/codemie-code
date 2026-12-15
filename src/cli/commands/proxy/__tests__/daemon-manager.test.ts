@@ -600,6 +600,19 @@ describe('stopDaemon on Windows', () => {
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
 
+  it('asks /health with the stop\'s 5 s deadline, not the shallow one', async () => {
+    const deadlines = vi.spyOn(AbortSignal, 'timeout');
+    healthAnswers.set(PORT, PROVEN);
+    livePid();
+    await arrange();
+
+    await runStop();
+
+    const asked = deadlines.mock.calls.map(([ms]) => ms);
+    deadlines.mockRestore();
+    expect(asked).toEqual([5000]);
+  });
+
   it.each([
     ['0.16.4', ['SIGTERM']],
     ['0.17.8', []],
