@@ -140,7 +140,7 @@ describe('analytics reduction setting', () => {
     it('writes only the flag into an empty repo', async () => {
       const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
       await writeProjectReductionFlag(project);
-      expect(await fs.readFile(path.join(project, CONFIG), 'utf-8')).toBe('{"analytics":{"promptReduction":true}}');
+      expect(await fs.readFile(path.join(project, CONFIG), 'utf-8')).toBe('{"version":2,"analytics":{"promptReduction":true}}');
     });
 
     it('preserves an existing file except the new key', async () => {
@@ -167,7 +167,30 @@ describe('analytics reduction setting', () => {
       const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
       const f = await put(path.join(project, CONFIG), '{"analytics":{"other":1}}');
       await writeProjectReductionFlag(project);
-      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ analytics: { other: 1, promptReduction: true } });
+      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ version: 2, analytics: { other: 1, promptReduction: true } });
+    });
+
+    it('adds version 2 first to an analytics-only file without one', async () => {
+      const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{"analytics":{"promptReduction":false}}');
+      await writeProjectReductionFlag(project);
+      const raw = await fs.readFile(f, 'utf-8');
+      expect(raw.startsWith('{"version":2')).toBe(true);
+      expect(JSON.parse(raw)).toEqual({ version: 2, analytics: { promptReduction: true } });
+    });
+
+    it('keeps an existing non-2 version as it is', async () => {
+      const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{"version":1,"analytics":{}}');
+      await writeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ version: 1, analytics: { promptReduction: true } });
+    });
+
+    it('adds no version to a file with other keys', async () => {
+      const { writeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{"workspace":"x","analytics":{}}');
+      await writeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(f, 'utf-8'))).toEqual({ workspace: 'x', analytics: { promptReduction: true } });
     });
 
     it('refuses to overwrite an unreadable file', async () => {
@@ -175,6 +198,35 @@ describe('analytics reduction setting', () => {
       const f = await put(path.join(project, CONFIG), '<<<<<<< HEAD\n');
       await expect(writeProjectReductionFlag(project)).rejects.toThrow();
       expect(await fs.readFile(f, 'utf-8')).toBe('<<<<<<< HEAD\n');
+    });
+  });
+
+  describe('addProjectConfigVersion', () => {
+    it('adds version 2 first to an unversioned analytics-only file, keeping indent and newline', async () => {
+      const { addProjectConfigVersion } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), JSON.stringify({ analytics: { promptReduction: true } }, null, 2) + '\n');
+      expect(await addProjectConfigVersion(project)).toBe(true);
+      expect(await fs.readFile(f, 'utf-8')).toBe(JSON.stringify({ version: 2, analytics: { promptReduction: true } }, null, 2) + '\n');
+    });
+
+    it('changes nothing for a versioned file, a file with other keys or a missing file', async () => {
+      const { addProjectConfigVersion } = await import('../analytics-reduction-setting.js');
+      const f = path.join(project, CONFIG);
+      for (const body of ['{"version":2,"analytics":{"promptReduction":true}}', '{"workspace":"x","analytics":{"promptReduction":true}}']) {
+        await put(f, body);
+        expect(await addProjectConfigVersion(project)).toBe(false);
+        expect(await fs.readFile(f, 'utf-8')).toBe(body);
+      }
+      await fs.rm(f);
+      expect(await addProjectConfigVersion(project)).toBe(false);
+      await expect(fs.access(f)).rejects.toThrow();
+    });
+
+    it('does not touch an unreadable file', async () => {
+      const { addProjectConfigVersion } = await import('../analytics-reduction-setting.js');
+      const f = await put(path.join(project, CONFIG), '{broken');
+      expect(await addProjectConfigVersion(project)).toBe(false);
+      expect(await fs.readFile(f, 'utf-8')).toBe('{broken');
     });
   });
 
@@ -239,6 +291,34 @@ describe('analytics reduction setting', () => {
       expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ analytics: { other: 1 } });
       await removeProjectReductionFlag(project);
       expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ analytics: { other: 1 } });
+    });
+
+    it('deletes the project file when only version would remain', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{"version":2,"analytics":{"promptReduction":true}}');
+      expect(await removeProjectReductionFlag(project)).toBe(true);
+      await expect(fs.access(file)).rejects.toThrow();
+    });
+
+    it('deletes an unversioned analytics-only project file when the flag was its only content', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{"analytics":{"promptReduction":true}}');
+      await removeProjectReductionFlag(project);
+      await expect(fs.access(file)).rejects.toThrow();
+    });
+
+    it('keeps a versioned project file that has other keys', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{"version":2,"workspace":"x","analytics":{"promptReduction":true}}');
+      expect(await removeProjectReductionFlag(project)).toBe(false);
+      expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ version: 2, workspace: 'x' });
+    });
+
+    it('leaves no project file after turning a project on and then off', async () => {
+      const { writeProjectReductionFlag, removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      await writeProjectReductionFlag(project);
+      await removeProjectReductionFlag(project);
+      await expect(fs.access(path.join(project, CONFIG))).rejects.toThrow();
     });
 
     it('does not destroy an unreadable project config when removing the flag', async () => {
