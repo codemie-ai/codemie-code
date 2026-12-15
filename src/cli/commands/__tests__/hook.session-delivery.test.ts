@@ -969,7 +969,12 @@ describe('SessionEnd inside the agent hook process', () => {
     delete process.env.CODEMIE_WRAPPER_PID;
     const times = endMetricOkOthersHang();
 
-    await onFakeClock(() => runHook({ ...syntheticEnd(), endTimeFromActivity: undefined, reason: 'exit' }, session, { CODEMIE_SESSION_END_SYNC_BUDGET_MS: '700' }));
+    // The fake clock stands still until the sync's first request is in flight (bounded real wait): slow real I/O
+    // before it must not spend the 700 ms budget, or the sync is skipped and nothing is left to abort.
+    await onFakeClock(
+      () => runHook({ ...syntheticEnd(), endTimeFromActivity: undefined, reason: 'exit' }, session, { CODEMIE_SESSION_END_SYNC_BUDGET_MS: '700' }),
+      { while: () => times.othersStarted === 0, maxRealMs: 10_000 }
+    );
 
     expect(times.endMetricAt).toHaveLength(1);
     expect(times.abortedAt.length).toBeGreaterThan(0);
