@@ -357,7 +357,21 @@ describe('processSessionTick (project gate)', () => {
       expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
     });
 
-    it('AC6: an HTTP 5xx on the send follows deliveryBackoffMs and is not a completeness wait', async () => {
+    it('the final flush forwards a not-ended hooks-only non-OTEL session at once (no end event needed)', async () => {
+      process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+      const { forwardSession } = await import('../forwarder.js');
+      const { writeStatus, createStatus } = await import('../session-status.js');
+      const { processSessionTick } = await import('../tick-processor.js');
+      await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A', 'copilot-cli-otlp') });
+      await writeStatus(SESSION, { ...createStatus(), project: 'A', projectScanned: true });
+      await processSessionTick(SESSION, credentials, { final: true });
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+      expect((await readStatusRaw()).waitTicks).toBe(0);
+    });
+
+    // The forwarder is mocked in this file, so no request is made: this checks the gate only. The real send path
+    // (a 5xx from the API, its backoff, the retry) is run for a Copilot session in copilot-session-end-delivery.test.ts.
+    it('AC6 (gate): after a failed send the gate hands the range to the forwarder again and spends no wait tick', async () => {
       const { forwardSession } = await import('../forwarder.js');
       const { noteDeliveryFailure } = await import('../delivery-state.js');
       const { deliveryBackoffMs } = await import('../spool-config.js');

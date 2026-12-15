@@ -68,6 +68,30 @@ describe('sessionOtelExpected', () => {
     await mkdir(join(state.root, `${dirId}.hooks.ndjson`)); // readFile fails with EISDIR, not ENOENT
     expect(await sessionOtelExpected(dirId)).toBe(true);
   });
+  it('ignores an unterminated last line, which neither decides nor sticks', async () => {
+    const { sessionOtelExpected } = await import('../session-otel-expected.js');
+    const id = `s${n++}`;
+    const file = join(state.root, `${id}.hooks.ndjson`);
+    // Another process is mid-append: the half line would not parse and, read as a line, would expect OTEL for good.
+    await writeFile(file, line('copilot-cli-otlp') + '{"agentName":"copilot-cli-ot');
+    expect(await sessionOtelExpected(id)).toBe(false);
+    await writeFile(file, line('copilot-cli-otlp') + line('copilot-cli-otlp'));
+    expect(await sessionOtelExpected(id)).toBe(false);
+    await writeFile(file, line('copilot-cli-otlp') + line('claude-code-otlp'));
+    expect(await sessionOtelExpected(id)).toBe(true);
+  });
+  it('keeps the wait, uncached, while the file holds nothing but an unfinished line', async () => {
+    const { sessionOtelExpected } = await import('../session-otel-expected.js');
+    const id = `s${n++}`;
+    const file = join(state.root, `${id}.hooks.ndjson`);
+    await writeFile(file, '{"agentName":"copilot-cli-otlp"');
+    expect(await sessionOtelExpected(id)).toBe(true);
+    await writeFile(file, line('copilot-cli-otlp'));
+    expect(await sessionOtelExpected(id)).toBe(false);
+  });
+  it('still keeps the wait for a complete line that does not parse', async () => {
+    expect(await check('not json\n')).toBe(true);
+  });
   it('is false for a missing file and an empty file', async () => {
     expect(await check()).toBe(false);
     expect(await check('\n\n')).toBe(false);

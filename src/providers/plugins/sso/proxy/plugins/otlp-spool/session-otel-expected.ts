@@ -12,6 +12,11 @@ const notExpectedCache = new Map<string, string>();
  * the cursor, so an already-sent prefix cannot hide the agent). A line marked `otel: false` is not
  * expected. A line with no readable string `agentName` counts as expected, as does a listed agent.
  * A missing or empty file is not expected; any other read error keeps the wait and is never cached.
+ *
+ * Only complete lines are read: the last line may be another process's append still in flight
+ * (`appendSpool` locks inside one process only) or torn by a crash, and half a line must not decide
+ * the session, least of all stick in `expectedCache`. A file holding nothing but an unfinished line
+ * keeps the wait for this tick and is not cached.
  */
 export async function sessionOtelExpected(sessionId: string): Promise<boolean> {
   if (expectedCache.has(sessionId)) return true;
@@ -26,7 +31,9 @@ export async function sessionOtelExpected(sessionId: string): Promise<boolean> {
   } catch (error) {
     return !isMissing(error);
   }
-  for (const line of content.split('\n')) {
+  const complete = content.slice(0, content.lastIndexOf('\n') + 1);
+  if (complete.trim() === '' && content.trim() !== '') return true;
+  for (const line of complete.split('\n')) {
     if (line.trim() === '') continue;
     if (lineExpectsOtel(line)) {
       expectedCache.add(sessionId);
