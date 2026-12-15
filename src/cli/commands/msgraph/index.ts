@@ -8,6 +8,7 @@ import { registerGraphGroup } from './groups/graph.js';
 import { registerMailGroup } from './groups/mail.js';
 import { registerMeGroup } from './groups/me.js';
 import { registerMeetingsGroup } from './groups/meetings.js';
+import { registerOnenoteGroup } from './groups/onenote.js';
 import { registerPeopleGroup } from './groups/people.js';
 import { registerSearchGroup } from './groups/search.js';
 import { registerSharepointGroup } from './groups/sharepoint.js';
@@ -42,6 +43,7 @@ export function createMsgraphCommand(): Command {
   registerTeamsGroup(cmd);
   registerDriveGroup(cmd);
   registerSharepointGroup(cmd);
+  registerOnenoteGroup(cmd);
   registerSearchGroup(cmd);
   registerGraphGroup(cmd);
 
