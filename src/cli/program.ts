@@ -30,6 +30,7 @@ import { createTestMetricsCommand } from './commands/test-metrics.js';
 import { createModelsCommand } from './commands/models.js';
 import { createAssistantsCommand } from './commands/assistants/index.js';
 import { createSdkCommand } from './commands/sdk/index.js';
+import { createMsgraphCommand } from './commands/msgraph/index.js';
 import { createMcpCommand } from './commands/mcp/index.js';
 import { createMcpProxyCommand } from './commands/mcp-proxy.js';
 import { createProxyCommand } from './commands/proxy/index.js';
@@ -112,6 +113,7 @@ Profile selection:
   program.addCommand(createTestMetricsCommand());
   program.addCommand(createModelsCommand());
   program.addCommand(createSdkCommand());
+  program.addCommand(createMsgraphCommand());
   program.addCommand(createMcpCommand());
   program.addCommand(createMcpProxyCommand());
   program.addCommand(createProxyCommand());
