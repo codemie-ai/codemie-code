@@ -146,6 +146,26 @@ describe('drive upload', () => {
     expect(new URLSearchParams(calls[1].search).get('@microsoft.graph.conflictBehavior')).toBe('fail');
   });
 
+  it('an empty destination is refused before any request', async () => {
+    await file('a.txt', 3);
+    const sink = await run(['upload', 'a.txt', '', '--yes', '--if-match', 'absent'], () => ({ status: 200 }));
+    expect(process.exitCode).toBe(1);
+    expect(calls).toEqual([]);
+    expect(sink.err).toContain('destination');
+  });
+
+  it('the dry run prints the byte count as --expect-bytes, and --yes refuses a file that no longer has that size', async () => {
+    await file('a.txt', 3);
+    const dry = await run(['upload', 'a.txt', '/a.txt'], () => ({ status: 404 }));
+    expect(JSON.parse(dry.out).next).toContain('--expect-bytes 3');
+    calls = [];
+    await file('a.txt', 9);
+    const sink = await run(['upload', 'a.txt', '/a.txt', '--yes', '--if-match', 'absent', '--expect-bytes', '3'], () => ({ status: 201, json: CREATED }));
+    expect(process.exitCode).toBe(1);
+    expect(writes()).toEqual([]);
+    expect(sink.err).toContain('changed since the dry run');
+  });
+
   it('the dry run of an existing file says replaces and carries the eTag, and sends no write', async () => {
     await file('a.txt', 3);
     const sink = await run(['upload', 'a.txt', '/Docs/a.txt'], (call) => (call.method === 'GET' ? { json: EXISTING } : { status: 500 }));

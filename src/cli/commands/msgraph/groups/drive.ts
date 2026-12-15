@@ -102,6 +102,7 @@ function addDownload(drive: Command, deps: DriveGroupDeps, sink: OutputSink): vo
 interface UploadFlags {
   yes?: boolean;
   ifMatch?: string;
+  expectBytes?: string;
   json?: boolean;
 }
 
@@ -117,6 +118,7 @@ async function uploadInputs(file: string, dest: string, cwd: string): Promise<{ 
     regular = false;
   }
   if (!regular) throw invalidInput(`Cannot upload "${file}": not a regular file.`);
+  if (dest.trim() === '') throw invalidInput('The upload destination is empty.', 'Give a OneDrive path such as /Docs/ or /Docs/report.xlsx.');
   if (!isPathWithinDirectory(await realpath(cwd), local)) {
     throw new MsgraphError('invalid_input', `"${file}" is outside the working directory.`, {
       hint: 'Copy the file into the working directory, or run the command from the folder it belongs in.',
@@ -133,6 +135,7 @@ function addUpload(drive: Command, deps: DriveGroupDeps, sink: OutputSink): void
     .description('Upload a local file to OneDrive; a dest ending in / keeps the file name. Dry run unless --yes')
     .option('--yes', 'Upload for real (needs --if-match)')
     .option('--if-match <etag>', 'The eTag the dry run printed, or "absent" to create only')
+    .option('--expect-bytes <n>', 'The byte count the dry run printed; refuses a file that has changed size since')
     .option('--json', 'Print the stable JSON shape')
     .action(async (file: string, dest: string, raw: UploadFlags) =>
       runAction(raw.json === true, async () => {
@@ -144,7 +147,7 @@ function addUpload(drive: Command, deps: DriveGroupDeps, sink: OutputSink): void
           env: rt.env,
           yes: raw.yes === true,
           sink,
-          precondition: { given: raw.ifMatch, command: ['drive', 'upload', file, dest] },
+          precondition: { given: raw.ifMatch, command: ['drive', 'upload', file, dest], extra: (would) => `--expect-bytes ${String(would.bytes)}` },
           checkAt: `Check the OneDrive folder ${parent} before trying again; the request was not repeated.`,
           would: async () => {
             await authorise(rt, FILES_READ);
@@ -152,7 +155,12 @@ function addUpload(drive: Command, deps: DriveGroupDeps, sink: OutputSink): void
             return { file: inputs.local, destination: inputs.dest, bytes: (await stat(inputs.local)).size, ...preview };
           },
           validate: async () => void (await authorise(rt, FILES_WRITE)),
-          perform: () => uploadFile(rt, loc, inputs.local, inputs.dest, raw.ifMatch as string),
+          perform: async () => {
+            if (raw.expectBytes !== undefined && (await stat(inputs.local)).size !== Number(raw.expectBytes)) {
+              throw new MsgraphError('conflict', 'The local file has changed since the dry run; nothing was uploaded.', { hint: 'Run the dry run again and show the user the new state.' });
+            }
+            return uploadFile(rt, loc, inputs.local, inputs.dest, raw.ifMatch as string);
+          },
         });
       }, sink)
     );

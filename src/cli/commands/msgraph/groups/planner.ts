@@ -7,7 +7,7 @@
 
 import type { Command } from 'commander';
 import type { ScopeNeed } from '../auth/scopes.js';
-import { MsgraphError, invalidInput } from '../errors.js';
+import { MsgraphError, graphStatus, invalidInput } from '../errors.js';
 import { buildTarget, encodeSegment } from '../graph/target.js';
 import {
   addListFlags,
@@ -130,7 +130,12 @@ function addTask(group: Command, deps: PlannerGroupDeps, sink: OutputSink): void
       await authorise(rt, PLANNER_READ);
       const base = `/planner/tasks/${encodeSegment(id)}`;
       const task = await rt.client.getJson<PlannerTask>(buildTarget(rt.env, base));
-      const details = await rt.client.getJson<{ description?: string | null }>(buildTarget(rt.env, `${base}/details`));
+      const details = await rt.client
+        .getJson<{ description?: string | null }>(buildTarget(rt.env, `${base}/details`))
+        .catch((error: unknown): { description: null } => {
+          if (graphStatus(error) === 403 || graphStatus(error) === 404) return { description: null };
+          throw error;
+        });
       const names = task.planId ? await nameReader(rt)(task.planId) : { plan: '', buckets: new Map<string, string>() };
       const shaped: Shaped = getShaper('planner task').shape(fromPlanner({ ...task, description: details.description ?? null }, names));
       if (raw.json) writeJson(sink, pickFields(shaped, fields));
@@ -139,9 +144,14 @@ function addTask(group: Command, deps: PlannerGroupDeps, sink: OutputSink): void
   );
 }
 
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** The id a `--assign` value names: an email goes through the user lookup, anything else is taken as the id. */
 export async function resolveAssignee(rt: Runtime, value: string): Promise<{ id: string; name: string }> {
-  if (!value.includes('@')) return { id: value, name: value };
+  if (!value.includes('@')) {
+    if (!GUID.test(value)) throw invalidInput(`--assign "${value.replace(/[\r\n]/g, ' ').slice(0, 40)}" is not an email address or a user id.`, 'Pass the person\'s email address.');
+    return { id: value, name: value };
+  }
   const user = await lookupUser(rt, value);
   return { id: user.id, name: user.displayName };
 }

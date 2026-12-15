@@ -92,7 +92,7 @@ function addTasks(group: Command, deps: TodoGroupDeps, sink: OutputSink): void {
 /** The `dateTime` of a due day at midnight UTC; anything but a real `YYYY-MM-DD` is an input error. */
 function dueDateTime(due: string | undefined): { dateTime: string; timeZone: string } | undefined {
   if (due === undefined) return undefined;
-  if (!DAY.test(due) || new Date(`${due}T00:00:00Z`).toISOString().slice(0, 10) !== due) {
+  if (!DAY.test(due) || Number.isNaN(Date.parse(`${due}T00:00:00Z`)) || new Date(`${due}T00:00:00Z`).toISOString().slice(0, 10) !== due) {
     throw invalidInput(`--due "${due.replace(/[\r\n]/g, ' ').slice(0, 40)}" is not a date.`, 'Use YYYY-MM-DD.');
   }
   return { dateTime: `${due}T00:00:00.0000000`, timeZone: 'UTC' };

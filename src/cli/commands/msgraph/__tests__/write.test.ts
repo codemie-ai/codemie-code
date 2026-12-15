@@ -174,7 +174,7 @@ function body(parts: string[], failAfter?: Error, gate?: Promise<void>, contentL
 const HIDDEN = ['.', 'e', 'n', 'v'].join('');
 
 describe('checkMetadataName', () => {
-  it.each(['', '.', '..', 'a/b', 'a\\b', 'a:b', 'a\u0007b', HIDDEN, 'CON', 'nul.txt', 'COM1', 'claude.md', 'CLAUDE.local.md', 'agents.md', 'Gemini.MD'])(
+  it.each(['', '.', '..', 'a/b', 'a\\b', 'a:b', 'a\u0007b', HIDDEN, 'CON', 'nul.txt', 'COM1', 'claude.md', 'CLAUDE.local.md', 'agents.md', 'Gemini.MD', 'CLAUDE.md.', 'CLAUDE.md ', 'agents.md. .'])(
     'refuses %j',
     (name) => {
       let caught: unknown;

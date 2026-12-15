@@ -6,6 +6,7 @@
 
 import { Command } from 'commander';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_SCOPES } from '../auth/scopes.js';
 import { resolveMsgraphEnv, type MsgraphEnv } from '../env.js';
 import { registerPlannerGroup } from '../groups/planner.js';
 import type { OutputSink } from '../output.js';
@@ -79,7 +80,7 @@ describe('planner group', () => {
       env,
       sink,
       fetch: fetchMock as unknown as typeof fetch,
-      tokens: { getToken: async () => makeJwt({ scp: 'Tasks.Read Tasks.ReadWrite User.ReadBasic.All' }) },
+      tokens: { getToken: async () => makeJwt({ scp: DEFAULT_SCOPES.join(' ') }) },
     });
     return { program, sink };
   }
@@ -231,11 +232,30 @@ describe('planner group', () => {
     });
   });
 
+  it('create refuses an --assign that is neither an email nor an id, before any request', async () => {
+    const handler: Handler = (c) => (c.method === 'POST' ? { json: task('NEW') } : standard(c));
+    const sink = await run(['create', '--plan', 'P1', '--title', 'x', '--assign', 'Ann Smith'], handler);
+    expect(process.exitCode).toBe(1);
+    expect(calls).toEqual([]);
+    expect(sink.err).toContain('email');
+  });
+
+  it('task shows the task with no description when the details read is refused', async () => {
+    const handler: Handler = (c) => {
+      if (c.path === '/v1.0/planner/tasks/T1') return { json: task('T1', { '@odata.etag': 'E1' }) };
+      if (c.path === '/v1.0/planner/tasks/T1/details') return { status: 403 };
+      return standard(c);
+    };
+    const sink = await run(['task', 'T1', '--json'], handler);
+    expect(process.exitCode).toBeUndefined();
+    expect(JSON.parse(sink.out)).toMatchObject({ id: 'T1', description: null });
+  });
+
   it('create passes a plain id through as the assignee and refuses a bad due', async () => {
     const handler: Handler = (c) => (c.method === 'POST' ? { json: task('NEW') } : standard(c));
-    await run(['create', '--plan', 'P1', '--title', 'x', '--assign', 'U-9', '--bucket', 'B1', '--yes'], handler);
+    await run(['create', '--plan', 'P1', '--title', 'x', '--assign', '6f1c2b7e-0a4d-4c55-9d1e-3b2a8c9d7e10', '--bucket', 'B1', '--yes'], handler);
     expect(calls.map((c) => c.method)).toEqual(['POST']);
-    expect(Object.keys(JSON.parse(calls[0].body ?? '{}').assignments)).toEqual(['U-9']);
+    expect(Object.keys(JSON.parse(calls[0].body ?? '{}').assignments)).toEqual(['6f1c2b7e-0a4d-4c55-9d1e-3b2a8c9d7e10']);
     calls = [];
     await run(['create', '--plan', 'P1', '--title', 'x', '--due', 'tomorrow', '--yes'], handler);
     expect(process.exitCode).toBe(1);

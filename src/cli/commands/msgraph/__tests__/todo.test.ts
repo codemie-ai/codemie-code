@@ -126,6 +126,18 @@ describe('todo group', () => {
     expect(calls).toEqual([]);
   });
 
+  it('an impossible due month or day is an input error, not a raw RangeError', async () => {
+    for (const due of ['2026-13-01', '2026-01-32']) {
+      calls = [];
+      process.exitCode = undefined;
+      const sink = await run(['create', '--list', 'L1', '--title', 'x', '--due', due, '--yes'], () => ({ json: todo('NEW') }));
+      expect(process.exitCode).toBe(1);
+      expect(calls).toEqual([]);
+      expect(sink.err).toContain('YYYY-MM-DD');
+      expect(sink.err).not.toContain('Invalid time value');
+    }
+  });
+
   it('the dry run exits 0 and a headless run exits 3', async () => {
     await run(['create', '--list', 'L1', '--title', 'x'], () => ({ status: 500 }));
     expect(process.exitCode).toBeUndefined();

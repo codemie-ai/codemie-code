@@ -152,7 +152,8 @@ const RENAME_HINT = 'The name Graph gave this item cannot be used as a file name
 
 /** The name Graph gives an item, checked before it becomes a local file name; anything unsafe or agent-owned is refused. */
 export function checkMetadataName(name: string | undefined): string {
-  if (name === undefined || isUnsafeName(name) || !isPortableName(name) || AGENT_FILE_NAMES.has(name.toLowerCase())) {
+  // Windows drops trailing dots and spaces, so `CLAUDE.md.` would become the agent file.
+  if (name === undefined || /[. ]$/.test(name) || isUnsafeName(name) || !isPortableName(name) || AGENT_FILE_NAMES.has(name.replace(/[. ]+$/, '').toLowerCase())) {
     throw invalidInput('The item has a name that cannot be used as a local file name.', RENAME_HINT);
   }
   return name;
@@ -275,7 +276,7 @@ export interface WriteGateOptions<R extends Record<string, unknown>> {
    * A write that needs an `--if-match` value. `would()` returns it as `ifMatch`; a dry run's `next` names the command
    * with it, and `--yes` without `given` is refused before `validate` and `perform`.
    */
-  precondition?: { given: string | undefined; command: readonly string[] };
+  precondition?: { given: string | undefined; command: readonly string[]; /** Extra flags the dry run's `next` command carries, from the `would` object. */ extra?: (would: Record<string, unknown>) => string };
   /** Where to look when `perform` throws an error whose outcome is unknown; replaces that error's hint. */
   checkAt?: string;
   sink?: OutputSink;
@@ -299,7 +300,7 @@ export function asConflict(error: unknown, statuses: readonly number[], hint: st
 function dryRunNext(precondition: WriteGateOptions<Record<string, unknown>>['precondition'], would: Record<string, unknown>): string {
   if (!precondition || typeof would.ifMatch !== 'string') return DRY_RUN_NEXT;
   const command = precondition.command.map(shellQuote).join(' ');
-  return `${DRY_RUN_NEXT} Run: codemie msgraph ${command} --yes --if-match ${shellQuote(would.ifMatch)}`;
+  return `${DRY_RUN_NEXT} Run: codemie msgraph ${command} --yes --if-match ${shellQuote(would.ifMatch)}${precondition.extra ? ` ${precondition.extra(would)}` : ''}`;
 }
 
 async function performChecked<R extends Record<string, unknown>>(options: WriteGateOptions<R>): Promise<R> {

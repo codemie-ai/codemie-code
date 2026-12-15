@@ -62,6 +62,7 @@ run first: it prints what it would do and changes nothing. The routine is always
 `--if-match` is a precondition. `drive upload` needs it: the value is the destination's eTag when
 the dry run said "replaces", or `absent` when it said "creates". If the file changed in between,
 the upload ends with a `conflict` error (exit 1) and nothing is replaced: run the dry run again.
+Add the `--expect-bytes <n>` the dry run prints too; it refuses a local file whose size changed since.
 `planner complete` takes an `--if-match` etag the same way. A `--yes` run without the value is
 refused.
 
