@@ -269,7 +269,46 @@ export interface WriteGateOptions<R extends Record<string, unknown>> {
   would: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** The actual write; its fields are merged into `{sent:true, …}`. */
   perform: () => Promise<R>;
+  /**
+   * A write that needs an `--if-match` value. `would()` returns it as `ifMatch`; a dry run's `next` names the command
+   * with it, and `--yes` without `given` is refused before `validate` and `perform`.
+   */
+  precondition?: { given: string | undefined; command: readonly string[] };
+  /** Where to look when `perform` throws an error whose outcome is unknown; replaces that error's hint. */
+  checkAt?: string;
   sink?: OutputSink;
+}
+
+const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/** A value quoted for a POSIX shell, so a command printed in `next` can be pasted as it is. */
+export function shellQuote(value: string): string {
+  return SAFE_WORD.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A Graph answer with one of `statuses` becomes a `conflict` carrying `hint`; any other error is returned as it is. */
+export function asConflict(error: unknown, statuses: readonly number[], hint: string): unknown {
+  if (error instanceof MsgraphError && error.status !== undefined && statuses.includes(error.status)) {
+    return new MsgraphError('conflict', error.message, { hint, status: error.status, cause: error });
+  }
+  return error;
+}
+
+function dryRunNext(precondition: WriteGateOptions<Record<string, unknown>>['precondition'], would: Record<string, unknown>): string {
+  if (!precondition || typeof would.ifMatch !== 'string') return DRY_RUN_NEXT;
+  const command = precondition.command.map(shellQuote).join(' ');
+  return `${DRY_RUN_NEXT} Run: codemie msgraph ${command} --yes --if-match ${shellQuote(would.ifMatch)}`;
+}
+
+async function performChecked<R extends Record<string, unknown>>(options: WriteGateOptions<R>): Promise<R> {
+  try {
+    return await options.perform();
+  } catch (error) {
+    if (options.checkAt !== undefined && error instanceof MsgraphError && error.outcomeUnknown) {
+      throw new MsgraphError(error.code, error.message, { hint: options.checkAt, outcomeUnknown: true, status: error.status, cause: error.cause });
+    }
+    throw error;
+  }
 }
 
 export type WriteOutcome<R> = { sent: false } | { sent: true; result: R };
@@ -279,7 +318,8 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
   const sink = options.sink ?? processSink;
   if (options.kind !== 'draft') {
     if (!options.yes) {
-      writeJson(sink, { sent: false, would: await options.would(), next: DRY_RUN_NEXT });
+      const would = await options.would();
+      writeJson(sink, { sent: false, would, next: dryRunNext(options.precondition, would) });
       return { sent: false };
     }
     if (options.env.headless) {
@@ -287,9 +327,12 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
         hint: 'Create a draft instead (mail draft) and let the user send it.',
       });
     }
+    if (options.precondition && options.precondition.given === undefined) {
+      throw invalidInput('--yes needs --if-match.', 'Run the command without --yes first; it prints the --if-match value.');
+    }
   }
   await options.validate?.();
-  const result = await options.perform();
+  const result = await performChecked(options);
   writeJson(sink, { sent: true, ...result });
   return { sent: true, result };
 }

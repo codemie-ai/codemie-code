@@ -11,11 +11,13 @@ export type MsgraphErrorCode =
   | 'scope_not_granted'
   | 'write_refused'
   | 'invalid_input'
+  | 'conflict'
   | 'graph_error';
 
 /** 0 ok (a dry run included) · 1 Graph or input error · 2 not signed in or scope not granted · 3 write refused. */
 export const MSGRAPH_EXIT_CODES: Readonly<Record<MsgraphErrorCode, 1 | 2 | 3>> = Object.freeze({
   invalid_input: 1,
+  conflict: 1,
   graph_error: 1,
   not_signed_in: 2,
   scope_not_granted: 2,

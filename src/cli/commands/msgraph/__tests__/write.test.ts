@@ -2,11 +2,12 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DRY_RUN_NEXT } from '../write.js';
 import { resolveMsgraphEnv } from '../env.js';
 import { MsgraphError } from '../errors.js';
 import type { OutputSink } from '../output.js';
 import type { DownloadBody } from '../graph/send.js';
-import { checkMetadataName, describeAttachments, downloadTarget, parseRecipients, resolveBody, resolveDownloadOut, runWrite, writeLocalFile } from '../write.js';
+import { asConflict, shellQuote, checkMetadataName, describeAttachments, downloadTarget, parseRecipients, resolveBody, resolveDownloadOut, runWrite, writeLocalFile } from '../write.js';
 
 let out: string[];
 let sink: OutputSink;
@@ -249,5 +250,66 @@ describe('writeLocalFile streams', () => {
     expect(error.message).toBe('The transfer was interrupted; nothing was saved.');
     expect(await readdir(dir)).toEqual([]);
     expect(process.listenerCount('SIGINT')).toBe(before);
+  });
+});
+
+describe('precondition, conflict and checkAt', () => {
+  const precondition = (given: string | undefined) => ({ given, command: ['planner', 'task', 'update', 'T 1'] as const });
+
+  it('a dry run prints would.ifMatch and a next that carries the command', async () => {
+    const perform = vi.fn(async () => ({}));
+    await runWrite({ env, sink, yes: false, precondition: precondition(undefined), would: () => ({ ifMatch: 'W/"a",1' }), perform });
+    const doc = JSON.parse(out.join(''));
+    expect(doc.would.ifMatch).toBe('W/"a",1');
+    expect(doc.next).toBe(`${DRY_RUN_NEXT} Run: codemie msgraph planner task update 'T 1' --yes --if-match 'W/"a",1'`);
+    expect(perform).not.toHaveBeenCalled();
+  });
+
+  it('quotes a shell value', () => {
+    expect(shellQuote('W/"JzEtVGFzayBAQEA=",1')).toBe(`'W/"JzEtVGFzayBAQEA=",1'`);
+    expect(shellQuote("it's")).toBe(`'it'\\''s'`);
+    expect(shellQuote('abc')).toBe('abc');
+  });
+
+  it('a --yes run without --if-match is refused before validate', async () => {
+    const validate = vi.fn(async () => undefined);
+    const perform = vi.fn(async () => ({}));
+    const error = await failure(runWrite({ env, sink, yes: true, validate, precondition: precondition(undefined), would: () => ({}), perform }));
+    expect(error.exitCode).toBe(1);
+    expect(error.hint).toBe('Run the command without --yes first; it prints the --if-match value.');
+    expect(validate).not.toHaveBeenCalled();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
+  it('headless plus --yes without a value is write_refused', async () => {
+    const error = await failure(runWrite({ env: headlessEnv, sink, yes: true, precondition: precondition(undefined), would: () => ({}), perform: async () => ({}) }));
+    expect(error.code).toBe('write_refused');
+    expect(error.exitCode).toBe(3);
+  });
+
+  it('performs with a given value', async () => {
+    const perform = vi.fn(async () => ({ ok: true }));
+    const result = await runWrite({ env, sink, yes: true, precondition: precondition('e1'), would: () => ({}), perform });
+    expect(result.sent).toBe(true);
+  });
+
+  it('checkAt replaces the hint of an unknown outcome', async () => {
+    const perform = async (): Promise<Record<string, unknown>> => {
+      throw new MsgraphError('graph_error', 'unknown', { hint: 'old', outcomeUnknown: true, status: 504 });
+    };
+    const error = await failure(runWrite({ env, sink, yes: true, checkAt: 'Check the task list.', would: () => ({}), perform }));
+    expect(error.hint).toBe('Check the task list.');
+    expect(error.outcomeUnknown).toBe(true);
+    expect(error.status).toBe(504);
+  });
+
+  it('asConflict maps listed statuses to a conflict that exits 1', () => {
+    const source = new MsgraphError('graph_error', 'precondition', { status: 412 });
+    const mapped = asConflict(source, [409, 412], 'Read it again.') as MsgraphError;
+    expect(mapped.code).toBe('conflict');
+    expect(mapped.exitCode).toBe(1);
+    expect(mapped.hint).toBe('Read it again.');
+    expect(asConflict(new MsgraphError('graph_error', 'x', { status: 500 }), [412], 'h')).toBeInstanceOf(MsgraphError);
+    expect((asConflict(new MsgraphError('graph_error', 'x', { status: 500 }), [412], 'h') as MsgraphError).code).toBe('graph_error');
   });
 });
