@@ -62,7 +62,8 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'price_meta',
     'usage',
     // Session summary: timestamps, model names, and name lists/maps of tools, skills, agents and commands
-    // (a kept container keeps scalars and identifier-like strings only). `title`, `compactions` and
+    // (a kept container keeps scalars and identifier-like strings and keys only; any other key becomes `REDACTED:<FIELD>`
+    // with its count summed). `title`, `compactions` and
     // `branch_counts` stay redacted; `branch_dominant` is cut like `git_branch`.
     'started_at',
     'ended_at',

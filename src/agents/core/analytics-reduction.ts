@@ -211,7 +211,8 @@ export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
 
 /**
  * A kept key keeps its string verbatim. A container (array/object) under a kept key keeps scalars and
- * identifier-like strings only; any other nested string is replaced, so free text cannot ride along.
+ * identifier-like strings and keys only; any other nested string or key is replaced (a key becomes
+ * `REDACTED:<FIELD>` and colliding keys are summed), so free text cannot ride along.
  */
 function reduceKept(key: string, value: unknown): unknown {
   if (typeof value === 'string') {
