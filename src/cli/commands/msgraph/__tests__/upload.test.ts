@@ -42,4 +42,12 @@ describe('uploadFileInChunks', () => {
     expect(error.code).toBe('invalid_input');
     expect(sent).toHaveLength(1);
   });
+
+  it('reports the cumulative bytes sent after each chunk', async () => {
+    const path = join(dir, 'g.bin');
+    await writeFile(path, Buffer.from('0123456789'));
+    const seen: number[] = [];
+    await uploadFileInChunks({ client, uploadUrl: 'https://upload.example/s', path, size: 10, chunkBytes: 4, onChunkSent: (sent) => seen.push(sent) });
+    expect(seen).toEqual([4, 8, 10]);
+  });
 });

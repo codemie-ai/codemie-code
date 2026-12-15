@@ -4,6 +4,8 @@
  * `drive-transfer.ts`; groups do not import each other.
  */
 
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import type { Command } from 'commander';
 import type { ScopeNeed } from '../auth/scopes.js';
 import { buildTarget } from '../graph/target.js';
@@ -25,14 +27,16 @@ import {
   type OutputSink,
 } from '../output.js';
 import { authorise, createRuntime, type GroupDeps } from '../runtime.js';
-import { resolveDownloadOut } from '../write.js';
+import { invalidInput } from '../errors.js';
+import { resolveDownloadOut, runWrite } from '../write.js';
 import { shapeDriveItem, type RawDriveItem } from './drive-item.js';
 import { pathTarget, withDriveId } from './drive-location.js';
-import { ITEM_SELECT, downloadItem, getItem } from './drive-transfer.js';
+import { ITEM_SELECT, downloadItem, getItem, previewUpload, uploadFile } from './drive-transfer.js';
 
 export type DriveGroupDeps = GroupDeps;
 
 export const FILES_READ: readonly ScopeNeed[] = [['Files.Read', 'Files.ReadWrite']];
+export const FILES_WRITE: readonly ScopeNeed[] = ['Files.ReadWrite'];
 const PAGE_MAX = 200;
 
 declareCommand({ command: 'drive list', shaper: 'drive item', defaultLimit: 50, hardCap: PAGE_MAX, scopes: FILES_READ });
@@ -93,6 +97,57 @@ function addDownload(drive: Command, deps: DriveGroupDeps, sink: OutputSink): vo
     );
 }
 
+interface UploadFlags {
+  yes?: boolean;
+  ifMatch?: string;
+  json?: boolean;
+}
+
+/** The local file's real path (a regular file only) and the full destination path, `/` meaning "keep the file name". */
+async function uploadInputs(file: string, dest: string, cwd: string): Promise<{ local: string; dest: string }> {
+  const local = path.resolve(cwd, file);
+  let regular = false;
+  try {
+    regular = (await stat(local)).isFile();
+  } catch {
+    regular = false;
+  }
+  if (!regular) throw invalidInput(`Cannot upload "${file}": not a regular file.`);
+  return { local, dest: dest.endsWith('/') ? `${dest}${path.basename(local)}` : dest };
+}
+
+/** Registers `drive upload`. */
+function addUpload(drive: Command, deps: DriveGroupDeps, sink: OutputSink): void {
+  drive
+    .command('upload <file> <dest>')
+    .description('Upload a local file to OneDrive; a dest ending in / keeps the file name. Dry run unless --yes')
+    .option('--yes', 'Upload for real (needs --if-match)')
+    .option('--if-match <etag>', 'The eTag the dry run printed, or "absent" to create only')
+    .option('--json', 'Print the stable JSON shape')
+    .action(async (file: string, dest: string, raw: UploadFlags) =>
+      runAction(raw.json === true, async () => {
+        const inputs = await uploadInputs(file, dest, deps.cwd ?? process.cwd());
+        const rt = createRuntime(deps, { transfer: true });
+        const loc = { kind: 'me' } as const;
+        const parent = `/${inputs.dest.split('/').filter(Boolean).slice(0, -1).join('/')}`;
+        await runWrite({
+          env: rt.env,
+          yes: raw.yes === true,
+          sink,
+          precondition: { given: raw.ifMatch, command: ['drive', 'upload', file, dest] },
+          checkAt: `Check the OneDrive folder ${parent} before trying again; the request was not repeated.`,
+          would: async () => {
+            await authorise(rt, FILES_READ);
+            const preview = await previewUpload(rt, loc, inputs.dest);
+            return { file: inputs.local, destination: inputs.dest, bytes: (await stat(inputs.local)).size, ...preview };
+          },
+          validate: async () => void (await authorise(rt, FILES_WRITE)),
+          perform: () => uploadFile(rt, loc, inputs.local, inputs.dest, raw.ifMatch as string),
+        });
+      }, sink)
+    );
+}
+
 /** Registers the `drive` group on the `msgraph` command. */
 export function registerDriveGroup(parent: Command, deps: DriveGroupDeps = {}): void {
   const sink = deps.sink ?? processSink;
@@ -100,4 +155,5 @@ export function registerDriveGroup(parent: Command, deps: DriveGroupDeps = {}): 
   addList(drive, deps, sink);
   addInfo(drive, deps, sink);
   addDownload(drive, deps, sink);
+  addUpload(drive, deps, sink);
 }
