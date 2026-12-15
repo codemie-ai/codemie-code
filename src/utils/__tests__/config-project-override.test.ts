@@ -160,6 +160,17 @@ describe('ConfigLoader - Project-Level Configuration', () => {
       expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
     });
 
+    it('treats the project reduction writer output as no profile store, and removing it leaves no project config', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      const { writeProjectReductionFlag, removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      await writeProjectReductionFlag(workingDir);
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe('{"version":2,"analytics":{"promptReduction":true}}');
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
+
+      await removeProjectReductionFlag(workingDir);
+      expect(await ConfigLoader.hasLocalConfig(workingDir)).toBe(false);
+    });
+
     it('still refuses to delete a profile the project file does not hold when it has profiles of its own', async () => {
       const workingDir = path.join(TEST_DIR, 'project');
       await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' } } }));

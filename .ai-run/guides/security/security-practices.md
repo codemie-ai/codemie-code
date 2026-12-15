@@ -142,6 +142,13 @@ never logged, never written to `~/.claude/settings.json` and never placed in the
 environment's OTel variables. A launcher killed with `SIGKILL` can leave the file behind: its
 key is dead with the proxy.
 
+### Documented exceptions
+
+`codemie msgraph` keeps its Microsoft Graph access and refresh tokens in `~/.ms_graph_token_cache.json` as plaintext
+JSON, not in CredentialStore. The file is created atomically with mode `0600` (`writePrivateJson`) and is shared with
+other tools that read the same format, so existing sign-ins keep working (story AC5, out-of-scope NG5). Tokens are
+never logged. Any other credential still goes through CredentialStore.
+
 ---
 
 ## Data Sanitization for Logging
