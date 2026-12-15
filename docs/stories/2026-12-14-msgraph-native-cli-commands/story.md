@@ -25,7 +25,7 @@ It replaces a 2,128-line, 17-command script with new TypeScript Graph auth, tran
 
 | # | Subtask | Scope | Depends on | Recommended flow |
 |---|---|---|---|---|
-| 1 | [Foundation and communication commands](children/core-and-communication/story.md) | auth, request handling, output contract, write safety and launcher headless, fake-Graph switch; `auth`, `me`, `search`, `mail`, `calendar`, `teams`, `meetings`, `people`, `graph` | — | L (25/36) · sdlc-standard |
+| 1 | Foundation and communication commands (EPMCDME-19073, implemented in PR #1018) | auth, request handling, output contract, write safety and launcher headless, fake-Graph switch; `auth`, `me`, `search`, `mail`, `calendar`, `teams`, `meetings`, `people`, `graph` | — | L (25/36) · sdlc-standard |
 | 2 | [Files and tasks commands, and skill migration](children/files-tasks-and-skill/story.md) | `drive` (with upload sessions), `sharepoint`, `onenote`, `planner`, `todo`; SKILL.md/README rewrite; remove `msgraph.js` and replace its tests | 1 | L (22/36) · sdlc-standard |
 
 ---
