@@ -24,7 +24,7 @@ import { reportError } from './output.js';
 export function createMsgraphCommand(): Command {
   const cmd = new Command('msgraph');
 
-  cmd.description('Work with Microsoft 365 (mail, calendar, Teams, meetings, people) through the Graph API');
+  cmd.description('Work with Microsoft 365 (mail, calendar, Teams, meetings, people, OneDrive, SharePoint, OneNote, Planner, To Do) through the Graph API');
 
   cmd.hook('preAction', (_thisCommand, actionCommand) => {
     try {
