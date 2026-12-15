@@ -22,6 +22,8 @@ export const CodexAcpPluginMetadata: AgentMetadata = {
 
   // ACP-specific overrides
   name: 'codex-acp',
+  // An editor session: the batch subcommands of the Codex CLI do not apply.
+  batchSubcommands: undefined,
   displayName: 'Codex ACP',
   description: 'OpenAI Codex ACP adapter for editor integration (Zed, JetBrains, etc.)',
 
