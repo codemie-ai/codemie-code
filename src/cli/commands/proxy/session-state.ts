@@ -154,20 +154,33 @@ const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
  * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
  * with that reason.
  */
+/**
+ * The sign-in for a login address: the `codemie profile login` command, or — for an address this platform's shell
+ * cannot take unchanged (`shellArg`) — the same step in prose, naming the address.
+ */
+export function loginRemedy(loginUrl: string): { command: string } | { action: string } {
+  const arg = shellArg(loginUrl);
+  return arg !== undefined
+    ? { command: `codemie profile login --url ${arg}` }
+    : { action: `sign in at ${loginUrl} with codemie profile login --url and that address` };
+}
+
 export function sessionState(facts: SessionFacts): SessionVerdict {
   if (facts.pending) {
     if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
-      return { state: 'waiting_login', command: `codemie profile login --url ${shellArg(facts.storedLoginUrl)}` };
+      return { state: 'waiting_login', ...loginRemedy(facts.storedLoginUrl) };
     }
     const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
-    // A session proxy of that destination (a running launch) or a later proxy of it sends the batch once signed in as its
-    // owner. Not counted as waiting for the current destination's login: that login does not release it.
+    // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
+    // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
+    // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
     if (facts.pending.binding === 'other_destination' && facts.otherLoginUrl) {
+      const signIn = loginRemedy(facts.otherLoginUrl);
+      const how = `held for another destination: a running CodeMie launch of it sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted ${retention} after it was held otherwise`;
       return {
         state: 'not_sent',
         reason: 'other_destination',
-        command: `codemie profile login --url ${shellArg(facts.otherLoginUrl)}`,
-        doctorDetail: `held for another destination's owner: sent by a CodeMie launch or proxy of that destination once signed in as its owner; deleted ${retention} after it was held otherwise`,
+        ...('command' in signIn ? { command: signIn.command, action: how } : { action: `${signIn.action}; ${how}` }),
       };
     }
     // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.

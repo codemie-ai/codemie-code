@@ -288,8 +288,11 @@ function lastDeliveryText(line: SessionLine, olderDaemon: boolean): string {
 function stateText(line: SessionLine, doctorDetail: string | undefined): string {
   let text = line.state ? STATE_TEXT[line.state] : 'no state';
   if (line.state === 'rejected' && line.reason) text += ` (${sanitizeDisplayText(line.reason)})`;
-  if (line.command) text = renderHint({ reason: text, command: sanitizeDisplayText(line.command) });
-  else if (line.action) text = renderHint({ reason: text, action: sanitizeDisplayText(line.action) });
+  if (line.command) {
+    text = renderHint({ reason: text, command: sanitizeDisplayText(line.command) });
+    // A command that needs a condition to work (another destination's sign-in) carries it as its action.
+    if (line.action) text += ` (${sanitizeDisplayText(line.action)})`;
+  } else if (line.action) text = renderHint({ reason: text, action: sanitizeDisplayText(line.action) });
   return doctorDetail ? `${text} (${sanitizeDisplayText(doctorDetail)})` : text;
 }
 

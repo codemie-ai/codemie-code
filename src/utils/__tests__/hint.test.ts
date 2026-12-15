@@ -33,7 +33,21 @@ describe('shellArg', () => {
     expect(shellArg("https://h.example/a b?x=1&y='z'", 'darwin')).toBe(`'https://h.example/a b?x=1&y='\\''z'\\'''`);
   });
 
-  it('double-quotes a value with metacharacters on Windows, doubling an embedded double quote', () => {
-    expect(shellArg('https://h.example/a b?x=1&y="z"', 'win32')).toBe('"https://h.example/a b?x=1&y=""z"""');
+  it('double-quotes a value with metacharacters on Windows, keeping a %XX escape', () => {
+    expect(shellArg('https://h.example/a b?x=1&y=%2F', 'win32')).toBe('"https://h.example/a b?x=1&y=%2F"');
+  });
+
+  it.each([
+    ['a double quote', 'https://h.example/"x"'],
+    ['a cmd.exe variable', 'https://h.example/%USERNAME%'],
+    ['a PowerShell variable', 'https://h.example/$env:USERNAME'],
+    ['a PowerShell escape', 'https://h.example/`n'],
+    ['a delayed-expansion mark', 'https://h.example/!x!'],
+  ])('answers nothing on Windows for a value with %s, which no quoting passes through unchanged', (_name, value) => {
+    expect(shellArg(value, 'win32')).toBeUndefined();
+  });
+
+  it('keeps those values on POSIX, single-quoted', () => {
+    expect(shellArg('https://h.example/$HOME', 'linux')).toBe("'https://h.example/$HOME'");
   });
 });

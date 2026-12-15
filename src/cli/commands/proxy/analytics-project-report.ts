@@ -10,7 +10,7 @@
 import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
-import { renderHint, shellArg } from '@/utils/hint.js';
+import { renderHint } from '@/utils/hint.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
@@ -30,7 +30,7 @@ import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { projectSessionLines } from './session-lines.js';
-import { sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
+import { loginRemedy, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
@@ -121,13 +121,15 @@ async function storedFindings(stored: StoredDestination, held: HeldCount): Promi
   ];
   // The hook's own login lookup for a stored destination (`usableLoginFor` on the stored login address).
   if (!(await resolveHookCredentials())) {
-    findings.push({
-      level: 'warn',
-      message: `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
-      // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here,
-      // and it is quoted as one shell word so a copied command never splits on a space or a metacharacter.
-      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${shellArg(sanitizeDisplayText(stored.loginUrl))}` },
-    });
+    const message = `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
+    // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
+    // It is quoted as one shell word so a copied command never splits; one this platform's shell would change is named in prose.
+    const signIn = loginRemedy(sanitizeDisplayText(stored.loginUrl));
+    findings.push(
+      'command' in signIn
+        ? { level: 'warn', message, fix: { reason: "sign in as the destination's owner", command: signIn.command } }
+        : { level: 'warn', message: `${message} — ${signIn.action}` }
+    );
   }
   let identity: Identity | null = null;
   try {

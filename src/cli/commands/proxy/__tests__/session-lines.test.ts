@@ -223,10 +223,11 @@ describe('projectSessionLines', () => {
       command: `codemie profile login --url ${OTHER.environmentUrl}`,
       environment: OTHER.environmentUrl,
     });
-    expect(line.action).toBeUndefined();
     expect(line.environmentIsCurrent).toBeUndefined();
-    expect(renderSessionLines(report, { doctor: false })[0]).toContain(`Not sent yet — run: codemie profile login --url ${OTHER.environmentUrl}`);
-    expect(renderSessionLines(report, { doctor: true })[0]).toContain('sent by a CodeMie launch or proxy of that destination once signed in as its owner');
+    // Status says when the sign-in works, not only doctor: an earlier background destination is sent only once restored.
+    const [text] = renderSessionLines(report, { doctor: false });
+    expect(text).toContain(`Not sent yet — run: codemie profile login --url ${OTHER.environmentUrl} (held for another destination:`);
+    expect(text).toContain('the current background destination cannot, unless that destination is restored');
   });
 
   it('a session held under an earlier destination and the stored one shows the stored destination\'s sign-in', async () => {
