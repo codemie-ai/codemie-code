@@ -1,24 +1,30 @@
-import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
-import { lstatSync, unlinkSync } from 'node:fs';
-import { lstat, open, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { Transform, type TransformCallback, type Writable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import type { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
 import { HostedAppNotFoundError, type CodeMieClient, type HostedApplicationDownload } from 'codemie-sdk';
 import { getSdkClient, outputJson } from '@/cli/commands/sdk/utils/cli-utils.js';
 import { describeHostedRefusal, handleHostedError } from './errors.js';
-import { CodeMieError, ConfigurationError, PathSecurityError } from '@/utils/errors.js';
-import { logger } from '@/utils/logger.js';
+import { ConfigurationError, PathSecurityError } from '@/utils/errors.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
-import { sanitizeLogArgs } from '@/utils/security.js';
+import {
+  DownloadSizeMismatchError,
+  EXIT_INTERRUPTED,
+  isPortableName,
+  isUnsafeName,
+  removeCreatedSync,
+  saveStream,
+  trapSignals,
+  type CreatedFile,
+  type SaveOptions,
+} from '@/utils/safe-save.js';
+
+// The save core lives in @/utils/safe-save.js; these stay importable from here.
+export { DownloadSizeMismatchError, removeCreatedSync, trapSignals, type CreatedFile };
 
 const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml']);
 const ZIP_TYPES = new Set(['application/zip', 'application/x-zip-compressed', 'application/x-zip']);
-const TRAPPED_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
 /** What a download prints when the CodeMie server has no download route yet. */
 export const DOWNLOAD_UNSUPPORTED_MESSAGE =
@@ -34,33 +40,8 @@ function isMissingDownloadRoute(error: unknown): boolean {
 }
 /** Extensions a default download name may keep: the kinds a hosted app is uploaded as. */
 const ORIGINAL_EXTENSIONS = new Set(['.html', '.htm', '.zip']);
-const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const EXIT_INTERRUPTED = 130;
 
-/** The server sent a different number of bytes than its content length. */
-export class DownloadSizeMismatchError extends CodeMieError {
-  constructor(expected: number, received: number) {
-    super(`The download is incomplete: expected ${expected} bytes, received ${received}. Nothing was saved.`);
-    this.name = 'DownloadSizeMismatchError';
-  }
-}
-
-export interface SaveDownloadOptions {
-  force: boolean;
-  signal?: AbortSignal;
-  /**
-   * The files this run has created and not handed over yet (the reservation and the temporary file):
-   * added on creation, dropped once renamed or removed. A forced exit removes what is left.
-   */
-  created?: Set<CreatedFile>;
-}
-
-/** A file this run created, identified so cleanup never removes a file that replaced it. */
-export interface CreatedFile {
-  path: string;
-  dev: number;
-  ino: number;
-}
+export type SaveDownloadOptions = SaveOptions;
 
 function errorCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
@@ -69,13 +50,7 @@ function errorCode(error: unknown): string | undefined {
 
 /** Refuse a name that is empty, `.`/`..`, or holds a separator or a control character. */
 function assertSafeName(name: string, shown: string): string {
-  const unsafe =
-    name === '' ||
-    name === '.' ||
-    name === '..' ||
-    /[\\/]/.test(name) ||
-    [...name].some((ch) => ch.charCodeAt(0) < 0x20);
-  if (unsafe) {
+  if (isUnsafeName(name)) {
     throw new PathSecurityError(shown, 'Not a safe file name');
   }
   return name;
@@ -90,12 +65,7 @@ function defaultExtension(contentType: string): string {
 
 /** Whether a server-sent base name may name the file: an .html, .htm or .zip, no leading dot, no ':', no device name. */
 function isPlainOriginal(name: string): boolean {
-  return (
-    ORIGINAL_EXTENSIONS.has(path.extname(name).toLowerCase()) &&
-    !name.startsWith('.') &&
-    !name.includes(':') &&
-    !WINDOWS_DEVICE.test(name)
-  );
+  return ORIGINAL_EXTENSIONS.has(path.extname(name).toLowerCase()) && isPortableName(name);
 }
 
 /**
@@ -173,165 +143,18 @@ export async function resolveDownloadTarget(
   return path.join(realDir, name);
 }
 
-/** Create `file` exclusively: an existing file or link at that path is refused, never followed. */
-async function createExclusive(file: string): Promise<{ handle: FileHandle; created: CreatedFile }> {
-  const handle = await open(file, 'wx');
-  try {
-    const { dev, ino } = await handle.stat();
-    return { handle, created: { path: file, dev, ino } };
-  } catch (error) {
-    await handle.close();
-    throw error;
-  }
-}
-
-/** Remove a file this run created, unless something else has replaced it since. */
-async function removeCreated(file: CreatedFile | null): Promise<void> {
-  if (!file) return;
-  try {
-    const st = await lstat(file.path);
-    if (st.dev === file.dev && st.ino === file.ino) {
-      await unlink(file.path);
-    }
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') {
-      logger.debug('Download cleanup failed', ...sanitizeLogArgs({ path: file.path, code: errorCode(error) }));
-    }
-  }
-}
-
 /**
- * {@link removeCreated} for a forced exit, which cannot wait: synchronous, and silent, as the process is
- * about to end.
- */
-export function removeCreatedSync(file: CreatedFile): void {
-  try {
-    const st = lstatSync(file.path);
-    if (st.dev === file.dev && st.ino === file.ino) unlinkSync(file.path);
-  } catch {
-    // Already gone, or no longer ours.
-  }
-}
-
-async function reserveTarget(target: string): Promise<CreatedFile> {
-  try {
-    const { handle, created } = await createExclusive(target);
-    await handle.close();
-    return created;
-  } catch (error) {
-    if (errorCode(error) === 'EEXIST') {
-      throw new ConfigurationError(`${target} already exists. Pass --force to replace it.`);
-    }
-    throw error;
-  }
-}
-
-function byteCounter(limit: number | undefined, onBytes: (bytes: number) => void): Transform {
-  let bytes = 0;
-  return new Transform({
-    transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
-      bytes += chunk.length;
-      onBytes(bytes);
-      if (limit !== undefined && bytes > limit) {
-        callback(new DownloadSizeMismatchError(limit, bytes));
-        return;
-      }
-      callback(null, chunk);
-    },
-  });
-}
-
-async function waitClosed(stream: Writable | null): Promise<void> {
-  if (stream && !stream.closed) {
-    await once(stream, 'close').catch(() => undefined);
-  }
-}
-
-/**
- * Stream a download into a temporary file in the target's directory and rename it over the target.
- * Without `force` the target is first reserved exclusively, so an existing file or link is refused and
- * never written through. With `force` the rename replaces whatever is at the target, a link itself
- * included. On failure or abort the temporary file and the reservation are removed.
+ * Save a download to `target` through the shared save core and return its byte count. Without `force` an
+ * existing file or link is refused before a byte is read, and a file that appears meanwhile is never
+ * replaced. With `force` the rename replaces whatever is at the target, a link itself included. On
+ * failure or abort the files this save created are removed.
  */
 export async function saveDownload(
   dl: HostedApplicationDownload,
   target: string,
   opts: SaveDownloadOptions,
-): Promise<void> {
-  let reservation: CreatedFile | null = null;
-  let temp: CreatedFile | null = null;
-  let handle: FileHandle | null = null;
-  let sink: Writable | null = null;
-  try {
-    opts.signal?.throwIfAborted();
-    if (!opts.force) {
-      reservation = await reserveTarget(target);
-      opts.created?.add(reservation);
-    }
-    const tempPath = path.join(path.dirname(target), `.codemie-download-${randomBytes(6).toString('hex')}.tmp`);
-    ({ handle, created: temp } = await createExclusive(tempPath));
-    opts.created?.add(temp);
-    sink = handle.createWriteStream();
-    handle = null; // the write stream owns and closes it
-
-    let bytes = 0;
-    const counter = byteCounter(dl.content_length, (n) => {
-      bytes = n;
-    });
-    await pipeline(dl.stream, counter, sink, opts.signal ? { signal: opts.signal } : {});
-    if (dl.content_length !== undefined && bytes !== dl.content_length) {
-      throw new DownloadSizeMismatchError(dl.content_length, bytes);
-    }
-    await waitClosed(sink);
-    await rename(temp.path, target);
-    // The target now holds the download: neither file is left to clean up.
-    opts.created?.delete(temp);
-    if (reservation) opts.created?.delete(reservation);
-    temp = null;
-    reservation = null;
-  } catch (error) {
-    dl.stream.destroy();
-    sink?.destroy();
-    await waitClosed(sink);
-    await handle?.close().catch(() => undefined);
-    await removeCreated(temp);
-    await removeCreated(reservation);
-    if (temp) opts.created?.delete(temp);
-    if (reservation) opts.created?.delete(reservation);
-    throw error;
-  }
-}
-
-interface SignalTrap {
-  signal: AbortSignal;
-  readonly interrupted: boolean;
-  release(): void;
-}
-
-/**
- * The first SIGINT/SIGTERM/SIGHUP aborts the download; a repeated one runs `onForcedExit` (which removes
- * the files this run created) and exits at once.
- */
-export function trapSignals(onForcedExit: () => void = () => undefined): SignalTrap {
-  const controller = new AbortController();
-  const onSignal = (signal: NodeJS.Signals): void => {
-    if (controller.signal.aborted) {
-      onForcedExit();
-      process.exit(EXIT_INTERRUPTED);
-    }
-    logger.debug(`[hosted-apps download] ${signal} received; aborting the download`);
-    controller.abort();
-  };
-  for (const s of TRAPPED_SIGNALS) process.on(s, onSignal);
-  return {
-    signal: controller.signal,
-    get interrupted(): boolean {
-      return controller.signal.aborted;
-    },
-    release(): void {
-      for (const s of TRAPPED_SIGNALS) process.removeListener(s, onSignal);
-    },
-  };
+): Promise<number> {
+  return saveStream({ stream: dl.stream, contentLength: dl.content_length }, target, opts);
 }
 
 interface DownloadCommandOptions {
@@ -361,8 +184,8 @@ async function downloadTo(
     dl.stream.destroy();
     throw error;
   }
-  await saveDownload(dl, target, { force: Boolean(opts.force), signal, created });
-  return { path: target, bytes: (await lstat(target)).size };
+  const bytes = await saveDownload(dl, target, { force: Boolean(opts.force), signal, created });
+  return { path: target, bytes };
 }
 
 async function runDownload(appId: string, opts: DownloadCommandOptions): Promise<void> {

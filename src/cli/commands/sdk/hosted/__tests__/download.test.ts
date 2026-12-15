@@ -22,8 +22,9 @@ vi.mock('ora', () => ({
   default: () => ({ start() { return this; }, stop() { return this; }, succeed() { return this; }, fail() { return this; } }),
 }));
 
-const { resolveDownloadTarget, saveDownload, removeCreatedSync, trapSignals, DOWNLOAD_UNSUPPORTED_MESSAGE } = await import('../download.js');
-type CreatedFile = import('../download.js').CreatedFile;
+const { resolveDownloadTarget, saveDownload, DOWNLOAD_UNSUPPORTED_MESSAGE } = await import('../download.js');
+const { removeCreatedSync, trapSignals, TargetExistsError } = await import('@/utils/safe-save.js');
+type CreatedFile = import('@/utils/safe-save.js').CreatedFile;
 const { HostedAppNotFoundError } = await import('codemie-sdk');
 const { createHostedAppsSubcommand } = await import('../../hosted-apps.js');
 const { ConfigurationError, PathSecurityError } = await import('@/utils/errors.js');
@@ -207,7 +208,7 @@ describe('saveDownload', () => {
   it('refuses an existing file without --force and leaves its content unchanged', async () => {
     const target = path.join(realWork, 'page.html');
     await writeFile(target, 'old');
-    await expect(saveDownload(download(['new']), target, { force: false })).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(saveDownload(download(['new']), target, { force: false })).rejects.toBeInstanceOf(TargetExistsError);
     expect(await readFile(target, 'utf8')).toBe('old');
     expect(await entries(realWork)).toEqual(['page.html']);
   });
@@ -254,13 +255,13 @@ describe('saveDownload', () => {
     expect(await entries(realWork)).toEqual(['page.html']);
   });
 
-  it('removes the temporary file and the reservation on abort, so a second run succeeds', async () => {
+  it('removes the temporary file on abort, so a second run succeeds', async () => {
     const target = path.join(realWork, 'page.html');
     const stream = new PassThrough();
     const controller = new AbortController();
     const saving = saveDownload(download([], { stream }), target, { force: false, signal: controller.signal });
     stream.write('part');
-    await until(async () => (await entries(realWork)).length === 2);
+    await until(async () => (await entries(realWork)).length === 1);
     controller.abort();
 
     await expect(saving).rejects.toThrow();
@@ -271,21 +272,22 @@ describe('saveDownload', () => {
     expect(await readFile(target, 'utf8')).toBe('again');
   });
 
-  it('keeps the files it created in `created` until it hands them over, so a forced exit can remove them', async () => {
+  it('keeps the file it created in `created` until it hands it over, so a forced exit can remove it', async () => {
     const target = path.join(realWork, 'page.html');
     const stream = new PassThrough();
     const created = new Set<CreatedFile>();
     const saving = saveDownload(download([], { stream }), target, { force: false, created });
     saving.catch(() => undefined);
     stream.write('part');
-    await until(async () => created.size === 2);
+    // Only the temporary file exists during the transfer: the target is committed by a link at the end.
+    await until(async () => created.size === 1);
 
     // What the second signal does before it exits.
     for (const file of created) removeCreatedSync(file);
 
-    // The reservation is closed, so it goes at once everywhere. The temporary file is still open for
-    // writing: POSIX removes it at once, while Windows only marks it delete-pending until its handle
-    // closes, which at a forced exit is the end of the process (here, the end of the download).
+    // The temporary file is still open for writing: POSIX removes it at once, while Windows only marks it
+    // delete-pending until its handle closes, which at a forced exit is the end of the process (here,
+    // the end of the download).
     expect(existsSync(target)).toBe(false);
     if (process.platform !== 'win32') expect(await entries(realWork)).toEqual([]);
     stream.destroy(new Error('stop'));
@@ -294,7 +296,7 @@ describe('saveDownload', () => {
     expect(created.size).toBe(0);
   });
 
-  it('hands both files over once saved, leaving nothing for a forced exit', async () => {
+  it('hands its files over once saved, leaving nothing for a forced exit', async () => {
     const created = new Set<CreatedFile>();
     await saveDownload(download(['done']), path.join(realWork, 'page.html'), { force: false, created });
 
@@ -425,7 +427,7 @@ describe('hosted-apps download command', () => {
     const running = run(['download', 'app-1', '--output', 'site.html']);
     await until(() => svc.downloadOriginal.mock.calls.length === 1);
     stream.write('part');
-    await until(async () => (await entries(realWork)).length === 2);
+    await until(async () => (await entries(realWork)).length === 1);
 
     const added = TRAPPED.map((s) => process.listeners(s).filter((l) => !before.get(s)?.includes(l)));
     for (const listeners of added) expect(listeners).toHaveLength(1);
