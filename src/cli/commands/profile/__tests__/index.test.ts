@@ -7,6 +7,7 @@ vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
     listProfiles: vi.fn(),
     hasLocalConfig: vi.fn(),
+    hasLocalProfileStore: vi.fn(),
     resolveProfileIdentity: vi.fn(),
     getActiveProfileName: vi.fn(),
     load: vi.fn(),
@@ -160,6 +161,7 @@ describe('listProfiles — per-profile resolved identity display (AC8)', () => {
       { name: 'legacy', active: false, profile: { provider: 'ai-run-sso' }, source: 'global' },
     ]);
     (ConfigLoader.hasLocalConfig as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+    (ConfigLoader.hasLocalProfileStore as ReturnType<typeof vi.fn>).mockResolvedValue(false);
     const byName: Record<string, unknown> = {
       'mtlx-amsd': { state: 'own', identity: { codeMieUrl: 'https://same', codeMieProject: 'mtlx-amsd' } },
       'mtlx-csd': { state: 'own', identity: { codeMieUrl: 'https://same', codeMieProject: 'mtlx-csd' } },

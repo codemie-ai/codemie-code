@@ -677,4 +677,67 @@ describe('hook.ts routeHookEvent + validateHookEvent contract', () => {
       expect(saved).not.toHaveProperty('codemieUrl');
     });
   });
+
+  describe('agent payloads without the internal shape (Antigravity CLI camelCase)', () => {
+    const HOOK_ENV = ['CODEMIE_AGENT', 'CODEMIE_SESSION_ID', 'CODEMIE_PROVIDER', 'CODEMIE_WRAPPER_PID'];
+    let savedEnv: Record<string, string | undefined>;
+
+    beforeEach(() => {
+      savedEnv = Object.fromEntries(HOOK_ENV.map((key) => [key, process.env[key]]));
+    });
+
+    afterEach(() => {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    /** Runs `codemie hook` as an agy hook process of `sessionId` with the payload on stdin. */
+    async function runAgyHook(sessionId: string, payload: Record<string, unknown>): Promise<void> {
+      Object.assign(process.env, { CODEMIE_AGENT: 'agy', CODEMIE_SESSION_ID: sessionId, CODEMIE_PROVIDER: 'jwt' });
+      delete process.env.CODEMIE_WRAPPER_PID;
+      const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+      Object.defineProperty(process, 'stdin', { value: Readable.from([JSON.stringify(payload)]), configurable: true });
+      try {
+        await createHookCommand().parseAsync([], { from: 'user' });
+      } finally {
+        if (stdin) Object.defineProperty(process, 'stdin', stdin);
+      }
+    }
+
+    function agyPayload(conversationId: string, hookEventName: string, rootConversationId = conversationId): Record<string, unknown> {
+      return { conversationId, rootConversationId, hookEventName, transcriptPath: transcriptFile(conversationId), cwd: TMP, workspacePaths: [TMP] };
+    }
+
+    it('a hook process maps an agy SessionStart payload before checking the required fields', async () => {
+      const sessionId = `agy-start-${process.pid}`;
+      const conversationId = 'agy-conversation-start';
+      createdSessions.add([sessionId, conversationId]);
+      cleanupSession(sessionId, conversationId);
+
+      await runAgyHook(sessionId, agyPayload(conversationId, 'SessionStart'));
+
+      expect(process.exitCode).toBe(0);
+      const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
+      expect(saved.agentName).toBe('agy');
+      expect(saved.correlation.agentSessionId).toBe(conversationId);
+    });
+
+    it("a subagent's SessionStart and Stop leave the parent conversation's session record in place", async () => {
+      const sessionId = `agy-subagent-${process.pid}`;
+      const parentId = 'agy-conversation-parent';
+      const subagentId = 'agy-conversation-subagent';
+      createdSessions.add([sessionId, parentId]);
+      cleanupSession(sessionId, parentId);
+      await runAgyHook(sessionId, agyPayload(parentId, 'SessionStart'));
+      const parentRecord = readFileSync(getSessionPath(sessionId), 'utf-8');
+
+      await runAgyHook(sessionId, agyPayload(subagentId, 'SessionStart', parentId));
+      await runAgyHook(sessionId, agyPayload(subagentId, 'Stop', parentId));
+
+      expect(process.exitCode).toBe(0);
+      expect(readFileSync(getSessionPath(sessionId), 'utf-8')).toBe(parentRecord);
+    });
+  });
 });

@@ -53,7 +53,7 @@ describe('KimiPlugin', () => {
         'kimi',
         KimiPluginMetadata.installerUrls,
         KimiPluginMetadata.supportedVersion,
-        expect.any(Object),
+        expect.objectContaining({ displayName: 'Kimi Code' }),
       );
     });
 
@@ -145,6 +145,7 @@ describe('KimiPlugin', () => {
         for (const call of vi.mocked(installNativeAgent).mock.calls) {
           expect(call[3]).toMatchObject({
             versionEnvVar: 'KIMI_VERSION',
+            runFailureHint: expect.stringContaining('%USERPROFILE%\\.kimi-code\\bin'),
             verifyPath: expect.stringMatching(/\.kimi-code[\\/]bin[\\/]kimi\.exe$/),
           });
         }

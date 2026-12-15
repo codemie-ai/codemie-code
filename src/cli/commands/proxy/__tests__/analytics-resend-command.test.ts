@@ -12,6 +12,7 @@ const releaseMock = vi.fn();
 const readStateMock = vi.fn();
 const aliveMock = vi.fn();
 const storedMock = vi.fn();
+const choiceMock = vi.fn();
 const promptMock = vi.fn();
 const nonInteractiveMock = vi.fn();
 
@@ -25,6 +26,7 @@ vi.mock('../daemon-manager.js', async (orig) => ({
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', async (orig) => ({
   ...(await orig<typeof import('@/cli/commands/shared/analytics-collection/stored-destination.js')>()),
   readStoredDestination: storedMock,
+  readBackgroundChoice: choiceMock,
 }));
 vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
 vi.mock('@/utils/interactive.js', async (orig) => ({
@@ -39,6 +41,14 @@ vi.mock('@/cli/commands/shared/analytics-collection/destination.js', async (orig
 }));
 
 const id = { api_identity: 'https://api.example.com', owner_hash: 'o'.repeat(64) };
+/** The background destination of a signed-in login (the legacy one built from the recorded profile, or a stored one). */
+const SIGNED_IN = { project: 'p', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', source: 'background' as const };
+/** The identity the stamp keys `SIGNED_IN`'s login with: the one `requireIdentity` accepts for that destination. */
+async function identityOf(destination: { project: string; environmentUrl: string; owner: string }): Promise<typeof id> {
+  const { answerKeyOf } = await import('@/agents/core/evidence/project-consent.js');
+  const { api_identity, owner_hash } = answerKeyOf(destination);
+  return { api_identity, owner_hash };
+}
 const HELD = 'work_consent_required';
 const STORED = {
   kind: 'stored',
@@ -68,6 +78,7 @@ describe('proxy analytics resend', () => {
     releaseMock.mockReset().mockResolvedValue([]);
     backgroundDestinationMock.mockReset().mockResolvedValue(null);
     storedMock.mockReset().mockResolvedValue(STORED);
+    choiceMock.mockReset().mockResolvedValue({ kind: 'project', value: STORED.value });
     promptMock.mockReset().mockResolvedValue({ confirm: true });
     nonInteractiveMock.mockReset().mockReturnValue(false);
     readStateMock.mockReset().mockResolvedValue({ pid: 1, startedAt: '', port: 1 });
@@ -163,15 +174,32 @@ describe('proxy analytics resend', () => {
   it('no stored destination: says so and names codemie proxy connect', async () => {
     holding(() => TWO);
     storedMock.mockResolvedValue({ kind: 'none' });
+    choiceMock.mockResolvedValue({ kind: 'none' });
     await run();
     expect(said(out)).toContain('No background destination is stored');
     expect(said(out)).toContain('codemie proxy connect');
   });
 
+  it('the local folder as the background destination and no login: says so and releases nothing, naming no proxy connect or sign-in', async () => {
+    holding(() => TWO);
+    choiceMock.mockResolvedValue({ kind: 'local-folder' });
+    storedMock.mockResolvedValue({ kind: 'none' });
+    identityMock.mockResolvedValue(null);
+    await run(['--yes']);
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(said(out)).toBe('The background destination is the local folder: the background proxy sends nothing to a CodeMie project. Nothing was released.');
+    const shown = said(out) + said(err) + said(stderr);
+    for (const step of ['codemie proxy connect', 'codemie profile login', 'Sign in']) expect(shown).not.toContain(step);
+    expect(releaseMock.mock.calls).toEqual([]);
+  });
+
   it('with no stored destination the segment of the background destination lookup is still walked (as in 0.17.5)', async () => {
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
-    const signedIn = { project: 'p', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', source: 'background' };
+    const signedIn = SIGNED_IN;
+    const login = await identityOf(signedIn);
+    identityMock.mockResolvedValue(login);
     storedMock.mockResolvedValue({ kind: 'none' });
+    choiceMock.mockResolvedValue({ kind: 'none' });
     backgroundDestinationMock.mockResolvedValue(signedIn);
     holding(() => TWO);
     nonInteractiveMock.mockReturnValue(true);
@@ -179,27 +207,29 @@ describe('proxy analytics resend', () => {
     await run();
     const segment = spoolSegment(signedIn);
     expect(releaseMock.mock.calls).toEqual([
-      [id, { segment, dryRun: true }],
-      [id, { segment, sessionIds: ['s1', 's2'] }],
+      [login, { segment, dryRun: true }],
+      [login, { segment, sessionIds: ['s1', 's2'] }],
     ]);
   });
 
   it('walks the signed-in login\'s destination segment next to the spool root (CR-018)', async () => {
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
-    const signedIn = { project: 'p', environmentUrl: 'https://env.example.com/code-assistant-api', owner: 'dev@example.com', source: 'background' };
+    const signedIn = SIGNED_IN;
+    const login = await identityOf(signedIn);
+    identityMock.mockResolvedValue(login);
     backgroundDestinationMock.mockResolvedValue(signedIn);
     holding(() => TWO);
 
     // The background destination's environment wins over the daemon's own sync API URL.
     readStateMock.mockResolvedValue({ pid: 1, startedAt: '', port: 1, syncApiUrl: 'https://sync.example.com/api' });
     await run(['--yes']);
-    expect(releaseMock).toHaveBeenCalledWith(id, { segment: spoolSegment(signedIn), sessionIds: ['s1', 's2'] });
+    expect(releaseMock).toHaveBeenCalledWith(login, { segment: spoolSegment(signedIn), sessionIds: ['s1', 's2'] });
 
-    // A destination with no environment: the daemon's sync API URL names it.
+    // A destination with no environment (bound by its owner alone): the daemon's sync API URL names it.
     backgroundDestinationMock.mockResolvedValue({ ...signedIn, environmentUrl: '' });
     releaseMock.mockClear();
     await run(['--yes']);
-    expect(releaseMock).toHaveBeenCalledWith(id, {
+    expect(releaseMock).toHaveBeenCalledWith(login, {
       segment: spoolSegment({ environmentUrl: 'https://sync.example.com/api', owner: 'dev@example.com' }),
       sessionIds: ['s1', 's2'],
     });
@@ -255,6 +285,75 @@ describe('proxy analytics resend', () => {
     aliveMock.mockResolvedValue(false);
     await run(['--yes']);
     expect(said(out)).toContain('codemie proxy start');
+  });
+
+  it('a proxy stopped by proxy stop (no daemon state) on a home without a stored destination: the recorded profile\'s login is asked for, and the release names the start command (EPMCDME-17925)', async () => {
+    // The legacy destination: built from the recorded profile, with that profile's login.
+    readStateMock.mockResolvedValue(null);
+    storedMock.mockResolvedValue({ kind: 'none' });
+    choiceMock.mockResolvedValue({ kind: 'none' });
+    backgroundDestinationMock.mockResolvedValue(SIGNED_IN);
+    identityMock.mockResolvedValue(await identityOf(SIGNED_IN));
+    holding(() => [{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
+    await run(['--yes']);
+    expect(identityMock).toHaveBeenCalledWith(SIGNED_IN, { recordedProfile: true });
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(said(out)).toContain('Released 1 held session');
+    expect(said(out)).toContain('codemie proxy start');
+    expect(said(err)).not.toContain('Sign in');
+  });
+
+  it.each([
+    ['another owner', (login: typeof id) => ({ ...login, owner_hash: 'b'.repeat(64) })],
+    ['another backend', (login: typeof id) => ({ ...login, api_identity: 'https://other.example.com' })],
+  ])('a login of %s than the background destination: exits 1, nothing changed, nothing released (EPMCDME-17925)', async (_label, other) => {
+    backgroundDestinationMock.mockResolvedValue(SIGNED_IN);
+    identityMock.mockResolvedValue(other(await identityOf(SIGNED_IN)));
+    holding(() => TWO);
+    await run(['--yes']);
+    expect(process.exitCode).toBe(1);
+    expect(said(err)).toContain('background destination changed while this command ran. Nothing was changed');
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  it('a destination naming no owner cannot be confirmed as the account\'s: exits 1, nothing released', async () => {
+    backgroundDestinationMock.mockResolvedValue({ ...SIGNED_IN, owner: '' });
+    identityMock.mockResolvedValue(await identityOf(SIGNED_IN));
+    holding(() => TWO);
+    await run(['--yes']);
+    expect(process.exitCode).toBe(1);
+    expect(said(err)).toContain('Nothing was changed');
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  it('the account or segment changed while the question was open: releases nothing and says so (EPMCDME-17925)', async () => {
+    const other = { ...SIGNED_IN, owner: 'other@example.com' };
+    backgroundDestinationMock.mockResolvedValue(SIGNED_IN);
+    identityMock.mockResolvedValue(await identityOf(SIGNED_IN));
+    holding(() => TWO);
+    const otherLogin = await identityOf(other);
+    promptMock.mockImplementation(async () => {
+      // Another terminal reconnected to another account: destination and login both moved, consistently.
+      backgroundDestinationMock.mockResolvedValue(other);
+      identityMock.mockResolvedValue(otherLogin);
+      return { confirm: true };
+    });
+    await run();
+    expect(promptMock).toHaveBeenCalledTimes(1);
+    expect(realRuns()).toEqual([]);
+    expect(said(out)).toContain('The background destination changed while you answered. Nothing was released');
+    expect(said(out)).not.toContain('Released');
+  });
+
+  it('an unchanged account and segment after the question: the shown sessions are released', async () => {
+    backgroundDestinationMock.mockResolvedValue(SIGNED_IN);
+    const login = await identityOf(SIGNED_IN);
+    identityMock.mockResolvedValue(login);
+    holding(() => TWO);
+    await run();
+    expect(backgroundDestinationMock).toHaveBeenCalledTimes(2);
+    expect(realRuns()).toHaveLength(1);
+    expect(said(out)).not.toContain('changed while you answered');
   });
 
   it('signed out: exits 1 and releases nothing', async () => {

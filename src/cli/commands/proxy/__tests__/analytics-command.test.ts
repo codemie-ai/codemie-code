@@ -274,6 +274,33 @@ describe('createProxyAnalyticsCommand', () => {
     expect(parsed.connectors[0]).toMatchObject({ connector: 'claude-code-otlp', excludedProjects: [expect.any(String)] });
   });
 
+  describe('status on a home whose record is the local folder', () => {
+    beforeEach(async () => {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+    });
+
+    it('text: the local rows in place of the consent and delivery rows, the hints naming the lead\'s install line', async () => {
+      await runCommand(['status', '--claude-code-otlp']);
+      const output = stripVTControlCharacters(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('      Not connected — run the `codemie analytics sync install` line your team lead shared\n');
+      expect(output).toContain(`Local analytics folder is missing (${join(tempDir, 'analytics', 'sessions')})\n`);
+      const { defaultSchedulerName } = await import('@/cli/commands/analytics/sync/scheduler/index.js');
+      expect(output).toContain(`Scheduled job ${defaultSchedulerName(process.platform)}: not registered or disabled\n`);
+      expect(output).not.toContain('Consented folders');
+      expect(output).not.toContain('codemie proxy connect');
+      expect(output.endsWith('Delivery health — run: codemie proxy doctor')).toBe(true);
+    });
+
+    it('--json: the same keys, no delivery and no consented folder', async () => {
+      await runCommand(['status', '--claude-code-otlp', '--json']);
+      const parsed = JSON.parse(logSpy.mock.calls[0][0] as string) as Record<string, unknown>;
+      expect(Object.keys(parsed).sort()).toEqual(['connectors', 'consentedFolders', 'delivery', 'sessions']);
+      expect(parsed).toMatchObject({ delivery: null, consentedFolders: [], sessions: [] });
+      expect(parsed.connectors).toEqual([expect.objectContaining({ connector: 'claude-code-otlp' })]);
+    });
+  });
+
   describe('status delivery section', () => {
     const connectors: Array<[string[], string]> = [
       [[], 'Claude:'],
@@ -351,10 +378,13 @@ describe('createProxyAnalyticsCommand', () => {
       await connectFolder({ owner_hash: 'o', api_identity: 'a', project: 'proj-x' }, folder);
       // Another account's consent on the same machine is not this account's.
       await connectFolder({ owner_hash: 'someone-else', api_identity: 'a', project: 'proj-other' }, folder);
-      vi.doMock('@/agents/core/evidence/hook-identity.js', () => ({
-        currentEvidenceIdentity: async () => ({ owner_hash: 'o', api_identity: 'a' }),
-      }));
+      const identity = vi.fn(async (..._args: unknown[]) => ({ owner_hash: 'o', api_identity: 'a' }));
+      vi.doMock('@/agents/core/evidence/hook-identity.js', () => ({ currentEvidenceIdentity: identity }));
       await runCommand(['status', '--claude-code-otlp']);
+      // Every lookup (the consented folders and the session lines) names the recorded profile's login (EPMCDME-17925):
+      // with the proxy stopped it is the account consent grant wrote for.
+      expect(identity.mock.calls.length).toBeGreaterThan(1);
+      for (const call of identity.mock.calls) expect(call).toEqual([null, { recordedProfile: true }]);
       const out = plainOutput();
       expect(out).toContain('Consented folders:');
       expect(out).toContain(`${folder} (proj-x)`);

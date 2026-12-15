@@ -13,8 +13,22 @@ vi.mock('../daemon-manager.js', () => ({
   readState: () => readState(),
   isOlderDaemon: async () => false,
 }));
+// The OS scheduler is the boundary: a job named by the settings is queried here, never on the machine.
+vi.mock('@/cli/commands/analytics/sync/scheduler/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/cli/commands/analytics/sync/scheduler/index.js')>()),
+  createScheduler: () => ({
+    preflight: async () => undefined,
+    register: async () => ({}),
+    unregister: async () => ({ removed: false }),
+    query: async () => 'disabled',
+    exists: async () => 'absent',
+    command: async () => null,
+  }),
+}));
 const readStoredDestination = vi.fn();
+const readBackgroundChoice = vi.fn(async () => ({ kind: 'none' }));
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readBackgroundChoice: () => readBackgroundChoice(),
   readStoredDestination: () => readStoredDestination(),
   storedDestinationPath: () => '/home/.codemie/background-destination.json',
 }));
@@ -315,13 +329,17 @@ describe('composeProxyDoctor', () => {
       expect(analyticsProjectOf).not.toHaveBeenCalled();
     });
 
-    it('folder consents for another project no longer cover the analytics project: a warning with the grant command (AC9)', async () => {
+    it('folder consents for another project no longer cover the analytics project for new sessions, which wait for consent: a warning with the grant command', async () => {
       coldStartTarget.mockResolvedValue({ kind: 'state', profile: 'work', state: STATE });
       analyticsProjectOf.mockResolvedValue('P');
       currentEvidenceIdentity.mockResolvedValue({ api_identity: 'a', owner_hash: 'o' });
       listConsents.mockResolvedValue({ kind: 'ok', entries: [{ api_identity: 'a', owner_hash: 'o', folder: '/work/repo', project: 'epm-cdme', id: 'i' }] });
       const consent = (await projectSections()).find((section) => section.message.startsWith('Consent for project P'));
-      expect(consent).toMatchObject({ status: 'warn', hint: expect.stringContaining('codemie proxy analytics consent grant') });
+      expect(consent).toMatchObject({
+        status: 'warn',
+        message: expect.stringContaining('folder consents no longer cover it for new sessions, which wait for consent'),
+        hint: expect.stringContaining('codemie proxy analytics consent grant'),
+      });
     });
   });
 
@@ -402,6 +420,133 @@ describe('composeProxyDoctor', () => {
     expect(hints).toHaveLength(1);
     expect(hints[0]).toContain('— run: codemie proxy connect');
     expect(signIn).not.toHaveBeenCalled();
+  });
+
+  it('the local folder, daemon running: no sign-in, delivery or Desktop section; its rows under `local`; connect hints name the lead\'s line', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = mkdtempSync(join(tmpdir(), 'compose-local-'));
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    writeFileSync(join(home, '.codemie', 'analytics-sync.json'), JSON.stringify({
+      webhookUrl: 'https://hook.example.com/x', format: 'json', at: '03:00', includeExternal: 'never', taskName: 'com.epam.codemie.analytics-sync',
+    }));
+    vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+    clientConnected.mockResolvedValue(false);
+    claudeCollect.mockResolvedValue(claudeStatus());
+    try {
+      const report = await compose();
+
+      expect(report.sections.filter((s) => ['auth', 'upstream', 'delivery', 'desktop', 'analytics-project', 'sessions'].includes(s.id))).toEqual([]);
+      expect(report.sections.filter((s) => s.id === 'local').slice(0, 2)).toEqual([
+        {
+          id: 'local',
+          status: 'warn',
+          message: `Local analytics folder is missing (${join(home, '.codemie', 'analytics', 'sessions')})`,
+          hint: 'Run the `codemie analytics sync install` line your team lead shared.',
+        },
+        {
+          id: 'local',
+          status: 'error',
+          message: 'Scheduled job com.epam.codemie.analytics-sync: not registered or disabled',
+          hint: 'Run the `codemie analytics sync install` line your team lead shared.',
+        },
+      ]);
+      expect(signIn).not.toHaveBeenCalled();
+      expect(report.sections.filter((s) => s.hint?.includes('codemie proxy connect'))).toEqual([]);
+    } finally {
+      readBackgroundChoice.mockResolvedValue({ kind: 'none' });
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  describe('the sessions of a local-folder machine', () => {
+    let home: string;
+    const codemie = (...parts: string[]) => `${home}/.codemie/${parts.join('/')}`;
+
+    beforeEach(async () => {
+      const { mkdirSync, mkdtempSync, writeFileSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      home = mkdtempSync(join(tmpdir(), 'compose-local-sessions-'));
+      mkdirSync(codemie('analytics', 'sessions'), { recursive: true });
+      mkdirSync(codemie('analytics', 'spool'), { recursive: true });
+      writeFileSync(codemie('analytics-sync.json'), JSON.stringify({
+        webhookUrl: 'https://hook.example.com/x', format: 'json', at: '03:00', includeExternal: 'always', lookbackDays: 7,
+      }));
+      vi.stubEnv('CODEMIE_HOME', codemie());
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+      clientConnected.mockResolvedValue(false);
+      claudeCollect.mockResolvedValue(claudeStatus());
+    });
+
+    afterEach(async () => {
+      const { rmSync } = await import('node:fs');
+      readBackgroundChoice.mockResolvedValue({ kind: 'none' });
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    /** A moved session and one still in the local spool, neither delivered (no marker). */
+    async function twoSessions(): Promise<void> {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(codemie('analytics', 'sessions', 's-moved.hooks.jsonl'), '{}\n');
+      writeFileSync(codemie('analytics', 'spool', 's-open.hooks.ndjson'), '{}\n');
+    }
+    const COUNT = {
+      id: 'local',
+      status: 'info',
+      message: 'Sessions of the last 7 days: 1 not moved yet, 1 moved — 1 not delivered yet',
+      hint: 'Run `codemie proxy analytics status` for the list.',
+    };
+    const sessionRows = (report: Awaited<ReturnType<typeof compose>>) =>
+      report.sections.filter((s) => s.id === 'local' && s.message.includes(' · local folder · '));
+
+    it('one count row for the states with sessions, no row per session; the report --json prints is the same', async () => {
+      await twoSessions();
+
+      const report = await compose();
+
+      expect(report.sections.filter((s) => s.id === 'local' && s.message.startsWith('Sessions of the last'))).toEqual([COUNT]);
+      expect(sessionRows(report)).toEqual([]);
+      expect(JSON.parse(JSON.stringify(report)).sections).toContainEqual(COUNT);
+    });
+
+    it('--verbose: the count row and a row per session', async () => {
+      await twoSessions();
+
+      const report = await compose({ authProbe: true, verbose: true });
+
+      expect(report.sections).toContainEqual(COUNT);
+      expect(sessionRows(report).map((s) => s.message.split(' · ')[0])).toEqual(['s-open', 's-moved']);
+    });
+
+    it('no session → no count row', async () => {
+      const report = await compose();
+
+      expect(report.sections.some((s) => s.message.startsWith('Sessions of the last'))).toBe(false);
+    });
+
+    it('a local spool that cannot be listed → could not be counted', async () => {
+      const { rmSync, writeFileSync } = await import('node:fs');
+      await twoSessions();
+      rmSync(codemie('analytics', 'spool'), { recursive: true, force: true });
+      writeFileSync(codemie('analytics', 'spool'), '');
+
+      const report = await compose();
+
+      expect(report.sections).toContainEqual({
+        ...COUNT,
+        message: 'Sessions of the last 7 days could not be counted',
+        hint: 'Run `codemie proxy analytics status` to see which part cannot be read.',
+      });
+    });
   });
 
   describe('the Desktop section', () => {
@@ -556,6 +701,108 @@ describe('composeProxyDoctor', () => {
 
       expect(report.sections.find((s) => s.id === 'daemon')?.status).toBe('warn');
       expect(report.sections.some((s) => s.status === 'error')).toBe(false);
+    });
+
+    describe('a failed-start record', () => {
+      const HOOKS_WARN = {
+        id: 'daemon',
+        status: 'warn',
+        message: 'Proxy is not running; analytics hooks start it on their next event',
+        hint: 'the proxy is stopped — run: codemie proxy start',
+      };
+      let home: string;
+
+      beforeEach(async () => {
+        const { mkdirSync, mkdtempSync } = await import('node:fs');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        home = mkdtempSync(join(tmpdir(), 'compose-start-failure-'));
+        mkdirSync(join(home, '.codemie'), { recursive: true });
+        vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+        vi.stubEnv('HOME', home);
+        vi.stubEnv('USERPROFILE', home);
+        clientConnected.mockResolvedValue(false);
+        hookConnected.mockResolvedValue(true);
+        claudeCollect.mockResolvedValue(claudeStatus());
+      });
+
+      afterEach(async () => {
+        const { rmSync } = await import('node:fs');
+        readBackgroundChoice.mockResolvedValue({ kind: 'none' });
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true });
+      });
+
+      const writeRecord = async (content: string) => {
+        const { writeFileSync } = await import('node:fs');
+        const { join } = await import('node:path');
+        writeFileSync(join(home, '.codemie', 'proxy-daemon-start-failure.json'), content);
+      };
+      const RECORD = JSON.stringify({
+        at: '2026-12-11T10:00:00.000Z',
+        reason: '[proxy-daemon] Invalid --port value: abc',
+        log: '/home/.codemie/logs/proxy-daemon-start.log',
+      });
+
+      it('on a local-folder machine → one error row naming the time, the reason and the log, with both ways out', async () => {
+        readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+        await writeRecord(RECORD);
+
+        const report = await compose();
+
+        expect(report.sections.filter((s) => s.id === 'daemon')).toEqual([{
+          id: 'daemon',
+          status: 'error',
+          message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: [proxy-daemon] Invalid --port value: abc. Log: /home/.codemie/logs/proxy-daemon-start.log',
+          hint: 'the local proxy did not come up — run: codemie proxy start to try again, or codemie analytics sync uninstall to remove the local analytics',
+        }]);
+      });
+
+      it('a record and a connected client that needs the proxy → the one error row also names that client', async () => {
+        readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+        clientConnected.mockResolvedValue(true);
+        await writeRecord(RECORD);
+
+        const report = await compose();
+
+        expect(report.sections.filter((s) => s.id === 'daemon')).toEqual([{
+          id: 'daemon',
+          status: 'error',
+          message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: [proxy-daemon] Invalid --port value: abc. Log: /home/.codemie/logs/proxy-daemon-start.log; set up to use it: VS Code Claude Code extension',
+          hint: 'the local proxy did not come up — run: codemie proxy start to try again, or codemie analytics sync uninstall to remove the local analytics',
+        }]);
+      });
+
+      it('a record without a log on a local-folder machine → the error row without a log', async () => {
+        readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+        await writeRecord(JSON.stringify({ at: '2026-12-11T10:00:00.000Z', reason: 'Daemon failed to start within 5 seconds' }));
+
+        const report = await compose();
+
+        expect(report.sections.filter((s) => s.id === 'daemon')).toEqual([{
+          id: 'daemon',
+          status: 'error',
+          message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: Daemon failed to start within 5 seconds',
+          hint: 'the local proxy did not come up — run: codemie proxy start to try again, or codemie analytics sync uninstall to remove the local analytics',
+        }]);
+      });
+
+      it('on a machine with a CodeMie project → today\'s rows', async () => {
+        await writeRecord(RECORD);
+
+        const report = await compose();
+
+        expect(report.sections.filter((s) => s.id === 'daemon')).toEqual([HOOKS_WARN]);
+      });
+
+      it('a malformed record on a local-folder machine → today\'s rows', async () => {
+        readBackgroundChoice.mockResolvedValue({ kind: 'local-folder' });
+        await writeRecord('{"at":');
+
+        const report = await compose();
+
+        expect(report.sections.filter((s) => s.id === 'daemon')).toEqual([HOOKS_WARN]);
+      });
     });
   });
 

@@ -1,5 +1,6 @@
 import { attachConsentRef, isProxyOrigin, readRecord } from '@/agents/core/evidence/record-store.js';
 import { lookupConsent } from '@/agents/core/evidence/consent-store.js';
+import { consentInForce } from '@/agents/core/evidence/session-scope.js';
 import type { HoldReleaseCheck, HoldReleaseContext, HoldReleaser, HoldReleaseVerdict } from './hold-release.js';
 
 /*
@@ -19,7 +20,13 @@ async function inspect({ key, identity }: HoldReleaseContext): Promise<HoldRelea
   const { record } = found;
   const of = { ...(record.project && { project: record.project }), ...(record.session_folder && { folder: record.session_folder }) };
   if (record.funding_route === undefined || !record.project) return { ...kept('not_eligible'), ...of };
-  if (record.consent_ref) return { outcome: 'released', ...of }; // attached by an earlier run; the next pass sends it
+  if (record.consent_ref) {
+    // Attached by an earlier run: the next pass sends it. An API-key session's revoked consent releases nothing, and a
+    // record holds one reference only, so no later answer can be attached to it.
+    const inForce = await consentInForce(record);
+    if (inForce === 'unknown') return { outcome: 'unavailable', ...of };
+    return inForce ? { outcome: 'released', ...of } : { ...kept('no_consent'), ...of };
+  }
   const consent = await lookupConsent({ ...identity, project: record.project, proxyProject: isProxyOrigin(record) }, record.session_folder);
   if (consent.kind === 'unknown') return { outcome: 'unavailable', ...of };
   if (consent.kind === 'none') return { ...kept('no_consent'), ...of };

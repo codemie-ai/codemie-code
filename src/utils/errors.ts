@@ -48,6 +48,13 @@ export class AgentInstallationError extends CodeMieError {
   }
 }
 
+export class AgentUninstallationError extends CodeMieError {
+  constructor(agentName: string, reason: string) {
+    super(`Failed to uninstall agent ${agentName}: ${reason}`);
+    this.name = 'AgentUninstallationError';
+  }
+}
+
 export class ToolExecutionError extends CodeMieError {
   constructor(toolName: string, reason: string) {
     super(`Tool ${toolName} failed: ${reason}`);
@@ -66,6 +73,14 @@ export class AnalyticsSourceError extends CodeMieError {
   constructor(message: string) {
     super(message);
     this.name = 'AnalyticsSourceError';
+  }
+}
+
+/** A session of the analytics folder a sync run leaves out and names without keeping the marker for it; the message is the reason. */
+export class AnalyticsSessionLeftOutError extends CodeMieError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AnalyticsSessionLeftOutError';
   }
 }
 

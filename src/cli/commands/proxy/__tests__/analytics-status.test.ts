@@ -130,7 +130,7 @@ describe('analytics-status', () => {
   });
 
   describe('formatClaudeAnalyticsStatus', () => {
-    const SENTENCE = 'These settings do not affect the daily analytics collector and the session sync that `codemie claude` runs itself.';
+    const SENTENCE = 'These settings do not affect the daily analytics collector and the session sync that `codemie-claude` runs itself.';
     const base: ClaudeAnalyticsStatus = {
       hooksInstalled: true,
       scope: 'user',
@@ -387,6 +387,56 @@ describe('analytics-status', () => {
       const parsed = JSON.parse(await runStatus(['--json'])) as Record<string, unknown>;
       expect(parsed.sessions).toEqual(REPORT.lines);
       expect(JSON.stringify(parsed)).not.toContain('doctor-only detail');
+    });
+
+    it('a local-folder machine: --json sessions and the text keep one string per session', async () => {
+      const { utimes } = await import('node:fs/promises');
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      await writeFile(join(tempDir, '.codemie', 'analytics-sync.json'), JSON.stringify({
+        webhookUrl: 'https://hook.example.com/x', format: 'json', at: '03:00', includeExternal: 'always', lookbackDays: 7,
+      }));
+      await mkdir(join(tempDir, '.codemie', 'analytics', 'sessions'), { recursive: true });
+      await mkdir(join(tempDir, '.codemie', 'analytics', 'spool'), { recursive: true });
+      const moved = join(tempDir, '.codemie', 'analytics', 'sessions', 's-moved.hooks.jsonl');
+      await writeFile(moved, '{}\n');
+      // A whole second: every file system keeps it as written.
+      const at = new Date(Math.floor((Date.now() - 60 * 60 * 1000) / 1000) * 1000);
+      await utimes(moved, at, at);
+      await writeFile(join(tempDir, '.codemie', 'analytics', 'spool', 's-open.hooks.ndjson'), '{}\n');
+      const expected = [
+        's-open · local folder · not moved yet · last delivery webhook: not delivered yet',
+        `s-moved · local folder · moved ${at.toISOString()} · last delivery webhook: not delivered yet`,
+      ];
+
+      const parsed = JSON.parse(await runStatus(['--json'])) as Record<string, unknown>;
+      expect(parsed.sessions).toEqual(expected);
+
+      logSpy.mockClear();
+      const out = await runStatus([]);
+      for (const line of expected) expect(out).toContain(line);
+    });
+
+    it.each([[['--json']], [[]]])('a local-folder machine whose sessions cannot be read: %j → the error, exit 1, nothing on stdout', async (args) => {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      await writeFile(join(tempDir, '.codemie', 'analytics-sync.json'), JSON.stringify({
+        webhookUrl: 'https://hook.example.com/x', format: 'json', at: '03:00', includeExternal: 'always', lookbackDays: 7,
+      }));
+      await mkdir(join(tempDir, '.codemie', 'analytics'), { recursive: true });
+      // A file where the spool belongs: a listing that fails on every platform, whoever runs it.
+      await writeFile(join(tempDir, '.codemie', 'analytics', 'spool'), '');
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        expect(await runStatus(args)).toBe('');
+        expect(process.exitCode).toBe(1);
+      } finally {
+        process.exitCode = undefined;
+      }
+      expect(stripVTControlCharacters(String(errorSpy.mock.calls[0]?.[0]))).toBe(
+        `✗ The local analytics sessions could not be read: ENOTDIR: not a directory, scandir '${join(tempDir, '.codemie', 'analytics', 'spool')}'`
+      );
     });
 
     it('text prints each session with its state and command, without the doctor detail', async () => {

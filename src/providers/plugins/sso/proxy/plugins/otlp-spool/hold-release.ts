@@ -1,12 +1,12 @@
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { acquirePidLock } from '@/utils/pid-lock.js';
 import { recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped } from '@/agents/core/evidence/stop-marker.js';
 import { consentHoldReleaser } from './consent-hold-releaser.js';
 import type { HoldReason } from './session-project.js';
+import { acquireForwardLock } from './forward-lock.js';
 import { readStatus } from './session-status.js';
-import { listSessionIdsStrict, statusFile, withSpoolSegment } from './spool-paths.js';
+import { listSessionIdsStrict, withSpoolSegment } from './spool-paths.js';
 
 /*
  * Releasing sessions the proxy holds locally once what held them is resolved (`codemie proxy analytics resend`; later
@@ -148,7 +148,7 @@ async function releaseListed(identity: EvidenceIdentity, options: HoldReleaseOpt
     // Cheap pre-filter without the lock; the locked call reads the status again.
     const releaser = releaserFor((await readStatus(sessionId))?.holds?.session?.reason, options);
     if (!releaser) continue;
-    const lock = await acquirePidLock(`${statusFile(sessionId)}.forward.lock`, { mode: 'wait', budgetMs: LOCK_BUDGET_MS });
+    const lock = await acquireForwardLock(sessionId, { mode: 'wait', budgetMs: LOCK_BUDGET_MS });
     if (!lock) {
       results.push({ sessionId, reason: releaser.reason, outcome: 'busy' });
       continue;

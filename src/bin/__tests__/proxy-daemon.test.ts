@@ -26,6 +26,7 @@ const resolversAtStart: unknown[] = [];
 const resolveSSOAuth = vi.fn();
 const loginListeners: AwaitingLoginListener[] = [];
 let watcherCallbacks: WatcherCallbacks;
+let watcherOpts: unknown;
 
 vi.mock('../../providers/plugins/sso/auth/index.js', () => ({ resolveSSOAuth }));
 const startSignIn = vi.fn();
@@ -94,13 +95,16 @@ vi.mock('../../utils/system-proxy-dispatcher.js', () => ({
 }));
 vi.mock('../../cli/commands/proxy/watcher.js', () => ({
   ProxyWatcher: class {
-    constructor(_opts: unknown, callbacks: WatcherCallbacks) { watcherCallbacks = callbacks; }
+    constructor(opts: unknown, callbacks: WatcherCallbacks) {
+      watcherOpts = opts;
+      watcherCallbacks = callbacks;
+    }
     start = () => undefined;
     stop = () => undefined;
   },
 }));
 
-import { isDaemonAlive, type DaemonState } from '../../cli/commands/proxy/daemon-manager.js';
+import { DAEMON_CONSENT_PROTOCOL, isDaemonAlive, type DaemonState } from '../../cli/commands/proxy/daemon-manager.js';
 
 /** Waits (real time) until `condition` holds; fails the test after ~5 s. */
 async function waitFor(condition: () => boolean): Promise<void> {
@@ -131,6 +135,7 @@ describe('proxy-daemon entry point', () => {
     runtimeConfigs.length = 0;
     resolversBuilt.length = 0;
     resolversAtStart.length = 0;
+    watcherOpts = undefined;
     tempDir = await mkdtemp(join(tmpdir(), 'proxy-daemon-'));
     stateFile = join(tempDir, 'proxy-daemon.json');
     codemieHome = join(tempDir, '.codemie');
@@ -170,7 +175,14 @@ describe('proxy-daemon entry point', () => {
 
     expect(existsSync(stateFile)).toBe(true);
     const state = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState;
-    expect(state).toMatchObject({ pid: process.pid, port: 47999, model: 'claude-sonnet-5', version: '1.2.3', clientType: 'codemie-daemon' });
+    expect(state).toMatchObject({
+      pid: process.pid,
+      port: 47999,
+      model: 'claude-sonnet-5',
+      version: '1.2.3',
+      consentProtocol: DAEMON_CONSENT_PROTOCOL,
+      clientType: 'codemie-daemon'
+    });
     expect(state).not.toHaveProperty('telemetryMode');
     expect(await isDaemonAlive(state)).toBe(true);
 
@@ -241,6 +253,14 @@ describe('proxy-daemon entry point', () => {
     const state = JSON.parse(await readFile(stateFile, 'utf-8')) as Record<string, unknown>;
     expect(state).toMatchObject({ pid: process.pid, clientType: 'codemie-daemon' });
     expect(state).not.toHaveProperty('telemetryMode');
+  });
+
+  it('a start with --mode local builds a watcher that checks liveness alone', async () => {
+    process.argv = ['node', 'proxy-daemon', '--mode', 'local', '--gateway-key', 'codemie-proxy', '--state-file', stateFile];
+
+    await import('../proxy-daemon.js');
+
+    expect(watcherOpts).toMatchObject({ port: 47999, deep: false });
   });
 
   it('edge: an unreadable package version gives version 0.0.0 in the state and to the proxy', async () => {

@@ -22,7 +22,9 @@ vi.mock('@/agents/core/evidence/consent-store.js', async (importOriginal) => {
 });
 
 const { alignLegacyMetricsProject, freezeLegacyMetricsConsent, legacyMetricsVerdict, legacyMetricsProject, isLegacyGateSkip, isLegacyGatedProvider } = await import('../legacy-metrics-gate.js');
-const { consentStorePath, disconnectAllFolders, disconnectFolder } = await import('@/agents/core/evidence/consent-store.js');
+const { consentStorePath, disconnectAllFolders, disconnectFolder, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
 const { connectAllFolders, connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
 const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
 const { writeNotice, writeStop, markerState } = await import('@/agents/core/evidence/stop-marker.js');
@@ -268,6 +270,31 @@ describe('legacy /v1/metrics gate', () => {
         ...(fromProxy && { po: 'p' }),
       } as never);
     const align = <T>(s: T): Promise<T> => alignLegacyMetricsProject(s as never) as Promise<T>;
+
+    it("a session opened under a folder consent for the proxy profile's project keeps its frozen reference and publishes; an unreadable store withholds without a stop", async () => {
+      // The session file and the evidence record as an older CLI wrote them, under a login the answers record accepts.
+      const id = { api_identity: apiIdentity('https://codemie.example.com/api'), owner_hash: ownerHash('user@example.com') };
+      const scope = { ...id, project: 'proxy-p' };
+      const key = recordKey(id.api_identity, id.owner_hash, NATIVE_ID);
+      await connectFolder(scope, folder);
+      const ref = (await resolveConsent(scope, folder))!;
+      await createOrRead(key, {
+        ...scope, session_id: NATIVE_ID, launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven', project_source: 'profile', po: 'p',
+      } as never);
+      const s = await align({
+        provider: GATED, project: 'launch-y', analyticsProject: 'proxy-p', analyticsProjectOrigin: 'proxy' as const,
+        workingDirectory: folder, startTime: Date.now(), correlation: { agentSessionId: NATIVE_ID },
+        legacyMetricsConsent: { ref, apiIdentity: id.api_identity, ownerHash: id.owner_hash },
+      });
+      expect(s.legacyMetricsConsent.ref).toBe(ref);
+      await writeAccepted(key, NATIVE_ID, 'proxy-p');
+      expect(await legacyMetricsVerdict(s)).toEqual({ publish: true });
+
+      await writeAnswer(scope, 'yes');
+      writeFileSync(consentStorePath(), 'garbage');
+      expect(await legacyMetricsVerdict(s)).toEqual(UNAVAILABLE);
+      expect(await markerState(key)).not.toBe('stop');
+    });
 
     it('a resume whose evidence record names an older project publishes to that project, not the proxy one frozen now', async () => {
       await connectAllFolders({ api_identity: SCOPE.api_identity, owner_hash: SCOPE.owner_hash });

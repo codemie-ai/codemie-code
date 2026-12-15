@@ -11,7 +11,7 @@ import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const recordStampLossMock = vi.fn().mockResolvedValue(undefined);
 const appendSpoolMock = vi.fn(
-  async (_sessionId: string, _stream: string, _data: string, _projectNames?: string[], _options?: { skipIf?: () => Promise<boolean> }) => {}
+  async (_sessionId: string, _stream: string, _data: string, _projectNames?: string[], _options?: { carriedSince?: number; skipIf?: () => Promise<boolean>; reduced?: boolean }) => {}
 );
 vi.mock('../otlp-spool/spool-io.js', () => ({ appendSpool: appendSpoolMock, recordStampLoss: recordStampLossMock }));
 
@@ -38,6 +38,9 @@ vi.mock('../otlp-spool/spool-walk.js', () => ({
   walkSpool: walkSpoolMock,
   ownSpoolSegment: vi.fn(async () => undefined),
   forwardingLogin: vi.fn(async (_config: unknown, creds: unknown) => creds),
+  noDestinationReplay: vi.fn(async () => undefined),
+  segmentDestination: vi.fn(async () => undefined),
+  recordMissingDestinations: vi.fn(async () => {}),
 }));
 vi.mock('../otlp-spool/owner-pending-replay.js', () => ({ processPendingOwner: vi.fn(async () => {}) }));
 vi.mock('../../../../../core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn(async (creds: unknown) => creds) }));
@@ -186,6 +189,15 @@ describe('OtlpPlugin — POST /v1/analytics/hooks', () => {
     expect(spooled).not.toContain('explicit-folder');
     expect(spooled).not.toContain('forged-route');
     expect(spooled).not.toContain('x-codemie-');
+  });
+
+  it('passes the reduced flag to appendSpool only when a hook event is stamped analytics_reduction (CR-006)', async () => {
+    await postHooks({ agentName: 'claude-code-otlp', hookEvents: [hookEvent('s1', { analytics_reduction: true })] });
+    expect(appendSpoolMock.mock.calls[0][4]).toMatchObject({ reduced: true });
+
+    appendSpoolMock.mockClear();
+    await postHooks({ agentName: 'claude-code-otlp', hookEvents: [hookEvent('s2')] });
+    expect(appendSpoolMock.mock.calls[0][4]).toMatchObject({ reduced: false });
   });
 
   it('rejects with 400 on an empty body', async () => {

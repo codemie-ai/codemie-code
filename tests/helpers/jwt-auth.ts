@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel } from './test-env.js';
+import { stripNodeModulesBin, getCodemieTestUrl, getCodemieTestModel, getCodemieEnvTestProject } from './test-env.js';
 
 // Slug used for the test assistant agent file
 const CI_ASSISTANT_SLUG = 'ci-assistant';
@@ -56,6 +56,15 @@ export async function fetchJwtToken(): Promise<string> {
  * Strips node_modules/.bin entries from PATH so locally-installed package
  * shims don't shadow the globally npm-linked `codemie` binary.
  */
+/**
+ * `{ codeMieProject }` for a generated JWT test profile, or `{}`. Unlike withTestProject(),
+ * never falls back to the developer's saved SSO project — see getCodemieEnvTestProject().
+ */
+export function withJwtTestProject(): { codeMieProject?: string } {
+  const project = getCodemieEnvTestProject();
+  return project ? { codeMieProject: project } : {};
+}
+
 export function jwtCleanEnv(): NodeJS.ProcessEnv {
   const cleanPath = stripNodeModulesBin(process.env.PATH ?? '');
   const pick = (...keys: string[]): NodeJS.ProcessEnv =>
@@ -107,9 +116,17 @@ export function writeJwtProfile(codemieHome: string, overrides: JwtProfileOverri
     authRealm: overrides.authRealm ?? 'codemie-prod',
   };
   if (overrides.jwtToken) profile.jwtToken = overrides.jwtToken;
-  if (overrides.codeMieProject) profile.codeMieProject = overrides.codeMieProject;
+  const codeMieProject = overrides.codeMieProject ?? getCodemieEnvTestProject();
+  if (codeMieProject) profile.codeMieProject = codeMieProject;
 
-  const config: Record<string, unknown> = { version: 2, activeProfile: profileName, profiles: { [profileName]: profile } };
+  const config: Record<string, unknown> = {
+    version: 2,
+    activeProfile: profileName,
+    profiles: { [profileName]: profile },
+    // Without a workspace, migration 007 treats this fresh home as legacy and moves the
+    // profile's project out of it (see writeSsoProfile).
+    workspace: {},
+  };
   mkdirSync(codemieHome, { recursive: true });
   writeFileSync(join(codemieHome, 'codemie-cli.config.json'), JSON.stringify(config, null, 2), 'utf-8');
 

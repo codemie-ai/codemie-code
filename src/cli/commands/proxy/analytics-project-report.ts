@@ -30,7 +30,7 @@ import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { listSsoProfileNames } from './connect-destination.js';
 import { projectSessionLines } from './session-lines.js';
-import type { SessionLine, SessionReport, SessionStateId } from './session-state.js';
+import { sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
@@ -45,15 +45,6 @@ export interface AnalyticsProjectFinding {
 }
 
 type Identity = { owner_hash: string; api_identity: string };
-
-/** How many lines are in each state; a state no line is in is absent. */
-export function sessionCountsByState(lines: readonly SessionLine[]): Partial<Record<SessionStateId, number>> {
-  const counts: Partial<Record<SessionStateId, number>> = {};
-  for (const { state } of lines) {
-    if (state) counts[state] = (counts[state] ?? 0) + 1;
-  }
-  return counts;
-}
 
 /**
  * The number of listed sessions in one state, or `undefined` when the session lines could not be read (never 0 for a
@@ -181,7 +172,7 @@ async function recordFindings(explicitProfile: string | undefined, held: HeldCou
     notSaved,
   ];
   if (project) {
-    const identity = await currentEvidenceIdentity();
+    const identity = await currentEvidenceIdentity(null, { recordedProfile: true });
     findings.push(...(await consentFindings(project, identity, held)));
   }
   return findings;
@@ -234,12 +225,17 @@ export async function analyticsProjectSections(): Promise<Sections> {
 }
 
 /**
- * Prints the `analytics-project` sections of a doctor composition (or of {@link analyticsProjectSections}) the
- * way {@link printAnalyticsProject} prints its findings: warnings in yellow, a fix hint on the line below.
+ * Prints the `analytics-project` sections (or those of `id`) of a doctor composition (or of
+ * {@link analyticsProjectSections}) the way {@link printAnalyticsProject} prints its findings: warnings in yellow, a
+ * fix hint on the line below.
  */
-export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSection[], indent = ''): void {
+export function printAnalyticsProjectSections(
+  sections: readonly ProxyDoctorSection[],
+  indent = '',
+  id: ProxyDoctorSection['id'] = 'analytics-project'
+): void {
   for (const section of sections) {
-    if (section.id !== 'analytics-project') continue;
+    if (section.id !== id) continue;
     const line = `${indent}${section.message}`;
     console.log(section.status === 'ok' ? line : chalk.yellow(line));
     if (section.hint) console.log(chalk.dim(`${indent}  ${section.hint}`));
@@ -268,8 +264,8 @@ function noProjectWarning(profile: string | undefined): string {
 
 /**
  * The consent of `project` for one owner and environment: its answer (`yes` / `no`); with none, an earlier "all
- * folders" agreement in `work-consent.json` still counts, while folder-only entries no longer cover the project, so its
- * governed sessions wait for consent. Then the governed sessions held for consent, with the command that moves them:
+ * folders" agreement in `work-consent.json` still counts, while folder-only entries no longer cover the project for
+ * new sessions, which wait for consent. Then the governed sessions held for consent, with the command that moves them:
  * `consent grant` while the project has no yes (no answer, or a no), `analytics resend` once a yes stands (a stored
  * yes, or the earlier "all folders" agreement), since granting again changes nothing for them. None of the answer lines
  * without an identity (signed out); a warning instead when the project is not a Latin-1 header value, which no consent
@@ -318,7 +314,7 @@ async function answerFindings(
   if (listed.entries.length > 0) {
     return said({
       level: 'warn',
-      message: `Consent for project ${project}: not answered; folder consents no longer cover it, so its governed sessions wait for consent`,
+      message: `Consent for project ${project}: not answered; folder consents no longer cover it for new sessions, which wait for consent`,
       fix: grant,
     });
   }

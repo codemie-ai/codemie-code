@@ -12,16 +12,22 @@ const bg = vi.hoisted(() => ({
   readConnectionRecord: vi.fn(),
   analyticsProjectOf: vi.fn(),
   resolveHookCredentials: vi.fn(),
+  readState: vi.fn(),
+  isDaemonAlive: vi.fn(),
 }));
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: bg.coldStartTarget }));
-vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readConnectionRecord: bg.readConnectionRecord }));
+vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({
+  readConnectionRecord: bg.readConnectionRecord,
+  readState: bg.readState,
+  isDaemonAlive: bg.isDaemonAlive,
+}));
 vi.mock('@/utils/config.js', () => ({ ConfigLoader: { analyticsProjectOf: bg.analyticsProjectOf } }));
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: bg.resolveHookCredentials }));
 
 const destinationModule = await import('../destination.js');
-const { writeStoredDestination } = await import('../stored-destination.js');
+const { writeLocalFolderDestination, writeStoredDestination } = await import('../stored-destination.js');
 
-const { destinationFromEnv, spoolSegment, backgroundDestination } = destinationModule;
+const { destinationFromEnv, spoolSegment, backgroundDestination, codemieDestination } = destinationModule;
 
 describe('backgroundDestination', () => {
   let home: string;
@@ -93,11 +99,34 @@ describe('backgroundDestination', () => {
     expect(bg.resolveHookCredentials).toHaveBeenCalledWith({ recordedProfile: true });
   });
 
+  it('AC2 home with a login whose email is only in its identity token: the owner is that claim, as the stamp keys it', async () => {
+    bg.coldStartTarget.mockResolvedValue({ kind: 'record', profile: 'recorded' });
+    bg.analyticsProjectOf.mockResolvedValue('Recorded-P');
+    const claims = Buffer.from(JSON.stringify({ email: 'claim@example.com' })).toString('base64url');
+    bg.resolveHookCredentials.mockResolvedValue({ cookies: {}, apiUrl: 'https://recorded.example.com/api', identityToken: `e30.${claims}.sig` });
+    expect(await backgroundDestination()).toEqual(expect.objectContaining({ owner: 'claim@example.com' }));
+  });
+
   it('with neither a connection record nor a stored destination, there is none and no folder lookup is made', async () => {
     bg.readConnectionRecord.mockResolvedValue(null);
     expect(await backgroundDestination()).toBeNull();
     expect(bg.coldStartTarget).not.toHaveBeenCalled();
     expect(bg.analyticsProjectOf).not.toHaveBeenCalled();
+  });
+
+  it('a local-folder record is none, though a connection record and a daemon state with an upstream exist', async () => {
+    await writeLocalFolderDestination();
+    bg.readState.mockResolvedValue({ profile: 'work', targetUrl: 'https://profile.example.com/api' });
+    bg.isDaemonAlive.mockResolvedValue(true);
+
+    expect(await backgroundDestination()).toBeNull();
+  });
+
+  it('a local-folder record: codemieDestination takes no connection record', async () => {
+    bg.readState.mockResolvedValue(null);
+
+    expect(await codemieDestination({ kind: 'local-folder' })).toBeNull();
+    expect(await codemieDestination({ kind: 'none' })).toEqual({ kind: 'profile', profile: 'work', targetUrl: '' });
   });
 
   it('an unreadable stored destination is none: never the recorded-profile fallback', async () => {

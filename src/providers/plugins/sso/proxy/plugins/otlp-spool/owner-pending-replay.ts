@@ -19,8 +19,10 @@ import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { heldRetentionMs } from './spool-config.js';
 import { appendSpool, recordStampLoss } from './spool-io.js';
 import { withSpoolSegment } from './spool-paths.js';
+import { claimSessionDestination } from './session-destination.js';
+import type { SessionAnalyticsDestination } from '../../proxy-types.js';
 import type { OtlpHookLifecycle } from '../otlp.plugin.js';
-import { hookEventProjectNames } from './session-project.js';
+import { hookEventProjectNames, hookEventReduced } from './session-project.js';
 
 const STALE_TMP_MS = 60 * 60_000;
 const EXPIRED_REASON = 'owner_unresolved_expired';
@@ -93,7 +95,9 @@ async function replayEntry(
   /** The entry is bound to a destination segment (`fp` is the segment), not to a login: its environment is the segment's. */
   segmentBound = false,
   /** The entry was held with no destination at all: it is sent to this project, the stored destination's. */
-  destinationProject?: string
+  destinationProject?: string,
+  /** The destination of the segment's sessions, recorded for the session before its events reach the segment. */
+  destination?: SessionAnalyticsDestination
 ): Promise<boolean> {
   let entry: PendingOwnerEntry;
   try {
@@ -123,12 +127,14 @@ async function replayEntry(
 
   // An already-recorded session was not scope-checked at hook time (no owner then). Its held content must still fit the
   // record's project, generation and consent-covered folder; otherwise the session stops and the content is dropped, never published.
+  // While the consent cannot be told nothing is decided: the entry stays queued and is asked again on a later tick.
   if (created.kind === 'existing') {
     const violation = await scopeViolation(created.record, {
       cwd: entry.cwd,
       projectAtCwd: entry.project_at_cwd ?? '',
       generation: entry.fields.collection_generation ?? 0,
     });
+    if (violation === 'unknown') return false;
     if (violation) {
       await writeStop(key, violation, entry.session_id);
       await unlink(path);
@@ -140,20 +146,29 @@ async function replayEntry(
   // Hook-time facts stay as captured; only identity comes from the verified login (never git/OS/config values).
   // A batch held with no destination names the project its record carries (the destination's, unless a later hook of
   // the session stamped the record first): the record is the single source, events never disagree with it.
+  // The project override applies to reduced events too (`codemie_project_name` is on the keep-list). An event reduced
+  // at hook time keeps all its identity fields redacted, source label included, exactly as every other reduced event
+  // leaves the machine; the owner travels in the entry's `owner_hash`/`api_identity`.
   const sentProject = destinationProject ? created.record.project : undefined;
-  const events = entry.events.map((event) => ({
-    ...event,
-    ...(sentProject ? { codemie_project_name: sentProject } : {}),
-    user_email: email,
-    developer_name: email,
-    identity_source: 'jwt',
-  }));
+  const events = entry.events.map((event) => {
+    const withProject = sentProject ? { ...event, codemie_project_name: sentProject } : event;
+    return hookEventReduced(event)
+      ? withProject
+      : { ...withProject, user_email: email, developer_name: email, identity_source: 'jwt' };
+  });
   const lines = events.map((event) => JSON.stringify({ agentName: entry.agentName, hookEvent: JSON.stringify(event), evidence_v: 1 }));
+  // A segment session is sent only to its recorded destination: with no record the tick holds it as
+  // `analytics_endpoint_mismatch` until it is dropped. A session proxy recorded one when it held the batch; a background
+  // daemon records its stored destination here (an existing record is kept), under the project the session's record
+  // carries: the one its hooks were stamped with, so a project change since the hold does not move the session.
+  if (segmentBound && destination) {
+    await claimSessionDestination(entry.session_id, { ...destination, project: created.record.project || destination.project });
+  }
   // A skipped duplicate is consumed under the spool lock after the scope check. A refused write retries.
   const covered = lifecycle?.skipAppend(entry.agentName, entry.session_id, events);
   let deduplicated = false;
   const skipIf = covered && (async (): Promise<boolean> => (deduplicated = await covered()));
-  const appended = await appendSpool(entry.session_id, 'hooks', lines.join('\n') + '\n', events.flatMap((event) => hookEventProjectNames(event)), { carriedSince: entry.undelivered ? undefined : entry.first_at, skipIf });
+  const appended = await appendSpool(entry.session_id, 'hooks', lines.join('\n') + '\n', events.flatMap((event) => hookEventProjectNames(event)), { carriedSince: entry.undelivered ? undefined : entry.first_at, skipIf, reduced: events.some((event) => hookEventReduced(event)) });
   if (!appended && !deduplicated) return false; // not the head of the pending range, or too many ranges: stays queued with its original age
   await rename(path, path.replace(/\.json$/, '.done'));
   await unlink(path.replace(/\.json$/, '.done')).catch(() => undefined);
@@ -177,7 +192,8 @@ async function replayDir(
   email: string,
   lifecycle: Pick<OtlpHookLifecycle, 'skipAppend'> | undefined,
   segmentBound: boolean,
-  destinationProject?: string
+  destinationProject?: string,
+  destination?: SessionAnalyticsDestination
 ): Promise<void> {
   const dir = join(pendingOwnerDir(), fpDirName(fp));
   const blocked = new Set<string>(); // a deferred entry blocks later entries of its session (order)
@@ -185,7 +201,7 @@ async function replayDir(
     try {
       const sid = await sessionOf(join(dir, file));
       if (sid && blocked.has(sid)) continue;
-      if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle, segmentBound, destinationProject)) && sid) blocked.add(sid);
+      if (!(await replayEntry(join(dir, file), fp, api, email, lifecycle, segmentBound, destinationProject, destination)) && sid) blocked.add(sid);
     } catch (error) {
       const sid = await sessionOf(join(dir, file));
       if (sid) blocked.add(sid);
@@ -201,14 +217,16 @@ async function replayDir(
  * that segment. A background daemon that owns the stored destination also takes the batches hooks held with no
  * destination at all (`unbound`: their binding and the stored destination's project): they are stamped with this login's
  * environment and that project and spooled in the segment, where the tick applies the project's consent answer as to
- * any other session. Entries of any other login, environment or segment are untouched. Never throws.
+ * any other session. Entries of any other login, environment or segment are untouched. Every session spooled in the
+ * segment gets `destination` recorded (`segmentDestination`), so the tick sends it there. Never throws.
  */
 export async function processPendingOwner(
   auth: SSOAuth | undefined,
   now: number = Date.now(),
   lifecycle?: Pick<OtlpHookLifecycle, 'skipAppend'>,
   segment?: string,
-  unbound?: { fp: string; project: string }
+  unbound?: { fp: string; project: string },
+  destination?: SessionAnalyticsDestination
 ): Promise<void> {
   try {
     await sweepPending(now);
@@ -217,8 +235,12 @@ export async function processPendingOwner(
     if (!email) return;
     const api = apiIdentity(auth.apiUrl);
     await replayDir(credentialFingerprint(auth), api, email, lifecycle, false);
-    if (segment) await withSpoolSegment(segment, () => replayDir(segment, api, email, lifecycle, true));
-    if (segment && unbound) await withSpoolSegment(segment, () => replayDir(unbound.fp, api, email, lifecycle, true, unbound.project));
+    if (segment) await withSpoolSegment(segment, () => replayDir(segment, api, email, lifecycle, true, undefined, destination));
+    if (segment && unbound) {
+      // A batch held with no destination is sent to the stored destination's project: so is its session's record.
+      const sentTo = destination && { ...destination, project: unbound.project };
+      await withSpoolSegment(segment, () => replayDir(unbound.fp, api, email, lifecycle, true, unbound.project, sentTo));
+    }
   } catch (error) {
     logger.debug(`[owner-pending] pass failed: ${error instanceof Error ? error.name : 'error'}`);
   }

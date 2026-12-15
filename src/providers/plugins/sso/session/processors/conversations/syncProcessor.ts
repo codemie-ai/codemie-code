@@ -294,6 +294,9 @@ function resolveConversationFolder(clientType?: string, agentName?: string): str
   if (clientType === 'codemie-gemini' || clientType === 'codemie-gemini-acp' || agentName === 'gemini' || agentName === 'gemini-acp') {
     return 'gemini';
   }
+  if (clientType === 'codemie-agy' || clientType === 'codemie-agy-acp' || agentName === 'agy' || agentName === 'agy-acp') {
+    return 'agy';
+  }
   if (clientType === 'codemie-claude' || agentName === 'claude') {
     return 'claude';
   }

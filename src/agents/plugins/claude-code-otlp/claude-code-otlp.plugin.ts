@@ -44,7 +44,7 @@ import { stopNoticeText } from './claude-code-otlp.notice.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { hasRecordForSession, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 import { isStopped, takeNotice, writeStop, type StopReason } from '@/agents/core/evidence/stop-marker.js';
-import { scopeViolation } from '@/agents/core/evidence/session-scope.js';
+import { scopeViolation, type ScopeVerdict } from '@/agents/core/evidence/session-scope.js';
 import { hasPendingOwnerSession } from '@/agents/core/evidence/owner-pending.js';
 import { clearOwnerlessSessionStart, hasOwnerlessSessionStart, markOwnerlessSessionStart } from '@/agents/core/evidence/ownerless-session.js';
 import type { OtlpAdapterDeps } from '@/agents/core/types.js';
@@ -77,6 +77,7 @@ import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
 import { resolveCommandFields } from './event-fields/command-fields.js';
+import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { resolvePromptSource, stripInjectedContext } from './event-fields/prompt-fields.js';
 import { resolveSessionEnvFields } from './event-fields/session-env-fields.js';
 import { resolveSubagentStopFields } from './event-fields/subagent-fields.js';
@@ -233,7 +234,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   /**
    * After the global gates: a stopped session spools nothing; a non-startup hook with no record is a session of
    * unknown scope; a recorded new-contract session must still be in the same collection generation, project and
-   * (when consented) connected folder. Anything unreadable fails closed. Never throws.
+   * (when consented) connected folder. What cannot be told (unreadable preferences, a consent that cannot be told)
+   * spools nothing for this hook and stops nothing: no marker, no notice. Never throws.
    */
   protected override async transitionGate(hookInput: HookInput): Promise<'continue' | 'stop'> {
     try {
@@ -282,7 +284,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       }
       const record = found.record;
       const violation = await this.recordViolation(record, hookInput.cwd);
-      if (violation === 'unreadable') return 'stop';
+      if (violation === 'unknown') return 'stop';
       if (violation) return this.stopSession(key, violation, sessionId);
       await this.queueNotice(key); // e.g. a first-hold notice the daemon wrote
       return 'continue';
@@ -298,10 +300,13 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
   }
 
-  /** Why this hook's folder/generation/consent no longer fits the recorded session; 'unreadable' = preferences cannot be read. */
-  private async recordViolation(record: EvidenceRecord, cwd: string): Promise<StopReason | 'unreadable' | undefined> {
+  /**
+   * Why this hook's folder/generation/consent no longer fits the recorded session; `unknown` when the preferences
+   * cannot be read or the consent cannot be told.
+   */
+  private async recordViolation(record: EvidenceRecord, cwd: string): Promise<ScopeVerdict> {
     const prefs = await readClaudeAnalyticsPreferences();
-    if (prefs.kind !== 'ok') return 'unreadable';
+    if (prefs.kind !== 'ok') return 'unknown';
     return scopeViolation(record, {
       cwd,
       projectAtCwd: await resolveProjectAtCwd(cwd, record.profile, { configuredWins: true }),
@@ -325,7 +330,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       }
       const violation = await this.recordViolation(record, context.cwd);
       if (!violation) return 'continue';
-      if (violation !== 'unreadable') {
+      if (violation !== 'unknown') {
         await this.stopSession(key, violation, record.session_id);
       }
     } catch (err) {
@@ -365,6 +370,21 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     };
   }
 
+  /** Reads the typed text, without the context Claude Code injects, like the other prompt-derived fields. */
+  protected override reducePromptBody(hookEvent: Record<string, unknown>): string {
+    const prompt = hookEvent['prompt'];
+    // No prompt is no prompt body, as in the base class: never the fixed phrase, which the backend would take as one.
+    const typed = typeof prompt === 'string' ? stripInjectedContext(prompt) : '';
+    if (typed === '') {
+      return '';
+    }
+    const command = hookEvent['command_name'];
+    return reducePrompt(typed, {
+      commandName: typeof command === 'string' ? command : undefined,
+      sessionId: String(hookEvent['session_id'] ?? ''),
+    });
+  }
+
   protected resolveEventType(event: Record<string, unknown>): string {
     return HOOK_EVENT_TYPE_MAP[String(event['hook_event_name'] ?? '')] ?? 'agent.event';
   }
@@ -373,9 +393,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   protected buildEventId(
     event: Record<string, unknown>,
     payload: Record<string, unknown>,
-    timestamp: string
+    timestamp: string,
+    options?: { reduced: boolean }
   ): string {
-    return buildClaudeEventId(event, payload, timestamp);
+    return buildClaudeEventId(event, payload, timestamp, options);
   }
 
   protected async evaluate(hookInput: HookInput): Promise<ClaudeForwardDecision> {

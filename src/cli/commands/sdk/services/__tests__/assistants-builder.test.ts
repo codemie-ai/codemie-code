@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { AssistantUpdateParamsSchema, type CodeMieClient } from "codemie-sdk";
+import { AssistantService, AssistantUpdateParamsSchema, type CodeMieClient } from "codemie-sdk";
 import {
   resolveCurrentVersion,
   updateAssistant,
@@ -117,6 +117,52 @@ describe("updateAssistant with MCP servers", () => {
       use_custom_config: true,
       tools: ["get_project_dna", "search_projects"],
     });
+  });
+});
+
+describe("updateAssistant with no headroom_config", () => {
+  it("does not send back a null headroom_config", async () => {
+    const update = vi.fn().mockResolvedValue({ message: "ok" });
+    const client = {
+      assistants: {
+        get: vi.fn().mockResolvedValue({ id: "a1", system_prompt: "old", headroom_config: null }),
+        update,
+      },
+      llms: { list: vi.fn().mockResolvedValue([{ base_name: "m", default: true }]) },
+    } as unknown as CodeMieClient;
+
+    await updateAssistant(client, "a1", { system_prompt: "new" });
+
+    expect(update.mock.calls[0][1]).not.toHaveProperty("headroom_config");
+  });
+
+  // @case assistant-update-null-headroom-config_TC_001
+  it("updates through the SDK update schema when the stored headroom_config is null", async () => {
+    const stored = {
+      id: "a1", name: "Survey", description: "old", project: "p", system_prompt: "old",
+      context: [], toolkits: [], conversation_starters: [], assistant_ids: [], mcp_servers: [],
+      llm_model_type: "stored-model", temperature: 0.2, top_p: 0.9,
+      headroom_config: null,
+    };
+    const api = { get: vi.fn().mockResolvedValue(stored), put: vi.fn().mockResolvedValue({ message: "ok" }) };
+    const assistants = new AssistantService({ apiDomain: "http://sdk.invalid", token: "t", verifySSL: false });
+    (assistants as unknown as { api: typeof api }).api = api;
+    const client = {
+      assistants,
+      llms: { list: vi.fn().mockResolvedValue([{ base_name: "m", default: true }]) },
+    } as unknown as CodeMieClient;
+
+    expect((await assistants.get("a1")).headroom_config).toBeNull(); // repro:precondition
+
+    const update = updateAssistant(client, "a1", {
+      system_prompt: "new", description: "new", conversation_starters: ["hi"],
+    });
+
+    await expect(update).resolves.toEqual({ message: "ok" }); // repro:symptom
+    const body = api.put.mock.calls[0][1];
+    expect(body).toMatchObject({ system_prompt: "new", description: "new", conversation_starters: ["hi"] });
+    expect(body).toMatchObject({ name: "Survey", project: "p", llm_model_type: "stored-model", temperature: 0.2, top_p: 0.9 });
+    expect(body).not.toHaveProperty("headroom_config");
   });
 });
 

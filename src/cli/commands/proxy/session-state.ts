@@ -51,6 +51,15 @@ export interface SessionReport {
   failed?: true;
 }
 
+/** How many lines are in each state; a state no line is in is absent, as is a line with no state. */
+export function sessionCountsByState<S extends string>(lines: readonly { state: S | null }[]): Partial<Record<S, number>> {
+  const counts: Partial<Record<S, number>> = {};
+  for (const { state } of lines) {
+    if (state) counts[state] = (counts[state] ?? 0) + 1;
+  }
+  return counts;
+}
+
 const CONNECT_COMMAND = 'codemie proxy connect';
 const CONSENT_COMMAND = 'codemie proxy analytics consent grant';
 const RESEND_COMMAND = 'codemie proxy analytics resend';

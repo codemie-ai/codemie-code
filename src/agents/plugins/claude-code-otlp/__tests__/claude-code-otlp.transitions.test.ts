@@ -577,6 +577,39 @@ describe('hook-side transitions', () => {
       projectMock.mockResolvedValue('proj');
       expect(await recordGate(t, rec)).toBe('continue');
     });
+
+    it('a consent that cannot be told stops nothing: no marker, no notice, and the session continues once it can be told', async () => {
+      const t = await setup();
+      const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
+      const { consentStorePath, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+      const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+      const id = { api_identity: apiIdentity(api), owner_hash: ownerHash('dev@example.com') };
+      const scope = { ...id, project: 'proj' };
+      identityMock.mockResolvedValue(id);
+      await connectFolder(scope, hook().cwd);
+      const consent_ref = (await resolveConsent(scope, hook().cwd))!;
+      await writeAnswer(scope, 'yes');
+      const key = t.rs.recordKey(id.api_identity, id.owner_hash, 's1');
+      const rec = (await t.rs.createOrRead(key, fields({ ...id, po: 'p', consent_ref }) as never) as { record: object }).record;
+      const stored = readFileSync(consentStorePath(), 'utf-8');
+      const notice = () => (t.plugin as unknown as { pendingNotice?: string }).pendingNotice;
+
+      writeFileSync(consentStorePath(), 'garbage');
+      const before = evidenceFiles();
+      expect(await t.gate(hook())).toBe('stop');
+      identityMock.mockResolvedValue(null); // the post-stamp check runs only after a gate that could not name the owner
+      await t.gate(hook());
+      expect(await recordGate(t, rec)).toBe('stop');
+      expect(await t.sm.isStopped(key)).toBe(false);
+      expect(evidenceFiles()).toEqual(before);
+      expect(notice()).toBeUndefined();
+
+      writeFileSync(consentStorePath(), stored);
+      expect(await recordGate(t, rec)).toBe('continue');
+      identityMock.mockResolvedValue(id);
+      expect(await t.gate(hook())).toBe('continue');
+    });
   });
 
   it('a marker that cannot be written spools nothing', async () => {

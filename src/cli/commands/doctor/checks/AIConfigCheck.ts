@@ -22,8 +22,14 @@ export class AIConfigCheck implements HealthCheck {
       const profiles = await ConfigLoader.listProfiles();
       const hasAnyProfiles = profiles.length > 0;
 
-      // If no profiles exist, show single consolidated error
+      // If no profiles exist, show single consolidated error; on a machine whose analytics go to the local folder no
+      // profile is no problem: an info row.
       if (!hasAnyProfiles) {
+        const { backgroundCollection } = await import('../../shared/analytics-collection/resolve.js');
+        if ((await backgroundCollection()).doctorSections) {
+          details.push({ status: 'info', message: 'No CLI profile: the analytics of this machine go to the local folder' });
+          return { name: this.name, success, details };
+        }
         details.push({
           status: 'error',
           message: 'No configuration found',

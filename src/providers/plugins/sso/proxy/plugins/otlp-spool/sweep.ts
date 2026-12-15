@@ -15,7 +15,7 @@ import {
 import { walkSpool } from './spool-walk.js';
 import { withSessionLock } from './session-lock.js';
 import { repairDestinationIntent } from './destination-intent.js';
-import { createStatus, readStatus } from './session-status.js';
+import { createStatus, readStatus, type SessionStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
 import { abandonedSessionGraceMs, endedSessionGraceMs, evidenceRecordIdleDays } from './spool-config.js';
 
@@ -126,6 +126,14 @@ async function isDeletable(sessionId: string): Promise<boolean> {
   const lossAt = Math.max(status.lastLoss?.at ?? 0, status.stampLoss?.at ?? 0);
   if (activityMs === null) return lossAt > 0 ? Date.now() - lossAt >= abandonedSessionGraceMs() : false;
 
+  return isPastGrace(status, activityMs);
+}
+
+/**
+ * Whether a session's grace has passed: the end grace after the later of `endedAt` and the last activity for an
+ * ended session, the abandonment grace after the last activity otherwise.
+ */
+export function isPastGrace(status: Pick<SessionStatus, 'endedAt'>, activityMs: number): boolean {
   const idleSince =
     status.endedAt !== undefined ? Math.max(status.endedAt, activityMs) : activityMs;
   const timeoutMs =
@@ -156,17 +164,20 @@ async function removeIdleSessions(): Promise<void> {
 
 /**
  * Removes every stream file and the status of a session — and, for a session of a destination segment, the record of
- * its destination at the spool root. Called under the session lock.
+ * its destination at the spool root. Called under the session lock. Answers whether all of them are gone: false when
+ * one that exists could not be removed.
  */
-export async function deleteSession(sessionId: string): Promise<void> {
+export async function deleteSession(sessionId: string): Promise<boolean> {
   const paths = [...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)), statusFile(sessionId)];
   if (currentSpoolSegment()) paths.push(destinationRecordFile(sessionId));
+  let gone = true;
   for (const path of paths) {
     try {
       await unlink(path);
-    } catch {
-      // File may already be gone
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') gone = false; // a missing file is already gone
     }
   }
-  logger.debug('[otlp-sweep] swept session', ...sanitizeLogArgs({ sessionId }));
+  logger.debug('[otlp-sweep] swept session', ...sanitizeLogArgs({ sessionId, gone }));
+  return gone;
 }

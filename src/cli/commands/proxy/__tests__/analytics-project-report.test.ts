@@ -148,13 +148,18 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
     expect(mocks.readStoredDestination).not.toHaveBeenCalled();
   });
 
-  it('folder-only consents no longer cover the project: governed sessions wait for consent, with the grant command (AC9)', async () => {
+  it('folder-only consents no longer cover the project for new sessions, which wait for consent: the grant command is named', async () => {
     mocks.listConsents.mockResolvedValue({ kind: 'ok', entries: [entry('/work/repo', 'epm-cdme'), entry('/work/mine', 'p')] });
     const findings = await analyticsProjectFindings();
     const consent = findings.find((f) => f.message.startsWith('Consent for project P'));
     expect(consent).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy analytics consent grant' } });
-    expect(consent?.message).toMatch(/wait for consent/);
+    expect(consent?.message).toContain('folder consents no longer cover it for new sessions, which wait for consent');
     expect(findings.some((f) => /covers the analytics project/.test(f.message))).toBe(false);
+  });
+
+  it('with the proxy stopped, consent is read for the recorded profile\'s login, as consent grant writes it (EPMCDME-17925)', async () => {
+    await analyticsProjectFindings();
+    expect(mocks.currentEvidenceIdentity).toHaveBeenCalledWith(null, { recordedProfile: true });
   });
 
   it('an old all-folders agreement counts only while the project has no answer', async () => {

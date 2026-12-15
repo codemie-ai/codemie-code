@@ -16,6 +16,8 @@ import {
   analyticsClientHint,
   collectAnalyticsClients,
 } from './analytics-clients.js';
+import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
+import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
 import {
   describeConfigLocation,
   readClientTargetStates,
@@ -154,7 +156,9 @@ export function createProxyClientsCommand(): Command {
         console.log(JSON.stringify({ clients: rows }, null, 2));
         return;
       }
-      console.log(formatRows(rows).join('\n'));
+      const text = formatRows(rows).join('\n');
+      // On the local folder the steps that name `codemie proxy connect` name the lead's install line.
+      console.log((await backgroundCollection()).doctorSections ? localHint(text) : text);
       printNext('proxy clients');
     });
 }

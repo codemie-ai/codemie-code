@@ -219,6 +219,15 @@ export interface AgentMetadata {
   displayName: string;             // 'Claude Code'
   description: string;
 
+  /**
+   * Set when CodeMie is retiring this agent: its launcher runs the `replacedBy`
+   * agent in its place and says so on stderr on every invocation.
+   */
+  deprecation?: {
+    replacedBy: string;            // Agent the launcher runs instead: 'agy'
+    removeOn: string;              // Removal date of the launcher (YYYY-MM-DD)
+  };
+
   // === Installation ===
   npmPackage: string | null;       // '@anthropic-ai/claude-code' or null for built-in
   cliCommand: string | null;       // 'claude' or null for built-in
@@ -244,6 +253,13 @@ export interface AgentMetadata {
    * flags it. Default: only an exact match is supported.
    */
   acceptsSupportedMajor?: boolean;
+
+  /**
+   * Command the version notices and `codemie doctor` name to reach a supported version.
+   * Default: `codemie install <name> --supported`. An agent CodeMie cannot pin to a
+   * version names its own updater instead, and `codemie update <name>` names it too.
+   */
+  upgradeCommand?: string;
 
   /**
    * Oldest version that still works with CodeMie. Versions below this are
@@ -775,6 +791,17 @@ export interface CollectionPolicy {
    * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
    */
   alwaysTracked?(): boolean;
+  /**
+   * The project of every event of this collection, the working folder's config and the session pin not asked. Absent:
+   * the event's project is resolved as for any hook.
+   */
+  eventProject?(): string;
+  /**
+   * What an enforced event does when the analytics intake did not take its batch: `'block'` stops the prompt or the
+   * tool call, `'pass'` lets it go on with the event dropped. The mode's answer, chosen at the hook's entry with the
+   * policy. Absent means `'block'`.
+   */
+  onBatchNotTaken?(): 'block' | 'pass';
 }
 
 export interface OtlpAdapterDeps {
@@ -879,6 +906,12 @@ export interface AgentAdapter {
   checkPathShadow?(opts?: { resolvePrefix?: boolean }): Promise<ShadowVerdict>;
   run(args: string[], env?: Record<string, string>, options?: { dryRun?: boolean }): Promise<void>;
   getVersion(): Promise<string | null>;
+  /**
+   * The upgrade command for this installation, when the agent resolves it itself (e.g. through its
+   * binary's path when the command is not on PATH). Default: `metadata.upgradeCommand` or
+   * `codemie install <name> --supported`; read it through `resolveAgentUpgradeCommand`.
+   */
+  getUpgradeCommand?(): Promise<string>;
   getMetricsConfig(): AgentMetricsConfig | undefined;
   readonly ownedSubcommands?: string[];
 

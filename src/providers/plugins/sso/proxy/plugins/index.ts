@@ -17,6 +17,7 @@ import { HeaderInjectionPlugin } from './header-injection.plugin.js';
 import { RequestSanitizerPlugin } from './request-sanitizer.plugin.js';
 import { ClaudeRequestNormalizerPlugin } from './claude-request-normalizer.plugin.js';
 import { BackgroundRequestNormalizerPlugin } from './background-request-normalizer.plugin.js';
+import { ToolsGuardPlugin } from './tools-guard.plugin.js';
 import { KimiRequestNormalizerPlugin } from './kimi-request-normalizer.plugin.js';
 import { CodexRequestNormalizerPlugin } from './codex-request-normalizer.plugin.js';
 import { CodexEncryptedContentSanitizerPlugin } from './codex-encrypted-content-sanitizer.plugin.js';
@@ -26,6 +27,8 @@ import { LoggingPlugin } from './logging.plugin.js';
 import { RoutingHeaderInjectorPlugin } from './routing-header-injector.plugin.js';
 import { SSOSessionSyncPlugin } from './sso.session-sync.plugin.js';
 import { OtlpPlugin } from './otlp.plugin.js';
+import { LocalAnalyticsPlugin } from './local-analytics.plugin.js';
+import { NoUpstreamPlugin } from './no-upstream.plugin.js';
 import { copilotHookLifecycle } from './otlp-spool/copilot-usage-enrichment.js';
 
 /**
@@ -47,6 +50,7 @@ export function registerCorePlugins(): void {
   registry.register(new BackgroundRequestNormalizerPlugin()); // Priority 14 - forces cheap background calls (e.g. title-gen) onto haiku
   registry.register(new KimiRequestNormalizerPlugin()); // Priority 14 - caps Kimi output token requests for upstream limits
   registry.register(new CodexRequestNormalizerPlugin()); // Priority 14 - maps the Codex app's undated model names onto dated CodeMie deployments
+  registry.register(new ToolsGuardPlugin()); // Priority 14 - injects a placeholder tool when tool history has no tools (Bedrock compatibility shim)
   registry.register(new RequestSanitizerPlugin()); // Priority 15 - strips unsupported reasoning params
   registry.register(new CodexEncryptedContentSanitizerPlugin()); // Priority 16 - forwards Responses reasoning state; strips it only after upstream rejects a replay
   registry.register(new CopilotEncryptedContentSanitizerPlugin()); // Priority 16 - retries Copilot once after encrypted reasoning replay rejection
@@ -56,6 +60,8 @@ export function registerCorePlugins(): void {
   registry.register(new RoutingHeaderInjectorPlugin()); // Priority 55 - copies router decision headers onto the response body so agents persist them
   registry.register(new SSOSessionSyncPlugin()); // Priority 100 - syncs sessions via multiple processors
   registry.register(new OtlpPlugin(copilotHookLifecycle)); // Priority 10 - OTLP ingestion
+  registry.register(new LocalAnalyticsPlugin(), { enabled: false }); // Priority 10 - the local daemon's intake into the local spool
+  registry.register(new NoUpstreamPlugin(), { enabled: false }); // Priority 1000 - the local daemon's 404 for every request nothing else took
 }
 
 // Auto-register on import
@@ -76,6 +82,7 @@ export {
   BackgroundRequestNormalizerPlugin,
   KimiRequestNormalizerPlugin,
   CodexRequestNormalizerPlugin,
+  ToolsGuardPlugin,
   CodexEncryptedContentSanitizerPlugin,
   CopilotEncryptedContentSanitizerPlugin,
   VsCodeRequestNormalizerPlugin,

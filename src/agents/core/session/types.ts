@@ -194,9 +194,10 @@ export interface Session {
    */
   analyticsProject?: string;
   /**
-   * `'proxy'` when `analyticsProject` is the proxy profile's analytics project (a `proxy`-origin pin): its consent is
-   * the project's answer, else the all-folders entry, never a folder entry (`ConsentScope.proxyProject`). Absent → the
-   * consents for the project as before.
+   * `'proxy'` when `analyticsProject` is the proxy profile's analytics project (a `proxy`-origin pin): a new session
+   * gets its consent from the project's answer, else the all-folders entry, never from a folder entry
+   * (`ConsentScope.proxyProject`); a session already open keeps a folder consent it froze while that entry is stored.
+   * Absent → a folder entry of the project gives a new session its consent too.
    */
   analyticsProjectOrigin?: 'proxy';
   /** Work consent frozen at SessionStart for the legacy /v1/metrics gate (anthropic-subscription only). Hashes, no PII. */

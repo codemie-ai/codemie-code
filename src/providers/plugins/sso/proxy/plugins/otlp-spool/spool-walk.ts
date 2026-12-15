@@ -3,10 +3,12 @@
  * one destination segment that matches the proxy's own environment and owner. Another proxy's segment is never walked.
  */
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
-import type { ProxyConfig } from '../../proxy-types.js';
+import type { ProxyConfig, SessionAnalyticsDestination } from '../../proxy-types.js';
 import { usableLoginFor } from '@/agents/core/destination-login.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { listSessionIds, withSpoolSegment } from './spool-paths.js';
+import { claimSessionDestination, readSessionDestination } from './session-destination.js';
+import { readStatus } from './session-status.js';
 
 /**
  * The proxy's own segment: a session proxy's is its configured destination's; a background daemon's is its login's
@@ -79,4 +81,49 @@ export async function noDestinationReplay(
 export async function walkSpool(segment: string | undefined, visit: (sessionIds: string[]) => Promise<void>): Promise<void> {
   await visit(await listSessionIds());
   if (segment) await withSpoolSegment(segment, async () => visit(await listSessionIds()));
+}
+
+/**
+ * The destination of the sessions this proxy spools into `segment` when it replays held batches: a session proxy's
+ * configured destination; for a background daemon the stored destination, only while `segment` is that destination's
+ * own (the environment and owner hooks held its batches for). `undefined` otherwise: no segment, nothing stored, an
+ * unreadable record, or a stored destination of another environment or owner. Never throws.
+ */
+export async function segmentDestination(
+  config: Pick<ProxyConfig, 'analyticsDestination'> | undefined,
+  segment: string | undefined
+): Promise<SessionAnalyticsDestination | undefined> {
+  if (!segment) return undefined;
+  if (config?.analyticsDestination) return config.analyticsDestination;
+  try {
+    const stored = await readStoredDestination();
+    if (stored.kind !== 'stored') return undefined;
+    const { project, environmentUrl, owner } = stored.value;
+    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    return spoolSegment({ environmentUrl, owner }) === segment ? { project, environmentUrl, owner } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Records `destination` for every session of `segment` that has no destination record: a session a background daemon
+ * spooled there from a held batch before replays recorded one. Without a record the tick holds such a session as
+ * `analytics_endpoint_mismatch` until it is dropped. The record names the project the session's hooks were bound to,
+ * else the stored one. A recorded destination is never replaced. Never throws.
+ */
+export async function recordMissingDestinations(segment: string, destination: SessionAnalyticsDestination): Promise<void> {
+  try {
+    await withSpoolSegment(segment, async () => {
+      for (const sessionId of await listSessionIds()) {
+        if (await readSessionDestination(sessionId)) continue;
+        // The project the session's hooks were bound to wins over the stored one: a project change since then does not move it.
+        const bound = (await readStatus(sessionId))?.project;
+        await claimSessionDestination(sessionId, { ...destination, project: bound || destination.project });
+      }
+    });
+  } catch {
+    /* retried by the next tick */
+  }
 }

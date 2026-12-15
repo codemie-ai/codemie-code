@@ -114,11 +114,18 @@ describe('installNativeAgent on Windows with PowerShell installer', () => {
 		await expect(p).rejects.toThrow(/download/i);
 	});
 
-	it('reports run step failures with cleanup guidance', async () => {
+	it('reports run step failures with the agent\'s cleanup guidance', async () => {
 		execMock.mockResolvedValue({ code: 1, stdout: '[codemie-step:run] boom', stderr: '' });
-		const p = installNativeAgent('kimi', kimiUrls, undefined, {});
-		await expect(p).rejects.toThrow(/\.kimi-code\\bin/);
-		await expect(p).rejects.toThrow(/\.bak/);
+		const p = installNativeAgent('kimi', kimiUrls, undefined, {
+			displayName: 'Kimi Code',
+			runFailureHint: 'Delete %USERPROFILE%\\.kimi-code\\bin.',
+		});
+		await expect(p).rejects.toThrow(/Kimi Code installer script failed while running\. Delete %USERPROFILE%\\\.kimi-code\\bin\. Output: /);
+	});
+
+	it('names the agent by its id when no display name is given', async () => {
+		execMock.mockResolvedValue({ code: 1, stdout: '[codemie-step:run] boom', stderr: '' });
+		await expect(installNativeAgent('kimi', kimiUrls, undefined, {})).rejects.toThrow(/kimi installer script failed while running/);
 	});
 
 	it('does not retry on execution policy output', async () => {
@@ -135,10 +142,24 @@ describe('installNativeAgent on Windows with PowerShell installer', () => {
 });
 
 describe('describeWindowsPowerShellFailure', () => {
+	const agyWindowsUrl = 'https://antigravity.google/cli/install.ps1';
+
 	it('includes exit code and output when no marker', () => {
-		const msg = describeWindowsPowerShellFailure('weird output', 7, kimiUrls.windows);
+		const msg = describeWindowsPowerShellFailure('weird output', 7, kimiUrls.windows, 'Kimi Code');
 		expect(msg).toContain('7');
 		expect(msg).toContain('weird output');
+	});
+
+	it('names the failing agent and its installer host on a download failure', () => {
+		const msg = describeWindowsPowerShellFailure('[codemie-step:download] boom', 1, agyWindowsUrl, 'Antigravity CLI');
+		expect(msg).toBe(
+			`Failed to download the Antigravity CLI installer from ${agyWindowsUrl} (check network/proxy/TLS access to antigravity.google)`
+		);
+	});
+
+	it('gives no other agent\'s cleanup guidance on a run failure without a hint', () => {
+		const msg = describeWindowsPowerShellFailure('[codemie-step:run] boom', 1, agyWindowsUrl, 'Antigravity CLI');
+		expect(msg).toBe('Antigravity CLI installer script failed while running. Output: [codemie-step:run] boom');
 	});
 });
 

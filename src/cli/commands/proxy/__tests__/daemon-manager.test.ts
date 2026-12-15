@@ -54,6 +54,9 @@ import {
   daemonStartedAt,
   isDaemonAlive,
   isOlderDaemon,
+  isOlderVersionDaemon,
+  lacksConsentProtocol,
+  DAEMON_CONSENT_PROTOCOL,
   spawnDaemon,
   stopDaemon,
   readConnectionRecord,
@@ -358,7 +361,7 @@ describe('stopDaemon', () => {
       throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
     });
 
-    await expect(stopDaemon()).resolves.toBeUndefined();
+    await expect(stopDaemon()).resolves.toBe(true);
 
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
   });
@@ -396,6 +399,62 @@ describe('stopDaemon', () => {
 
     expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('with graceful: false sends SIGKILL at once and no SIGTERM, so the daemon runs no shutdown flush', async () => {
+    setPlatform('linux');
+    await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
+    vi.mocked(isOwnerAlive).mockResolvedValueOnce(true).mockResolvedValue(false);
+    const signals: Array<string | number | undefined> = [];
+    let killed = false;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        signals.push(signal);
+        killed = signal === 'SIGKILL';
+        return true;
+      }
+      if (killed) throw killError('ESRCH');
+      return true;
+    });
+
+    let gone: boolean | undefined;
+    try {
+      gone = await stopDaemon({ graceful: false });
+    } finally {
+      vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    }
+
+    expect(signals).toEqual(['SIGKILL']);
+    expect(gone).toBe(true);
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(false);
+  });
+
+  it('answers false when the pid is still alive after the SIGKILL wait, and keeps the state so a retry finds the daemon', async () => {
+    setPlatform('linux');
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    await writeState({ ...SAMPLE_STATE, pid: 4242 }, DEFAULT_TEST_STATE_FILE);
+    vi.mocked(isOwnerAlive).mockResolvedValueOnce(true).mockResolvedValue(false);
+    // Every signal is accepted and the pid never dies.
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+
+    try {
+      let done = false;
+      const stopping = stopDaemon({ graceful: false }).finally(() => { done = true; });
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(await stopping).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(isOwnerAlive).mockImplementation(async () => true);
+    }
+
+    expect(existsSync(DEFAULT_TEST_STATE_FILE)).toBe(true);
+  });
+
+  it('answers true with no daemon state', async () => {
+    await expect(stopDaemon()).resolves.toBe(true);
   });
 });
 
@@ -724,6 +783,15 @@ describe('spawnDaemon', () => {
       expect(record).not.toHaveProperty('telemetryMode');
     });
 
+    it('writes the profileDir it is given in its one record write', async () => {
+      arrangeDaemonState(WORK_STATE);
+      const repo = join(tmpdir(), 'repo-work');
+
+      await spawnDaemon({ ...WORK_SPAWN, profileDir: repo });
+
+      expect(JSON.parse(await readFile(DEFAULT_TEST_CONNECTION_FILE, 'utf-8'))).toMatchObject({ profile: 'work', port: 4001, profileDir: repo });
+    });
+
     it('records no port when the daemon came up on another port than it asked for', async () => {
       arrangeDaemonState({ ...WORK_STATE, port: 60122 });
 
@@ -888,6 +956,9 @@ describe('proxy connection record', () => {
       ['port', { port: '52311' }],
       ['port', { port: 0 }],
       ['port', { port: -1 }],
+      ['profileDir', { profileDir: 7 }],
+      ['profileDir', { profileDir: '' }],
+      ['profileDir', { profileDir: 'repo' }],
     ])('drops a wrongly typed %s with a warning naming the field', async (field, bad) => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       await writeFile(TEST_CONNECTION_FILE, JSON.stringify({ version: 1, profile: 'work', ...bad }), 'utf-8');
@@ -954,6 +1025,28 @@ describe('proxy connection record', () => {
       expect(message).toContain('other');
     });
 
+    it('writes profileDir and reads it back; absent keeps it; null removes it', async () => {
+      const repo = join(tmpdir(), 'repo');
+      await writeConnectionRecord(RUNNING_STATE, 'work', { profileDir: repo }, TEST_CONNECTION_FILE);
+      expect((await readConnectionRecord(TEST_CONNECTION_FILE))?.profileDir).toBe(repo);
+
+      await writeConnectionRecord(RUNNING_STATE, 'work', { port: 4100 }, TEST_CONNECTION_FILE);
+      expect((await readConnectionRecord(TEST_CONNECTION_FILE))?.profileDir).toBe(repo);
+
+      await writeConnectionRecord(RUNNING_STATE, 'work', { profileDir: null }, TEST_CONNECTION_FILE);
+      expect(JSON.parse(await readFile(TEST_CONNECTION_FILE, 'utf-8'))).not.toHaveProperty('profileDir');
+    });
+
+    it('a write of another profile with no profileDir drops the one the record held; with one, writes it', async () => {
+      await writeFile(TEST_CONNECTION_FILE, JSON.stringify({ version: 1, profile: 'old', profileDir: join(tmpdir(), 'repo'), updatedAt: 'x' }), 'utf-8');
+
+      await writeConnectionRecord(RUNNING_STATE, 'work', {}, TEST_CONNECTION_FILE);
+      expect(JSON.parse(await readFile(TEST_CONNECTION_FILE, 'utf-8'))).not.toHaveProperty('profileDir');
+
+      await writeConnectionRecord({ ...RUNNING_STATE, profile: 'other' }, 'other', { profileDir: join(tmpdir(), 'other-repo') }, TEST_CONNECTION_FILE);
+      expect((await readConnectionRecord(TEST_CONNECTION_FILE))?.profileDir).toBe(join(tmpdir(), 'other-repo'));
+    });
+
     it('records a daemon whose state names another client type than the record', async () => {
       await writeFile(TEST_CONNECTION_FILE, JSON.stringify({ version: 1, profile: 'work', clientType: 'vscode-byok' }), 'utf-8');
 
@@ -994,6 +1087,15 @@ describe('proxy connection record', () => {
 
     it('sets the port of an existing record and changes nothing else', async () => {
       const existing = { version: 1, profile: 'work', clientType: 'codex-desktop', updatedAt: 'x', custom: 1 };
+      await writeFile(TEST_CONNECTION_FILE, JSON.stringify(existing), 'utf-8');
+
+      expect(await writeConnectionPort(4100, TEST_CONNECTION_FILE)).toBe(true);
+
+      expect(JSON.parse(await readFile(TEST_CONNECTION_FILE, 'utf-8'))).toEqual({ ...existing, port: 4100 });
+    });
+
+    it('keeps the record\'s profileDir', async () => {
+      const existing = { version: 1, profile: 'work', profileDir: join(tmpdir(), 'repo'), updatedAt: 'x' };
       await writeFile(TEST_CONNECTION_FILE, JSON.stringify(existing), 'utf-8');
 
       expect(await writeConnectionPort(4100, TEST_CONNECTION_FILE)).toBe(true);
@@ -1107,6 +1209,46 @@ describe('isOlderDaemon', () => {
   ] as const)('a state version %s beside an own version %s is older: %s', async (version, own, older) => {
     vi.mocked(getCurrentCliVersion).mockResolvedValue(own);
 
-    expect(await isOlderDaemon({ version } as unknown as Pick<DaemonState, 'version'>)).toBe(older);
+    expect(await isOlderDaemon({ version, consentProtocol: DAEMON_CONSENT_PROTOCOL } as unknown as Pick<DaemonState, 'version' | 'consentProtocol'>)).toBe(older);
+  });
+
+  it.each([
+    ['no consent protocol marker', {}, true],
+    ['a lower consent protocol', { consentProtocol: 0 }, true],
+    ['a consent protocol that is not a number', { consentProtocol: '1' }, true],
+    ['the current consent protocol', { consentProtocol: 1 }, false],
+  ] as const)('a state of the own version with %s is older: %s', async (_label, marker, older) => {
+    vi.mocked(getCurrentCliVersion).mockResolvedValue('0.17.0');
+
+    expect(await isOlderDaemon({ version: '0.17.0', ...marker } as unknown as Pick<DaemonState, 'version' | 'consentProtocol'>)).toBe(older);
+  });
+});
+
+describe('lacksConsentProtocol', () => {
+  it.each([
+    ['no marker', {}, true],
+    ['a lower protocol', { consentProtocol: 0 }, true],
+    ['a protocol that is not a number', { consentProtocol: '1' }, true],
+    ['the current protocol', { consentProtocol: DAEMON_CONSENT_PROTOCOL }, false],
+    ['a higher protocol', { consentProtocol: DAEMON_CONSENT_PROTOCOL + 1 }, false],
+  ] as const)('a state with %s lacks it: %s, whatever its version', (_label, marker, lacks) => {
+    for (const version of [undefined, '0.0.1', '99.0.0']) {
+      expect(lacksConsentProtocol({ version, ...marker } as unknown as Pick<DaemonState, 'consentProtocol'>)).toBe(lacks);
+    }
+  });
+});
+
+describe('isOlderVersionDaemon', () => {
+  it.each([
+    [undefined, true],
+    ['0.16.9', true],
+    ['0.17.0', false],
+    ['0.18.0', false],
+  ] as const)('a state version %s beside the own 0.17.0 is older: %s, whatever its consent protocol marker', async (version, older) => {
+    vi.mocked(getCurrentCliVersion).mockResolvedValue('0.17.0');
+
+    for (const marker of [{}, { consentProtocol: 0 }, { consentProtocol: DAEMON_CONSENT_PROTOCOL }]) {
+      expect(await isOlderVersionDaemon({ version, ...marker } as unknown as Pick<DaemonState, 'version'>)).toBe(older);
+    }
   });
 });
