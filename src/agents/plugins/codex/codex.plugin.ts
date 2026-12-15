@@ -117,6 +117,8 @@ function buildHookConfig(env: NodeJS.ProcessEnv, sessionId: string): HookProcess
 
 export const CodexPluginMetadata: AgentMetadata = {
   name: 'codex',
+  // `codex exec` (alias `e`) runs one task and exits.
+  batchSubcommands: ['exec', 'e'],
   displayName: 'OpenAI Codex CLI',
   description: 'OpenAI Codex CLI - AI coding agent by OpenAI',
   npmPackage: '@openai/codex',
