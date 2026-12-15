@@ -1,0 +1,1480 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User answered go at escalation 5: 9/10 verified by the check round; remaining CR-003 (doc-only @throws JSDoc) applied per the verdict's recommendation and verified by eslint, tsc and 473 targeted msgraph tests"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "full roster ran; 33 findings, 10 blocking; confidence floored low by oversized diff (9393 lines)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "targeted verifier: 9/10 resolved; CR-003 unresolved (@throws JSDoc missing on drive-transfer.ts getItem/downloadItem/previewUpload/uploadFile; doc-only, no runtime effect)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User answered go at escalation 5: 9/10 verified by the check round; remaining CR-003 (doc-only @throws JSDoc) applied per the verdict's recommendation and verified by eslint, tsc and 473 targeted msgraph tests"
+    }
+  ],
+  "reviewed_head": "5a1dcd9f540d682a68cbb6133fac6aad4d1b6a87",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of the 10 fix-set blocking findings against current source: 9 resolved (CR-001, CR-002, CR-004 to CR-010), 1 unresolved. CR-003 is only half done: driveBase, itemTarget, fromPlanner and fromTodo now have JSDoc, but drive-transfer.ts was not changed, so its exported throwers (getItem, downloadItem, previewUpload, uploadFile) still have no @throws. business_review and standards_review are carried forward unchanged from code-review-final.json (standards not re-audited), no advisory ids were in the fix set, and CR-008 counts as resolved even though calendar.ts still calls isoDay from time.ts, the helper dayIfMidnight is built on, rather than calling dayIfMidnight itself.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "breaking-change"
+  ],
+  "open": 1,
+  "closed": {
+    "fixed": 9,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/plugin/skills/msgraph/SKILL.md",
+      "line": 196,
+      "title": "Download example saves a file named downloads",
+      "problem": "SKILL.md:196 shows `drive download ITEM_ID --out ./downloads`, but resolveDownloadOut (write.ts:165-187) treats any --out that is not an existing directory as a file path. When ./downloads does not exist, the item is saved as an extensionless file named `downloads` in the working directory instead of into a folder; nothing in SKILL.md:202-203 says the folder must exist.",
+      "impact": "Agents copy the documented example: the user's file lands under the wrong name with no extension, and a second download to the same --out then fails as 'already exists'. Reached on the documented path whenever ./downloads is absent, the usual case.",
+      "recommendation": "Change the SKILL.md example to an existing folder or a file path (e.g. `--out .` or `--out ./report.xlsx`) and say --out must be an existing folder or a file path; optionally refuse an --out ending in a path separator that names no existing folder (write.ts:184-186).",
+      "status": "resolved",
+      "check_notes": "SKILL.md:196 now shows --out ./report.xlsx; :203 says --out is an existing folder or a file path inside the working directory.",
+      "fix": {
+        "change": "SKILL.md example uses --out ./report.xlsx and states --out is an existing folder or a file path",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/__tests__/sharepoint.test.ts",
+      "line": 159,
+      "title": "Transfer limit untested for SharePoint download and upload",
+      "problem": "sharepoint.ts:176 and drive.ts:130 build their runtime with createRuntime(deps, { transfer: true }) (runtime.ts:38 swaps in transferTimeoutMs), but only drive download is tested past the ordinary command limit. sharepoint.test.ts:159 'download saves through the shared writer' uses an instant body under the default env, and the lens found no drive-upload case with timing (drive-upload.test.ts uses resolveMsgraphEnv({}, false)).",
+      "impact": "Dropping { transfer: true } from sharepoint download or drive upload in a refactor would leave the suite green while SharePoint downloads and large OneDrive upload sessions fail at the 100 s command limit. The AC13 behaviour this change introduced is covered for one of its three commands.",
+      "recommendation": "Add a sharepoint download case with MSGRAPH_TOTAL_TIMEOUT_MS below and MSGRAPH_TRANSFER_TIMEOUT_MS above a trickling body that expects the file saved (as drive.test.ts does for drive download), and a drive upload session case whose chunk replies pass the total limit but stay under the transfer limit, expecting sent:true.",
+      "status": "resolved",
+      "check_notes": "New tests cover the transfer limit for the other two commands: sharepoint download (sharepoint.test.ts:165) and an upload session (drive-upload.test.ts:236), both running past the command limit but inside the transfer limit.",
+      "fix": {
+        "change": "added sharepoint download and drive upload-session cases past the command limit under the transfer limit",
+        "test": "sharepoint.test.ts, drive-upload.test.ts"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/drive-location.ts",
+      "line": 16,
+      "title": "New exported functions miss required JSDoc",
+      "problem": "code-quality.md:105 states the rule 'JSDoc on all public APIs' and :109 asks for JSDoc on exported functions with @throws. The new exports driveBase (drive-location.ts:16), itemTarget (:30), fromPlanner (task-item.ts:67) and fromTodo (task-item.ts:82) have no JSDoc, and no exported function in the new msgraph modules carries @throws, although getItem, downloadItem, previewUpload and uploadFile (drive-transfer.ts:28, :45, :65, :121) throw MsgraphError (invalid_input, graph_error, conflict).",
+      "impact": "The contract and error codes of helpers other msgraph groups import are undocumented, against a written project rule that no lint gate enforces (eslint passed the commits). No runtime effect.",
+      "recommendation": "Add a one-line JSDoc to driveBase, itemTarget, fromPlanner and fromTodo, and @throws {MsgraphError} tags naming the error codes to the exported functions in the new modules that throw.",
+      "status": "unresolved",
+      "check_notes": "JSDoc is now on driveBase, itemTarget, fromPlanner and fromTodo. drive-transfer.ts is not in changed_files, and getItem, downloadItem, previewUpload and uploadFile still have no @throws.",
+      "fix": {
+        "change": "JSDoc on driveBase, itemTarget, fromPlanner, fromTodo",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "User answered \"go\" at the escalation. CR-003 is doc-only (no runtime effect); the orchestrator added @throws {MsgraphError} JSDoc to getItem, downloadItem, previewUpload and uploadFile in drive-transfer.ts as the verdict recommended, then eslint, tsc and 473 targeted msgraph tests passed. Not re-checked by a third review round (the flow allows none).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/drive-location.ts",
+      "line": 40,
+      "title": "Ref containing a slash is not read as a path",
+      "problem": "The spec decision for <ref> is: drives/<d>/items/<i> names that item, a value containing / is a OneDrive path, anything else is an item id. resolveRef treats a value as a path only when it starts with / (drive-location.ts:40), so `Documents/report.xlsx` is sent to /me/drive/items/Documents%2Freport.xlsx as an item id. The drive info help and SKILL.md:202 document the narrower 'starting with /' rule.",
+      "impact": "A spec requirement is only partly implemented: drive info and drive download on a relative OneDrive path get a 404, softened only by the 'give a OneDrive path such as /<ref>' hint (drive-transfer.ts:34-35). Reached on every ref with an inner but no leading slash.",
+      "recommendation": "In resolveRef, treat any value that is not a drives/<d>/items/<i> ref and contains '/' as a OneDrive path (prefixing / when missing), and align the drive help text and SKILL.md:202 with the spec rule; add a drive.test.ts case for `Documents/report.xlsx`.",
+      "status": "resolved",
+      "check_notes": "resolveRef (drive-location.ts:42) now reads any value that is not a ref and contains / as a path. The help text (drive.ts:68) and SKILL.md:202 match, and drive.test.ts:86 covers Docs/a.txt.",
+      "fix": {
+        "change": "resolveRef reads any value containing / as a OneDrive path; help and SKILL.md aligned",
+        "test": "drive.test.ts three ref forms (Docs/a.txt)"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/drive-walk.ts",
+      "line": 34,
+      "title": "Recursive walk hides folders over 200 children",
+      "problem": "walkDrive reads one $top=200 page per folder (drive-walk.ts:34-35) and never looks at @odata.nextLink. A folder with more than 200 children is cut at 200 while the walk still returns cut: null (drive-walk.ts:43), so sharepoint list --recursive prints no footer naming --max or --path.",
+      "impact": "On SharePoint libraries with large folders, a realistic case, the listing silently omits items and reads as complete; an agent then reports a file as absent. The spec caps each folder read at 200 items but requires a cut-short walk to say so.",
+      "recommendation": "When a folder page carries @odata.nextLink, end the walk with a cut reason (or follow the link while under max and time) so listRecursive prints the footer naming --path for that folder; add a sharepoint.test.ts case with a folder page that has a nextLink.",
+      "status": "resolved",
+      "check_notes": "walkDrive (drive-walk.ts:39, :46) notes a folder page that has @odata.nextLink and ends the walk with cut 'max'. sharepoint.test.ts:159 checks that the footer names --max and --path.",
+      "fix": {
+        "change": "walkDrive reports cut when a folder page has @odata.nextLink",
+        "test": "sharepoint.test.ts nextLink case"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/drive.ts",
+      "line": 107,
+      "title": "Upload source path is not confined to cwd",
+      "problem": "uploadInputs only runs path.resolve(cwd, file) and stat() (which follows links) before the bytes are read and sent (drive.ts:107-116, drive-transfer.ts:84 and :122). Unlike the download side (resolveOutPath, write.ts:133-148), nothing checks isPathWithinDirectory, so any readable file, or a link in cwd pointing outside it (~/.ssh keys, ~/.ms_graph_token_cache.json), can be uploaded. security-practices.md (Input Validation - Path Security) requires every user-supplied path to be resolved and kept inside the working directory.",
+      "impact": "The skill drives this CLI from an AI agent; a prompted or mistaken agent can upload local secrets to OneDrive, including into a folder shared with others. Only the dry-run/--yes approval stands in the way, and the headless refusal does not apply to interactive runs. Breaks a documented security rule.",
+      "recommendation": "In uploadInputs, realpath the file and require isPathWithinDirectory(await realpath(cwd), real) before stat, as resolveOutPath does; throw MsgraphError('invalid_input', ...) with a PathSecurityError cause otherwise, and upload from the real path. Add a drive-upload.test.ts case for a path outside cwd and for a link pointing outside.",
+      "status": "resolved",
+      "check_notes": "uploadInputs (drive.ts:109-127) resolves the real path, requires a regular file inside realpath(cwd) and uploads from that path. drive-upload.test.ts:219 covers a path outside cwd and a link pointing outside.",
+      "fix": {
+        "change": "uploadInputs realpaths the file and refuses one outside cwd",
+        "test": "drive-upload.test.ts outside and link cases"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/onenote.ts",
+      "line": 205,
+      "title": "OneNote search sends the query unquoted",
+      "problem": "onenote search builds { $search: q } with the raw query (onenote.ts:205), where the removed script sent the query wrapped in double quotes. A multi-word or operator-like query, such as the SKILL.md:227 example `release plan` or `a OR b`, now reaches Graph unquoted.",
+      "impact": "Multi-word searches may be parsed as separate terms or operators, or refused, so results differ from the script this change replaces (AC2 parity). Reachability unconfirmed: how Graph parses an unquoted multi-word $search on OneNote pages was not verified.",
+      "recommendation": "Send the query as a quoted phrase as the script did (escape embedded double quotes) and add an onenote.test.ts assertion on the $search value for a multi-word query.",
+      "status": "resolved",
+      "check_notes": "onenote.ts:205 sends $search as a quoted phrase with inner quotes escaped; onenote.test.ts:121-124 asserts both cases.",
+      "fix": {
+        "change": "onenote search sends the query as a quoted phrase with escaped quotes",
+        "test": "onenote.test.ts"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/groups/task-item.ts",
+      "line": 49,
+      "title": "Due rule not shared through time.ts",
+      "problem": "The spec says the due rule lives in time.ts and calendar's all-day values use it too. time.ts:116 only gains isoDay (a 10-character slice) used by calendar; the rule itself, the midnight-UTC test that yields YYYY-MM-DD and the choice between fmtZoned and a day in text, sits in dueValue/fmtDue in groups/task-item.ts:49-60.",
+      "impact": "A spec requirement is partly met: calendar and tasks keep two copies of the day rule that can drift. No behaviour difference today; calendar output is unchanged.",
+      "recommendation": "Move the midnight-UTC due rule (dueValue/fmtDue logic) into time.ts, have task-item.ts and calendar's all-day handling call it, and keep calendar output unchanged.",
+      "status": "resolved",
+      "check_notes": "The rule moved into time.ts (dayIfMidnight and fmtDayOrZoned, :120-131, built on isoDay) and task-item.ts:46-57 calls it. calendar.ts is unchanged and still uses time.ts isoDay.",
+      "fix": {
+        "change": "midnight-UTC due rule moved to time.ts (dayIfMidnight, fmtDayOrZoned); task-item calls it",
+        "test": "task-item.test.ts"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 225,
+      "title": "Download timeouts reported as user interrupts",
+      "problem": "On a stalled download readChunks rethrows the raw AbortError (send.ts:130), saveStream rejects with it, and mapSaveError turns any AbortError into MsgraphError 'The transfer was interrupted; nothing was saved.' (write.ts:225-226). attempt() then rethrows every MsgraphError before its timeout and DeadlineHit mapping (send.ts:277-280), so neither 'timed out' nor 'the command time limit was reached' is ever shown for drive or sharepoint download. Tests miss it: send.test.ts and transfer-limit.test.ts use synthetic consumers, and the drive.test.ts stall case asserts only the exit code and the empty folder.",
+      "impact": "Every idle timeout or transfer-limit hit on a real download reads like a Ctrl-C, so the user and the agent cannot tell a slow transfer from a cancelled one, and the SKILL.md time-limit advice cannot be acted on. Reached on any stalled or over-limit download.",
+      "recommendation": "In writeLocalFile/mapSaveError, map an AbortError to 'interrupted' only when trap.interrupted is set and let a timer abort propagate so attempt() maps it to the timeout or time-limit error; assert the message in the drive.test.ts stall case and add a drive download case between MSGRAPH_TOTAL_TIMEOUT_MS and MSGRAPH_TRANSFER_TIMEOUT_MS expecting /time limit/.",
+      "status": "resolved",
+      "check_notes": "writeLocalFile (write.ts:252) passes a timer AbortError through when no signal was trapped, so attempt() (send.ts:275-280) reports it as a timeout or the time limit. drive.test.ts:156 and :207 check both messages.",
+      "fix": {
+        "change": "writeLocalFile lets a non-interrupt AbortError propagate so the client maps timeout or time limit",
+        "test": "drive.test.ts stall and transfer-limit cases"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 330,
+      "title": "Blank --if-match passes the precondition check",
+      "problem": "runWrite refuses --yes only when precondition.given === undefined (write.ts:330), so `--yes --if-match \"\"` (for example from an unset shell variable) passes. putSmall then sends an empty If-Match header (drive-transfer.ts:80-85), putLarge does the same on the session request (:98-103), and planner complete sends it on its PATCH.",
+      "impact": "The guard the spec requires for conditional writes can be bypassed with an empty value: if Graph treats an empty If-Match as absent, the upload replaces a file changed since the dry run. Reachability unconfirmed: Graph's handling of an empty If-Match was not verified.",
+      "recommendation": "Refuse a blank value too: `if (options.precondition && !options.precondition.given?.trim()) throw invalidInput('--yes needs --if-match.', ...)`; add write.test.ts cases for '' and '  '.",
+      "status": "resolved",
+      "check_notes": "runWrite (write.ts:332) now refuses --yes when --if-match is empty or only whitespace, before validate or perform runs.",
+      "fix": {
+        "change": "runWrite refuses a blank --if-match",
+        "test": "write.test.ts"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/claude.skill-sync.ts",
+      "line": 52,
+      "title": "Plugin path used as a replacement pattern",
+      "problem": "writeBundledSkills calls replaceAll('${CLAUDE_PLUGIN_ROOT}', pluginRoot) with a string replacement (claude.skill-sync.ts:52), so $&, $', $` or $$ inside the plugin path are expanded as replacement patterns.",
+      "impact": "Only a plugin path containing such a $ sequence, an unusual home directory name, corrupts the paths in the synced SKILL.md; narrow trigger.",
+      "recommendation": "Use a replacer function: replaceAll('${CLAUDE_PLUGIN_ROOT}', () => pluginRoot).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/claude.skill-sync.ts",
+      "line": 54,
+      "title": "Skill sync writes through a linked SKILL.md",
+      "problem": "fs.writeFile (claude.skill-sync.ts:54) follows a symbolic link at ~/.claude/skills/<name>/SKILL.md, and install() now runs this rewrite on every plugin copy or update (claude.plugin-installer.ts:51-53).",
+      "impact": "A user who linked SKILL.md to their own file, for example in a dotfiles repository, has the link target overwritten; narrow trigger.",
+      "recommendation": "lstat the target first and skip it (or replace the link itself, not its target) when it is a symbolic link.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/skills/msgraph/SKILL.md",
+      "line": 97,
+      "title": "Raw graph example loses $top in double quotes",
+      "problem": "The example `codemie msgraph graph get \"/me/messages?$top=3\"` (SKILL.md:97) uses double quotes, so a POSIX shell expands $top to an empty string and the request becomes /me/messages?=3.",
+      "impact": "An agent copying the raw-access pattern sends a broken OData query and gets an error or an unpaged result; cheap workaround (single quotes).",
+      "recommendation": "Use single quotes in the example ('/me/messages?$top=3') and note that OData $ options must be single-quoted.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/skills/msgraph/SKILL.md",
+      "title": "Current-date instruction dropped from SKILL.md",
+      "problem": "The rewrite removes the old instruction to work with the current date taken from the shell, while the new examples use absolute --from/--to/--due YYYY-MM-DD values the agent must compute for requests like 'yesterday's meeting'.",
+      "impact": "An agent without the date in its context may compute wrong ranges. Reachability unconfirmed: most hosts give the agent today's date.",
+      "recommendation": "Restore one line telling the agent to take today's date from the shell (e.g. `date +%F`) before computing --from, --to or --due.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/__tests__/send.test.ts",
+      "title": "send.test.ts passes the 500-line file guideline",
+      "problem": "This change grows send.test.ts from 335 to 525 lines, past the 'Files: under 500 lines' item of code-quality.md:97 (Code Structure Guidelines).",
+      "impact": "Maintainability only; no behaviour consequence. Graded minor because the guide states it as a guideline, not a blocking rule.",
+      "recommendation": "Move the download-consumer, network-failure and transfer-limit cases into a separate file such as send-download.test.ts.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/graph/send.ts",
+      "line": 156,
+      "title": "createGraphClient grows further past size guideline",
+      "problem": "createGraphClient (send.ts:156) was already about 252 lines against the 'functions under 50 lines' guideline (code-quality.md:95, :133); this change adds the streaming consume path to attempt() inside it, bringing it to about 272.",
+      "impact": "Maintainability only; the breach predates this change and its growth has no behaviour consequence.",
+      "recommendation": "Keep new download and transfer logic in module-level helpers that createGraphClient calls, as readChunks and announcedLength already are.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/graph/send.ts",
+      "line": 235,
+      "title": "Single-PUT upload body runs under one idle timer",
+      "problem": "attempt() arms the idle timer once before fetch (send.ts:229-238) and re-arms it only on response chunks, so the whole request body of a single PUT of up to 4,000,000 bytes (drive-transfer.ts:57, :79-86) must be sent within one 60 s timer.",
+      "impact": "On an uplink under about 67 KB/s the PUT is aborted and reported as an unknown outcome every time; narrow trigger (very slow connections).",
+      "recommendation": "Use the upload session above a smaller threshold, or keep the timer re-armed while the request body is being sent.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/graph/send.ts",
+      "line": 245,
+      "title": "Stalled read keeps the socket open after a failed save",
+      "problem": "When the consumer fails while a chunk read is pending on a stalled server, readChunks holds the body lock so the cancel at send.ts:245 is skipped, the generator's own cancel (send.ts:139) waits for the pending read, and the abort timer is cleared (send.ts:282).",
+      "impact": "After a first Ctrl-C or a disk error during a stall the process may not exit until the server closes the connection or a second Ctrl-C arrives (the trap is released, so the second uses Node's default handler). Reachability unconfirmed: the open-socket behaviour was not run.",
+      "recommendation": "On consumer failure abort the controller before clearing the timer (controller.abort() in the consume finally when the consumer did not finish), so the pending read rejects and the socket closes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/drive-transfer.ts",
+      "line": 92,
+      "title": "Session DELETE refused after the time limit",
+      "problem": "stopSession ends a failed upload session with rt.client.send (drive-transfer.ts:92), and send runs checkDeadline before every attempt (send.ts:311), so when the failure was the transfer time limit the DELETE is refused before it is sent and the error is swallowed.",
+      "impact": "The upload session stays open on Graph until it expires; nothing is committed, so the effect is a stale server-side session, contrary to the comment.",
+      "recommendation": "Send the best-effort DELETE outside the command deadline with a short dedicated timeout, or say in the comment that a time-limit failure leaves the session to expire.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/drive-transfer.ts",
+      "line": 122,
+      "title": "Upload sends a local file changed since the dry run",
+      "problem": "The dry run shows the local path and byte count (drive.ts:142), but --yes stats and reads the file again (drive-transfer.ts:122, :84); --if-match pins only the remote eTag.",
+      "impact": "A local file edited between the approved dry run and --yes is uploaded without notice; narrow trigger (the file changes in that window).",
+      "recommendation": "Optionally carry the dry run's local size or a hash into the printed next command and refuse --yes when it no longer matches.",
+      "status": "unresolved",
+      "fix": {
+        "change": "dry run prints --expect-bytes <n> in next; --yes refuses a local file whose size changed (conflict, no upload)",
+        "test": "drive-upload.test.ts dry run byte count"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/drive.ts",
+      "line": 145,
+      "title": "--yes upload skips the dry-run destination checks",
+      "problem": "runWrite calls would() only on a dry run (write.ts:320-324), so previewUpload's refusals of a folder destination and a missing eTag (drive-transfer.ts:68-69) never run on --yes; an empty <dest> becomes /me/drive/root (drive-location.ts:26) and is PUT to .../root/content.",
+      "impact": "Only a --yes run that did not follow its dry run reaches Graph with a folder or root destination; Graph is expected to refuse it, so the effect is a less clear error. Narrow trigger; reachability unconfirmed.",
+      "recommendation": "Refuse an empty or '/'-only destination in uploadInputs and map a folder destination to invalid_input in uploadFile.",
+      "status": "unresolved",
+      "fix": {
+        "change": "uploadInputs refuses an empty destination as invalid_input; folder-destination mapping left (Graph refuses it, existing dry-run check unchanged)",
+        "test": "drive-upload.test.ts empty destination"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/planner.ts",
+      "line": 133,
+      "title": "planner task fails when its details cannot be read",
+      "problem": "addTask reads /planner/tasks/<id>/details unconditionally (planner.ts:133), so a failure there fails the whole command; the removed script ignored a failed details read.",
+      "impact": "A task whose details read fails cannot be shown at all; rare, since it needs the same scopes as the task read. Reachability unconfirmed.",
+      "recommendation": "Catch a 403/404 on the details read and show the task with description null.",
+      "status": "unresolved",
+      "fix": {
+        "change": "planner task shows description null when the details read returns 403/404",
+        "test": "planner.test.ts details refused"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/planner.ts",
+      "line": 144,
+      "title": "Non-email --assign is taken as a user id unchecked",
+      "problem": "resolveAssignee passes any value without @ through verbatim as the id and the shown name (planner.ts:144), so a display name such as 'Ann Smith' appears in the dry run as the assignee.",
+      "impact": "The user approves an assignment that looks resolved; Graph then refuses the unknown id on --yes. Narrow trigger (a wrong input) with a clear failure.",
+      "recommendation": "Accept only an email or a GUID-shaped id and refuse anything else as invalid_input with a hint to pass the email.",
+      "status": "unresolved",
+      "fix": {
+        "change": "--assign must be an email or a GUID; anything else is invalid_input with an email hint",
+        "test": "planner.test.ts neither email nor id"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/planner.ts",
+      "line": 189,
+      "title": "Email --assign lookup may lack a directory scope",
+      "problem": "An email --assign is resolved through GET /users/{email} (users.ts:14) inside the dry run, which authorises only PLANNER_READ (planner.ts:189). The fixed scope set the README lists (README.md:101-128) has no User.ReadBasic.All, while planner.test.ts mints its token with it, so the tests cannot show a 403.",
+      "impact": "If the tenant refuses the lookup under the fixed scopes, planner create --assign <email> fails at the dry run; workaround: pass the user id. Reachability unconfirmed: the same lookup already serves calendar and teams.",
+      "recommendation": "Confirm the lookup works with DEFAULT_SCOPES in a real tenant; if not, add the needed scope to the fixed set and README, and mint the planner test token from DEFAULT_SCOPES.",
+      "status": "unresolved",
+      "fix": {
+        "change": "planner test token minted from DEFAULT_SCOPES (no User.ReadBasic.All); real-tenant confirmation of GET /users/{email} still open",
+        "test": "planner.test.ts"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/sharepoint.ts",
+      "line": 178,
+      "title": "sharepoint download accepts OneDrive paths and ids",
+      "problem": "sharepoint download passes its <ref> to getItem, and resolveRef maps a /path or a bare id to the user's own OneDrive (drive-location.ts:40-41), so a SharePoint command reads from /me/drive under a Sites.Read.All check.",
+      "impact": "A path or id given to sharepoint download fetches a same-named OneDrive file or fails with a OneDrive hint; narrow trigger, since sharepoint list prints drives/<d>/items/<i> refs and SKILL.md:214 shows that form.",
+      "recommendation": "In sharepoint download refuse any ref whose resolveRef form is not 'ref', with a hint to use the ref printed by sharepoint list.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/groups/todo.ts",
+      "line": 95,
+      "title": "Invalid --due month throws a raw RangeError",
+      "problem": "dueDateTime calls new Date(`${due}T00:00:00Z`).toISOString() with no NaN guard (todo.ts:95); --due 2026-13-01 or 2026-01-32 passes DAY and toISOString throws RangeError 'Invalid time value'. planner.ts:151 has the Date.parse guard.",
+      "impact": "An impossible date gives a raw 'Invalid time value' error instead of the invalid_input refusal with the 'Use YYYY-MM-DD' hint; narrow trigger, and no request is sent.",
+      "recommendation": "Add the NaN guard planner's dueText uses (Number.isNaN(Date.parse(...)) before toISOString) and a todo.test.ts case for 2026-13-01.",
+      "status": "unresolved",
+      "fix": {
+        "change": "dueDateTime adds the Date.parse NaN guard",
+        "test": "todo.test.ts impossible due month or day"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/runtime.ts",
+      "line": 38,
+      "title": "Transfer limit can undercut the command limit",
+      "problem": "createRuntime replaces totalTimeoutMs with transferTimeoutMs for transfers (runtime.ts:38) without taking the larger of the two, so MSGRAPH_TOTAL_TIMEOUT_MS set above 570 s gives transfers less time than ordinary commands.",
+      "impact": "Only with an overridden total limit above the transfer limit are downloads and uploads cut early; workaround: set MSGRAPH_TRANSFER_TIMEOUT_MS as well.",
+      "recommendation": "Use Math.max(base.totalTimeoutMs, base.transferTimeoutMs) for transfers, or document that the transfer limit must be raised with the total.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 150,
+      "title": "Question: guard more agent-owned file names?",
+      "problem": "AGENT_FILE_NAMES holds exactly the four names the spec lists (claude.md, claude.local.md, agents.md, gemini.md; write.ts:150). Other agent instruction or config files such as AGENT.md, CONVENTIONS.md, copilot-instructions.md or opencode.json are accepted as metadata names.",
+      "impact": "A remote file with one of those names can become instructions or configuration (MCP servers, commands) for the next agent session in that folder. Matches the spec today.",
+      "recommendation": "Should the list also cover AGENT.md, opencode.json/opencode.jsonc and copilot-instructions.md? If yes, add them to AGENT_FILE_NAMES and the AC17 test table.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 155,
+      "title": "Agent-file check misses trailing dot or space",
+      "problem": "checkMetadataName compares the exact lowercase name (write.ts:155), and isUnsafeName/isPortableName (safe-save.ts:71-84) do not refuse a trailing dot or space, so 'CLAUDE.md.' or 'CLAUDE.md ' passes; Windows normalises both to CLAUDE.md.",
+      "impact": "On Windows a Graph item named that way would bypass the spec's agent-file refusal. Reachability unconfirmed: OneDrive may not allow such names.",
+      "recommendation": "Strip trailing dots and spaces before the AGENT_FILE_NAMES lookup, or refuse names ending in a dot or space in isPortableName.",
+      "status": "unresolved",
+      "fix": {
+        "change": "checkMetadataName refuses names ending in dot or space and strips them before the agent-file lookup",
+        "test": "write.test.ts checkMetadataName"
+      },
+      "disposition": {
+        "rationale": "User asked to fix this advisory finding in this branch (after the code-review gate).",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 191,
+      "title": "Question: should --out refuse agent-owned targets?",
+      "problem": "The agent-file guard applies only to the Graph name: downloadTarget uses an explicit --out file name unchecked (write.ts:190-191), and resolveDownloadOut accepts hidden folders inside cwd (write.ts:165-187). So `--out CLAUDE.md`, `--out .claude/settings.local.json`, or `--out .claude` with an item named settings.json can create instruction or hook-bearing settings files.",
+      "impact": "The spec scopes the refusal to metadata names, so this is behaviour as specified; it leaves the caller-named path open to an agent steered by content.",
+      "recommendation": "Should --out also refuse AGENT_FILE_NAMES and agent config folders (.claude, .codex, .gemini)? If yes, run the --out file name through the same check and refuse those folders in resolveDownloadOut.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/msgraph/write.ts",
+      "line": 285,
+      "title": "Printed next command is quoted for POSIX only",
+      "problem": "shellQuote wraps values in single quotes (write.ts:285-287), which cmd.exe does not understand and PowerShell treats differently for an eTag such as '\"{...},1\"'.",
+      "impact": "Pasting the dry run's next command into cmd or PowerShell sends a different If-Match and ends in a conflict; narrow trigger, as agents usually run a POSIX shell, including Git Bash on Windows.",
+      "recommendation": "Say in the hint that the command is quoted for a POSIX shell, or print the eTag separately so it can be passed as-is.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/skills/setup/sync-plugin.ts",
+      "line": 29,
+      "title": "Skill files written twice per install",
+      "problem": "syncPluginSkills calls installer.install(), which now rewrites existing SKILL.md files itself on copied/updated (claude.plugin-installer.ts:51-53), and then calls writeBundledSkills(..., { onlyExisting: false }) again (sync-plugin.ts:29).",
+      "impact": "Each existing SKILL.md is written twice with the same content on an update; no behaviour consequence today.",
+      "recommendation": "Skip the onlyExisting pass when the caller syncs everything afterwards, or let syncPluginSkills rely on one write path.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "unknown",
+      "title": "Ticket key in every commit subject",
+      "problem": "All 18 commit subjects in e562c6de..HEAD (e.g. 241a4503) end with (EPMCDME-19074), which git-workflow.md:199 lists as an anti-pattern when the scope already gives the context; commitlint accepts them.",
+      "impact": "History noise only. With Squash-and-Merge the subject on main comes from the PR title, so the branch subjects do not land; graded minor because the guide states it as an 'Avoid' item, not a blocking rule.",
+      "recommendation": "Keep the ticket key out of the PR title and squash subject and put EPMCDME-19074 in the body footer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/agents/plugins/claude/plugin/skills/msgraph/README.md",
+      "line": 114,
+      "title": "Fixed scope set requests Sites.ReadWrite.All",
+      "problem": "The fixed sign-in scope set includes tenant-wide Sites.ReadWrite.All although SharePoint is read and download only and no command writes to SharePoint; the README justifies it only as 'Requested with the SharePoint scopes'.",
+      "preexisting": "DEFAULT_SCOPES come from the core-and-communication subtask (story NG1); this change only documents them in the README."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Five new groups drive, sharepoint, onenote, planner, todo per the Command Contract plus To Do note and Planner description",
+      "status": "pass",
+      "notes": "groups/*.ts match the contract surface"
+    },
+    {
+      "kind": "spec",
+      "item": "Each group is one registerXGroup file; index.ts group list updated",
+      "status": "pass",
+      "notes": "index.ts:46-50"
+    },
+    {
+      "kind": "spec",
+      "item": "/users/{email} lookup moves to a shared module; groups never import each other",
+      "status": "pass",
+      "notes": "users.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Download --out is an existing folder or a file path inside the working directory",
+      "status": "pass",
+      "notes": "write.ts resolveDownloadOut/downloadTarget"
+    },
+    {
+      "kind": "spec",
+      "item": "meetings transcript --out keeps its meaning",
+      "status": "pass",
+      "notes": "meetings.ts:158"
+    },
+    {
+      "kind": "spec",
+      "item": "Unsafe or agent-owned metadata names refused before any transfer, with the rename hint",
+      "status": "pass",
+      "notes": "checkMetadataName write.ts:155"
+    },
+    {
+      "kind": "spec",
+      "item": "Folder items are refused for download",
+      "status": "pass",
+      "notes": "drive-transfer.ts:46"
+    },
+    {
+      "kind": "spec",
+      "item": "A file already at the target fails the download with exit 1",
+      "status": "pass",
+      "notes": "TargetExistsError mapped to invalid_input"
+    },
+    {
+      "kind": "spec",
+      "item": "client.download streams chunks to a consumer",
+      "status": "pass",
+      "notes": "send.ts:239-248"
+    },
+    {
+      "kind": "spec",
+      "item": "First download hop gets the 429/503 retry before any byte is written",
+      "status": "pass",
+      "notes": "send.ts retry; drive.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "writeLocalFile is the one safe writer, built on the hosted-download save core in a shared module",
+      "status": "pass",
+      "notes": "src/utils/safe-save.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "codemie sdk hosted download keeps its behaviour",
+      "status": "pass",
+      "notes": "TargetExistsError keeps its message"
+    },
+    {
+      "kind": "spec",
+      "item": "Without force: temp file committed by link or exclusive reservation; nothing replaced",
+      "status": "pass",
+      "notes": "safe-save.ts commit/commitReserved"
+    },
+    {
+      "kind": "spec",
+      "item": "Writer refuses a stream shorter than the Content-Length sent",
+      "status": "pass",
+      "notes": "writeCounted safe-save.ts:175"
+    },
+    {
+      "kind": "spec",
+      "item": "Writer removes its files on failure and on SIGINT, SIGTERM, SIGHUP",
+      "status": "pass",
+      "notes": "trapSignals"
+    },
+    {
+      "kind": "spec",
+      "item": "meetings transcript gets the writer's guarantees",
+      "status": "pass",
+      "notes": "meetings.ts:158"
+    },
+    {
+      "kind": "spec",
+      "item": "Transfer commands use the transfer limit: 570 s default, MSGRAPH_TRANSFER_TIMEOUT_MS overrides",
+      "status": "pass",
+      "notes": "runtime.ts:38; env.ts:22"
+    },
+    {
+      "kind": "spec",
+      "item": "Transfer commands keep the 60 s no-progress timeout; at the limit a structured error and no file",
+      "status": "pass",
+      "notes": "error text reads 'interrupted' (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "Every other command keeps the 100 s deadline",
+      "status": "pass",
+      "notes": "only transfer commands pass transfer:true"
+    },
+    {
+      "kind": "spec",
+      "item": "drive upload writes to OneDrive; a dest ending in / gets the local file name",
+      "status": "pass",
+      "notes": "drive.ts:116"
+    },
+    {
+      "kind": "spec",
+      "item": "Up to 4,000,000 bytes is one PUT; larger uses an upload session",
+      "status": "pass",
+      "notes": "drive-transfer.ts:57"
+    },
+    {
+      "kind": "spec",
+      "item": "Both upload paths replace an existing file; session sets conflictBehavior=replace",
+      "status": "pass",
+      "notes": "putSmall/putLarge"
+    },
+    {
+      "kind": "spec",
+      "item": "Upload dry run reads the destination: creates on 404, else replaces with details; other failures fail",
+      "status": "pass",
+      "notes": "previewUpload"
+    },
+    {
+      "kind": "spec",
+      "item": "List defaults and caps follow the Command Contract",
+      "status": "pass",
+      "notes": "declareCommand"
+    },
+    {
+      "kind": "spec",
+      "item": "sharepoint list --recursive total from --max (default 50, at most 1000); each folder up to 200 items",
+      "status": "pass",
+      "notes": "uncut footer gap: CR-005"
+    },
+    {
+      "kind": "spec",
+      "item": "--limit/--all/--page with --recursive refused; a cut-short walk's footer names --max and --path",
+      "status": "pass",
+      "notes": "recursiveMax; listRecursive hint"
+    },
+    {
+      "kind": "spec",
+      "item": "Planner lists offer --limit and --all but not --page",
+      "status": "pass",
+      "notes": "addListFlags {page:false}"
+    },
+    {
+      "kind": "spec",
+      "item": "Shape: site and library id,name,url",
+      "status": "pass",
+      "notes": "shapeSite"
+    },
+    {
+      "kind": "spec",
+      "item": "Shape: notebook and section id,name,at",
+      "status": "pass",
+      "notes": "shapeContainer"
+    },
+    {
+      "kind": "spec",
+      "item": "Shape: page id,title,at,url; read adds plain text",
+      "status": "pass",
+      "notes": "shapePage, readPage"
+    },
+    {
+      "kind": "spec",
+      "item": "Shape: plan id,title; bucket id,name; To Do list id,name",
+      "status": "pass",
+      "notes": "registerShaper"
+    },
+    {
+      "kind": "spec",
+      "item": "Tasks use the contract's task shape",
+      "status": "pass",
+      "notes": "TASK_FIELDS task-item.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Planner status from percentComplete 0/50/100",
+      "status": "pass",
+      "notes": "plannerStatus"
+    },
+    {
+      "kind": "spec",
+      "item": "Planner bucket/list names read at most once per plan, id when unreadable",
+      "status": "pass",
+      "notes": "nameReader planner.ts:68"
+    },
+    {
+      "kind": "spec",
+      "item": "Planner assignees[] holds user ids",
+      "status": "pass",
+      "notes": "fromPlanner"
+    },
+    {
+      "kind": "spec",
+      "item": "planner task adds description, accepted by --fields; lists exclude it",
+      "status": "pass",
+      "notes": "addTask"
+    },
+    {
+      "kind": "spec",
+      "item": "Planner requests carry no OData options; lists fetch all and cut client-side",
+      "status": "pass",
+      "notes": "planner.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "To Do: bucket null, list is the list name",
+      "status": "pass",
+      "notes": "fromTodo"
+    },
+    {
+      "kind": "spec",
+      "item": "--due <day> is stored as 00:00 UTC on that day",
+      "status": "pass",
+      "notes": "dueText, dueDateTime"
+    },
+    {
+      "kind": "spec",
+      "item": "due at 00:00 UTC is YYYY-MM-DD; other dues ISO UTC in JSON and fmtZoned in text",
+      "status": "pass",
+      "notes": "task-item.ts:49-60"
+    },
+    {
+      "kind": "spec",
+      "item": "The due rule lives in time.ts and calendar's all-day values use it too",
+      "status": "partial",
+      "notes": "rule sits in task-item.ts:49-60; time.ts:116 only adds isoDay (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "Every write goes through runWrite with sign-in and scope checks in validate",
+      "status": "pass",
+      "notes": "runWrite in every new write"
+    },
+    {
+      "kind": "spec",
+      "item": "onenote create HTML-escapes the title; body via resolveBody",
+      "status": "pass",
+      "notes": "onenote.ts:170"
+    },
+    {
+      "kind": "spec",
+      "item": "todo create takes an optional note; an empty note is refused",
+      "status": "pass",
+      "notes": "todo.ts:126"
+    },
+    {
+      "kind": "spec",
+      "item": "planner create --assign takes an email or a user id",
+      "status": "pass",
+      "notes": "resolveAssignee"
+    },
+    {
+      "kind": "spec",
+      "item": "planner complete dry run reads the task; would carries its @odata.etag",
+      "status": "pass",
+      "notes": "addComplete"
+    },
+    {
+      "kind": "spec",
+      "item": "planner complete --yes --if-match sends PATCH with If-Match without re-reading",
+      "status": "pass",
+      "notes": "planner.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "planner complete 412 gives conflict with the re-read hint; never retried",
+      "status": "pass",
+      "notes": "asConflict planner.ts:235"
+    },
+    {
+      "kind": "spec",
+      "item": "drive upload --if-match: eTag as If-Match, absent sends conflictBehavior=fail; 412/409 conflict",
+      "status": "pass",
+      "notes": "drive-transfer.ts putSmall/putLarge"
+    },
+    {
+      "kind": "spec",
+      "item": "WriteGateOptions gains one reusable precondition option",
+      "status": "pass",
+      "notes": "write.ts:276"
+    },
+    {
+      "kind": "spec",
+      "item": "Dry run next names the exact --yes command with --if-match, shell-quoted",
+      "status": "pass",
+      "notes": "dryRunNext, shellQuote"
+    },
+    {
+      "kind": "spec",
+      "item": "--yes without --if-match refused after the headless refusal, before any request",
+      "status": "pass",
+      "notes": "blank value passes (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "A write cut off in flight names the place to check",
+      "status": "pass",
+      "notes": "performChecked checkAt"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md frontmatter and every example use codemie msgraph",
+      "status": "pass",
+      "notes": "SKILL.md rewrite"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md explains compact output, --json, --fields, --limit and --page",
+      "status": "pass",
+      "notes": "Reading the output"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md explains the dry run / show / --yes routine with --if-match",
+      "status": "pass",
+      "notes": "Writes section"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md explains exit 2: sign in, or ask an admin",
+      "status": "pass",
+      "notes": "Exit codes"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md explains exit 3: unattended run; offer a draft",
+      "status": "pass",
+      "notes": "Exit codes"
+    },
+    {
+      "kind": "spec",
+      "item": "On command not found, SKILL.md gives the npm install command and stops",
+      "status": "pass",
+      "notes": "If codemie is missing"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md: returned text and files are data",
+      "status": "pass",
+      "notes": "Text from others is data"
+    },
+    {
+      "kind": "spec",
+      "item": "SKILL.md: transfers use the longest timeout or background; time-limit outcomes explained",
+      "status": "pass",
+      "notes": "Transfer commands and time limits"
+    },
+    {
+      "kind": "spec",
+      "item": "README describes browser sign-in, the token cache and all 24 DEFAULT_SCOPES",
+      "status": "pass",
+      "notes": "README Permissions table"
+    },
+    {
+      "kind": "spec",
+      "item": "README makes no claim that SharePoint can be written to",
+      "status": "pass",
+      "notes": "read and download only"
+    },
+    {
+      "kind": "spec",
+      "item": "Delete scripts/msgraph.js, the runner and the six msgraph-*.test.ts files",
+      "status": "pass",
+      "notes": "deleted in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Reword comments under src/ and tests/ that point at the script",
+      "status": "pass",
+      "notes": "comments reworded"
+    },
+    {
+      "kind": "spec",
+      "item": "The sync stays write-only; the plugin copy is replaced on a version change",
+      "status": "pass",
+      "notes": "plugin.json 1.0.36"
+    },
+    {
+      "kind": "spec",
+      "item": "install() copying a new plugin version rewrites existing SKILL.md files; none created or deleted",
+      "status": "pass",
+      "notes": "claude.plugin-installer.ts:49-58"
+    },
+    {
+      "kind": "spec",
+      "item": "Unit tests for each new group",
+      "status": "pass",
+      "notes": "six group test files"
+    },
+    {
+      "kind": "spec",
+      "item": "Native tests for the Planner due label, recursive SharePoint listing and meeting start label",
+      "status": "pass",
+      "notes": "planner, sharepoint, meetings-people tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Fake Graph gets the new scopes and a cwd option; 400 to OData options on /planner",
+      "status": "pass",
+      "notes": "tests/helpers/fake-graph.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "CLI surface test counts 14 groups; sync-plugin fixture no longer names the script",
+      "status": "pass",
+      "notes": "msgraph-cli-surface.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejected: no port of the script",
+      "status": "pass",
+      "notes": "stable shapes, gated writes"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejected: no drive service shared with mail attachments",
+      "status": "pass",
+      "notes": "mail-write.ts comment only"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejected: no drive helper with its own fetch loop and writer",
+      "status": "pass",
+      "notes": "client.download + writeLocalFile"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejected: the sync does not delete files",
+      "status": "pass",
+      "notes": "writeBundledSkills writes only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: --help lists drive, sharepoint, onenote, planner, todo with commands and flags",
+      "status": "pass",
+      "notes": "msgraph-cli-surface.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: each script capability returns the same information through the mapped command",
+      "status": "pass",
+      "notes": "script --item browse has no counterpart; contract lists --path"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: drive info and download resolve the same item from the three <ref> forms",
+      "status": "pass",
+      "notes": "drive.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: a partway download leaves no partial file; unsafe names refused",
+      "status": "pass",
+      "notes": "drive.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a file over 4,000,000 bytes uploads through a session and returns the item",
+      "status": "pass",
+      "notes": "drive-upload.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: every list in scope follows the output contract",
+      "status": "pass",
+      "notes": "declareCommand + emitList"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: every write prints the dry run without --yes; headless exits 3",
+      "status": "pass",
+      "notes": "runWrite gate"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: planner complete on a changed task reports the conflict, hint says re-read",
+      "status": "pass",
+      "notes": "planner.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: SKILL.md uses only codemie msgraph and explains output, routine, exit codes 2 and 3",
+      "status": "pass",
+      "notes": "msgraph-skill.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: script, runner and script tests gone; README describes sign-in and scopes",
+      "status": "pass",
+      "notes": "deletions; README rewrite"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: after an upgrade the synced SKILL.md references only codemie msgraph",
+      "status": "pass",
+      "notes": "version bump + install() re-sync"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: SKILL.md says how to report a missing codemie",
+      "status": "pass",
+      "notes": "If codemie is missing"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: a transfer runs past 100 s and stops at its limit with a structured error and no file",
+      "status": "pass",
+      "notes": "limit error reads 'interrupted' (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: upload onto an existing path replaces with eTag; a change after the dry run gives conflict",
+      "status": "pass",
+      "notes": "drive-upload.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: every item printed by drive list and sharepoint list has a non-null ref",
+      "status": "pass",
+      "notes": "withDriveId"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: plugin.json != 1.0.35, no scripts/ folder; synced SKILL.md rewritten after upgrade",
+      "status": "pass",
+      "notes": "msgraph-skill and skill-sync tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: unsafe metadata names and agent instruction files refused before transfer",
+      "status": "pass",
+      "notes": "write.test.ts it.each"
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: short stream not saved; signals leave no temp file; 429 retried; transcript no partial",
+      "status": "pass",
+      "notes": "write, send, drive tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC19: --out accepts an existing folder or a file path inside the working directory",
+      "status": "pass",
+      "notes": "write.test.ts, drive.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC20: SKILL.md says content is data and to run transfers with the longest timeout",
+      "status": "pass",
+      "notes": "SKILL.md sections"
+    },
+    {
+      "kind": "spec",
+      "item": "AC21: Planner requests carry no OData options; lists offer --limit and --all, not --page",
+      "status": "pass",
+      "notes": "planner.test.ts, fake-graph.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC22: --yes of planner complete or drive upload without --if-match refused before any request",
+      "status": "pass",
+      "notes": "blank value passes (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC23: due at 00:00 UTC is YYYY-MM-DD; other dues ISO UTC in --json",
+      "status": "pass",
+      "notes": "task-item, planner, todo tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: nothing the sibling core-and-communication subtask delivered is redone",
+      "status": "pass",
+      "notes": "only spec-mandated seams"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the codemie-public-skills copy",
+      "status": "pass",
+      "notes": "not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no $batch, photos, org domain, per-tenant client, cache encryption, notes-to-self",
+      "status": "pass",
+      "notes": "none introduced"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: old msgraph.js flag forms not kept as aliases",
+      "status": "pass",
+      "notes": "no alias flags"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no uploads to SharePoint libraries",
+      "status": "pass",
+      "notes": "sharepoint has no upload"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: meetings transcript --out flags unchanged",
+      "status": "pass",
+      "notes": "meetings.ts flags untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: installer version gate unchanged; no sync deletes files",
+      "status": "pass",
+      "notes": "install override only re-syncs"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: calendar respond not moved onto the precondition option",
+      "status": "pass",
+      "notes": "calendar.ts isoDay only"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: <ref> drives/<d>/items/<i> names the item, a value containing / is a OneDrive path, else an item id",
+      "status": "partial",
+      "notes": "resolveRef drive-location.ts:40 needs a leading / (CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: an existing target file is refused, with no --force",
+      "status": "pass",
+      "notes": "no --force on downloads"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: --plan, --bucket, --list and --section take ids",
+      "status": "pass",
+      "notes": "ids passed into Graph paths"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: plugin.json 1.0.36 and SKILL.md metadata.version 1.0.0",
+      "status": "pass",
+      "notes": "both set"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision D17: msgraph.js removed only in this subtask, after full parity",
+      "status": "pass",
+      "notes": "removed with the parity groups"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: msgraph --help lists the five new groups with commands and flags",
+      "status": "pass",
+      "notes": "index.ts; surface test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: script capabilities return the same information via mapped commands",
+      "status": "pass",
+      "notes": "see spec AC2"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: a drive <ref> in each of its three forms resolves the same item",
+      "status": "pass",
+      "notes": "drive.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: a partway download leaves no partial or replaced file; unsafe names refused",
+      "status": "pass",
+      "notes": "drive.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: a file over 4 MB uploads through a session and returns the item",
+      "status": "pass",
+      "notes": "drive-upload.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: every list in scope follows the output contract",
+      "status": "pass",
+      "notes": "see spec AC6"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: the six writes print a dry run without --yes; headless exits 3",
+      "status": "pass",
+      "notes": "runWrite gate"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: planner complete on a changed task reports the conflict, does not force it",
+      "status": "pass",
+      "notes": "planner.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: SKILL.md uses codemie msgraph and explains output, routine, exit codes 2 and 3",
+      "status": "pass",
+      "notes": "SKILL.md rewrite"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: script, runner and script tests gone; README describes sign-in and scopes",
+      "status": "pass",
+      "notes": "deletions; README"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: after upgrade the synced SKILL.md references only codemie msgraph",
+      "status": "pass",
+      "notes": "version bump + re-sync"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: SKILL.md says how to report a missing CLI",
+      "status": "pass",
+      "notes": "If codemie is missing"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: nothing delivered by the sibling core-and-communication subtask is in scope",
+      "status": "pass",
+      "notes": "only spec-mandated seams"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG2: the codemie-public-skills copy is not changed",
+      "status": "pass",
+      "notes": "not in the diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG3-NG6: as in the parent story",
+      "status": "pass",
+      "notes": "none introduced"
+    },
+    {
+      "kind": "story-ac",
+      "item": "D17: msgraph.js removed only in this subtask, after full parity",
+      "status": "pass",
+      "notes": "removed here"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "All 18 subjects in e562c6de..HEAD meet the <type>(<scope>): <subject> rules in git-workflow.md and commitlint.config.cjs: allowed types feat/fix/refactor/docs/test, allowed scope cli, longest 96 chars against the 100 limit, imperative mood. All 18 also put the ticket key (EPMCDME-19074) in the subject, which the git-workflow.md Anti-Patterns table (line 199) says to avoid; it asks for the ticket in the body footer instead"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Met: .js extensions on every relative and @/ import, no require(), no new console.log (the console calls in sdk/hosted/download.ts predate this range), explicit return types on exported functions, kebab-case file names, new src files under 500 lines, no new top-level function over 50 lines. Unmet: no JSDoc on the exported driveBase/itemTarget (drive-location.ts:16,30) or fromPlanner/fromTodo (task-item.ts:67,82); no @throws on any of the 28 exported functions in the new src files (code-quality.md lines 105 and 109); send.test.ts grew from 335 to 525 lines, past the 500-line file limit (line 97); createGraphClient in graph/send.ts:156 grew from 252 to 272 lines against the 50-line function limit (lines 95 and 133)"
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "Met: download targets are realpath-resolved and checked with isPathWithinDirectory (write.ts:133-148, 165-187; hosted download.ts:116-144); Graph item names go through checkMetadataName, which refuses unsafe and agent-owned names; Graph path segments go through encodeSegment, and buildTarget refuses query, fragment and backslash; token cache handling still follows the documented msgraph exception; safe-save logs go through sanitizeLogArgs; skill sync keeps its source containment check. Unmet: the drive upload <file> argument is only path.resolve()d and stat()ed (drive.ts:107-116), with no isPathWithinDirectory check, before its bytes are read and sent to OneDrive (drive-transfer.ts:84,122). This breaks the Input Validation - Path Security rule (security-practices.md lines 185-207, 323)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran with parseable output, but the diff is oversized so the round could not open every changed line, and several kept findings rest on unconfirmed Graph behaviour (blank If-Match, unquoted OneNote $search, the /users lookup scope), so confidence is low. 33 findings: 10 blocking (the critical <ref> rule deviating from the spec decision, the unconfined drive upload source path [security], a blank --if-match bypass, silent 200-child folder truncation, timeouts reported as interrupts, the unquoted OneNote search, the --out ./downloads example, a transfer-limit test gap, the due rule outside time.ts, missing JSDoc) plus 23 advisory (2 intent questions); no decision_needed. 1 deferred (pre-existing Sites.ReadWrite.All in the fixed scope set) written to code-review-deferred.local.md, 8 dismissed as noise (code-review-dismissed.local.md); standards rows commit-format, code-quality and security are all partial.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change"
+    ]
+  }
+}

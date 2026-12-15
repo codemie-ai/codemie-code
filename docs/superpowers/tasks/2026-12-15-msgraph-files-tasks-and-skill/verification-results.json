@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "head": "6d0a08431cec0aa9172c3e35fa89f35ec4451459",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC10",
+      "reason": "repository content and README wording, not runtime behaviour: proven by code review (the plugin copy's missing scripts/msgraph.js is checked in TC_015)"
+    },
+    {
+      "item": "AC16",
+      "reason": "unit-test criterion: covered by the unit gate"
+    }
+  ],
+  "results": [
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_008/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_009/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_010/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_011/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_012/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_013/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_014",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_014/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "msgraph-files-tasks-and-skill_TC_015",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/msgraph-files-tasks-and-skill_TC_015/output.txt",
+        "evidence.local/msgraph-files-tasks-and-skill_TC_015/synced-SKILL.md"
+      ],
+      "screenshot": null
+    }
+  ]
+}
