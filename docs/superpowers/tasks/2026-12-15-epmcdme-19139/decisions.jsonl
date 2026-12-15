@@ -1,0 +1,2 @@
+{"ts":"2026-12-15T17:31:58Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved plan (3 tasks, no tests per repo policy)","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-15T17:44:48Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"Review approve, 0 blocking; 5 minor deferred (fix-later), CR-006 PO confirmation accepted","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
