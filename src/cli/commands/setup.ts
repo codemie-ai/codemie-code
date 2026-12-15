@@ -501,12 +501,14 @@ interface ReductionContext {
 }
 
 /**
- * Where "Update an existing profile" saves: the project config when it holds profiles, else the global config. A project
- * file that holds only the analytics setting is not a profile store, so a global profile is never written into it
- * (EPMCDME-17748).
+ * Where "Update an existing profile" saves: the project config when it holds at least one profile, else the global
+ * config. A project file without profiles (only the analytics setting, or only registered assistants) never receives
+ * a global profile (EPMCDME-17748).
  */
 export async function updateStorageLocation(workingDir: string): Promise<'local' | 'global'> {
-  return (await ConfigLoader.hasLocalProfileStore(workingDir)) ? 'local' : 'global';
+  if (!(await ConfigLoader.hasLocalProfileStore(workingDir))) return 'global';
+  const profiles = await ConfigLoader.listProfiles(workingDir);
+  return profiles.some((p) => p.source === 'local') ? 'local' : 'global';
 }
 
 interface ReductionProgress {

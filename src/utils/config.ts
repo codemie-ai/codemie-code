@@ -1066,7 +1066,7 @@ export class ConfigLoader {
   }
 
   /**
-   * Identity rules for a saved global profile. An explicit `key: undefined` counts as omitted.
+   * Identity rules for a saved global profile, and for the workspace of a project save. An explicit `key: undefined` counts as omitted.
    * - An update that supplies none of the trio keeps the stored values.
    * - `codeMieProject: null` stores "off CodeMie" and drops the URL and integration.
    * - A partial update on the same CodeMie origin (a setup step that was skipped or failed)
@@ -1464,9 +1464,15 @@ export class ConfigLoader {
     }
 
     const profiles = isPlainObject(existing['profiles']) ? existing['profiles'] : {};
+    // Tooling keys merge; the identity trio follows the global save's rules, so an integration of another project
+    // is never carried over.
+    const storedWorkspace: Record<string, unknown> = isPlainObject(existing['workspace']) ? existing['workspace'] : {};
+    const storedTooling = Object.fromEntries(
+      Object.entries(storedWorkspace).filter(([key]) => !(IDENTITY_KEYS as readonly string[]).includes(key))
+    );
     const mergedWorkspace = {
-      ...(isPlainObject(existing['workspace']) ? existing['workspace'] : {}),
-      ...this.removeUndefined(workspace)
+      ...storedTooling,
+      ...this.removeUndefined(this.withCarriedIdentity(workspace as ProviderProfile, storedWorkspace as ProviderProfile))
     };
 
     const config = {

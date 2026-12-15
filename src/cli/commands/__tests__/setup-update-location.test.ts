@@ -64,7 +64,7 @@ describe('setup: update location of an existing profile', () => {
     const globalBefore = await readFile(globalFile, 'utf-8');
 
     expect(await updateStorageLocation(project)).toBe('local');
-    await ConfigLoader.initProjectConfig(project, { profileName: 'g', name: 'g', provider: 'openai', model: 'm2', codeMieProject: 'p2' });
+    await ConfigLoader.initProjectConfig(project, { profileName: 'g', name: 'g', provider: 'openai', model: 'm2', codeMieUrl: 'https://codemie.example.com', codeMieProject: 'p2' });
 
     const saved = JSON.parse(await readFile(projectFile, 'utf-8'));
     expect(saved.activeProfile).toBe('g');
@@ -75,5 +75,44 @@ describe('setup: update location of an existing profile', () => {
     expect(saved.workspace).toEqual({ codeMieUrl: 'https://codemie.example.com', codeMieProject: 'p2' });
     expect(saved.analytics).toEqual({ promptReduction: true });
     expect(await readFile(globalFile, 'utf-8')).toBe(globalBefore);
+  });
+
+  it('updates the global config when the project file holds registered assistants but no profiles', async () => {
+    const assistantsOnly = JSON.stringify({ version: 2, activeProfile: 'default', profiles: {}, codemieAssistants: [{ id: 'a1', slug: 'jira' }] });
+    await writeFile(projectFile, assistantsOnly);
+
+    expect(await updateStorageLocation(project)).toBe('global');
+    await ConfigLoader.saveProfile('g', { name: 'g', provider: 'openai', model: 'm2' });
+
+    expect(await readFile(projectFile, 'utf-8')).toBe(assistantsOnly);
+    expect(JSON.parse(await readFile(globalFile, 'utf-8')).profiles.g.model).toBe('m2');
+  });
+
+  it('drops the integration of the old project when a project save moves to another project', async () => {
+    await writeFile(projectFile, JSON.stringify({
+      version: 2,
+      activeProfile: 'p',
+      profiles: { p: { name: 'p', provider: 'ai-run-sso' } },
+      workspace: { codeMieUrl: 'https://codemie.example.com', codeMieProject: 'P', codeMieIntegration: { id: 'I', alias: 'i' }, hooks: { a: 1 } }
+    }));
+
+    await ConfigLoader.initProjectConfig(project, { profileName: 'p', provider: 'ai-run-sso', codeMieUrl: 'https://codemie.example.com', codeMieProject: 'Q' });
+
+    const saved = JSON.parse(await readFile(projectFile, 'utf-8'));
+    expect(saved.workspace).toEqual({ codeMieUrl: 'https://codemie.example.com', codeMieProject: 'Q', hooks: { a: 1 } });
+  });
+
+  it('keeps the integration when a project save stays on the same project', async () => {
+    await writeFile(projectFile, JSON.stringify({
+      version: 2,
+      activeProfile: 'p',
+      profiles: { p: { name: 'p', provider: 'ai-run-sso' } },
+      workspace: { codeMieUrl: 'https://codemie.example.com', codeMieProject: 'P', codeMieIntegration: { id: 'I', alias: 'i' } }
+    }));
+
+    await ConfigLoader.initProjectConfig(project, { profileName: 'p', provider: 'ai-run-sso', codeMieUrl: 'https://codemie.example.com', codeMieProject: 'P' });
+
+    const saved = JSON.parse(await readFile(projectFile, 'utf-8'));
+    expect(saved.workspace.codeMieIntegration).toEqual({ id: 'I', alias: 'i' });
   });
 });
