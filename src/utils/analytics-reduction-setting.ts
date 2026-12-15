@@ -127,11 +127,20 @@ export async function writeProjectReductionFlag(projectDir: string): Promise<voi
   await writeFlag(projectConfigFile(projectDir), true, { versionAnalyticsOnly: true });
 }
 
+async function deleteFile(file: string): Promise<void> {
+  try {
+    await fs.unlink(file);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
+}
+
 /**
  * Removes `analytics.promptReduction` from one project's config (and `analytics` when that leaves it empty), keeping
  * every other key, the indentation and the trailing newline; a missing file or key changes nothing. The project config
  * is often committed for the whole team, so turning a project off never writes `false` into it: the global setting
- * applies again. An unreadable file is left untouched and an error thrown.
+ * applies again. When nothing but `version` would remain (the file setup wrote), the file is deleted instead, so no
+ * bare `{"version":2}` is left to commit. An unreadable file is left untouched and an error thrown.
  */
 export async function removeProjectReductionFlag(projectDir: string): Promise<void> {
   const file = projectConfigFile(projectDir);
@@ -145,6 +154,10 @@ export async function removeProjectReductionFlag(projectDir: string): Promise<vo
   const { promptReduction: _removed, ...restAnalytics } = analytics;
   const { analytics: _analytics, ...rest } = parsed.value;
   const next = Object.keys(restAnalytics).length > 0 ? { ...parsed.value, analytics: restAnalytics } : rest;
+  if (Object.keys(next).every((key) => key === 'version')) {
+    await deleteFile(file);
+    return;
+  }
   const trailing = /\r?\n$/.test(parsed.raw) ? '\n' : '';
   await writeFileAtomic(file, JSON.stringify(next, null, detectIndent(parsed.raw)) + trailing);
 }

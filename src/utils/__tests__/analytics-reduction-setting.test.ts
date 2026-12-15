@@ -264,6 +264,34 @@ describe('analytics reduction setting', () => {
       expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ analytics: { other: 1 } });
     });
 
+    it('deletes the project file when only version would remain', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{"version":2,"analytics":{"promptReduction":true}}');
+      await removeProjectReductionFlag(project);
+      await expect(fs.access(file)).rejects.toThrow();
+    });
+
+    it('deletes an unversioned analytics-only project file when the flag was its only content', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{"analytics":{"promptReduction":true}}');
+      await removeProjectReductionFlag(project);
+      await expect(fs.access(file)).rejects.toThrow();
+    });
+
+    it('keeps a versioned project file that has other keys', async () => {
+      const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      const file = await put(path.join(project, CONFIG), '{"version":2,"workspace":"x","analytics":{"promptReduction":true}}');
+      await removeProjectReductionFlag(project);
+      expect(JSON.parse(await fs.readFile(file, 'utf-8'))).toEqual({ version: 2, workspace: 'x' });
+    });
+
+    it('leaves no project file after turning a project on and then off', async () => {
+      const { writeProjectReductionFlag, removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      await writeProjectReductionFlag(project);
+      await removeProjectReductionFlag(project);
+      await expect(fs.access(path.join(project, CONFIG))).rejects.toThrow();
+    });
+
     it('does not destroy an unreadable project config when removing the flag', async () => {
       const { removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
       const file = await put(path.join(project, CONFIG), '{broken');
