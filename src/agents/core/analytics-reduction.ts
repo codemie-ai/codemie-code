@@ -185,7 +185,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function reduceValue(key: string, value: unknown, keepList: KeepList): unknown {
+// `field` names the placeholder; it differs from `key` when `key` is free text that must not reach the output.
+function reduceValue(key: string, value: unknown, keepList: KeepList, field: string = key): unknown {
   if (value === null || value === undefined) {
     return value;
   }
@@ -197,13 +198,13 @@ function reduceValue(key: string, value: unknown, keepList: KeepList): unknown {
     return reduceRecord(value, nested);
   }
   if (keepList.keep.has(key)) {
-    return reduceKept(key, value);
+    return reduceKept(field, value);
   }
   if (Array.isArray(value)) {
-    return [placeholder(key)];
+    return [placeholder(field)];
   }
   // strings, objects and any other type carry potential content
-  return placeholder(key);
+  return placeholder(field);
 }
 
 /** Single-token identifier (tool, model, id): the only free-form string allowed inside a kept container. */
@@ -225,20 +226,29 @@ function reduceKey(key: string, field: string): string {
   return NESTED_IDENTIFIER_RE.test(key) ? key : placeholder(field);
 }
 
-// Own-property check: a placeholder or real key must not collide with an inherited name such as "constructor".
+function defineEntry(out: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+// defineProperty and an own-property check: a key such as "__proto__" or "constructor" must stay an own entry.
 function setReducedEntry(out: Record<string, unknown>, key: string, value: unknown): void {
   if (!Object.prototype.hasOwnProperty.call(out, key)) {
-    out[key] = value;
+    defineEntry(out, key, value);
     return;
   }
   const prev = out[key];
   if (typeof prev === 'number' && typeof value === 'number') {
-    out[key] = prev + value;
+    defineEntry(out, key, prev + value);
   } else if (isPlainObject(prev) && isPlainObject(value)) {
     for (const k of Object.keys(value)) setReducedEntry(prev, k, value[k]);
-  } else {
-    out[key] = value;
+  } else if (Array.isArray(prev) && Array.isArray(value)) {
+    defineEntry(out, key, [...prev, ...value]);
+  } else if ((prev === null || prev === undefined) && value !== null && value !== undefined) {
+    defineEntry(out, key, value);
+  } else if (typeof prev !== 'number' && typeof value === 'number') {
+    defineEntry(out, key, value);
   }
+  // otherwise keep the first value: both are already reduced placeholders or counts
 }
 
 function reduceNested(key: string, value: unknown): unknown {
@@ -254,7 +264,8 @@ function reduceNested(key: string, value: unknown): unknown {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const entryKey of Object.keys(value)) {
-      setReducedEntry(out, reduceKey(entryKey, key), reduceNested(entryKey, value[entryKey]));
+      const entryField = NESTED_IDENTIFIER_RE.test(entryKey) ? entryKey : key;
+      setReducedEntry(out, reduceKey(entryKey, key), reduceNested(entryField, value[entryKey]));
     }
     return out;
   }
@@ -267,7 +278,8 @@ export function reduceRecord<T extends Record<string, unknown>>(record: T, keepL
   for (const key of Object.keys(record)) {
     const outKey = reduceKey(key, 'key');
     try {
-      setReducedEntry(out, outKey, reduceValue(key, record[key], keepList));
+      const field = NESTED_IDENTIFIER_RE.test(key) ? key : 'key';
+      setReducedEntry(out, outKey, reduceValue(key, record[key], keepList, field));
     } catch (err) {
       setReducedEntry(out, outKey, FAILED);
       // AC15: the failure is logged outside debug mode too (the log file only), without content.
