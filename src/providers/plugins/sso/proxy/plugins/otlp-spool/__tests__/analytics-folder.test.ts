@@ -171,7 +171,7 @@ describe('sweepToFolder', () => {
     expect(spoolFilesOf('s1')).toEqual([]);
   });
 
-  it('reduces the native telemetry of a session its hooks bound reduction on, and keeps it whole otherwise (EPMCDME-17748)', async () => {
+  it('reduces the native telemetry of a session its local hooks bound reduction on, and keeps it whole otherwise (EPMCDME-17748, EPMCDME-19108)', async () => {
     const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
       { key: 'event.name', value: { stringValue: 'tool_result' } },
       { key: 'tool_name', value: { stringValue: 'Bash' } },
@@ -180,7 +180,7 @@ describe('sweepToFolder', () => {
     ] }] }] }] });
     const m = await modules();
     for (const [sessionId, reduced] of [['on', true], ['off', false]] as const) {
-      await m.appendSpool(sessionId, 'hooks', hookLine({ ...EVENTS(sessionId)[0], ...(reduced ? { analytics_reduction: true } : {}) }) + '\n', [], { reduced });
+      await m.appendSpool(sessionId, 'hooks', hookLine({ ...EVENTS(sessionId)[0], ...(reduced ? { analytics_reduction: true } : {}) }) + '\n', undefined, { reduced });
       await m.appendSpool(sessionId, 'logsJson', native + '\n');
       age(sessionId);
     }

@@ -265,7 +265,10 @@ interface AppendSpoolOptions {
   carriedSince?: number;
   /** Skip the append if this check, evaluated under the session lock, returns true. */
   skipIf?: () => Promise<boolean>;
-  /** Hooks only: a hook of this batch stamped `analytics_reduction: true`; bound to the session beside its project. */
+  /**
+   * Hooks only: a hook of this batch stamped `analytics_reduction: true`; bound to the session beside its project, or,
+   * when the append names no project (local mode, EPMCDME-19108), bound alone with `reductionScanned`.
+   */
   reduced?: boolean;
 }
 
@@ -336,6 +339,20 @@ export async function appendSpool(
       }
       await writeStatus(sessionId, status);
       if (!hadConflict && status.projectConflict) warnConflictStarted(sessionId, status);
+      await appendFile(path, data, { mode: 0o600 });
+      return;
+    }
+
+    if (stream === 'hooks') {
+      // Local mode (EPMCDME-19108): no project is bound, but the reduction decision is, in the same critical section
+      // and with the status written before the bytes, as above.
+      const status = (await readStatus(sessionId)) ?? createStatus();
+      // A hooks file left by a daemon that did not bind the decision here: its stamps are read once.
+      if (!status.reductionScanned && exists && (await readHookReduction(sessionId))) status.reduction = true;
+      if (reduced) status.reduction = true;
+      status.reductionScanned = true;
+      if (recreated) status.cursors.hooks = 0;
+      await writeStatus(sessionId, status);
       await appendFile(path, data, { mode: 0o600 });
       return;
     }

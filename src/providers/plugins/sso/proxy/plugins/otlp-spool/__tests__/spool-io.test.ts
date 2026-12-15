@@ -1058,3 +1058,60 @@ describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', 
     expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
   });
 });
+
+describe('appendSpool — the reduction decision without a project (local mode, EPMCDME-19108)', () => {
+  beforeEach(async () => {
+    state.root = await mkdtemp(join(tmpdir(), 'otlp-spool-local-'));
+  });
+  afterEach(async () => {
+    await rm(state.root, { recursive: true, force: true });
+  });
+
+  const stampedLine = (): string =>
+    JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify({ type: 'agent.tool.end', session_id: SESSION, analytics_reduction: true }) }) + '\n';
+
+  it('a stamped hooks append with no project names binds reduction, marks the hooks scanned and binds no project', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+
+    await appendSpool(SESSION, 'hooks', stampedLine(), undefined, { reduced: true });
+
+    const status = await readStatus(SESSION);
+    expect(status?.reduction).toBe(true);
+    expect(status?.reductionScanned).toBe(true);
+    expect(status?.project).toBeUndefined();
+    expect(status?.projectScanned).toBeUndefined();
+  });
+
+  it('an unstamped hooks append with no project names marks the hooks scanned, reduction off', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false });
+
+    const status = await readStatus(SESSION);
+    expect(status?.reduction).toBeUndefined();
+    expect(status?.reductionScanned).toBe(true);
+  });
+
+  it('a stamped hooks file left without a decision in the status is rescanned by the next local append', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await writeFile(file('hooks.ndjson'), stampedLine());
+
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, {});
+
+    const status = await readStatus(SESSION);
+    expect(status?.reduction).toBe(true);
+    expect(status?.reductionScanned).toBe(true);
+  });
+
+  it('keeps reductionScanned across a restart', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, {});
+
+    vi.resetModules();
+    const { readStatus } = await import('../session-status.js');
+    expect((await readStatus(SESSION))?.reductionScanned).toBe(true);
+  });
+});
