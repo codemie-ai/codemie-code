@@ -101,12 +101,12 @@ export function addOutputFlags(command: Command): Command {
   return command.option('--json', 'Print the stable JSON shape').option('--fields <a,b,c>', 'With --json, keep only these top-level fields');
 }
 
-/** Add the shared list flags: `--json --fields --limit --all --page`. */
-export function addListFlags(command: Command): Command {
-  return addOutputFlags(command)
+/** Add the shared list flags: `--json --fields --limit --all --page` (no `--page` for a list that has no token, `page: false`). */
+export function addListFlags(command: Command, options: { page?: boolean } = {}): Command {
+  const flagged = addOutputFlags(command)
     .option('--limit <n>', 'Maximum number of items')
-    .option('--all', 'Follow paging up to the command hard cap')
-    .option('--page <token>', 'Continue from the next token a cut-off result printed');
+    .option('--all', 'Follow paging up to the command hard cap');
+  return options.page === false ? flagged : flagged.option('--page <token>', 'Continue from the next token a cut-off result printed');
 }
 
 export function parseFields(shaperName: string, raw: string | undefined): string[] | undefined {
