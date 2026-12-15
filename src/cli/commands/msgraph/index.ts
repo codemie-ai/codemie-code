@@ -14,6 +14,7 @@ import { registerPlannerGroup } from './groups/planner.js';
 import { registerSearchGroup } from './groups/search.js';
 import { registerSharepointGroup } from './groups/sharepoint.js';
 import { registerTeamsGroup } from './groups/teams.js';
+import { registerTodoGroup } from './groups/todo.js';
 import { reportError } from './output.js';
 
 /**
@@ -46,6 +47,7 @@ export function createMsgraphCommand(): Command {
   registerSharepointGroup(cmd);
   registerOnenoteGroup(cmd);
   registerPlannerGroup(cmd);
+  registerTodoGroup(cmd);
   registerSearchGroup(cmd);
   registerGraphGroup(cmd);
 
