@@ -48,7 +48,6 @@ import { logger } from '../../../../utils/logger.js';
 
 import {
   readState,
-  readStateForStop,
   writeState,
   clearState,
   checkStatus,
@@ -69,7 +68,7 @@ import {
   seedConnectionRecord,
   type DaemonState,
 } from '../daemon-manager.js';
-import { STOP_IDENTITY_TIMEOUT_MS } from '../daemon-stop-identity.js';
+import { readStateForStop, STOP_IDENTITY_TIMEOUT_MS } from '../daemon-stop-identity.js';
 import { RESTART_IN_PROGRESS_REASON } from '../health-reasons.js';
 import { fetchProxyHealth, SHALLOW_TIMEOUT_MS } from '../health-check.js';
 

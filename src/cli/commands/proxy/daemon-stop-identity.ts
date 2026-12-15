@@ -6,10 +6,31 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { fetchProxyHealth } from './health-check.js';
 import { NO_LISTENER_REASONS, RESTART_IN_PROGRESS_REASON } from './health-reasons.js';
-import type { DaemonState, StopStateRead } from './daemon-manager.js';
+import type { DaemonState } from './daemon-manager.js';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { ToolExecutionError } from '@/utils/errors.js';
 import { comparePrereleaseVersions } from '@/utils/version-utils.js';
+
+/** The state as a stop re-reads it: the state, null for a missing file, `'unreadable'` for any other read error or a parse error. */
+export type StopStateRead = DaemonState | null | 'unreadable';
+
+/**
+ * Reads the state for a stop's re-read, where a file the daemon is renaming over (EBUSY / EPERM on Windows) must not
+ * pass for a missing one.
+ */
+export async function readStateForStop(stateFile: string): Promise<StopStateRead> {
+  let raw: string;
+  try {
+    raw = await readFile(stateFile, 'utf-8');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable';
+  }
+  try {
+    return JSON.parse(raw) as DaemonState;
+  } catch {
+    return 'unreadable';
+  }
+}
 
 /** The last stop on Windows that could not prove the state's pid is the daemon: `{ pid, port, startedAt, at, cause }`. */
 const UNPROVEN_STOP_FILE = join(getCodemieHome(), 'proxy-daemon-unproven.json');

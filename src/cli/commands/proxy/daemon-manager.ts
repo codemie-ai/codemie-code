@@ -6,7 +6,7 @@ import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { isOwnerAlive, processStartedAt } from '../../../utils/processes.js';
 import { fetchProxyHealth } from './health-check.js';
-import { provenOnWindows, removeUnprovenStop, terminateGracefully } from './daemon-stop-identity.js';
+import { provenOnWindows, readStateForStop, removeUnprovenStop, terminateGracefully } from './daemon-stop-identity.js';
 import { daemonEntry, launchDaemonProcess } from './daemon-process.js';
 
 export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon, isOlderVersionDaemon, lacksConsentProtocol } from './daemon-compat.js';
@@ -121,27 +121,6 @@ export async function readState(stateFile: string = DEFAULT_STATE_FILE): Promise
     return JSON.parse(raw) as DaemonState;
   } catch {
     return null;
-  }
-}
-
-/** The state as a stop re-reads it: the state, null for a missing file, `'unreadable'` for any other read error or a parse error. */
-export type StopStateRead = DaemonState | null | 'unreadable';
-
-/**
- * Reads the state for a stop's re-read, where a file the daemon is renaming over (EBUSY / EPERM on Windows) must not
- * pass for a missing one.
- */
-export async function readStateForStop(stateFile: string = DEFAULT_STATE_FILE): Promise<StopStateRead> {
-  let raw: string;
-  try {
-    raw = await readFile(stateFile, 'utf-8');
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable';
-  }
-  try {
-    return JSON.parse(raw) as DaemonState;
-  } catch {
-    return 'unreadable';
   }
 }
 
