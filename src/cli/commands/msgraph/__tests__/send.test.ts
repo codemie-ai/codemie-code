@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveMsgraphEnv, type MsgraphEnv } from '../env.js';
 import { MsgraphError } from '../errors.js';
-import { createGraphClient, type GraphClient } from '../graph/send.js';
+import { createGraphClient, retryAfterMs, type GraphClient } from '../graph/send.js';
 import { buildTarget } from '../graph/target.js';
 
 interface Seen {
@@ -90,10 +90,20 @@ describe('retry', () => {
   });
 
   it('waits 2 s then 4 s without a usable Retry-After', async () => {
-    handler = (_r, res, n) => (n < 3 ? reply(res, 429, {}, { 'retry-after': 'Wed, 21 Oct 2099 07:28:00 GMT' }) : reply(res, 200));
+    handler = (_r, res, n) => (n < 3 ? reply(res, 429, {}, { 'retry-after': 'soon' }) : reply(res, 200));
     const { env, client } = setup();
     await client.getJson(buildTarget(env, '/me'));
     expect(sleeps).toEqual([2000, 4000]);
+  });
+
+  it('reads Retry-After as delay seconds or an HTTP date, capped at 60 s', () => {
+    const now = Date.parse('2026-12-15T10:00:00Z');
+    expect(retryAfterMs('7', 0, now)).toBe(7000);
+    expect(retryAfterMs('Tue, 15 Dec 2026 10:00:12 GMT', 0, now)).toBe(12_000);
+    expect(retryAfterMs('Wed, 21 Oct 2099 07:28:00 GMT', 0, now)).toBe(60_000);
+    expect(retryAfterMs('Tue, 15 Dec 2026 09:59:00 GMT', 0, now)).toBe(0);
+    expect(retryAfterMs('1.5', 1, now)).toBe(4000);
+    expect(retryAfterMs(null, 0, now)).toBe(2000);
   });
 
   it('gives up after the first attempt and 3 retries with a clear error', async () => {
@@ -219,6 +229,13 @@ describe('pre-authorised upload URL (AC32)', () => {
     const { client } = setup();
     await client.send({ method: 'PUT', uploadUrl: `${origin}/upload/x`, body: { kind: 'bytes', data: new Uint8Array([1]) } });
     expect(seen).toHaveLength(2);
+  });
+
+  it('under the fake-Graph switch refuses an upload URL that is not the fake server, even over https', async () => {
+    const { client } = setup();
+    const error = await failure(client.send({ method: 'PUT', uploadUrl: 'https://upload.example.com/s?sig=x', body: { kind: 'bytes', data: new Uint8Array([1]) } }));
+    expect(error.code).toBe('invalid_input');
+    expect(seen).toHaveLength(0);
   });
 
   it('refuses a plain http URL that is not the fake origin, and an unrelated host', async () => {

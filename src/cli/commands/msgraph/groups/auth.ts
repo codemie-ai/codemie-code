@@ -34,6 +34,11 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
 }
 
+/** A JWT time claim (seconds since the epoch) as an ISO instant, or null. */
+function epochIso(value: unknown): string | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 253_402_300_800 ? new Date(value * 1000).toISOString() : null;
+}
+
 export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): void {
   const sink = deps.sink ?? processSink;
   const envOf = (): MsgraphEnv => deps.env ?? getMsgraphEnv();
@@ -44,9 +49,15 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
     .command('login')
     .description('Sign in through the browser and save the token cache')
     .option('--force', 'Ask for a fresh login instead of the account picker')
-    .action(async (flags: { force?: boolean }) =>
-      runAction(false, async () => {
-        const cache = await performLogin(envOf(), { force: flags.force === true }, loginDeps());
+    .option('--json', 'Print the stable JSON shape')
+    .action(async (flags: { force?: boolean; json?: boolean }) =>
+      runAction(flags.json === true, async () => {
+        const env = envOf();
+        const cache = await performLogin(env, { force: flags.force === true }, loginDeps());
+        if (flags.json) {
+          writeJson(sink, { status: 'signed_in', account: cache.username || null, client_id: env.clientId, expires_at: new Date(cache.expires_at * 1000).toISOString() });
+          return;
+        }
         sink.writeOut(`Signed in${cache.username ? ` as ${cache.username}` : ''}.\n`);
       }, sink)
     );
@@ -54,10 +65,12 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
   auth
     .command('logout')
     .description('Remove the saved sign-in')
-    .action(async () =>
-      runAction(false, async () => {
+    .option('--json', 'Print the stable JSON shape')
+    .action(async (flags: { json?: boolean }) =>
+      runAction(flags.json === true, async () => {
         await clearTokenCache({ path: deps.login?.cachePath ?? defaultCachePath() });
-        sink.writeOut('Signed out.\n');
+        if (flags.json) writeJson(sink, { status: 'signed_out' });
+        else sink.writeOut('Signed out.\n');
       }, sink)
     );
 
@@ -74,12 +87,14 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
         // readTokenCache keeps expires_at within year 9999, so this always formats.
         const expiresAt = new Date(cache.expires_at * 1000).toISOString();
         const expired = cache.expires_at * 1000 <= Date.now();
+        // The tenant the token was issued in (`tid`); the configured authority (`common` by default) names none.
+        const tenant = text(decodeJwtPayload(cache.access_token)?.tid) ?? null;
         if (flags.json) {
-          writeJson(sink, { account: cache.username ?? null, client_id: env.clientId, tenant: env.tenant, expires_at: expiresAt, expired });
+          writeJson(sink, { account: cache.username ?? null, client_id: env.clientId, tenant, authority: env.tenant, expires_at: expiresAt, expired });
           return;
         }
         sink.writeOut(
-          `Account:   ${cache.username || '(unknown)'}\nClient ID: ${env.clientId}\nTenant:    ${env.tenant}\nExpires:   ${expiresAt}${expired ? ' (expired)' : ''}\n`
+          `Account:   ${cache.username || '(unknown)'}\nClient ID: ${env.clientId}\nTenant:    ${tenant ?? '(unknown)'} (authority: ${env.tenant})\nExpires:   ${expiresAt}${expired ? ' (expired)' : ''}\n`
         );
       }, sink)
     );
@@ -98,6 +113,10 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
           tenant: text(payload.tid),
           oid: text(payload.oid),
           deviceid: text(payload.deviceid),
+          join_type: text(payload.join_type),
+          mdm_compliance_url: text(payload.mdm_compliance_url),
+          issued_at: epochIso(payload.iat),
+          expires_at: epochIso(payload.exp),
           amr,
           scopes: grantedScopes(token) ?? [],
         };
@@ -111,6 +130,10 @@ export function registerAuthGroup(parent: Command, deps: AuthGroupDeps = {}): vo
             `Tenant:    ${claims.tenant ?? '(not present)'}`,
             `Object ID: ${claims.oid ?? '(not present)'}`,
             `Device ID: ${claims.deviceid ?? '(not present)'}`,
+            `Join type: ${claims.join_type ?? '(not present)'}`,
+            `MDM URL:   ${claims.mdm_compliance_url ?? '(not present)'}`,
+            `Issued:    ${claims.issued_at ?? '(not present)'}`,
+            `Expires:   ${claims.expires_at ?? '(not present)'}`,
             `Auth:      ${claims.amr.join(', ') || '(not present)'}`,
             `Scopes:    ${claims.scopes.join(' ') || '(not present)'}`,
           ].join('\n') + '\n'

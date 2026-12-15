@@ -40,10 +40,12 @@ export function canPromptUser(): boolean {
 export const MSGRAPH_HEADLESS_ENV = 'CODEMIE_MSGRAPH_HEADLESS';
 
 /**
- * Whether a launch is one nobody can answer for msgraph writes: an explicit `--task`, an explicit `--silent`, or
- * CODEMIE_NO_PROMPTS=1. Unlike the four other "cannot ask" rules this one ignores the auto-silent of a non-TTY or ACP
- * launch, so interactive and ACP IDE sessions keep sending.
+ * Whether a launch is one nobody can answer for msgraph writes: an explicit `--task`, an explicit `--silent`,
+ * CODEMIE_NO_PROMPTS=1, or the agent's own print mode (`-p` / `--print` passed through, as `codemie-claude -p`).
+ * Unlike the four other "cannot ask" rules this one ignores the auto-silent of a non-TTY or ACP launch, so
+ * interactive and ACP IDE sessions keep sending.
  */
-export function isMsgraphHeadlessLaunch(options: { task?: unknown; silent?: unknown } = {}): boolean {
-  return Boolean(options.task) || Boolean(options.silent) || process.env.CODEMIE_NO_PROMPTS === '1';
+export function isMsgraphHeadlessLaunch(options: { task?: unknown; silent?: unknown } = {}, agentArgs: readonly string[] = []): boolean {
+  const printMode = agentArgs.some((arg) => arg === '-p' || arg === '--print' || arg.startsWith('--print='));
+  return Boolean(options.task) || Boolean(options.silent) || process.env.CODEMIE_NO_PROMPTS === '1' || printMode;
 }

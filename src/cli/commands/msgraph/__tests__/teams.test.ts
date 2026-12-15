@@ -267,6 +267,13 @@ describe('teams group', () => {
     expect((JSON.parse(sink.out) as { items: Array<{ id: string }> }).items.map((i) => i.id)).toEqual(['live']);
   });
 
+  it('list <team> names Group.Read.All when the token lacks it, before any request', async () => {
+    const sink = await run(['list', 'team-1'], () => ({ json: { value: [] } }), 'Chat.Read');
+    expect(process.exitCode).toBe(2);
+    expect(sink.err).toContain('Group.Read.All');
+    expect(calls).toHaveLength(0);
+  });
+
   it('read names the missing scope before any request', async () => {
     const sink = await run(['read', '19:abc@thread.v2'], () => ({ status: 200, json: { value: [] } }), 'User.Read');
     expect(process.exitCode).toBe(2);

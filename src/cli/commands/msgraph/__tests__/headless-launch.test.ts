@@ -32,6 +32,13 @@ describe('isMsgraphHeadlessLaunch', () => {
     expect(isMsgraphHeadlessLaunch({})).toBe(true);
   });
 
+  it("is true for the agent's print mode passed through (-p, --print), not for a prompt that mentions it", () => {
+    expect(isMsgraphHeadlessLaunch({}, ['--model', 'x', '-p', 'review code'])).toBe(true);
+    expect(isMsgraphHeadlessLaunch({}, ['--print'])).toBe(true);
+    expect(isMsgraphHeadlessLaunch({}, ['--print=json'])).toBe(true);
+    expect(isMsgraphHeadlessLaunch({}, ['review -p code'])).toBe(false);
+  });
+
   it('is false for a plain launch, and for CODEMIE_NO_PROMPTS other than 1', () => {
     vi.stubEnv('CODEMIE_NO_PROMPTS', '0');
     expect(isMsgraphHeadlessLaunch({})).toBe(false);

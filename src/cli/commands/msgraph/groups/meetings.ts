@@ -88,8 +88,8 @@ function notOrganiser(organizer: string | null, address: string | undefined, dom
       hint: 'Ask the organiser, or have them share the transcript.',
     });
   }
-  return new MsgraphError('graph_error', 'No meeting you organised matches this reference. If someone outside your organisation (an external organiser) hosted it, Graph does not give you its data.', {
-    hint: 'Ask the organiser to share the transcript or recap.',
+  return new MsgraphError('graph_error', 'No meeting you organised matches this reference: Graph gives a meeting\'s transcript and insights only to its organiser.', {
+    hint: 'If a colleague or someone outside your organisation hosted it, ask them to share the transcript or recap.',
   });
 }
 

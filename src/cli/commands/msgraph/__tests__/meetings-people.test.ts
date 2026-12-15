@@ -120,6 +120,13 @@ describe('meetings and people groups', () => {
       expect(await readFile(file, 'utf8')).toBe('Ann: hello\nBob: hi');
     });
 
+    it('explains that only the organiser gets the transcript when a join link matches none of your meetings', async () => {
+      const sink = await run('meetings', ['transcript', JOIN], { '/me/onlineMeetings': { json: { value: [] } } });
+      expect(process.exitCode).toBe(1);
+      expect(sink.err).toMatch(/only to its organiser/);
+      expect(sink.err).toMatch(/ask them to share/);
+    });
+
     it('names an external organiser when the meeting cannot be resolved (AC15)', async () => {
       const sink = await run('meetings', ['transcript', 'EVID'], {
         '/me/events/EVID': { json: { isOnlineMeeting: true, onlineMeeting: { joinUrl: JOIN }, organizer: { emailAddress: { name: 'Eve', address: 'eve@other.example' } } } },

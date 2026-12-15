@@ -56,6 +56,13 @@ describe('htmlToText', () => {
 });
 
 describe('quoted history', () => {
+  it("cuts at Outlook's underscore rule above a reply header in any language", () => {
+    const rule = '_'.repeat(32);
+    expect(cutQuotedHistory(`Danke.\n\n${rule}\nVon: Ann <a@x.example>\nGesendet: Montag\n\nalt`)).toBe('Danke.');
+    expect(cutQuotedHistory(`Дякую.\n\n${rule}\nВід: Ann <a@x.example>\nНадіслано: понеділок\n\nстаре`)).toBe('Дякую.');
+    expect(cutQuotedHistory(`Merci.\n\n${rule}\nDe : Ann\nEnvoyé : lundi`)).toBe('Merci.');
+    expect(cutQuotedHistory(`Sign below\n${rule}\nthanks`)).toBe(`Sign below\n${rule}\nthanks`);
+  });
   it('cuts at > lines', () => {
     expect(cutQuotedHistory('Thanks, done.\n\n> old text\n> more')).toBe('Thanks, done.');
   });

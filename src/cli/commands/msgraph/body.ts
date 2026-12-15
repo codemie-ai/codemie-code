@@ -127,12 +127,15 @@ const ORIGINAL_MARKER = /^\s*-{2,}\s*Original Message\s*-{2,}\s*$/i;
 const FROM_LINE = /^\s*From:\s/i;
 const SENT_LINE = /^\s*(Sent|Date):\s/i;
 const SEPARATOR_LINE = /^\s*_{5,}\s*$/;
+/** A reply header line in any language Outlook writes it in: `From:`, `Von:`, `De :`, `Від:`. */
+const HEADER_LINE = /^\s*\p{L}[\p{L} .-]{0,24}\s?:\s/u;
 
 function startsQuote(lines: string[], i: number): boolean {
   const line = lines[i];
   if (/^\s*>/.test(line) || ORIGINAL_MARKER.test(line) || WROTE_LINE.test(line)) return true;
   if (/^\s*On\s/i.test(line) && i + 1 < lines.length && /wrote:\s*$/i.test(lines[i + 1]) && !/wrote:/i.test(line)) return true;
-  if (SEPARATOR_LINE.test(line)) return i + 1 < lines.length && FROM_LINE.test(lines[i + 1]);
+  // Outlook's underscore rule above a localized header block is the language-independent marker of a reply.
+  if (SEPARATOR_LINE.test(line)) return i + 1 < lines.length && HEADER_LINE.test(lines[i + 1]);
   if (FROM_LINE.test(line)) return lines.slice(i + 1, i + 5).some((l) => SENT_LINE.test(l));
   return false;
 }

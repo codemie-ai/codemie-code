@@ -69,13 +69,33 @@ describe('auth and me groups', () => {
   it('auth status --json has a stable shape', async () => {
     writeCache();
     const { sink } = await run(['auth', 'status', '--json']);
-    expect(Object.keys(JSON.parse(sink.out))).toEqual(['account', 'client_id', 'tenant', 'expires_at', 'expired']);
+    const doc = JSON.parse(sink.out) as Record<string, unknown>;
+    expect(Object.keys(doc)).toEqual(['account', 'client_id', 'tenant', 'authority', 'expires_at', 'expired']);
+    // The tenant the token was issued in, next to the configured authority.
+    expect(doc).toMatchObject({ tenant: 'tenant-1', authority: 'contoso.example' });
   });
 
   it('auth claims prints upn, tenant, oid, deviceid, amr and scopes', async () => {
     writeCache();
     const { sink } = await run(['auth', 'claims', '--json']);
-    expect(JSON.parse(sink.out)).toEqual({ upn: 'a@b.example', tenant: 'tenant-1', oid: 'oid-1', deviceid: null, amr: ['pwd', 'mfa'], scopes: ['User.Read', 'Mail.Read'] });
+    expect(JSON.parse(sink.out)).toEqual({
+      upn: 'a@b.example',
+      tenant: 'tenant-1',
+      oid: 'oid-1',
+      deviceid: null,
+      join_type: null,
+      mdm_compliance_url: null,
+      issued_at: null,
+      expires_at: null,
+      amr: ['pwd', 'mfa'],
+      scopes: ['User.Read', 'Mail.Read'],
+    });
+  });
+
+  it('auth logout --json reports the result as JSON', async () => {
+    writeCache();
+    const { sink } = await run(['auth', 'logout', '--json']);
+    expect(JSON.parse(sink.out)).toEqual({ status: 'signed_out' });
   });
 
   it('auth logout removes the cache', async () => {

@@ -116,8 +116,11 @@ function inviteOf(raw: RawMail): string | null {
   return /eventMessage/i.test(type) ? 'invite' : null;
 }
 
-/** `full` and `loaded` are per call: a list has neither bodies nor headers, so `text` and `auth` are null there. */
-function shapeMail(raw: RawMail, full: boolean): Shaped {
+/**
+ * `full` and `loaded` are per call: a list has neither bodies nor headers, so `text` and `auth` are null there. A read
+ * asks for the headers (`withHeaders`), so a message that has none gets the verdict `none`, not null.
+ */
+function shapeMail(raw: RawMail, full: boolean, withHeaders = false): Shaped {
   const loaded = raw.body !== undefined;
   return {
     id: raw.id ?? null,
@@ -130,7 +133,7 @@ function shapeMail(raw: RawMail, full: boolean): Shaped {
     text: loaded ? newText(raw.body, full) : null,
     files: raw.attachments ? raw.attachments.map((a) => ({ name: a.name ?? null, size: a.size ?? null })) : raw.hasAttachments ? null : [],
     invite: inviteOf(raw),
-    auth: raw.internetMessageHeaders ? authVerdict(raw.internetMessageHeaders) : null,
+    auth: withHeaders || raw.internetMessageHeaders ? authVerdict(raw.internetMessageHeaders) : null,
     url: raw.webLink ?? null,
   };
 }
@@ -221,7 +224,7 @@ function addRead(mail: Command, deps: MailGroupDeps, sink: OutputSink): void {
           TEXT_BODY
         );
         if (!raw.thread) {
-          const shaped = shapeMail(message, full);
+          const shaped = shapeMail(message, full, true);
           if (raw.json) writeJson(sink, pickFields(shaped, fields));
           else sink.writeOut(`${mailText(shaped)}\n`);
           return;
@@ -231,7 +234,7 @@ function addRead(mail: Command, deps: MailGroupDeps, sink: OutputSink): void {
         const query = { $filter: `conversationId eq '${odataString(message.conversationId)}'`, $top: '100', $select: READ_SELECT };
         const result = await rt.client.page<RawMail>(buildTarget(rt.env, '/me/messages', query), { limit: THREAD_CAP, headers: TEXT_BODY });
         const ordered = [...result.items].sort((a, b) => Date.parse(a.receivedDateTime ?? '') - Date.parse(b.receivedDateTime ?? ''));
-        const shaped = ordered.map((m) => shapeMail(m, full));
+        const shaped = ordered.map((m) => shapeMail(m, full, true));
         if (raw.json) writeJson(sink, { items: shaped.map((m) => pickFields(m, fields)), ...(result.more ? { truncated: true } : {}) });
         else sink.writeOut(`${shaped.map(mailText).join('\n\n----\n\n')}\n`);
       }, sink)

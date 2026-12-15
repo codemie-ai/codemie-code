@@ -26,7 +26,7 @@ export interface TokenCache {
 
 export type CacheLookup =
   | { ok: true; cache: TokenCache }
-  | { ok: false; reason: 'absent' | 'unreadable' | 'partial' | 'client_mismatch' };
+  | { ok: false; reason: 'absent' | 'unreadable' | 'partial' | 'client_mismatch' | 'tenant_mismatch' };
 
 export interface CacheFileOptions {
   /** Cache file; the default is `~/.ms_graph_token_cache.json`. */

@@ -235,7 +235,8 @@ function addList(teams: Command, deps: TeamsGroupDeps, sink: OutputSink): void {
         const command = team === undefined ? 'teams list' : 'teams list channels';
         const flags = resolveListFlags(command, raw);
         const rt = createRuntime(deps);
-        await authorise(rt, []);
+        // Channels of a team are read with Group.Read.All, so a token without it exits 2 naming the scope.
+        await authorise(rt, team !== undefined ? GROUP_READ : []);
         if (team !== undefined) {
           const first = (): URL => buildTarget(rt.env, `/teams/${encodeSegment(team)}/channels`, { $select: 'id,displayName,description' });
           const result = await rt.client.page<RawTeam>(resolveListTarget(rt.env, command, flags.page, first), { limit: flags.limit });

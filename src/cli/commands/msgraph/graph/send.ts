@@ -86,9 +86,15 @@ export const OUTCOME_UNKNOWN_HINT = 'Check Sent Items, the chat or the calendar 
 
 class DeadlineHit extends Error {}
 
-function retryAfterMs(header: string | null, tryIndex: number): number {
-  const seconds = header !== null && /^\d+$/.test(header.trim()) ? Number.parseInt(header.trim(), 10) : undefined;
-  if (seconds !== undefined) return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+/** The wait `Retry-After` asks for, as delay seconds or an HTTP date, capped at 60 s; a default backoff without one. */
+export function retryAfterMs(header: string | null, tryIndex: number, nowMs: number = Date.now()): number {
+  const value = header?.trim() ?? '';
+  if (/^\d+$/.test(value)) return Math.min(Number.parseInt(value, 10) * 1000, MAX_RETRY_AFTER_MS);
+  // Only the HTTP-date form (IMF-fixdate): Date.parse alone would read "1.5" as a date in 2001.
+  const at = HTTP_DATE.test(value) ? Date.parse(value) : Number.NaN;
+  if (Number.isFinite(at)) return Math.min(Math.max(at - nowMs, 0), MAX_RETRY_AFTER_MS);
   return DEFAULT_WAITS_MS[Math.min(tryIndex, DEFAULT_WAITS_MS.length - 1)];
 }
 
@@ -234,6 +240,8 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
         throw invalidInput('The upload URL is not a URL.');
       }
       if (parsed.protocol !== 'https:' && parsed.origin !== env.graphOrigin) throw invalidInput('The upload URL must be https.');
+      // Under the fake-Graph switch every request stays on the fake server, upload sessions included.
+      if (!env.loginAllowed && parsed.origin !== env.graphOrigin) throw invalidInput('Under CODEMIE_MSGRAPH_TEST_GRAPH an upload URL must point at the fake server.');
       target = parsed.href;
     } else {
       target = (request.url as URL).href;
@@ -273,7 +281,7 @@ export function createGraphClient(env: MsgraphEnv, tokens: TokenSource, deps: Gr
       tries += 1;
       const retryable = status === 429 || (status === 503 && !isWrite && !preauthorised);
       if (retryable && tries < MAX_TRIES) {
-        await waitBeforeRetry(retryAfterMs(response.headers.get('retry-after'), tries - 1), status);
+        await waitBeforeRetry(retryAfterMs(response.headers.get('retry-after'), tries - 1, now()), status);
         continue;
       }
       if (isWrite && status >= 500) throw unknownOutcome(`Graph answered ${status}`, status);

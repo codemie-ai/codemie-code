@@ -283,6 +283,41 @@ describe('msgraph sign-in', () => {
       await expect(createTokenProvider(quiet, deps).getToken()).rejects.toMatchObject({ code: 'not_signed_in' });
     });
 
+    it('reports a cache of another client as not_signed_in, without opening the browser over it (AC5)', async () => {
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, client_id: 'other-client', expires_at: NOW_S + 3000 }));
+      browserApproving('c');
+      tokenAndMe(makeJwt({}));
+      await expect(createTokenProvider(env, deps).getToken()).rejects.toMatchObject({ code: 'not_signed_in' });
+      expect(deps.openBrowser).not.toHaveBeenCalled();
+    });
+
+    it('refuses a token of another tenant when CODEMIE_MSGRAPH_TENANT is a tenant id', async () => {
+      const tenantId = '11111111-2222-3333-4444-555555555555';
+      const pinned = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TENANT: tenantId }, false);
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, access_token: makeJwt({ tid: 'aaaaaaaa-0000-0000-0000-000000000000' }), expires_at: NOW_S + 3000 }));
+      await expect(createTokenProvider(pinned, deps).getToken()).rejects.toMatchObject({ code: 'not_signed_in', message: expect.stringMatching(/another tenant/) });
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, access_token: makeJwt({ tid: tenantId.toUpperCase() }), expires_at: NOW_S + 3000 }));
+      expect(await createTokenProvider(pinned, deps).getToken()).toBe(makeJwt({ tid: tenantId.toUpperCase() }));
+    });
+
+    it('never hands a real Microsoft Graph token to a fake-Graph server', async () => {
+      const fake = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TEST_GRAPH: 'http://127.0.0.1:9' }, false);
+      const real = makeJwt({ aud: '00000003-0000-0000-c000-000000000000' });
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, access_token: real, expires_at: NOW_S + 3000 }));
+      await expect(createTokenProvider(fake, deps).getToken()).rejects.toMatchObject({ code: 'invalid_input' });
+      const fixture = makeJwt({ aud: 'fake-graph' });
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, access_token: fixture, expires_at: NOW_S + 3000 }));
+      expect(await createTokenProvider(fake, deps).getToken()).toBe(fixture);
+    });
+
+    it('scrubs a secret from a refused token answer even where the message is shortened', async () => {
+      await writeFile(cachePath, JSON.stringify({ ...legacyExpired, refresh_token: 'RT-SECRET-VALUE' }));
+      const quiet = resolveMsgraphEnv({}, false);
+      fetchMock.mockResolvedValue(jsonResponse(400, { error: 'invalid_grant RT-SECRET-VALUE', error_description: `${'x'.repeat(190)}RT-SECRET-VALUE` }));
+      const error = (await createTokenProvider(quiet, deps).getToken().catch((e: unknown) => e)) as MsgraphError;
+      expect(error.message).not.toMatch(/RT-SECRET|SECRET-VALUE/);
+    });
+
     it('opens the browser login when no token is valid and a prompt is possible', async () => {
       browserApproving('c');
       tokenAndMe(makeJwt({ scp: 'Mail.Read' }));

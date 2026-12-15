@@ -68,6 +68,23 @@ function lifetimeSeconds(tokens: TokenResponse): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 86_400 ? Math.floor(value) : 3600;
 }
 
+const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A tenant id in CODEMIE_MSGRAPH_TENANT must be the token's `tid`; `common`, `organizations` or a domain cannot be compared. */
+function tenantMatches(tenant: string, accessToken: string): boolean {
+  if (!TENANT_ID.test(tenant)) return true;
+  const tid = decodeJwtPayload(accessToken)?.tid;
+  return typeof tid !== 'string' || tid.toLowerCase() === tenant.toLowerCase();
+}
+
+const GRAPH_AUDIENCES = new Set(['00000003-0000-0000-c000-000000000000', 'https://graph.microsoft.com', 'https://graph.microsoft.com/']);
+
+/** Whether a token was issued for the real Microsoft Graph (its audience), as opposed to a test fixture's token. */
+function isGraphIssuedToken(accessToken: string): boolean {
+  const aud = decodeJwtPayload(accessToken)?.aud;
+  return typeof aud === 'string' && GRAPH_AUDIENCES.has(aud.toLowerCase());
+}
+
 /** POST a token request. `secrets` (an authorization or refresh token) are scrubbed from any message built from the answer. */
 async function postToken(
   env: MsgraphEnv,
@@ -96,11 +113,10 @@ async function postToken(
     // Not JSON: handled below as a failed exchange.
   }
   if (!response.ok || typeof parsed.access_token !== 'string' || !parsed.access_token) {
-    let detail = sanitize(parsed.error_description ?? '');
-    for (const secret of secrets) if (secret) detail = detail.split(secret).join('[redacted]');
-    throw notSignedIn(
-      `Token request failed: ${sanitize(parsed.error ?? `HTTP ${response.status}`)}${detail ? ` (${detail})` : ''}`
-    );
+    // Secrets are scrubbed before `sanitize` shortens the text: a cut through a secret would no longer match it.
+    const redact = (text: string): string => secrets.reduce((out, secret) => (secret ? out.split(secret).join('[redacted]') : out), text);
+    const detail = sanitize(redact(String(parsed.error_description ?? '')));
+    throw notSignedIn(`Token request failed: ${sanitize(redact(String(parsed.error ?? `HTTP ${response.status}`)))}${detail ? ` (${detail})` : ''}`);
   }
   return parsed;
 }
@@ -190,6 +206,9 @@ export async function performLogin(env: MsgraphEnv, options: LoginOptions = {}, 
       username: await lookupUsername(env, accessToken, deps),
       client_id: env.clientId,
     };
+    const previous = await readTokenCache(env.clientId, { path: deps.cachePath ?? defaultCachePath(), retryDelayMs: deps.retryDelayMs });
+    // The file is shared with msgraph.js: say so when this sign-in replaces one of another client id.
+    if (!previous.ok && previous.reason === 'client_mismatch') log('Replacing the saved sign-in of another Microsoft client id.');
     await writeTokenCache(cache, { path: deps.cachePath });
     return cache;
   } finally {
@@ -221,6 +240,8 @@ function signedOutError(lookup: CacheLookup): MsgraphError {
   switch (lookup.reason) {
     case 'client_mismatch':
       return notSignedIn('The saved sign-in belongs to a different Microsoft client id.');
+    case 'tenant_mismatch':
+      return notSignedIn('The saved sign-in belongs to another tenant than CODEMIE_MSGRAPH_TENANT.');
     case 'absent':
       return notSignedIn('Not signed in to Microsoft Graph.');
     default:
@@ -234,10 +255,20 @@ function signedOutError(lookup: CacheLookup): MsgraphError {
  * fake-Graph switch it only reads the cache: no refresh, no login host.
  */
 export function createTokenProvider(env: MsgraphEnv, deps: LoginDeps = {}): TokenProvider {
-  const read = (): Promise<CacheLookup> =>
-    deps.readCache
-      ? deps.readCache(env.clientId)
-      : readTokenCache(env.clientId, { path: deps.cachePath ?? defaultCachePath(), retryDelayMs: deps.retryDelayMs });
+  const read = async (): Promise<CacheLookup> => {
+    const lookup = deps.readCache
+      ? await deps.readCache(env.clientId)
+      : await readTokenCache(env.clientId, { path: deps.cachePath ?? defaultCachePath(), retryDelayMs: deps.retryDelayMs });
+    if (lookup.ok && !tenantMatches(env.tenant, lookup.cache.access_token)) return { ok: false, reason: 'tenant_mismatch' };
+    // Under the fake-Graph switch a real Microsoft token must never reach the local fixture.
+    if (lookup.ok && !env.loginAllowed && isGraphIssuedToken(lookup.cache.access_token)) {
+      throw invalidInput(
+        'The saved sign-in is a real Microsoft token, which is never sent to a CODEMIE_MSGRAPH_TEST_GRAPH server.',
+        'Run fake-Graph checks with HOME pointing at a test token cache.'
+      );
+    }
+    return lookup;
+  };
   const margin = env.loginAllowed ? REFRESH_MARGIN_S : 0;
   let lastToken: string | undefined;
   // Parallel requests (search) share one refresh or sign-in, so a rotating refresh token is redeemed once.
@@ -266,7 +297,10 @@ export function createTokenProvider(env: MsgraphEnv, deps: LoginDeps = {}): Toke
       }
     }
 
-    if (env.canPrompt && env.loginAllowed) return remember((await performLogin(env, {}, deps)).access_token);
+    // A cache that was read but rejected (another client or tenant, damaged) is reported, not replaced behind the
+    // user's back: `auth login` replaces it on purpose (AC5). Only no sign-in, or one that expired, opens the browser.
+    const promptable = lookup.ok || lookup.reason === 'absent';
+    if (promptable && env.canPrompt && env.loginAllowed) return remember((await performLogin(env, {}, deps)).access_token);
     throw signedOutError(lookup);
   };
 

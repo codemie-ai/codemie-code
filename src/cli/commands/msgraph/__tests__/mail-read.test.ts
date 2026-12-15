@@ -88,6 +88,12 @@ describe('mail read group', () => {
     expect(calls.some((c) => c.includes('conversationId'))).toBe(true);
   });
 
+  it('gives a read message without internet headers the verdict none, not null', async () => {
+    const bare = { ...message('m4', '2026-12-04T09:00:00Z', 'Internal note'), internetMessageHeaders: undefined };
+    const sink = await run(['read', 'm4', '--json', '--fields', 'id,auth'], { '/me/messages/m4': bare });
+    expect(JSON.parse(sink.out)).toEqual({ id: 'm4', auth: 'none' });
+  });
+
   it('shapes from and to as {name,email} objects (CR-011)', async () => {
     const sink = await run(['read', 'm2', '--json', '--fields', 'from,to'], thread);
     const doc = JSON.parse(sink.out) as { from: unknown; to: unknown[] };

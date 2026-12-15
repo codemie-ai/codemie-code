@@ -84,6 +84,16 @@ describe('search and graph groups', () => {
     expect(JSON.stringify(doc)).not.toContain('@odata');
   });
 
+  it('says when a kind has more hits than --limit returned, in text and in JSON', async () => {
+    const more = { value: [{ hitsContainers: [{ moreResultsAvailable: true, hits: [{ hitId: 'm1', resource: { subject: 'Plan' } }] }] }] };
+    const text = await run(['search', 'plan', '--in', 'mail', '--limit', '1'], () => ({ json: more }));
+    expect(text.out).toMatch(/more mail results/);
+    const json = await run(['search', 'plan', '--in', 'mail', '--limit', '1', '--json'], () => ({ json: more }));
+    expect(JSON.parse(json.out)).toMatchObject({ more: ['mail'] });
+    const all = await run(['search', 'plan', '--in', 'mail', '--json'], () => ({ json: hits({ subject: 'Plan' }) }));
+    expect(JSON.parse(all.out)).not.toHaveProperty('more');
+  });
+
   it('puts --from and --days into the KQL of the query', async () => {
     await run(['search', 'plan', '--in', 'mail', '--from', 'bo@x.com', '--days', '7'], () => ({ json: { value: [] } }));
     const q = calls[0].body?.requests?.[0].query.queryString ?? '';

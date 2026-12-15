@@ -128,7 +128,10 @@ export interface WriteGateOptions<R extends Record<string, unknown>> {
   yes: boolean;
   /** `send` (default): dry run unless `--yes`, refused when headless. `draft`: exempt from both, performed at once. */
   kind?: 'send' | 'draft';
-  /** Throws `invalid_input` before any request or output. Runs first, with or without `--yes`. */
+  /**
+   * The checks of the write itself (sign-in, write scopes). A dry run skips them: a preview needs no send permission.
+   * A draft runs them first; a send runs them after the headless refusal, so an unattended run always exits 3.
+   */
   validate?: () => void | Promise<void>;
   /** The `would` object of the dry run (recipients/target, subject, text, attachments). */
   would: () => Record<string, unknown> | Promise<Record<string, unknown>>;
@@ -142,7 +145,6 @@ export type WriteOutcome<R> = { sent: false } | { sent: true; result: R };
 /** The one gate of every write. Prints `{sent:false, would, next}` or `{sent:true, …result}` and returns the outcome. */
 export async function runWrite<R extends Record<string, unknown>>(options: WriteGateOptions<R>): Promise<WriteOutcome<R>> {
   const sink = options.sink ?? processSink;
-  await options.validate?.();
   if (options.kind !== 'draft') {
     if (!options.yes) {
       writeJson(sink, { sent: false, would: await options.would(), next: DRY_RUN_NEXT });
@@ -154,6 +156,7 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
       });
     }
   }
+  await options.validate?.();
   const result = await options.perform();
   writeJson(sink, { sent: true, ...result });
   return { sent: true, result };

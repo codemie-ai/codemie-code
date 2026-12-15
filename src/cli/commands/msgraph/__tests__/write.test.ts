@@ -54,25 +54,31 @@ describe('dry run (AC16)', () => {
     expect(JSON.parse(out.join(''))).toEqual({ sent: true, id: 'm1' });
   });
 
-  it('validates before anything else, with or without --yes', async () => {
+  it('a dry run needs no write permission: the write checks run only with --yes, before the write', async () => {
     const perform = vi.fn(async () => ({}));
-    const would = vi.fn(() => ({}));
-    const validate = (): void => {
-      throw new MsgraphError('invalid_input', 'bad');
-    };
-    for (const yes of [false, true]) {
-      expect((await failure(runWrite({ env, sink, yes, validate, would, perform }))).exitCode).toBe(1);
-    }
+    const would = vi.fn(() => ({ to: ['a@b.example'] }));
+    const validate = vi.fn((): void => {
+      throw new MsgraphError('scope_not_granted', 'Mail.Send is missing');
+    });
+    await runWrite({ env, sink, yes: false, validate, would, perform });
+    expect(validate).not.toHaveBeenCalled();
+    expect(JSON.parse(out.join(''))).toMatchObject({ sent: false, would: { to: ['a@b.example'] } });
+
+    out.length = 0;
+    expect((await failure(runWrite({ env, sink, yes: true, validate, would, perform }))).code).toBe('scope_not_granted');
     expect(perform).not.toHaveBeenCalled();
-    expect(would).not.toHaveBeenCalled();
     expect(out).toEqual([]);
   });
 });
 
 describe('headless (AC30)', () => {
-  it('refuses --yes with exit 3 write_refused and sends nothing', async () => {
+  it('refuses --yes with exit 3 write_refused and sends nothing, before any sign-in or scope check', async () => {
     const perform = vi.fn(async () => ({}));
-    const error = await failure(runWrite({ env: headlessEnv, sink, yes: true, would: () => ({}), perform }));
+    const validate = vi.fn(async () => {
+      throw new MsgraphError('not_signed_in', 'no token');
+    });
+    const error = await failure(runWrite({ env: headlessEnv, sink, yes: true, validate, would: () => ({}), perform }));
+    expect(validate).not.toHaveBeenCalled();
     expect(error.code).toBe('write_refused');
     expect(error.exitCode).toBe(3);
     expect(error.hint).toMatch(/draft/);

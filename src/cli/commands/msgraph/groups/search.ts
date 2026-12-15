@@ -133,12 +133,14 @@ function parseKinds(raw: string | undefined): Kind[] {
 }
 
 interface SearchResponse {
-  value?: Array<{ hitsContainers?: Array<{ hits?: Array<{ hitId?: string; summary?: string; resource?: RawResource }> }> }>;
+  value?: Array<{ hitsContainers?: Array<{ moreResultsAvailable?: boolean; hits?: Array<{ hitId?: string; summary?: string; resource?: RawResource }> }> }>;
 }
 
 interface KindHits {
   kind: Kind;
   hits: RawHit[];
+  /** Graph has more hits of this kind than `--limit` returned. */
+  more: boolean;
 }
 
 interface SearchInput {
@@ -175,8 +177,9 @@ async function searchKind(rt: Runtime, kind: Kind, input: SearchInput): Promise<
       body: { kind: 'json', value: { requests: [{ entityTypes: [spec.entity], query: { queryString: kqlFor(spec, input.query, input.from, input.days) }, from: 0, size: input.size }] } },
       isRead: true,
     });
-    const hits = ((response.data as SearchResponse | undefined)?.value ?? []).flatMap((v) => v.hitsContainers ?? []).flatMap((c) => c.hits ?? []);
-    return { kind, hits: hits.map((h) => ({ ...h, kind })) };
+    const containers = ((response.data as SearchResponse | undefined)?.value ?? []).flatMap((v) => v.hitsContainers ?? []);
+    const hits = containers.flatMap((c) => c.hits ?? []);
+    return { kind, hits: hits.map((h) => ({ ...h, kind })), more: containers.some((c) => c.moreResultsAvailable === true) };
   } catch (error) {
     if (!(error instanceof MsgraphError)) throw error;
     return { kind, code: error.code, message: error.message };
@@ -217,13 +220,20 @@ async function runSearch(query: string, raw: SearchRaw, deps: SearchGroupDeps, s
     .flatMap((r) => r.hits)
     .map((h) => shaper.shape(h));
   errors.sort((a, b) => order(a.kind) - order(b.kind));
+  const cut = results.filter((r) => r.more).map((r) => r.kind);
 
   if (raw.json) {
-    writeJson(sink, { query, results: items.map((i) => pickFields(i, flags.fields)), errors: errors.map((e) => ({ kind: e.kind, message: e.message })) });
+    writeJson(sink, {
+      query,
+      results: items.map((i) => pickFields(i, flags.fields)),
+      errors: errors.map((e) => ({ kind: e.kind, message: e.message })),
+      ...(cut.length > 0 ? { more: cut } : {}),
+    });
     return;
   }
   for (const item of items) sink.writeOut(`${shaper.line(item)}\n`);
   if (items.length === 0) sink.writeOut('No results.\n');
+  if (cut.length > 0) sink.writeOut(`(more ${cut.join(', ')} results — use --limit, up to 50 per kind)\n`);
   for (const e of errors) sink.writeErr(`${formatErrorLine(new MsgraphError(e.code === 'scope_not_granted' ? 'scope_not_granted' : 'graph_error', `${e.kind}: ${e.message}`))}\n`);
 }
 
