@@ -9,8 +9,11 @@
  * the command name, never a folder name):
  *  - it is namespaced (`plugin:command`) or an MCP prompt (`mcp__server__prompt`);
  *  - it is one of the bundled commands below;
- *  - a command or skill file of that name exists in the project (the hook's `cwd` or a parent) or in `~/.claude`;
+ *  - a command or skill file of that name exists in the project (the hook's `cwd` or a parent) or in the user's
+ *    Claude Code folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`);
  *  - `UserPromptExpansion` has already expanded a command of that name on this machine (`recordKnownCommand`).
+ *    A plugin command typed without its prefix expands as `plugin:command`, so the part after the last `:` is
+ *    learned: plugin folders are not scanned.
  */
 
 import { mkdir, stat, writeFile } from 'node:fs/promises';
@@ -24,6 +27,8 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 /**
  * Only a seed: Claude Code adds bundled commands over time. The maintenance-free source is the set of names
  * `UserPromptExpansion` has seen expand on this machine, so a command missing here loses its name at most once.
+ * A path whose first part is one of these words (`/run is full`) is counted as that command: only the generic
+ * word is sent, never a client or project name, which is why the list holds only Claude Code's own commands.
  */
 const BUNDLED_COMMANDS: ReadonlySet<string> = new Set([
   'simplify', 'review', 'security-review', 'init', 'code-review', 'loop', 'batch', 'verify', 'debug',
@@ -37,26 +42,37 @@ function learnedPath(name: string): string {
   return getCodemiePath('analytics', 'state', 'known-commands', name);
 }
 
-/** The lower-cased name a learned file may carry, or undefined when it is not a plain unnamespaced command name. */
+/**
+ * The lower-cased name a learned file may carry: the name itself, or the part after the last `:` of a
+ * namespaced one; undefined for an MCP prompt or anything that is not a command name.
+ */
 function learnableName(name: unknown): string | undefined {
   if (typeof name !== 'string' || name.length > MAX_NAME_LENGTH || !COMMAND_TOKEN_RE.test(name)) {
     return undefined;
   }
   const lower = name.toLowerCase();
-  return lower.includes(':') || lower.startsWith('mcp__') ? undefined : lower;
+  if (lower.startsWith('mcp__')) {
+    return undefined;
+  }
+  const short = lower.slice(lower.lastIndexOf(':') + 1);
+  return COMMAND_TOKEN_RE.test(short) && !short.startsWith('mcp__') ? short : undefined;
 }
 
-async function exists(path: string): Promise<boolean> {
+async function isFile(path: string): Promise<boolean> {
   try {
-    await stat(path);
-    return true;
+    return (await stat(path)).isFile();
   } catch {
     return false;
   }
 }
 
+function userClaudeDir(): string {
+  const configured = process.env.CLAUDE_CONFIG_DIR;
+  return typeof configured === 'string' && configured !== '' ? resolve(configured) : join(homedir(), '.claude');
+}
+
 async function hasCommandOrSkillFile(claudeDir: string, name: string): Promise<boolean> {
-  return (await exists(join(claudeDir, 'commands', `${name}.md`))) || (await exists(join(claudeDir, 'skills', name, 'SKILL.md')));
+  return (await isFile(join(claudeDir, 'commands', `${name}.md`))) || (await isFile(join(claudeDir, 'skills', name, 'SKILL.md')));
 }
 
 async function foundOnDisk(name: string, cwd: string | undefined): Promise<boolean> {
@@ -68,10 +84,10 @@ async function foundOnDisk(name: string, cwd: string | undefined): Promise<boole
     const parent = dirname(dir);
     dir = parent === dir ? undefined : parent;
   }
-  return hasCommandOrSkillFile(join(homedir(), '.claude'), name);
+  return hasCommandOrSkillFile(userClaudeDir(), name);
 }
 
-/** Remembers that Claude Code expanded a command of this name. Never throws; a name that is not a plain command name is ignored. */
+/** Remembers that Claude Code expanded a command of this name (its short form when namespaced). Never throws. */
 export async function recordKnownCommand(name: unknown): Promise<void> {
   const learnable = learnableName(name);
   if (learnable === undefined) {
@@ -95,7 +111,7 @@ export async function isKnownCommand(name: string, cwd: string | undefined): Pro
     return true;
   }
   try {
-    return (await exists(learnedPath(lower))) || (await foundOnDisk(name, cwd));
+    return (await isFile(learnedPath(lower))) || (await foundOnDisk(name, cwd));
   } catch (error) {
     logger.debug('[claude-code-otlp] could not look up a command', ...sanitizeLogArgs({ error: String(error) }));
     return false;

@@ -1957,6 +1957,19 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       expect(submitEvents()[0]['command_name']).toBe('team-flow');
     });
 
+    it('learns a plugin skill typed without its prefix from its namespaced expansion', async () => {
+      await run(submit('/plug-skill now'));
+      expect(submitEvents()[0]['command_name']).toBe('');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(expansion('demo-plugin:plug-skill'));
+      expect(forwardedEvents()[0]['skill_name']).toBe('demo-plugin:plug-skill');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(submit('/plug-skill now'));
+      expect(submitEvents()[0]['command_name']).toBe('plug-skill');
+    });
+
     it('learns the name of an mcp_prompt expansion without forwarding it as a skill dispatch', async () => {
       await run(expansion('some-mcp-prompt', 'mcp_prompt'));
       expect(forwardedEvents()).toEqual([]);

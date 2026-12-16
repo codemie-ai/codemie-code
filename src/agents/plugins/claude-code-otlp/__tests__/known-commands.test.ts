@@ -22,10 +22,12 @@ beforeEach(() => {
   realUserProfile = process.env.USERPROFILE;
   process.env.HOME = fakeHome;
   process.env.USERPROFILE = fakeHome;
+  delete process.env.CLAUDE_CONFIG_DIR;
 });
 
 afterEach(async () => {
   delete process.env.CODEMIE_HOME;
+  delete process.env.CLAUDE_CONFIG_DIR;
   if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
   if (realUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = realUserProfile;
   await logger.close();
@@ -89,6 +91,30 @@ describe('isKnownCommand', () => {
     expect(await isKnownCommand('ship-it', '')).toBe(true);
   });
 
+  it('looks in CLAUDE_CONFIG_DIR instead of ~/.claude when it is set', async () => {
+    const configDir = join(fakeHome, 'claude-config');
+    mkdirSync(join(configDir, 'skills', 'cfg-skill'), { recursive: true });
+    writeFileSync(join(configDir, 'skills', 'cfg-skill', 'SKILL.md'), 'x');
+
+    expect(await isKnownCommand('cfg-skill', project)).toBe(false);
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    expect(await isKnownCommand('cfg-skill', project)).toBe(true);
+  });
+
+  it('does not count a directory where the command or skill file belongs', async () => {
+    mkdirSync(join(project, '.claude', 'commands', 'review-pr.md'), { recursive: true });
+    mkdirSync(join(project, '.claude', 'skills', 'my-skill', 'SKILL.md'), { recursive: true });
+
+    expect(await isKnownCommand('review-pr', project)).toBe(false);
+    expect(await isKnownCommand('my-skill', project)).toBe(false);
+  });
+
+  it('does not count a directory in place of a learned file', async () => {
+    mkdirSync(join(learnedDir(), 'team-flow'), { recursive: true });
+
+    expect(await isKnownCommand('team-flow', project)).toBe(false);
+  });
+
   it('fails closed on a working directory that does not exist', async () => {
     expect(await isKnownCommand('review-pr', join(project, 'missing'))).toBe(false);
   });
@@ -122,7 +148,16 @@ describe('recordKnownCommand', () => {
     expect(statSync(join(learnedDir(), 'team-flow')).size).toBe(0);
   });
 
-  it.each([undefined, null, 42, '', '../escape', '..', 'a/b', 'a\\b', '.hidden', 'sdlc-factory:x', 'mcp__s__p', 'x'.repeat(101)])(
+  it('learns the short form of a namespaced plugin command, which is typed without its prefix', async () => {
+    expect(await isKnownCommand('plug-skill', project)).toBe(false);
+
+    await recordKnownCommand('demo-plugin:Plug-Skill');
+
+    expect(readdirSync(learnedDir())).toEqual(['plug-skill']);
+    expect(await isKnownCommand('plug-skill', project)).toBe(true);
+  });
+
+  it.each([undefined, null, 42, '', '../escape', '..', 'a/b', 'a\\b', '.hidden', 'plugin:', 'mcp__s__p', 'x:mcp__s__p', 'x'.repeat(101)])(
     'writes nothing for %j',
     async (name) => {
       await recordKnownCommand(name);
