@@ -1940,7 +1940,12 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       expect(submitEvents()[0]['command_name']).toBe('ship-it');
     });
 
-    it('keeps the name of a namespaced command and of an MCP prompt with no expansion at all', async () => {
+    it('keeps the name of an installed plugin command and of an MCP prompt with no expansion at all', async () => {
+      mkdirSync(join(fakeHome, '.claude', 'plugins'), { recursive: true });
+      writeFileSync(
+        join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'),
+        JSON.stringify({ version: 2, plugins: { 'sdlc-factory@sdlc-factory': [{ scope: 'user' }] } })
+      );
       await run(submit('/sdlc-factory:sdlc-light task'));
       await run(submit('/mcp__server__prompt args'));
 
@@ -1956,6 +1961,15 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       await run(submit('/team-flow go'));
       expect(submitEvents()[0]['command_name']).toBe('team-flow');
     });
+
+    it.each(['/acme-bank.internal:8443 is down', '/10.0.0.1:8080 hangs'])(
+      'gives an empty command_name to the host or address %j',
+      async (text) => {
+        await run(submit(text));
+
+        expect(submitEvents()[0]['command_name']).toBe('');
+      }
+    );
 
     it('learns a plugin skill typed without its prefix from its namespaced expansion', async () => {
       await run(submit('/plug-skill now'));

@@ -41,12 +41,58 @@ describe('isKnownCommand', () => {
     expect(await isKnownCommand(name, project)).toBe(false);
   });
 
-  it.each(['sdlc-factory:sdlc-standard', 'plugin:cmd', 'mcp__server__prompt', 'MCP__Server__Prompt'])(
-    'counts the namespaced or MCP name %j without looking anywhere',
+  const installPlugins = (claudeDir: string, keys: string[]): void => {
+    mkdirSync(join(claudeDir, 'plugins'), { recursive: true });
+    writeFileSync(
+      join(claudeDir, 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ version: 2, plugins: Object.fromEntries(keys.map((key) => [key, [{ scope: 'user' }]])) })
+    );
+  };
+
+  it.each(['mcp__server__prompt', 'MCP__Server__Prompt'])('counts the MCP prompt %j without looking anywhere', async (name) => {
+    expect(await isKnownCommand(name, undefined)).toBe(true);
+  });
+
+  it('counts a namespaced command of an installed plugin, whatever the marketplace', async () => {
+    installPlugins(join(fakeHome, '.claude'), ['sdlc-factory@sdlc-factory', 'superpowers@claude-plugins-official']);
+
+    expect(await isKnownCommand('sdlc-factory:sdlc-standard', undefined)).toBe(true);
+    expect(await isKnownCommand('Superpowers:brainstorming', project)).toBe(true);
+    expect(await isKnownCommand('other-plugin:cmd', project)).toBe(false);
+  });
+
+  it('reads the installed plugins from CLAUDE_CONFIG_DIR when it is set', async () => {
+    const configDir = join(fakeHome, 'claude-config');
+    installPlugins(configDir, ['team-plugin@team']);
+
+    expect(await isKnownCommand('team-plugin:deploy', project)).toBe(false);
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    expect(await isKnownCommand('team-plugin:deploy', project)).toBe(true);
+  });
+
+  it.each(['acme-bank.internal:8443', '10.0.0.1:8080', 'localhost:3000', 'acme-bank:prod', 'db:5432:main', 'plugin:'])(
+    'does not count %j, a host, an address or a pair no installed or seen plugin owns',
     async (name) => {
-      expect(await isKnownCommand(name, undefined)).toBe(true);
+      installPlugins(join(fakeHome, '.claude'), ['sdlc-factory@sdlc-factory']);
+
+      expect(await isKnownCommand(name, project)).toBe(false);
     }
   );
+
+  it('does not count a host whose first part names an installed plugin but has a dotted or numeric part', async () => {
+    installPlugins(join(fakeHome, '.claude'), ['acme@internal']);
+
+    expect(await isKnownCommand('acme:8443', project)).toBe(false);
+    expect(await isKnownCommand('acme.internal:8443', project)).toBe(false);
+    expect(await isKnownCommand('acme:deploy', project)).toBe(true);
+  });
+
+  it('fails closed on an unreadable installed plugins file', async () => {
+    mkdirSync(join(fakeHome, '.claude', 'plugins'), { recursive: true });
+    writeFileSync(join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'), '{ not json');
+
+    expect(await isKnownCommand('sdlc-factory:sdlc-standard', project)).toBe(false);
+  });
 
   it.each(['simplify', 'Simplify', 'security-review', 'init'])('counts the bundled name %j, whatever its case', async (name) => {
     expect(await isKnownCommand(name, project)).toBe(true);
@@ -155,6 +201,16 @@ describe('recordKnownCommand', () => {
 
     expect(readdirSync(learnedDir())).toEqual(['plug-skill']);
     expect(await isKnownCommand('plug-skill', project)).toBe(true);
+  });
+
+  it('learns the plugin of a namespaced expansion, so its other commands count too', async () => {
+    expect(await isKnownCommand('local-plugin:cmd', project)).toBe(false);
+
+    await recordKnownCommand('local-plugin:other');
+
+    expect(readdirSync(join(codemieHome, 'analytics', 'state', 'known-plugins'))).toEqual(['local-plugin']);
+    expect(await isKnownCommand('local-plugin:cmd', project)).toBe(true);
+    expect(await isKnownCommand('local-plugin.internal:8443', project)).toBe(false);
   });
 
   it.each([undefined, null, 42, '', '../escape', '..', 'a/b', 'a\\b', '.hidden', 'plugin:', 'mcp__s__p', 'x:mcp__s__p', 'x'.repeat(101)])(
