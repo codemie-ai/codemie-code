@@ -10,10 +10,22 @@ import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
 
 const appendSpoolMock = vi.fn(async (_sessionId: string, _stream: string, _data: string) => {});
-const readStatusMock = vi.fn(async (_sessionId: string): Promise<{ reduction?: true } | null> => null);
-// Native intake goes through appendNativeTelemetry: a reduced session's protobuf is dropped, anything else is spooled.
-const appendNativeTelemetryMock = async (sessionId: string, stream: string, data: string): Promise<'stored' | 'dropped'> => {
-  if (!stream.endsWith('Json') && (await readStatusMock(sessionId))?.reduction) return 'dropped';
+type FakeStatus = { reduction?: true; projectScanned?: true } | null;
+/** A session whose hooks were scanned and none stamped reduction: its native data is stored as it is. */
+const DECIDED_OFF: FakeStatus = { projectScanned: true };
+const readStatusMock = vi.fn(async (_sessionId: string): Promise<FakeStatus> => DECIDED_OFF);
+/** Set to answer `over-cap`, as the real function does for a session that holds too much. */
+const capped = vi.hoisted(() => ({ on: false }));
+// Native intake goes through appendNativeTelemetry, answering as the real one does by the session's decision: a reduced
+// session's protobuf is `dropped`, a session with no decision yet is `held` (and nothing reaches a stream file), a held
+// piece over the cap is `over-cap`; anything else is spooled and `stored`.
+const appendNativeTelemetryMock = async (sessionId: string, stream: string, data: string): Promise<'stored' | 'held' | 'dropped' | 'over-cap'> => {
+  const status = await readStatusMock(sessionId);
+  if (status?.reduction) {
+    if (!stream.endsWith('Json')) return 'dropped';
+  } else if (!status?.projectScanned) {
+    return capped.on ? 'over-cap' : 'held';
+  }
   await appendSpoolMock(sessionId, stream, data);
   return 'stored';
 };
@@ -304,7 +316,8 @@ describe('OtlpPlugin — POST /v1/analytics/otlp/v1/{signal} (application/json)'
 
     beforeEach(async () => {
       readStatusMock.mockReset();
-      readStatusMock.mockResolvedValue(null);
+      readStatusMock.mockResolvedValue(DECIDED_OFF);
+      capped.on = false;
       (await import('../otlp-spool/protobuf-drop.js')).resetProtobufDropLog();
     });
 
@@ -329,13 +342,43 @@ describe('OtlpPlugin — POST /v1/analytics/otlp/v1/{signal} (application/json)'
     });
 
     it('still spools protobuf for a session that is not reduced', async () => {
-      readStatusMock.mockResolvedValue({});
+      readStatusMock.mockResolvedValue(DECIDED_OFF);
 
       const res = await post(protobufContext());
 
       expect(res.statusCode).toBe(200);
       expect(appendSpoolMock).toHaveBeenCalledTimes(1);
       expect(dropWarnings()).toHaveLength(0);
+    });
+
+    it('a held piece (decision not bound yet) is spooled nowhere and does not announce a protobuf drop', async () => {
+      readStatusMock.mockResolvedValue(null);
+
+      const res = await post(protobufContext());
+
+      expect(res.statusCode).toBe(200);
+      expect(appendSpoolMock).not.toHaveBeenCalled();
+      expect(dropWarnings()).toHaveLength(0);
+    });
+
+    it('a piece dropped at the hold cap (over-cap) does not announce a protobuf drop either', async () => {
+      readStatusMock.mockResolvedValue(null);
+      capped.on = true;
+
+      const res = await post(protobufContext());
+
+      expect(res.statusCode).toBe(200);
+      expect(appendSpoolMock).not.toHaveBeenCalled();
+      expect(dropWarnings()).toHaveLength(0);
+    });
+
+    it('only a drop for a reduced session announces it', async () => {
+      readStatusMock.mockResolvedValue({ reduction: true });
+
+      await post(protobufContext());
+
+      expect(appendSpoolMock).not.toHaveBeenCalled();
+      expect(dropWarnings()).toHaveLength(1);
     });
   });
 });
