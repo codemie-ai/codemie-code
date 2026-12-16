@@ -62,8 +62,8 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'price_meta',
     'usage',
     // Session summary: timestamps, model names, and name lists/maps of tools, skills, agents and commands
-    // (a kept container keeps scalars and identifier-like strings and keys only; any other key becomes `REDACTED:<FIELD>`
-    // with its count summed). `title`, `compactions` and
+    // (a kept container keeps scalars and identifier-like strings and keys only; any other key becomes the parent's
+    // `REDACTED:<FIELD>`, and entries that land on one key are merged). `title`, `compactions` and
     // `branch_counts` stay redacted; `branch_dominant` is cut like `git_branch`.
     'started_at',
     'ended_at',
@@ -87,6 +87,8 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'git_branch',
     'branch_dominant',
   ]),
+  // Names the model writes into a tool call (the Skill and Agent tools' input): free text there must not leave as a name.
+  identifier: new Set<string>(['skill_name', 'subagent_type', 'agent_type']),
 };
 
 /** The branch fields the keep-list keeps on the promise that they were already cut to their ticket keys. */

@@ -11,6 +11,8 @@ import { autoPromptMarker, resolveCommandFields } from './prompt-grammar.js';
 
 export interface KeepList {
   readonly keep: ReadonlySet<string>;
+  /** Kept string fields the model writes (a name taken from tool input): sent only when identifier-like, else replaced. */
+  readonly identifier?: ReadonlySet<string>;
   readonly nested?: Readonly<Record<string, KeepList>>;
 }
 
@@ -197,6 +199,9 @@ function reduceValue(key: string, value: unknown, keepList: KeepList, field: str
   if (nested && isPlainObject(value)) {
     return reduceRecord(value, nested);
   }
+  if (keepList.identifier?.has(key) && typeof value === 'string') {
+    return value === '' || NESTED_IDENTIFIER_RE.test(value) ? value : placeholder(field);
+  }
   if (keepList.keep.has(key)) {
     return reduceKept(field, value);
   }
@@ -211,9 +216,11 @@ function reduceValue(key: string, value: unknown, keepList: KeepList, field: str
 export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
 
 /**
- * A kept key keeps its string verbatim. A container (array/object) under a kept key keeps scalars and
- * identifier-like strings and keys only; any other nested string or key is replaced (a key becomes
- * `REDACTED:<FIELD>` and colliding keys are summed), so free text cannot ride along.
+ * A kept key keeps its string verbatim, except a field on the keep-list's `identifier` set. A container
+ * (array/object) under a kept key keeps scalars and identifier-like strings and keys only; any other
+ * nested string or key is replaced. A replaced key becomes `REDACTED:<FIELD>` (the parent field, never
+ * the key's text; `REDACTED:KEY` at the top level of a record). Entries that land on one key are
+ * merged: numbers summed, objects merged, arrays concatenated, otherwise the first value stays.
  */
 function reduceKept(key: string, value: unknown): unknown {
   if (typeof value === 'string') {
