@@ -1,6 +1,6 @@
 # Proxy and Analytics Commands
 
-How the `codemie proxy` and `codemie analytics` commands fit together, which one to reach for, and what changed from the old forms. For the full option reference see [Commands](COMMANDS.md); for report details see [Analytics Report](ANALYTICS-REPORT.md) and [Analytics Sync](ANALYTICS-SYNC.md).
+How the `codemie proxy` and `codemie analytics` commands fit together, which one to reach for, and what changed from the old forms. For the full option reference see [Commands](COMMANDS.md); for report details see [Analytics Report](ANALYTICS-REPORT.md) and [Analytics Sync](ANALYTICS-SYNC.md). For scripts, `codemie analytics health --json` prints one versioned result: [Analytics Health](ANALYTICS-HEALTH.md).
 
 ## The command groups
 

@@ -4,7 +4,7 @@
  * the session lines.
  */
 import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
-import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
+import { backgroundCollection, collectionMode } from '@/cli/commands/shared/analytics-collection/resolve.js';
 import type { AnalyticsCollection } from '@/cli/commands/shared/analytics-collection/types.js';
 import { analyticsProjectSections, printAnalyticsProjectSections } from '../analytics-project-report.js';
 import { projectSessionLines, renderSessionLines } from '../session-lines.js';
@@ -12,10 +12,14 @@ import { errorText, guarded, type Sections } from './sections.js';
 
 export type LocalDoctor = Required<Pick<AnalyticsCollection, 'doctorSections' | 'sessionLines'>>;
 
-/** The machine's collection when it has its own doctor rows and session lines; else none. */
+/** Whether the machine's collection runs in the `local` mode of the one mode table (`collectionMode`). */
+const isLocalMode = (collection: AnalyticsCollection): boolean => collectionMode(collection.kind, null) === 'local';
+
+/** The machine's collection in the `local` mode, with its own doctor rows and session lines; else none. */
 export async function localDoctorOf(): Promise<LocalDoctor | null> {
-  const { doctorSections, sessionLines } = await backgroundCollection();
-  return doctorSections && sessionLines ? { doctorSections, sessionLines } : null;
+  const collection = await backgroundCollection();
+  const { doctorSections, sessionLines } = collection;
+  return isLocalMode(collection) && doctorSections && sessionLines ? { doctorSections, sessionLines } : null;
 }
 
 /**
@@ -81,7 +85,8 @@ export async function printLocalFindings(indent: string): Promise<boolean> {
  * `false`, nothing printed, on any other.
  */
 export async function printLocalSections(sections: Sections, indent: string): Promise<boolean> {
-  if (!(await backgroundCollection()).doctorSections) return false;
+  const collection = await backgroundCollection();
+  if (!isLocalMode(collection) || !collection.doctorSections) return false;
   printAnalyticsProjectSections(sections, indent, 'local');
   return true;
 }
