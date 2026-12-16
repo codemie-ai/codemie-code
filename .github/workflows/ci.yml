@@ -139,9 +139,10 @@ jobs:
           name: dist
           path: dist/
 
-      # 4 workers on the 4-vCPU runner (the default is 3): much of the unit suite waits on timers and child processes
+      # The default worker count: with 4 workers the tests' summed time grew by a third on Windows
+      # (process spawns and file I/O cost more there), unlike on Ubuntu.
       - name: Run unit tests
-        run: npx vitest run --project unit --maxWorkers=4
+        run: npx vitest run --project unit
 
       - name: Run integration tests
         run: npx vitest run --project cli
