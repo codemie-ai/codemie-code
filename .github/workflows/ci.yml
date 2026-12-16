@@ -67,17 +67,12 @@ jobs:
           path: dist/
           retention-days: 1
 
-  # Test jobs run in parallel, reuse build artifacts. Each OS splits the test files into
-  # 3 shards (vitest --shard); the "Test (<OS>)" job after them is the one status check per OS.
+  # Test jobs run in parallel, reuse build artifacts
   test-ubuntu:
-    name: Test (Ubuntu ${{ matrix.shard }}/3)
+    name: Test (Ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [build]
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     permissions:
       contents: read
 
@@ -109,20 +104,16 @@ jobs:
 
       # 4 workers on the 4-vCPU runner (the default is 3): much of the unit suite waits on timers and child processes
       - name: Run unit tests
-        run: npx vitest run --project unit --shard=${{ matrix.shard }}/3 --maxWorkers=4
+        run: npx vitest run --project unit --maxWorkers=4
 
       - name: Run integration tests
-        run: npx vitest run --project cli --shard=${{ matrix.shard }}/3
+        run: npx vitest run --project cli
 
   test-windows:
-    name: Test (Windows ${{ matrix.shard }}/3)
+    name: Test (Windows)
     runs-on: windows-latest
     timeout-minutes: 30
     needs: [build]
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     permissions:
       contents: read
 
@@ -150,28 +141,7 @@ jobs:
 
       # 4 workers on the 4-vCPU runner (the default is 3): much of the unit suite waits on timers and child processes
       - name: Run unit tests
-        run: npx vitest run --project unit --shard=${{ matrix.shard }}/3 --maxWorkers=4
+        run: npx vitest run --project unit --maxWorkers=4
 
       - name: Run integration tests
-        run: npx vitest run --project cli --shard=${{ matrix.shard }}/3
-
-  # One status check per OS over its shards, under the job names the shards replaced
-  test-ubuntu-result:
-    name: Test (Ubuntu)
-    runs-on: ubuntu-latest
-    needs: [test-ubuntu]
-    if: always()
-    permissions: {}
-    steps:
-      - name: Check the shards' result
-        run: '[ "${{ needs.test-ubuntu.result }}" = "success" ] || { echo "Ubuntu test shards: ${{ needs.test-ubuntu.result }}"; exit 1; }'
-
-  test-windows-result:
-    name: Test (Windows)
-    runs-on: ubuntu-latest
-    needs: [test-windows]
-    if: always()
-    permissions: {}
-    steps:
-      - name: Check the shards' result
-        run: '[ "${{ needs.test-windows.result }}" = "success" ] || { echo "Windows test shards: ${{ needs.test-windows.result }}"; exit 1; }'
+        run: npx vitest run --project cli
