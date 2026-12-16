@@ -1,4 +1,5 @@
 import { appendFile, mkdir, stat } from 'node:fs/promises';
+import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { OTEL_STREAMS, OTEL_JSON_STREAMS, SPOOL_STREAMS, spoolRoot, streamFile, type SpoolStream } from './spool-paths.js';
@@ -265,7 +266,10 @@ interface AppendSpoolOptions {
   carriedSince?: number;
   /** Skip the append if this check, evaluated under the session lock, returns true. */
   skipIf?: () => Promise<boolean>;
-  /** Hooks only: a hook of this batch stamped `analytics_reduction: true`; bound to the session beside its project. */
+  /**
+   * Hooks only: a hook of this batch stamped `analytics_reduction: true`; bound to the session beside its project, or,
+   * when the append names no project (local mode, EPMCDME-19108), bound alone with `reductionScanned`.
+   */
   reduced?: boolean;
 }
 
@@ -340,6 +344,30 @@ export async function appendSpool(
       return;
     }
 
+    if (stream === 'hooks') {
+      // Every hooks append that names no project (EPMCDME-19108): local mode, and daemon-side producers such as the
+      // Copilot usage enrichment. No project is bound, but the reduction decision is, in the same critical section and
+      // with the status written before the bytes, as above.
+      const status = (await readStatus(sessionId)) ?? createStatus();
+      // A hooks file left by a daemon that did not bind the decision here: its stamps are read once. A file that cannot
+      // be read does not fail the append; it stays unscanned, so a later append (or the folder move) reads it again.
+      let scanned = true;
+      if (!status.reductionScanned && exists) {
+        try {
+          if (await readHookReduction(sessionId)) status.reduction = true;
+        } catch (err) {
+          scanned = false;
+          logger.debug('[otlp-spool] hooks file not scanned for the reduction stamp', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+        }
+      }
+      if (reduced) status.reduction = true;
+      if (scanned) status.reductionScanned = true;
+      if (recreated) status.cursors.hooks = 0;
+      await writeStatus(sessionId, status);
+      await appendFile(path, data, { mode: 0o600 });
+      return;
+    }
+
     await appendFile(path, data, { mode: 0o600 });
 
     const status = await readStatus(sessionId);
@@ -376,12 +404,27 @@ export async function appendSpool(
 async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
   if (status.reduction) return { reduction: 'on' };
   if (status.projectScanned || status.reductionSettled) return {};
+  const decision = await holdOrSettleReductionLocked(sessionId, status, now);
+  return decision === 'off' ? {} : { reduction: decision };
+}
+
+/**
+ * The bounded hold of a session whose reduction decision is still unbound, shared by the forwarder's snapshots and the
+ * analytics folder move (EPMCDME-19108). The first call records `unboundSince` and answers `unbound`; past
+ * `heldRetentionMs()` the decision is settled fail-closed (see `reductionFieldLocked`), persisted as `reductionSettled`
+ * and answered `on` or `off`. Caller holds the session lock and has already found no bound decision.
+ */
+export async function holdOrSettleReductionLocked(
+  sessionId: string,
+  status: SessionStatus,
+  now: number = Date.now()
+): Promise<'on' | 'off' | 'unbound'> {
   if (status.unboundSince === undefined) {
     status.unboundSince = now;
     await writeStatus(sessionId, status);
-    return { reduction: 'unbound' };
+    return 'unbound';
   }
-  if (now - status.unboundSince < heldRetentionMs()) return { reduction: 'unbound' };
+  if (now - status.unboundSince < heldRetentionMs()) return 'unbound';
 
   const optedIn = await readOptedInProjects();
   const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
@@ -390,7 +433,7 @@ async function reductionFieldLocked(sessionId: string, status: SessionStatus, no
   delete status.unboundSince;
   await writeStatus(sessionId, status);
   logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
-  return reduce ? { reduction: 'on' } : {};
+  return reduce ? 'on' : 'off';
 }
 
 export interface PendingBytes {
