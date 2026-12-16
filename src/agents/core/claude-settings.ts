@@ -259,11 +259,74 @@ export async function readManagedPlists(
   return Promise.all(files.map((file) => readManagedPlist(run, exists, { file, timeoutMs: options.timeoutMs })));
 }
 
+/** Top-level plist keys that say how to read the policy and are no policy themselves. */
+const PLIST_META_KEYS = new Set(['managedSourcesBehavior', 'wslInheritsWindowsSettings']);
+
+/** The OTLP exporter variables Claude Code takes from one managed source only. */
+const EXPORTER_FAMILY_PREFIXES = ['OTEL_EXPORTER_OTLP_', 'ANT_OTEL_EXPORTER_OTLP_'];
+const EXPORTER_FAMILY_NAMES = new Set([
+  'OTEL_LOG_RAW_API_BODIES',
+  'OTEL_LOG_USER_PROMPTS',
+  'OTEL_LOG_ASSISTANT_RESPONSES',
+  'OTEL_LOG_TOOL_CONTENT',
+  'OTEL_LOG_TOOL_DETAILS',
+  'OTEL_LOG_MANAGED_SETTINGS',
+  'OTEL_LOGS_EXPORTER',
+  'ENABLE_BETA_TRACING_DETAILED',
+  'BETA_TRACING_ENDPOINT',
+  'ANT_OTEL_LOGS_EXPORTER',
+]);
+
+interface ManagedSource {
+  env: Record<string, string>;
+  otelHeadersHelper: unknown;
+}
+
+/** The `env` of managed sources given highest first: a per-name union, the exporter family from one source. */
+function composeManagedEnv(sources: ManagedSource[]): Record<string, string> {
+  const composed: Record<string, string> = {};
+  /** Upper-case name → the value of the source that owns it. */
+  const owner = new Map<string, string>();
+  let familyLocked = false;
+  sources.forEach((source, index) => {
+    const hasHelper = typeof source.otelHeadersHelper === 'string' && source.otelHeadersHelper.trim() !== '';
+    const ownedHere = new Set<string>();
+    let setsFamily = false;
+    for (const [name, value] of Object.entries(source.env)) {
+      const key = name.toUpperCase();
+      if (EXPORTER_FAMILY_NAMES.has(key) || EXPORTER_FAMILY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        if (value.trim() === '') continue;
+        setsFamily = true;
+        if (familyLocked || (index > 0 && hasHelper)) continue;
+      }
+      const ownerValue = owner.get(key);
+      if (ownerValue === undefined) {
+        owner.set(key, value);
+        ownedHere.add(key);
+        composed[name] = value;
+      } else if (ownedHere.has(key)) {
+        // Another spelling of a name this source owns keeps its own value.
+        composed[name] = value;
+      } else if (!(name in composed)) {
+        // A lower source's spelling of an owned name is kept, with the owner's value.
+        composed[name] = ownerValue;
+      }
+    }
+    if (setsFamily || hasHelper) familyLocked = true;
+  });
+  return composed;
+}
+
 /**
- * The `env` of Claude Code's whole managed tier, merged as Claude Code merges it, lowest precedence first: the
- * managed settings file, the `managed-settings.d` drop-ins in name order, then on macOS the device-level and the
- * per-user managed plist. A source that is absent, malformed or unreadable contributes nothing; never rejects. The
- * server-managed settings and the Windows registry policy are not read.
+ * The `env` of Claude Code's managed tier, composed as Claude Code 2.1.281 composes it from two sources, highest
+ * first. The plist source (macOS only) is one plist, the first that reads — the per-user managed plist, else the
+ * device-level one — and only when it holds a policy key. The file source is the managed settings file merged with
+ * the `managed-settings.d` drop-ins in name order, a later one winning. `env` is a union across the sources by
+ * upper-case name, the higher source owning the value of a name it sets. The OTLP exporter variables come from one
+ * source only: once a source sets one of them, or an `otelHeadersHelper`, the lower source's ones are dropped, and a
+ * lower source with an `otelHeadersHelper` of its own contributes none. A source that is absent, malformed or
+ * unreadable contributes nothing; never rejects. The server-managed settings and the Windows registry policy are not
+ * read.
  */
 export async function readManagedSettingsEnv(
   platform: NodeJS.Platform = process.platform,
@@ -274,5 +337,12 @@ export async function readManagedSettingsEnv(
     readManagedDropIns(platform),
     platform === 'darwin' ? readManagedPlists(run) : [],
   ]);
-  return settingsEnv([...files, ...dropIns, ...[...plists].reverse()]);
+  const fileLayers = [...files, ...dropIns];
+  const fileSettings: Record<string, unknown> = Object.assign({}, ...fileLayers.map((layer) => (layer.state === 'ok' ? layer.parsed : {})));
+  const firstRead = plists.find((layer) => layer.state === 'ok');
+  const plist = Object.keys(firstRead?.parsed ?? {}).some((key) => !PLIST_META_KEYS.has(key)) ? firstRead : undefined;
+  return composeManagedEnv([
+    ...(plist ? [{ env: settingsEnv([plist]), otelHeadersHelper: plist.parsed?.otelHeadersHelper }] : []),
+    { env: settingsEnv(fileLayers), otelHeadersHelper: fileSettings.otelHeadersHelper },
+  ]);
 }

@@ -161,26 +161,172 @@ describe('readManagedSettingsEnv', () => {
     });
   });
 
-  it('darwin: the device plist wins over the drop-ins, the per-user plist over the device plist; lower names survive', async () => {
-    const dir = dropInDir('darwin');
-    files({
-      [managedFile('darwin')]: json({ env: { ONLY_MANAGED: 'm', D: 'managed' } }),
-      [join(dir, '10-a.json')]: json({ env: { D: 'drop-in', ONLY_DROP: 'd', U: 'drop-in' } }),
-    });
-    dirs({ [dir]: ['10-a.json'] });
+  it('darwin: a per-user plist with a policy key is the only plist; the device plist counts for nothing, also for names only it sets', async () => {
     existing([userPlist, devicePlist]);
     const run = plutil({
-      [devicePlist]: json({ env: { D: 'device', U: 'device', ONLY_DEVICE: 'v' } }),
+      [devicePlist]: json({ env: { U: 'device', ONLY_DEVICE: 'v' } }),
       [userPlist]: json({ env: { U: 'user' } }),
     });
 
-    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({
-      ONLY_MANAGED: 'm',
-      ONLY_DROP: 'd',
-      D: 'device',
-      U: 'user',
-      ONLY_DEVICE: 'v',
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ U: 'user' });
+  });
+
+  it.each([
+    ['absent', [devicePlist], {}],
+    ['failing in plutil', [userPlist, devicePlist], { [userPlist]: 1 }],
+  ])('darwin: a per-user plist %s leaves the device plist as the plist source', async (_label, paths, answers) => {
+    existing(paths);
+    const run = plutil({ ...answers, [devicePlist]: json({ env: { DEVICE: 'v' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ DEVICE: 'v' });
+  });
+
+  it('darwin: a per-user plist that reads and holds no policy key leaves no plist source; the device plist is not used', async () => {
+    existing([userPlist, devicePlist]);
+    files({ [managedFile('darwin')]: json({ env: { MANAGED: 'm' } }) });
+    const run = plutil({
+      [userPlist]: json({ managedSourcesBehavior: 'first-wins' }),
+      [devicePlist]: json({ env: { DEVICE: 'v' } }),
     });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ MANAGED: 'm' });
+  });
+
+  it('the plist source over the file source: a shared name is the plist one, a name only the file sets survives', async () => {
+    const dir = dropInDir('darwin');
+    files({
+      [managedFile('darwin')]: json({ env: { SHARED: 'managed', OTEL_METRICS_EXPORTER: 'otlp' } }),
+      [join(dir, '10-a.json')]: json({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318' } }),
+    });
+    dirs({ [dir]: ['10-a.json'] });
+    existing([devicePlist]);
+    const run = plutil({ [devicePlist]: json({ env: { CLAUDE_CODE_ENABLE_TELEMETRY: '1', SHARED: 'plist' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({
+      CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+      SHARED: 'plist',
+      OTEL_METRICS_EXPORTER: 'otlp',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318',
+    });
+  });
+
+  it('a plist exporter name locks the family: every file exporter name is dropped, other names survive', async () => {
+    files({
+      [managedFile('darwin')]: json({
+        env: { CLAUDE_CODE_ENABLE_TELEMETRY: '1', OTEL_LOGS_EXPORTER: 'otlp', OTEL_EXPORTER_OTLP_HEADERS: 'x=y' },
+      }),
+    });
+    existing([userPlist]);
+    const run = plutil({ [userPlist]: json({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://a:4318' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://a:4318',
+      CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    });
+  });
+
+  it('a blank plist exporter value locks nothing: the file exporter names survive', async () => {
+    files({ [managedFile('darwin')]: json({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318', OTEL_LOGS_EXPORTER: 'otlp' } }) });
+    existing([userPlist]);
+    const run = plutil({ [userPlist]: json({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: ' ', A: 'plist' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({
+      A: 'plist',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318',
+      OTEL_LOGS_EXPORTER: 'otlp',
+    });
+  });
+
+  it('a plist otelHeadersHelper with no exporter name locks the family: the file exporter names are dropped', async () => {
+    files({ [managedFile('darwin')]: json({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318', B: 'file' } }) });
+    existing([userPlist]);
+    const run = plutil({ [userPlist]: json({ otelHeadersHelper: '/bin/headers', env: { A: 'plist' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ A: 'plist', B: 'file' });
+  });
+
+  it('a file otelHeadersHelper below a plist source drops the file exporter names', async () => {
+    files({
+      [managedFile('darwin')]: json({
+        otelHeadersHelper: '/bin/headers',
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318', B: 'file' },
+      }),
+    });
+    existing([userPlist]);
+    const run = plutil({ [userPlist]: json({ env: { A: 'plist' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ A: 'plist', B: 'file' });
+  });
+
+  it('a file otelHeadersHelper with no plist source keeps the file exporter names', async () => {
+    files({
+      [managedFile('darwin')]: json({
+        otelHeadersHelper: '/bin/headers',
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318', B: 'file' },
+      }),
+    });
+
+    await expect(readManagedSettingsEnv('darwin', plutil({}))).resolves.toEqual({
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c:4318',
+      B: 'file',
+    });
+  });
+
+  it("names differing only in case across the sources: the lower source's spelling is kept with the higher source's value", async () => {
+    files({ [managedFile('darwin')]: json({ env: { Foo: 'file', otel_exporter_otlp_endpoint: 'http://c:4318' } }) });
+    existing([userPlist]);
+    const run = plutil({ [userPlist]: json({ env: { FOO: 'plist', OTEL_EXPORTER_OTLP_ENDPOINT: 'http://a:4318' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({
+      FOO: 'plist',
+      Foo: 'plist',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://a:4318',
+    });
+  });
+
+  it('names differing only in case inside the file source: each spelling keeps its own value', async () => {
+    const dir = dropInDir('linux');
+    files({
+      [managedFile('linux')]: json({ env: { otel_metrics_exporter: 'none' } }),
+      [join(dir, '10-a.json')]: json({ env: { OTEL_METRICS_EXPORTER: 'otlp' } }),
+    });
+    dirs({ [dir]: ['10-a.json'] });
+
+    await expect(readManagedSettingsEnv('linux', plutil({}))).resolves.toEqual({
+      otel_metrics_exporter: 'none',
+      OTEL_METRICS_EXPORTER: 'otlp',
+    });
+  });
+
+  it('the metrics and traces exporters are outside the family: the file ones survive a plist exporter name', async () => {
+    files({
+      [managedFile('darwin')]: json({
+        env: { OTEL_METRICS_EXPORTER: 'otlp', OTEL_TRACES_EXPORTER: 'otlp', OTEL_LOGS_EXPORTER: 'otlp' },
+      }),
+    });
+    existing([userPlist]);
+    const run = plutil({ [userPlist]: json({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://a:4318' } }) });
+
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://a:4318',
+      OTEL_METRICS_EXPORTER: 'otlp',
+      OTEL_TRACES_EXPORTER: 'otlp',
+    });
+  });
+
+  it('a malformed managed file contributes nothing and its drop-in still counts', async () => {
+    const dir = dropInDir('linux');
+    files({ [managedFile('linux')]: '{ env: ', [join(dir, '10-a.json')]: json({ env: { DROP: 'd' } }) });
+    dirs({ [dir]: ['10-a.json'] });
+
+    await expect(readManagedSettingsEnv('linux', plutil({}))).resolves.toEqual({ DROP: 'd' });
+  });
+
+  it('an unlistable drop-in directory contributes nothing and the managed file still counts', async () => {
+    files({ [managedFile('linux')]: json({ env: { MANAGED: 'm' } }) });
+    dirs({ [dropInDir('linux')]: errno('EACCES') });
+
+    await expect(readManagedSettingsEnv('linux', plutil({}))).resolves.toEqual({ MANAGED: 'm' });
   });
 
   it.each(['linux', 'win32'] as const)('%s: no plist is checked and plutil never runs', async (platform) => {
@@ -193,26 +339,13 @@ describe('readManagedSettingsEnv', () => {
     expect(access).not.toHaveBeenCalled();
   });
 
-  it('a malformed managed file and a plist whose plutil exits non-zero count for nothing; the drop-in and the other plist still count', async () => {
-    const dir = dropInDir('darwin');
-    files({
-      [managedFile('darwin')]: '{ env: ',
-      [join(dir, '10-a.json')]: json({ env: { DROP: 'd' } }),
-    });
-    dirs({ [dir]: ['10-a.json'] });
-    existing([userPlist, devicePlist]);
-    const run = plutil({ [userPlist]: 1, [devicePlist]: json({ env: { DEVICE: 'v' } }) });
-
-    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ DROP: 'd', DEVICE: 'v' });
-  });
-
-  it('an unlistable drop-in directory counts for nothing; the managed file and the plist still count', async () => {
-    files({ [managedFile('darwin')]: json({ env: { MANAGED: 'm' } }) });
+  it('a malformed managed file and an unlistable drop-in directory contribute nothing and the call resolves', async () => {
+    files({ [managedFile('darwin')]: '{ env: ' });
     dirs({ [dropInDir('darwin')]: errno('EACCES') });
     existing([userPlist]);
     const run = plutil({ [userPlist]: json({ env: { USER: 'u' } }) });
 
-    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ MANAGED: 'm', USER: 'u' });
+    await expect(readManagedSettingsEnv('darwin', run)).resolves.toEqual({ USER: 'u' });
   });
 
   it('nothing anywhere: an empty record', async () => {
