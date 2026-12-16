@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 const state = vi.hoisted(() => ({ root: '' }));
 vi.mock('../spool-paths.js', async (importOriginal) => {
@@ -25,7 +26,7 @@ vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), w
 
 const SID = 'c73ecba6-c21a-415d-b40f-cb0cdb416155';
 const API = 'https://api.example.com/code-assistant-api';
-const credentials = { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: API, email: 'a@example.com' };
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: API, email: 'a@example.com' } }, API);
 const T0 = Date.parse('2026-11-03T09:00:00.000Z');
 const NOW = T0 + 10 * 60_000;
 const at = (ms: number): string => new Date(T0 + ms).toISOString();

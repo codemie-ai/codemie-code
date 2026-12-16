@@ -18,6 +18,8 @@ export const OpenCodeAcpPluginMetadata: AgentMetadata = {
 
   // ACP-specific overrides
   name: 'opencode-acp',
+  // An editor session: OpenCode's `run` subcommand does not apply.
+  batchSubcommands: undefined,
   displayName: 'OpenCode ACP',
   description: 'OpenCode ACP mode for editor integration (Zed, JetBrains, etc.)',
 

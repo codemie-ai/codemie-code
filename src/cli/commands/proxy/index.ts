@@ -7,9 +7,10 @@ import {
   stopDaemon,
 } from './daemon-manager.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
-import { printNext, printNextSteps } from '../../related-commands.js';
-import type { ProxyStartOptions } from './start.js';
-import { resolveCollection } from '../shared/analytics-collection/resolve.js';
+import { printNext } from '../../related-commands.js';
+import { startProxy, type ProxyStartOptions } from './start.js';
+import { restartProxy } from './restart.js';
+import { backgroundCollection } from '../shared/analytics-collection/resolve.js';
 import { disconnectTargets } from './disconnect-orchestrator.js';
 import { disconnectAll } from './disconnect-all.js';
 import { resetMcpAuth, RESET_NEXT_STEPS } from './reset-mcp-auth-orchestrator.js';
@@ -17,6 +18,8 @@ import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
+import { printLocalFindings, printLocalSections } from './doctor/destination-sections.js';
+import { analyticsProjectSections, printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
 import {
   ANALYTICS_AGGREGATES,
@@ -27,6 +30,7 @@ import {
   DEFAULT_DAEMON_PORT,
   printProxyError,
   connectTargets,
+  type ConnectTargets,
 } from './connect-orchestrator.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
@@ -209,6 +213,20 @@ function aggregatesGiven(opts: AggregateOptions): AggregateId[] {
   return ANALYTICS_AGGREGATES.filter((aggregate) => opts[aggregate.option]).map((aggregate) => aggregate.id);
 }
 
+/** The connect targets the flags of a `proxy connect` ask for. */
+function connectTargetsOf(opts: UnifiedConnectOptions): ConnectTargets {
+  return {
+    claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
+    copilotChatOtlp: Boolean(opts.copilotChatOtlp),
+    copilotCliOtlp: Boolean(opts.copilotCliOtlp),
+    claudeDesktop: Boolean(opts.claudeDesktop),
+    vscode: Boolean(opts.vscode),
+    vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
+    codexDesktop: Boolean(opts.codexDesktop),
+    omp: Boolean(opts.omp),
+  };
+}
+
 export function createProxyCommand(): Command {
   const proxy = new Command('proxy');
   proxy
@@ -221,9 +239,12 @@ export function createProxyCommand(): Command {
     .description('Start the background proxy daemon')
     .option('--port <port>', `Fixed port to listen on (default: the port the clients were connected with, else ${DEFAULT_DAEMON_PORT})`)
     .option('--profile <name>', 'Profile whose credentials to use')
+    .option('--yes', 'Replace the local folder with the profile\'s project without asking')
     .action(async (opts: ProxyStartOptions) => {
       try {
-        await (await resolveCollection()).daemon.start(opts);
+        const { daemon } = await backgroundCollection();
+        if (daemon && opts.profile === undefined) await daemon.start(opts);
+        else await startProxy(opts);
         printNext('proxy start');
       } catch (error) {
         printProxyError(error, 'Failed to start proxy');
@@ -236,14 +257,13 @@ export function createProxyCommand(): Command {
     .description('Stop the background proxy daemon')
     .action(async () => {
       try {
-        const plan = (await resolveCollection()).doctor;
         const stopped = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
           const { running } = await checkStatus();
           if (running) await stopDaemon();
           return running;
         });
         console.log(stopped ? chalk.green('✓ Proxy stopped') : 'Proxy is not running.');
-        printNextSteps(plan.nextSteps('stop'));
+        printNext('proxy stop');
       } catch (error) {
         printProxyError(error, 'Failed to stop proxy');
       }
@@ -254,9 +274,12 @@ export function createProxyCommand(): Command {
     .command('restart')
     .description('Restart the background proxy daemon, preserving its identity')
     .option('--profile <name>', 'Profile whose credentials to use (default: the running daemon\'s)')
-    .action(async (opts: { profile?: string }) => {
+    .option('--yes', 'Replace the local folder with the profile\'s project without asking')
+    .action(async (opts: { profile?: string; yes?: boolean }) => {
       try {
-        await (await resolveCollection()).daemon.restart(opts);
+        const { daemon } = await backgroundCollection();
+        if (daemon && opts.profile === undefined) await daemon.restart();
+        else await restartProxy(opts);
         printNext('proxy restart');
       } catch (error) {
         printProxyError(error, 'Failed to restart proxy');
@@ -274,22 +297,24 @@ export function createProxyCommand(): Command {
       if (opts.deep) {
         deprecate(STATUS_DEEP_DEPRECATION, { json: opts.json });
       }
-      const plan = (await resolveCollection()).doctor;
       const { running, state } = await readDaemonStatus();
       if (!running || !state) {
         if (opts.json) {
           console.log(JSON.stringify({ status: 'stopped' }, null, 2));
         } else {
           console.log('Status: stopped');
+          if (!(await printLocalFindings('  '))) {
+            printAnalyticsProjectSections(await analyticsProjectSections(), '  ');
+          }
         }
-        printNextSteps(plan.nextSteps('status'), { json: opts.json });
+        printNext('proxy status', 'stopped', { json: opts.json });
         return;
       }
 
       const uptimeSec = Math.floor((Date.now() - new Date(state.startedAt).getTime()) / 1000);
       const deep = Boolean(opts.deep);
       // `--deep` keeps its old meaning during the deprecation: the composition runs the authenticated check.
-      const report = await composeProxyDoctor({ authProbe: deep, verbose: false, plan });
+      const report = await composeProxyDoctor({ authProbe: deep, verbose: false });
       const failed = (ids: string[]): boolean =>
         report.sections.some((section) => ids.includes(section.id) && section.status === 'error');
       const healthy = !failed(['daemon']) && !(deep && failed(['auth', 'upstream']));
@@ -318,9 +343,15 @@ export function createProxyCommand(): Command {
       console.log(`  URL:     ${state.url}`);
       console.log(`  Port:    ${state.port}`);
       console.log(`  API Key: ${key}`);
-      for (const line of plan.statusLines({ ...state, gatewayKey: key })) console.log(line);
-      if (state.project) {
-        console.log(`  Project: ${state.project}`);
+      console.log(`  Client keys: ${key}.<client> — written by codemie proxy connect`);
+      // The composition above already ran the findings: printed, not computed again. On a machine of the local folder
+      // its rows stand in place of the profile and project, which a local daemon has none of.
+      if (!(await printLocalSections(report.sections, '  '))) {
+        console.log(`  Profile: ${state.profile}`);
+        if (state.project) {
+          console.log(`  Project: ${state.project}`);
+        }
+        printAnalyticsProjectSections(report.sections, '  ');
       }
       console.log(`  Version: ${state.version ?? 'older CLI'}`);
       console.log(`  Uptime:  ${formatUptime(uptimeSec)}`);
@@ -355,33 +386,19 @@ export function createProxyCommand(): Command {
     )
     .option(
       '--yes',
-      `Skip the confirmation prompts (required when non-interactive; applies to ${AGGREGATE_FLAGS.join(' / ')})`,
+      `Skip the confirmation prompts (required when non-interactive; applies to ${AGGREGATE_FLAGS.join(' / ')}); replaces the local folder with the project without asking`,
     )
     .addOption(deprecatedOption(CONNECT_SILENT_DEPRECATION, '--silent', 'Same as --yes'))
     .option(
       '--include-personal-subscriptions',
-      'With --claude-otlp: also send analytics from personal Claude subscriptions, for this repository (--scope project) or any repository (--scope user). Without it, an interactive connect asks (not with --yes).',
+      'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
     )
     .action(async (opts: UnifiedConnectOptions) => {
-      try {
-        (await resolveCollection()).guardProxyCommand('connect');
-      } catch (error) {
-        printProxyError(error, 'Failed to connect proxy');
-      }
       if (opts.force) deprecate(CONNECT_FORCE_DEPRECATION);
       if (opts.silent) deprecate(CONNECT_SILENT_DEPRECATION);
       deprecateConnectorFlags(connect, CONNECT_CONNECTOR_FLAGS);
       await connectTargets({
-        targets: {
-          claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
-          copilotChatOtlp: Boolean(opts.copilotChatOtlp),
-          copilotCliOtlp: Boolean(opts.copilotCliOtlp),
-          claudeDesktop: Boolean(opts.claudeDesktop),
-          vscode: Boolean(opts.vscode),
-          vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
-          codexDesktop: Boolean(opts.codexDesktop),
-          omp: Boolean(opts.omp),
-        },
+        targets: connectTargetsOf(opts),
         profile: opts.profile,
         insiders: Boolean(opts.insiders),
         // `--force` keeps both meanings during its deprecation period.
@@ -411,7 +428,8 @@ export function createProxyCommand(): Command {
     .option('--insiders', 'Target VS Code Insiders (applies to --vscode / --vscode-claude-code)')
     .option('--codex-desktop', 'Remove the CodeMie block from ~/.codex/config.toml')
     .option('--omp', 'Remove the CodeMie model catalog extension from oh-my-pi')
-    .option('--all', 'Disconnect every connected client and analytics connector (see `codemie proxy clients`)');
+    .option('--all', 'Disconnect every connected client and analytics connector (see `codemie proxy clients`)')
+    .option('--yes', 'With --claude-otlp, remove the listed apps\' CodeMie proxy route without asking');
   addConnectorFlags(disconnect, DISCONNECT_CONNECTOR_FLAGS)
     .addOption(
       new Option(
@@ -432,12 +450,8 @@ export function createProxyCommand(): Command {
       all?: boolean;
       insiders?: boolean;
       scope?: 'user' | 'project';
+      yes?: boolean;
     }) => {
-      try {
-        (await resolveCollection()).guardProxyCommand('disconnect');
-      } catch (error) {
-        printProxyError(error, 'Failed to disconnect proxy');
-      }
       deprecateConnectorFlags(disconnect, DISCONNECT_CONNECTOR_FLAGS);
       if (opts.all) {
         if (opts.scope) {
@@ -461,6 +475,7 @@ export function createProxyCommand(): Command {
         scope: opts.scope,
         insiders: Boolean(opts.insiders),
         aggregates: aggregatesGiven(opts),
+        yes: Boolean(opts.yes),
       });
       printNext('proxy disconnect');
     });

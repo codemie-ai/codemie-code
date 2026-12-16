@@ -52,4 +52,14 @@ describe('maskAndBoundFields', () => {
 
     expect(out).toEqual({ session_id: 'abc-123', tool_use_id: 'call_1', agent_id: 'agent-0001' });
   });
+
+  it('keeps the counters of a tool whose name looks like a secret', () => {
+    const tools = {
+      Bash: { calls: 2, errors: 0 },
+      'mcp__vault__request_secret': { calls: 1, errors: 0 },
+      'mcp__x__get_api_key': { calls: 3, errors: 1 },
+    };
+
+    expect(maskAndBoundFields({ type: 'agent.session.summary', tools })['tools']).toEqual(tools);
+  });
 });

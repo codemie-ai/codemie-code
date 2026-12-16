@@ -21,7 +21,7 @@ import type { HookProcessingConfig } from '@/cli/commands/hook.js';
 import type { BaseHookEvent } from '../types.js';
 import type { DropReason, Session } from './types.js';
 import { SessionStore } from './SessionStore.js';
-import { awaitsDestination, isLegacyGatedProvider, legacyMetricsVerdict, legacyMetricsWithheld } from './legacy-metrics-gate.js';
+import { alignLegacyMetricsProject, awaitsDestination, isLegacyGatedProvider, legacyMetricsVerdict, legacyMetricsWithheld } from './legacy-metrics-gate.js';
 import { getSessionMetricsPath, getSessionPath } from './session-config.js';
 import { beginRealAttempt, budgetSpent, leaveQueue, noteOutcome } from './delivery-budget.js';
 import { latestRecordTime } from './BaseSessionAdapter.js';
@@ -169,8 +169,8 @@ async function hasCredentials(record: Session, env: NodeJS.ProcessEnv): Promise<
     logger.info(`[reconcile] Analytics auth for ${marker.baseUrl} marked invalid (${marker.reason}); its records wait for a re-login`);
     return false;
   }
-  const { endMetricCookieAuth } = await import('@/cli/commands/hook/end-metric.js');
-  return (await endMetricCookieAuth(env.CODEMIE_URL ?? '', await recordHookConfig(record, env, { deliver: true }))) !== undefined;
+  const { endMetricAuth } = await import('@/cli/commands/hook/end-metric.js');
+  return (await endMetricAuth(env.CODEMIE_URL ?? '', await recordHookConfig(record, env, { deliver: true }))) !== undefined;
 }
 
 /** This launch's env, and its credential answer looked up once per provider for the pass that holds it. */
@@ -516,7 +516,7 @@ async function listCandidates(launch: Launch, ownSessionId: string): Promise<Ses
 /** Whether a gated record's legacy metrics are withheld now while the backend's answer on the destination is awaited. Never throws. */
 async function awaitsDestinationNow(record: Session): Promise<boolean> {
   if (!isLegacyGatedProvider(record.provider) || legacyMetricsWithheld(record)) return false;
-  return awaitsDestination(await legacyMetricsVerdict(record));
+  return awaitsDestination(await legacyMetricsVerdict(await alignLegacyMetricsProject(record)));
 }
 
 /** One record of the start pass under its reconcile lock, skipped when another process holds it. */

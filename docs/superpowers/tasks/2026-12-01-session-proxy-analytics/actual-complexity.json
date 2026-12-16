@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 78,
+  "routing": "split-required",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Six subsystems in one repository carry the change: the shared agent core (BaseAgentAdapter, OtlpAgentAdapter, core types, hook credentials, collection policy, evidence stamping), four agent plugins (claude, claude-code-otlp, copilot-cli, copilot-cli-otlp), the hook and proxy CLI commands with their connectors, the shared analytics-collection resolver, the provider default hooks, and the SSO proxy's OTLP plugin with eleven spool modules. New abstractions were introduced (an analytics destination with a background / session-proxy / none source, a per-session destination record, a session-analytics notice). Base XL; bumped because several agents are affected."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No exact precedent for a session proxy that owns its analytics destination alongside the background daemon. The diff is security-sensitive: the hook process selects a stored SSO login by an env-supplied owner and must verify the login's own email before stamping identity; session ids arriving in request bodies are checked before any path is built; the destination record is claimed with an exclusive create so concurrent first posts agree; the security guide itself was amended. Delivery correctness (hold, release, replay, completeness gate, sweep) is on the critical path for billing-relevant reporting. Base L; bumped for the credential and identity handling."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "78 files changed (4279 insertions, 237 deletions), roughly 30 of them tests, across src/agents/core, src/agents/plugins, src/cli/commands, src/providers/core, src/providers/plugins/sso/proxy, the security guide and the changelog. Far above the 16+ threshold."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "CLI surface (hook, proxy analytics, resend, connect), proxy intake (OTLP intake and plugin), service logic (agent core and collection resolution), file persistence (spool segments and a new per-session destination record; no schema migration), and the external analytics API through the forwarder. The destination concept is threaded through every one of them, which is the cross-cutting XL case rather than a standard full-stack path."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "Checked against the project L example profile-provider-decoupling (23, 14 files) and the bundled XL example epmcdme-10303-integrate-new-cloud-service (27). This change is wider than the L example in scope, layers and file count and has no data migration; it lands on the XL example's total with a different shape (no new dependencies, much larger file count). No disagreement with either anchor. The 26/27 boundary was resolved upward because Component Scope and Technical Risk are both at XL or above."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL (5) to XXL (6): affects multiple agents (claude, claude-code-otlp, copilot-cli, copilot-cli-otlp) and touches core shared utilities (BaseAgentAdapter, OtlpAgentAdapter, core types); the two flags were applied as one bump, capped at 6.",
+    "Technical Risk bumped from L (4) to XL (5): security and authentication handling (stored SSO login selection and owner verification in hook-credentials, security guide amended); the two flags name the same concern and were applied as one bump."
+  ],
+  "split_recommendation": "by-dependency within the single repository, two parts: (1) the destination foundation — analytics-collection destination resolution, agent-core credential and identity stamping, proxy intake and spool handling of a session-proxy destination; (2) what uses it — agent plugin and connector wiring, hook command, CLI notices for the analytics off-switches, and delivery on proxy stop. The work is already implemented as one slice, so this describes how a comparable change should be cut in future rather than a required rework."
+}

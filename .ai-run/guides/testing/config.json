@@ -104,7 +104,16 @@
           "critical": "Critical",
           "major": "Major",
           "minor": "Minor"
+        },
+        "source_relation": {
+          "mode": "subtask",
+          "subtask_type": "Sub-Bug"
         }
+      },
+      "tracking": {
+        "enabled": true,
+        "tested_label": "stlc-factory-tested",
+        "created_label": "stlc-factory-created"
       }
     },
     "test_management": {
@@ -175,7 +184,7 @@
       "consume": {
         "local": "cd ../codemie-sdk/sdk/codemie-nodejs && npm run build && npm link && cd - && npm link codemie-sdk",
         "check": "node -e \"const p=require('path');process.exit(require('fs').realpathSync('node_modules/codemie-sdk').split(p.sep).join('/').includes('codemie-sdk/sdk/codemie-nodejs')?0:1)\"",
-        "restore": "npm unlink codemie-sdk && npm install",
+        "restore": "npm unlink --no-save codemie-sdk && npm install",
         "after_merge": "a maintainer publishes a new codemie-sdk release, then someone bumps the pinned codemie-sdk version in this repo's package.json"
       },
       "publication": {

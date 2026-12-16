@@ -6,7 +6,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { fileURLToPath } from 'url';
-import { dirname } from 'path';
+import { dirname, join } from 'path';
+import { homedir } from 'os';
 import {
   normalizePathSeparators,
   splitPath,
@@ -16,6 +17,7 @@ import {
   getDirname,
   extractRepository,
   isSamePath,
+  pathUnderHome,
 } from '../paths.js';
 
 // Test-only helper functions
@@ -387,6 +389,30 @@ describe('isSamePath', () => {
 
   it('returns false for different paths', () => {
     expect(isSamePath('/usr/local', '/opt/codemie', 'linux')).toBe(false);
+  });
+});
+
+describe('pathUnderHome', () => {
+  it('a path under the home → ~/ with / separators', () => {
+    expect(pathUnderHome(join(homedir(), '.codemie', 'logs', 'debug.log'))).toBe('~/.codemie/logs/debug.log');
+  });
+
+  it('the home itself → as it is', () => {
+    expect(pathUnderHome(homedir())).toBe(homedir());
+  });
+
+  it('a path outside the home → as it is', () => {
+    const outside = join(homedir(), '..', 'other', 'debug.log');
+    expect(pathUnderHome(outside)).toBe(outside);
+  });
+
+  it('a name under the home that begins with `..` → inside', () => {
+    expect(pathUnderHome(join(homedir(), '..codemie', 'debug.log'))).toBe('~/..codemie/debug.log');
+  });
+
+  it('a sibling directory whose name starts with the home\'s name → outside', () => {
+    const sibling = `${homedir()}-other${join('/', 'debug.log')}`;
+    expect(pathUnderHome(sibling)).toBe(sibling);
   });
 });
 

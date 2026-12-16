@@ -19,7 +19,7 @@
 
   // ---- palette ------------------------------------------------------------
   var PALETTE = ['#7C5CFC', '#2297F6', '#F5A534', '#06B6D4', '#259F4C', '#F9303C', '#C084FC', '#E879A6'];
-  var AGENT_COLORS = { claude: '#7C5CFC', 'claude-acp': '#9D7BFF', 'claude-desktop': '#B79DFF', gemini: '#F5A534', 'gemini-acp': '#F8C27A', codex: '#06B6D4', 'codemie-codex': '#06B6D4', 'codex-acp': '#38D6EC', opencode: '#259F4C', 'opencode-acp': '#5BC97E', 'codemie-code': '#2297F6', 'copilot-cli': '#6E7681', 'copilot-desktop': '#8B949E', pi: '#E879A6', omp: '#F9303C' };
+  var AGENT_COLORS = { claude: '#7C5CFC', 'claude-acp': '#9D7BFF', 'claude-desktop': '#B79DFF', gemini: '#F5A534', 'gemini-acp': '#F8C27A', agy: '#84CC16', 'agy-acp': '#B5E36B', codex: '#06B6D4', 'codemie-codex': '#06B6D4', 'codex-acp': '#38D6EC', opencode: '#259F4C', 'opencode-acp': '#5BC97E', 'codemie-code': '#2297F6', 'copilot-cli': '#6E7681', 'copilot-desktop': '#8B949E', pi: '#E879A6', omp: '#F9303C' };
   var seenAgentColor = {};
   var colorCursor = 0;
   function colorFor(agent) {
@@ -33,14 +33,16 @@
   var AGENT_LABELS = {
     claude: 'Claude Code', 'claude-acp': 'Claude Code ACP', 'claude-desktop': 'Claude Desktop',
     'codemie-code': 'CodeMie Code', codex: 'Codex CLI', 'codex-acp': 'Codex CLI ACP', 'codemie-codex': 'CodeMie Codex',
-    gemini: 'Gemini CLI', 'gemini-acp': 'Gemini CLI ACP', opencode: 'OpenCode', 'opencode-acp': 'OpenCode ACP',
+    gemini: 'Gemini CLI', 'gemini-acp': 'Gemini CLI ACP', agy: 'Antigravity CLI', 'agy-acp': 'Antigravity CLI ACP', opencode: 'OpenCode', 'opencode-acp': 'OpenCode ACP',
     kimi: 'Kimi Code', 'kimi-acp': 'Kimi Code ACP', openwiki: 'OpenWiki', 'copilot-cli': 'GitHub Copilot CLI', 'copilot-desktop': 'GitHub Copilot Desktop', pi: 'Pi', omp: 'Oh My Pi'
   };
   var COMMANDS_NOT_RECORDED = { omp: true }; // omp persists no slash commands
   function labelFor(agent) { return AGENT_LABELS[agent] || agent; }
 
   // ---- formatting ---------------------------------------------------------
-  function fmtNum(n) { return (n || 0).toLocaleString('en-US'); }
+  // The number formatters go into markup unescaped, so a value that is not a number (a report
+  // built from an edited export) is escaped rather than passed through.
+  function fmtNum(n) { n = n || 0; return typeof n === 'number' ? n.toLocaleString('en-US') : esc(n); }
   function fmtUSD(n) {
     if (!n) return '$0.00';
     if (n < 0.01) return '$' + n.toFixed(4);
@@ -64,7 +66,7 @@
     if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
     if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
     if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-    return String(n || 0);
+    return esc(n || 0);
   }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function shortPath(p) { var parts = String(p || '').split('/'); return parts[parts.length - 1] || p; }
@@ -1836,7 +1838,7 @@
   }
 
   // ---- table + misc helpers ----------------------------------------------
-  function tdNum(v) { return '<span class="td-number">' + (typeof v === 'number' ? fmtNum(v) : v) + '</span>'; }
+  function tdNum(v) { return '<span class="td-number">' + (typeof v === 'number' ? fmtNum(v) : esc(v)) + '</span>'; }
   // numericCols: optional boolean[] marking right-aligned numeric columns. Default = every
   // column except the first (back-compat). Text columns (agent, project, branch, status) must
   // be left-aligned, so callers with interleaved/leading text pass an explicit mask.

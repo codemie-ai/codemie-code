@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { SyncGitError, type GitFailureCause } from '@/utils/errors.js';
+import { ExportTooLargeError, SyncGitError, type GitFailureCause } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
 import type { GitSettings, SyncReport } from '../../types.js';
@@ -364,7 +364,7 @@ describe('GitTarget', () => {
     const target = new GitTarget(gitSettings, EMAIL, run, dir);
     await target.testPush();
 
-    expect(calls.find((c) => c.sub[0] === 'add')?.args).toEqual(['add', '-f', '--', `${SLUG}/.codemie-sync-check`]);
+    expect(calls.some((c) => c.sub[0] === 'add' && c.sub[2] === SLUG)).toBe(true);
     expect(calls.some((c) => c.sub[0] === 'push')).toBe(true);
 
     const written = await readFile(join(dir, SLUG, '.codemie-sync-check'), 'utf-8');
@@ -482,37 +482,53 @@ describe('GitTarget', () => {
     await expect(readdir(dir)).resolves.toEqual(['a']);
   });
 
-  it('three files land in one commit named for the folder, replayed as that one commit after a rejected push', async () => {
-    const names = ['part-01-of-03.otlp.jsonl.gz', 'part-02-of-03.otlp.jsonl.gz', 'part-03-of-03.otlp.jsonl.gz'];
-    let pushes = 0;
+  it('stages every file of the run by path with -f and makes one commit', async () => {
     const { run, calls } = createFakeRunner((call) => {
       const [cmd] = call.sub;
-      if (cmd === 'remote') throw new Error('not a repo');
-      if (cmd === 'clone') return '';
+      if (cmd === 'remote') throw new Error('fatal: not a git repository');
       if (cmd === 'symbolic-ref') return 'main';
-      if (cmd === 'add') return '';
-      if (cmd === 'diff') throw errorWith('other');
-      if (cmd === 'commit') return '';
-      if (cmd === 'fetch') return '';
-      if (cmd === 'rebase') return '';
-      if (cmd === 'push') {
-        pushes += 1;
-        if (pushes === 1) throw rejectedError();
-        return '';
-      }
-      throw new Error(`unexpected git call: ${call.args.join(' ')}`);
+      if (cmd === 'diff') throw errorWith('other'); // exit 1: staged changes present
+      return '';
+    });
+    const files = [report('a.part-01-of-02.otlp.jsonl.gz'), report('a.part-02-of-02.otlp.jsonl.gz'), report('a.report.json')];
+
+    await new GitTarget(gitSettings, EMAIL, run, dir).deliver(files);
+
+    expect(calls.find((c) => c.sub[0] === 'add')?.args).toEqual([
+      'add', '-f', '--', `${SLUG}/a.part-01-of-02.otlp.jsonl.gz`, `${SLUG}/a.part-02-of-02.otlp.jsonl.gz`, `${SLUG}/a.report.json`,
+    ]);
+    expect(calls.filter((c) => c.sub[0] === 'commit').map((c) => c.args.at(-1))).toEqual([`analytics sync: ${SLUG} (3 files)`]);
+  });
+
+  it('a file above 70 000 000 bytes is refused alone: the one below is committed and pushed, then the error thrown', async () => {
+    const { run, calls } = createFakeRunner((call) => {
+      const [cmd] = call.sub;
+      if (cmd === 'remote') throw new Error('fatal: not a git repository');
+      if (cmd === 'symbolic-ref') return 'main';
+      if (cmd === 'diff') throw errorWith('other'); // exit 1: staged changes present
+      return '';
     });
 
-    await new GitTarget(gitSettings, EMAIL, run, dir).deliver(names.map((name) => report(name)));
+    const error = await new GitTarget(gitSettings, EMAIL, run, dir)
+      .deliver([{ fileName: 'big.otlp.jsonl.gz', bytes: Buffer.alloc(70_000_001) }, report('a.report.json')])
+      .catch((err: unknown) => err);
 
-    expect(calls.filter((c) => c.sub[0] === 'add').map((c) => c.args)).toEqual([
-      ['add', '-f', '--', ...names.map((name) => `${SLUG}/${name}`)],
-    ]);
-    expect(calls.filter((c) => c.sub[0] === 'commit').map((c) => c.sub)).toEqual([
-      ['commit', '--no-verify', '-m', `analytics sync: ${SLUG} (3 files)`],
-    ]);
-    expect(calls.map((c) => c.sub[0]).slice(-4)).toEqual(['push', 'fetch', 'rebase', 'push']);
-    expect(calls.find((c) => c.sub[0] === 'rebase')?.sub).toEqual(['rebase', '--onto', 'origin/main', 'HEAD~1']);
-    expect((await readdir(join(dir, SLUG))).sort()).toEqual(names);
+    expect(error).toBeInstanceOf(ExportTooLargeError);
+    expect(calls.find((c) => c.sub[0] === 'add')?.args).toEqual(['add', '-f', '--', `${SLUG}/a.report.json`]);
+    expect(calls.filter((c) => c.sub[0] === 'commit').map((c) => c.args.at(-1))).toEqual([`analytics sync: ${SLUG}/a.report.json`]);
+    expect(calls.some((c) => c.sub[0] === 'push')).toBe(true);
+    expect(await readdir(join(dir, SLUG))).toEqual(['a.report.json']);
+  });
+
+  it('every file above 70 000 000 bytes: refused, nothing written and no git call', async () => {
+    const { run, calls } = createFakeRunner(() => '');
+
+    const error = await new GitTarget(gitSettings, EMAIL, run, dir)
+      .deliver([{ fileName: 'a.otlp.jsonl.gz', bytes: Buffer.alloc(70_000_001) }, { fileName: 'a.report.json', bytes: Buffer.alloc(70_000_002) }])
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ExportTooLargeError);
+    expect(calls).toEqual([]);
+    expect(await readdir(dir)).toEqual([]);
   });
 });

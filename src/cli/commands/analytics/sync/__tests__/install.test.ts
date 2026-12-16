@@ -1,7 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const RECORDED_NODE = resolve('recorded', 'bin', 'node');
+const { resolveRecordedNode } = vi.hoisted(() => ({ resolveRecordedNode: vi.fn() }));
+vi.mock('@/utils/recorded-node.js', () => ({ resolveRecordedNode }));
+beforeEach(() => {
+  resolveRecordedNode.mockReset().mockResolvedValue(RECORDED_NODE);
+});
 
 import { SyncGitError, SyncIdentityMissingError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
@@ -12,7 +18,6 @@ import { defaultSchedulerName } from '../scheduler/index.js';
 import type { RegisterResult, Scheduler } from '../scheduler/index.js';
 import { gitHint } from '../targets/git-client.js';
 import type { InstallOptions } from '../types.js';
-import type { InstallPlan, InstallStep } from '../../../shared/analytics-collection/types.js';
 
 const FAKE_WEBHOOK = 'https://hooks.example.invalid/abc?sig=SUPERSECRET123';
 const FAKE_GIT_REPO = 'https://example.invalid/team/repo.git';
@@ -21,9 +26,10 @@ function makeScheduler(overrides: Partial<Scheduler> = {}): Scheduler {
   return {
     preflight: vi.fn(async () => {}),
     register: vi.fn(async (): Promise<RegisterResult> => ({})),
-    unregister: vi.fn(async () => false),
+    unregister: vi.fn(async () => ({ removed: false })),
     query: vi.fn(async () => 'disabled' as const),
     exists: vi.fn(async () => 'absent' as const),
+    command: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -69,13 +75,15 @@ function makeDeps(overrides: Partial<InstallDeps> & { scheduler?: Scheduler } = 
       node: '/usr/bin/node',
       entry: '/home/dev/.codemie/bin/codemie.js',
       args: ['analytics', 'sync', 'run', '--scheduled'],
+      env: {},
     }),
     testGitPush,
     removeWorkingCopy,
+    reductionStatus: async () => 'off globally',
     print: (line: string): void => {
       printed.push(line);
     },
-    plan: { steps: () => [], settingsExtras: () => ({}), conclude: () => ({ summary: [] }) },
+    localFolder: async () => ({ kind: 'json', summary: [] }),
     ...overrides,
   };
 
@@ -332,6 +340,18 @@ describe('runInstall', () => {
 
     expect(code).toBe(0);
     expect(printed.join('\n')).toMatch(/loginctl enable-linger failed/);
+  });
+
+  it('prints the variable warning when register reports one', async () => {
+    const scheduler = makeScheduler({
+      register: vi.fn(async (): Promise<RegisterResult> => ({ envWarning: 'CODEMIE_HOME is not passed to the Windows job; the job runs without it' })),
+    });
+    const { deps, printed } = makeDeps({ scheduler });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(0);
+    expect(printed.slice(-2)).toEqual(['', 'Warning: CODEMIE_HOME is not passed to the Windows job; the job runs without it']);
   });
 });
 
@@ -618,7 +638,7 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
       query: vi.fn(async () => 'enabled' as const),
       unregister: vi.fn(async () => {
         calls.push(`unregister:${name}`);
-        return true;
+        return { removed: true };
       }),
       register: vi.fn(async (): Promise<RegisterResult> => {
         calls.push(`register:${name}`);
@@ -694,207 +714,430 @@ describe('runInstall — replacing and restoring jobs under saved names', () => 
   });
 });
 
-describe('runInstall — install plan', () => {
-  const previousRaw = JSON.stringify({ webhookUrl: 'https://old.example.invalid/x?sig=OLD', at: '04:30' });
-
-  /** A step that records its apply and undo in `events`; `onApply` runs inside its apply. */
-  function recordingStep(name: string, events: string[], onApply?: () => void, undoError?: Error): InstallStep {
-    return {
-      name,
-      apply: async () => {
-        events.push(`apply:${name}`);
-        onApply?.();
-        return { name, state: 'done' };
-      },
-      undo: async () => {
-        events.push(`undo:${name}`);
-        if (undoError) throw undoError;
-      },
-    };
-  }
-
-  function plan(steps: InstallStep[], conclude: InstallPlan['conclude'] = () => ({ summary: ['  Mode:             test'] })): InstallPlan {
-    return {
-      steps: () => steps,
-      settingsExtras: (job) => ({ local: true, localJob: { node: job.node, entry: job.entry } }),
-      conclude,
-    };
-  }
-
-  it('runs the steps before the job is replaced, writes the plan\'s extras and prints its summary', async () => {
-    const events: string[] = [];
-    const scheduler = makeScheduler({
-      register: vi.fn(async (): Promise<RegisterResult> => {
-        events.push('register');
-        return {};
-      }),
-    });
-    const harness = makeDeps({ scheduler, plan: plan([recordingStep('a', events), recordingStep('b', events)]) });
-    harness.writeSettings.mockImplementation(async () => {
-      events.push('write');
-    });
-
-    const code = await runInstall(VALID_OPTS, harness.deps);
-
-    expect(code).toBe(0);
-    expect(events).toEqual(['apply:a', 'apply:b', 'write', 'register']);
-    expect(harness.writeSettings).toHaveBeenCalledWith(expect.objectContaining({
-      webhookUrl: FAKE_WEBHOOK,
-      local: true,
-      localJob: { node: '/usr/bin/node', entry: '/home/dev/.codemie/bin/codemie.js' },
-    }));
-    expect(harness.printed).toContain('  Mode:             test');
-  });
-
-  it('a failure the plan concludes undoes the applied steps in reverse, registers nothing and exits 1', async () => {
-    const events: string[] = [];
-    const harness = makeDeps({
-      plan: plan([recordingStep('a', events), recordingStep('b', events)], () => ({ summary: [], failure: 'No supported client could be set up.' })),
-    });
-
-    const code = await runInstall(VALID_OPTS, harness.deps);
-
-    expect(code).toBe(1);
-    expect(events).toEqual(['apply:a', 'apply:b', 'undo:b', 'undo:a']);
-    expect(harness.scheduler.register).not.toHaveBeenCalled();
-    expect(harness.writeSettings).not.toHaveBeenCalled();
-    expect(harness.printed).toContain('No supported client could be set up.');
-  });
-
-  it('a plan that stands down undoes its steps in reverse, saves none of its extras, prints its summary and exits 0', async () => {
-    const events: string[] = [];
-    const scheduler = makeScheduler({
-      register: vi.fn(async (): Promise<RegisterResult> => {
-        events.push('register');
-        return {};
-      }),
-    });
-    const harness = makeDeps({
-      scheduler,
-      plan: plan([recordingStep('a', events), recordingStep('b', events)], () => ({ summary: ['  Local mode:       not turned on'], standDown: { undoFailed: 'the stub plan could not be undone' } })),
-    });
-
-    const code = await runInstall(VALID_OPTS, harness.deps);
-
-    expect(code).toBe(0);
-    expect(events).toEqual(['apply:a', 'apply:b', 'undo:b', 'undo:a', 'register']);
-    expect(harness.writeSettings).toHaveBeenCalledWith(expect.objectContaining({ webhookUrl: FAKE_WEBHOOK }));
-    for (const [written] of harness.writeSettings.mock.calls) {
-      expect(written).not.toHaveProperty('local');
-      expect(written).not.toHaveProperty('localJob');
-    }
-    expect(harness.printed).toContain('  Local mode:       not turned on');
-  });
-
-  it('a plan that stands down with an undo that throws fails: both lines printed, nothing registered or written, exit 1', async () => {
-    const events: string[] = [];
-    const harness = makeDeps({
-      plan: plan(
-        [recordingStep('a', events), recordingStep('b', events, undefined, new Error('settings locked'))],
-        () => ({ summary: ['  Local mode:       not turned on'], standDown: { undoFailed: 'the stub plan could not be undone' } })
-      ),
-    });
-
-    const code = await runInstall(VALID_OPTS, harness.deps);
-
-    expect(code).toBe(1);
-    expect(events).toEqual(['apply:a', 'apply:b', 'undo:b', 'undo:a']);
-    expect(harness.printed).toContain('Could not undo "b": settings locked');
-    expect(harness.printed).toContain('Install failed: the stub plan could not be undone');
-    expect(harness.scheduler.register).not.toHaveBeenCalled();
-    expect(harness.writeSettings).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['settings there before: restored', previousRaw],
-    ['no settings before: deleted', null],
-  ])('a plan that stands down whose register throws fails and puts back the install of before (%s)', async (_name, before) => {
-    const events: string[] = [];
-    const register = vi.fn(async (): Promise<RegisterResult> => {
+describe('runInstall — over a job a refused uninstall left', () => {
+  const KEPT = 'team-sync';
+  const nameOnlyRaw = JSON.stringify({ taskName: KEPT, taskNames: [KEPT] });
+  const refused = { removed: false, reason: 'Boot-out failed: 5: Input/output error\nmore', command: 'launchctl' };
+  const STOPPED =
+    'Install failed: the OS job team-sync could not be removed (Boot-out failed: 5: Input/output error); run `codemie analytics sync uninstall` again';
+  const STOPPED_UNCHECKED =
+    'Install failed: the OS job team-sync could not be removed or checked (Boot-out failed: 5: Input/output error); run `codemie analytics sync uninstall` again';
+  const KEPT_AGAIN = "The sync settings file keeps the job's name again; run `codemie analytics sync uninstall` to remove the job.";
+  const failingRegister = (): Partial<Scheduler> => ({
+    register: vi.fn(async () => {
       throw new Error('launchctl bootstrap failed: boom');
+    })
+  });
+
+  it('a kept job the OS refuses again: stops before the settings are written, names it, puts the file back, exit 1', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
     });
-    const harness = makeDeps({
-      scheduler: makeScheduler({ register }),
-      readSettingsRaw: async () => before,
-      plan: plan([recordingStep('a', events)], () => ({ summary: ['  Local mode:       not turned on'], standDown: { undoFailed: 'the stub plan could not be undone' } })),
-    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
 
     const code = await runInstall(VALID_OPTS, harness.deps);
 
     expect(code).toBe(1);
-    expect(events).toEqual(['apply:a', 'undo:a']);
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+    expect(harness.printed).toContain(STOPPED);
+    expect(harness.printed).toContain(KEPT_AGAIN);
+    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+    expect(byName.get(KEPT)?.register).not.toHaveBeenCalled();
+  });
+
+  it('a kept job removed: the install as usual', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({ [KEPT]: { unregister: vi.fn(async () => ({ removed: true })) } });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect(byName.get(KEPT)?.unregister).toHaveBeenCalledTimes(1);
+    expect(harness.writeSettings).toHaveBeenCalledTimes(1);
+    expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
+  });
+
+  it('a kept job removed whose query answers enabled and a register that fails: the file deleted, nothing re-registered', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers({
+      [KEPT]: { query: vi.fn(async () => 'enabled' as const), unregister: vi.fn(async () => ({ removed: true })) },
+      [DEFAULT_NAME]: {
+        register: vi.fn(async () => {
+          throw new Error('launchctl bootstrap failed: boom');
+        })
+      }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.deleteSettings).toHaveBeenCalled();
+    expect(harness.restoreSettingsRaw).not.toHaveBeenCalledWith(nameOnlyRaw);
+    expect(harness.printed).not.toContain(KEPT_AGAIN);
+    expect(harness.printed.join('\n')).not.toContain('No daily job was enabled before this install');
+    expect(byName.get(KEPT)?.register).not.toHaveBeenCalled();
+  });
+
+  it('a kept job the OS refuses whose presence cannot be checked: stops before the settings are written, the file back, exit 1', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'unknown' as const) }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+    expect(harness.printed).toContain(STOPPED_UNCHECKED);
+    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+  });
+
+  it('a kept job refused and then gone, and a register that fails: counted as removed, the file deleted, exit 1', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'absent' as const) },
+      [DEFAULT_NAME]: failingRegister()
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.deleteSettings).toHaveBeenCalled();
+    expect(harness.restoreSettingsRaw).not.toHaveBeenCalled();
     expect(harness.printed).toContain('Install failed: launchctl bootstrap failed: boom');
-    if (before === null) {
-      expect(harness.deleteSettings).toHaveBeenCalled();
-      expect(harness.restoreSettingsRaw).not.toHaveBeenCalled();
-    } else {
-      expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(previousRaw);
+    expect(harness.printed).not.toContain(KEPT_AGAIN);
+  });
+
+  it('two kept jobs, the first removed and the second refused and still there: stops, the file back, exit 1', async () => {
+    const twoRaw = JSON.stringify({ taskName: CUSTOM_NAME, taskNames: [CUSTOM_NAME, OLD_CUSTOM_NAME] });
+    const { schedulerFor } = makeNamedSchedulers({
+      [CUSTOM_NAME]: { unregister: vi.fn(async () => ({ removed: true })) },
+      [OLD_CUSTOM_NAME]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => twoRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.writeSettings).not.toHaveBeenCalled();
+    expect(harness.printed).toContain(
+      `Install failed: the OS job ${OLD_CUSTOM_NAME} could not be removed (Boot-out failed: 5: Input/output error); run \`codemie analytics sync uninstall\` again`
+    );
+    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(twoRaw);
+    expect(harness.printed).toContain(
+      "The sync settings file keeps the jobs' names again; run `codemie analytics sync uninstall` to remove the jobs."
+    );
+    expect(harness.deleteSettings).not.toHaveBeenCalled();
+  });
+
+  it('two kept jobs both removed and a register that fails: the file deleted', async () => {
+    const twoRaw = JSON.stringify({ taskName: CUSTOM_NAME, taskNames: [CUSTOM_NAME, OLD_CUSTOM_NAME] });
+    const { schedulerFor } = makeNamedSchedulers({
+      [CUSTOM_NAME]: { unregister: vi.fn(async () => ({ removed: true })) },
+      [OLD_CUSTOM_NAME]: { unregister: vi.fn(async () => ({ removed: true })) },
+      [DEFAULT_NAME]: failingRegister()
+    });
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => twoRaw });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(1);
+    expect(harness.deleteSettings).toHaveBeenCalled();
+    expect(harness.restoreSettingsRaw).not.toHaveBeenCalled();
+    expect(harness.printed).toContain('Install failed: launchctl bootstrap failed: boom');
+    expect(harness.printed).not.toContain(KEPT_AGAIN);
+  });
+
+  it("the default-named job running another home's sync over a name-only file: never unregistered", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor, byName } = makeNamedSchedulers({
+        [KEPT]: { unregister: vi.fn(async () => ({ removed: true })) },
+        [DEFAULT_NAME]: { command: vi.fn(async () => theirs) }
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps)).toBe(0);
+      expect(byName.get(KEPT)?.unregister).toHaveBeenCalledTimes(1);
+      expect(byName.get(DEFAULT_NAME)?.unregister).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
-  it('a register that throws undoes the steps in reverse and restores the settings and the job of before the run', async () => {
-    const events: string[] = [];
-    let stored = previousRaw;
-    const register = vi.fn(async (): Promise<RegisterResult> => ({}))
-      .mockRejectedValueOnce(new Error('launchctl bootstrap failed: boom'));
-    const scheduler = makeScheduler({ register, query: vi.fn(async () => 'enabled' as const) });
-    // The first step writes the settings of this install, as the local mode's does.
-    const step = recordingStep('settings', events, () => {
-      stored = JSON.stringify({ webhookUrl: FAKE_WEBHOOK, at: '03:00', local: true });
-    });
-    const harness = makeDeps({ scheduler, readSettingsRaw: async () => stored, plan: plan([step, recordingStep('daemon', events)]) });
+  it("every kept name another home's and a register that fails: the file put back, not deleted", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor } = makeNamedSchedulers({
+        [KEPT]: { command: vi.fn(async () => theirs) },
+        [DEFAULT_NAME]: failingRegister()
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
 
-    const code = await runInstall(VALID_OPTS, harness.deps);
-
-    expect(code).toBe(1);
-    expect(events).toEqual(['apply:settings', 'apply:daemon', 'undo:daemon', 'undo:settings']);
-    expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(previousRaw);
-    expect(register).toHaveBeenLastCalledWith(expect.anything(), '04:30');
+      expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+      expect(harness.restoreSettingsRaw).toHaveBeenCalledWith(nameOnlyRaw);
+      expect(harness.deleteSettings).not.toHaveBeenCalled();
+      expect(harness.printed).not.toContain(KEPT_AGAIN);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
-  it('an undo that throws is printed and the earlier steps are still undone', async () => {
-    const events: string[] = [];
+  it('a name-only file that cannot be put back: one line about the kept names, none about the daily delivery', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
     const harness = makeDeps({
-      plan: plan(
-        [recordingStep('a', events), recordingStep('b', events, undefined, new Error('settings locked'))],
-        () => ({ summary: [], failure: 'stop' })
-      ),
+      schedulerFor,
+      readSettingsRaw: async () => nameOnlyRaw,
+      restoreSettingsRaw: vi.fn(async () => {
+        throw new Error('EACCES: permission denied');
+      })
+    });
+
+    expect(await runInstall(VALID_OPTS, harness.deps)).toBe(1);
+    expect(harness.printed).toContain('The job names kept for the uninstall retry could not be put back: EACCES: permission denied');
+    expect(harness.printed.join('\n')).not.toContain('Daily delivery is stopped');
+  });
+
+  it('full settings with a refused removal: the answer is ignored, the install goes on', async () => {
+    const { schedulerFor } = makeNamedSchedulers({
+      [KEPT]: { unregister: vi.fn(async () => refused), exists: vi.fn(async () => 'present' as const) }
+    });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => JSON.stringify({ webhookUrl: 'https://old.example.invalid/x', taskName: KEPT })
     });
 
     const code = await runInstall(VALID_OPTS, harness.deps);
 
-    expect(code).toBe(1);
-    expect(events).toEqual(['apply:a', 'apply:b', 'undo:b', 'undo:a']);
-    expect(harness.printed).toContain('Could not undo "b": settings locked');
+    expect(code).toBe(0);
+    expect(harness.writeSettings).toHaveBeenCalledTimes(1);
+    expect(harness.printed.join('\n')).not.toContain('could not be removed');
+  });
+
+  it('another home\'s job under a kept name: not unregistered, and --task-name equal to it gets the existing-task warning', async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const theirs = {
+        node: '/n',
+        entry: '/e/codemie.js',
+        args: ['analytics', 'sync', 'run', '--scheduled'],
+        env: { CODEMIE_HOME: '/homes/b/.codemie' }
+      };
+      const { schedulerFor, byName } = makeNamedSchedulers({
+        [KEPT]: { command: vi.fn(async () => theirs), exists: vi.fn(async () => 'present' as const) }
+      });
+      const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+
+      expect(await runInstall(VALID_OPTS, harness.deps)).toBe(0);
+      expect(byName.get(KEPT)?.unregister).not.toHaveBeenCalled();
+
+      const second = makeDeps({ schedulerFor, readSettingsRaw: async () => nameOnlyRaw });
+      expect(await runInstall({ ...VALID_OPTS, taskName: KEPT }, second.deps)).toBe(1);
+      expect(second.printed).toContain(`The following task already exists and will be deleted and overwritten by this one: ${KEPT}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('--task-name equal to the second kept name: no existing-task warning', async () => {
+    const exists = vi.fn(async () => 'present' as const);
+    const { schedulerFor } = makeNamedSchedulers({ [CUSTOM_NAME]: { exists, unregister: vi.fn(async () => ({ removed: true })) } });
+    const harness = makeDeps({
+      schedulerFor,
+      readSettingsRaw: async () => JSON.stringify({ taskName: OLD_CUSTOM_NAME, taskNames: [OLD_CUSTOM_NAME, CUSTOM_NAME] })
+    });
+
+    const code = await runInstall({ ...VALID_OPTS, taskName: CUSTOM_NAME }, harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.printed.join('\n')).not.toContain('already exists');
+  });
+
+  it('a malformed settings file: the install as today', async () => {
+    const { schedulerFor, byName } = makeNamedSchedulers();
+    const harness = makeDeps({ schedulerFor, readSettingsRaw: async () => '{not valid json' });
+
+    const code = await runInstall(VALID_OPTS, harness.deps);
+
+    expect(code).toBe(0);
+    expect([...byName.keys()]).toContain(DEFAULT_NAME);
+    expect(byName.get(DEFAULT_NAME)?.register).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('runInstall — over a settings file that is not JSON', () => {
-  let home: string;
-  beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), 'install-corrupt-'));
-    vi.stubEnv('CODEMIE_HOME', home);
-  });
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    await (await import('@/utils/logger.js')).logger.close();
-    await rm(home, { recursive: true, force: true });
+describe('runInstall — the local folder', () => {
+  it('prints the plan\'s summary after the email and registers the job', async () => {
+    const summary = ['  Mode:             local — delivers the OTLP files of /h/analytics/sessions beside the JSON report', '  Clients set up:   Claude Code'];
+    const { deps, printed, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'local', summary, undo: async () => {} }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(0);
+    expect(scheduler.register).toHaveBeenCalledTimes(1);
+    const email = printed.indexOf('  Email:            dev@example.com');
+    expect(printed.slice(email + 1, email + 3)).toEqual(summary);
   });
 
-  it('completes and writes the new settings', async () => {
-    await writeFile(join(home, 'analytics-sync.json'), '{not json');
-    const store = await import('../config-store.js');
-    const previous = await store.loadSyncSettings().catch(() => null);
-    const harness = makeDeps({
-      readSettingsRaw: () => store.readSyncSettingsRaw(),
-      writeSettings: (settings) => store.writeSyncSettings(settings),
-      restoreSettingsRaw: (raw) => store.restoreSyncSettingsRaw(raw),
+  it('a machine local already whose plan set no client up: the lines, exit 1, no job registered', async () => {
+    const lines = ['Install failed: no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat).'];
+    const { deps, printed, scheduler, writeSettings } = makeDeps({ localFolder: async () => ({ kind: 'failed', lines }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed).toContain(lines[0]);
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(writeSettings).not.toHaveBeenCalled();
+  });
+
+  it('a local folder whose replacement stopped with exit 1: the JSON-report job registered, the summary, exit 1', async () => {
+    const summary = ['  Local folder:     not turned on — Codex Desktop kept its CodeMie proxy route; the background proxy still sends to project `P`'];
+    const { deps, printed, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'json', summary, exitCode: 1 }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(scheduler.register).toHaveBeenCalledTimes(1);
+    expect(printed).toContain(summary[0]);
+  });
+
+  it('a local folder that rejects: the failure line and that nothing was changed, exit 1, no job registered', async () => {
+    const { deps, printed, scheduler, writeSettings } = makeDeps({ localFolder: async () => { throw new Error('EACCES: permission denied'); } });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed.slice(-2)).toEqual(['Install failed: EACCES: permission denied', 'Nothing was changed.']);
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(writeSettings).not.toHaveBeenCalled();
+  });
+
+  it('a job that cannot be registered undoes the local plan', async () => {
+    const undo = vi.fn(async () => {});
+    const scheduler = makeScheduler({ register: vi.fn(async () => { throw new Error('launchctl failed'); }) });
+    const { deps } = makeDeps({ scheduler, localFolder: async () => ({ kind: 'local', summary: [], undo }) });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(undo).toHaveBeenCalled();
+  });
+
+  it('a job that cannot be registered after a JSON-report outcome: the applications given back named after the failure, exit 1', async () => {
+    const scheduler = makeScheduler({ register: vi.fn(async () => { throw new Error('launchctl failed'); }) });
+    const { deps, printed } = makeDeps({
+      scheduler,
+      localFolder: async () => ({ kind: 'json', summary: [], givenBack: 'Given back their own login: Claude Desktop' }),
     });
 
-    const code = await runInstall(VALID_OPTS, harness.deps);
+    const code = await runInstall(VALID_OPTS, deps);
 
-    expect(previous).toBeNull();
-    expect(code).toBe(0);
-    expect(await store.loadSyncSettings()).toMatchObject({ webhookUrl: FAKE_WEBHOOK });
+    expect(code).toBe(1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeGreaterThan(-1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeLessThan(printed.length - 1);
+    expect(printed.at(-1)).toBe('Given back their own login: Claude Desktop');
+  });
+
+  it('a job that cannot be registered after a local outcome: the undo, then the applications given back named, exit 1', async () => {
+    const scheduler = makeScheduler({ register: vi.fn(async () => { throw new Error('launchctl failed'); }) });
+    const printed: string[] = [];
+    const { deps } = makeDeps({
+      scheduler,
+      print: (line: string): void => {
+        printed.push(line);
+      },
+      localFolder: async () => ({
+        kind: 'local',
+        summary: [],
+        givenBack: 'Given back their own login: Claude Desktop',
+        undo: async () => {
+          printed.push('(the local plan undone)');
+        },
+      }),
+    });
+
+    const code = await runInstall(VALID_OPTS, deps);
+
+    expect(code).toBe(1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeGreaterThan(-1);
+    expect(printed.indexOf('Install failed: launchctl failed')).toBeLessThan(printed.length - 2);
+    expect(printed.slice(-2)).toEqual(['(the local plan undone)', 'Given back their own login: Claude Desktop']);
+  });
+
+  it('the job carries CODEMIE_HOME as an absolute folder when it is set', async () => {
+    vi.stubEnv('CODEMIE_HOME', 'relative-home');
+    try {
+      const { deps, scheduler } = makeDeps();
+
+      expect(await runInstall(VALID_OPTS, deps)).toBe(0);
+
+      const [cmd] = vi.mocked(scheduler.register).mock.calls[0];
+      expect(cmd.env).toEqual({ CODEMIE_HOME: resolve('relative-home') });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the local folder on: the job records the Node of the local folder, the rest of the job command as resolved', async () => {
+    vi.stubEnv('CODEMIE_HOME', 'relative-home');
+    try {
+      const { deps, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'local', summary: [], undo: async () => {} }) });
+
+      expect(await runInstall(VALID_OPTS, deps)).toBe(0);
+
+      const [cmd] = vi.mocked(scheduler.register).mock.calls[0];
+      expect(cmd).toEqual({ ...(await deps.resolveJobCommand()), node: RECORDED_NODE, env: { CODEMIE_HOME: resolve('relative-home') } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the JSON report alone: the job keeps the resolved Node, the recorded Node is not looked up', async () => {
+    const { deps, scheduler } = makeDeps();
+
+    expect(await runInstall(VALID_OPTS, deps)).toBe(0);
+
+    const [cmd] = vi.mocked(scheduler.register).mock.calls[0];
+    expect(cmd.node).toBe((await deps.resolveJobCommand()).node);
+    expect(resolveRecordedNode).not.toHaveBeenCalled();
+  });
+
+  it('a local folder that failed: no job, the recorded Node is not looked up', async () => {
+    const { deps, scheduler } = makeDeps({ localFolder: async () => ({ kind: 'failed', lines: ['Install failed: x'] }) });
+
+    expect(await runInstall(VALID_OPTS, deps)).toBe(1);
+
+    expect(scheduler.register).not.toHaveBeenCalled();
+    expect(resolveRecordedNode).not.toHaveBeenCalled();
+  });
+
+  it('a CODEMIE_HOME holding a control character is refused with one line, nothing changed', async () => {
+    vi.stubEnv('CODEMIE_HOME', '/home/u/a\nb');
+    try {
+      const localFolder = vi.fn(async () => ({ kind: 'json' as const, summary: [] }));
+      const { deps, printed, scheduler } = makeDeps({ localFolder });
+
+      expect(await runInstall(VALID_OPTS, deps)).toBe(1);
+
+      expect(printed).toContain('Install failed: CODEMIE_HOME holds a control character and cannot be written into a hook or the scheduled job.');
+      expect(localFolder).not.toHaveBeenCalled();
+      expect(scheduler.register).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

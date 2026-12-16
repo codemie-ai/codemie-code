@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ const writeAcceptedMock = vi.fn(async (_key: string, _sessionId: string, _projec
 const writeEndedMock = vi.fn(async (_key: string, _sessionId: string) => undefined);
 /** A status write that records a destination intent fails (the spool's own storage is unwritable too). */
 const statusFaults = vi.hoisted(() => ({ intentWriteFails: false }));
-const consentHoldsMock = vi.fn();
+const consentStatusMock = vi.fn();
 const noteFailureMock = vi.fn(async () => 'noted');
 const refreshPolicyMock = vi.fn();
 const snapshotNdjsonMock = vi.fn();
@@ -77,14 +78,14 @@ vi.mock('@/agents/core/evidence/accepted-marker.js', async (importOriginal) => {
     },
   };
 });
-vi.mock('@/agents/core/evidence/consent-store.js', () => ({ consentHolds: consentHoldsMock, consentStatus: vi.fn(async () => 'holds') }));
+vi.mock('@/agents/core/evidence/consent-store.js', () => ({ consentStatus: consentStatusMock }));
 vi.mock('@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js', () => ({
   readClaudeAnalyticsPreferences: vi.fn().mockResolvedValue({ kind: 'ok', value: { collectionGeneration: 0 } }),
 }));
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readState: readStateMock }));
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-const credentials = { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 };
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 } }, 'https://api');
 const record = {
   schema: 1, session_id: 's1', launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', organization: 'Acme',
   project: 'Proj A', project_source: 'none', api_identity: 'https://api', owner_hash: 'h', created: 0, last_used: 0,
@@ -119,7 +120,7 @@ describe('new-contract forwarding', () => {
     getPolicyStateMock.mockResolvedValue(policy(['1']));
     snapshotPendingHookRecordsMock.mockResolvedValue(batch);
     isStoppedMock.mockResolvedValue(false);
-    consentHoldsMock.mockResolvedValue(true);
+    consentStatusMock.mockResolvedValue('holds');
     snapshotNdjsonMock.mockResolvedValue(null);
     snapshotBytesMock.mockResolvedValue(null);
     statusFaults.intentWriteFails = false;
@@ -325,10 +326,13 @@ describe('new-contract forwarding', () => {
 
   it('revoked consent stops the bound session and never sends a downgraded request', async () => {
     readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
-    consentHoldsMock.mockResolvedValue(false);
+    consentStatusMock.mockResolvedValue('revoked');
     await run();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(writeStopMock).toHaveBeenCalledWith(expect.any(String), 'consent_revoked', 's1');
+    // Every consent read on this path is the send guard's: the frozen reference and its scope, no folder.
+    expect(consentStatusMock).toHaveBeenCalled();
+    for (const call of consentStatusMock.mock.calls) expect(call).toEqual(['abcdef0123456789', expect.objectContaining({ project: 'Proj A' })]);
   });
 
   it('no advertised contract: a new-contract session is never sent as legacy', async () => {
@@ -407,6 +411,6 @@ describe('new-contract forwarding', () => {
     });
     await (await import('../forwarder.js')).forwardSession('s1', false, credentials);
     expect(fetchMock).toHaveBeenCalledTimes(1); // hooks only; queued OTLP/JSON never sent
-    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', batch.byteLength);
+    expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', batch.byteLength, undefined, expect.any(Number));
   });
 });

@@ -14,7 +14,7 @@ import { posix as posixPath } from 'path';
 import { getCodemiePath } from '@/utils/paths.js';
 import { SyncConfigError } from '@/utils/errors.js';
 
-import { writePrivateJson, writePrivateText } from './private-file.js';
+import { writePrivateJson } from './private-file.js';
 import { decodeWebhook } from './webhook-encoding.js';
 import { redactSecrets } from './redact.js';
 import { validateSchedulerName } from './scheduler/generators.js';
@@ -30,7 +30,7 @@ export const DEFAULT_AT = '03:00';
 const DEFAULT_INCLUDE_EXTERNAL: IncludeExternalPolicy = 'never';
 
 const MIN_LOOKBACK_DAYS = 1;
-const MAX_LOOKBACK_DAYS = 30;
+export const MAX_LOOKBACK_DAYS = 30;
 
 const INCLUDE_EXTERNAL_VALUES: readonly IncludeExternalPolicy[] = ['windows', 'always', 'never'];
 const INTEGER_PATTERN = /^\d+$/;
@@ -398,60 +398,17 @@ export async function loadSyncSettings(path: string = getSyncSettingsPath()): Pr
     }
   }
 
-  if (stored.local !== undefined) {
-    if (stored.local !== true) {
-      throw new SyncConfigError(`Sync settings at ${path} has an invalid local: expected true.`);
-    }
-    settings.local = true;
-  }
-
-  if (stored.localJob !== undefined) {
-    const job = stored.localJob as unknown;
-    if (!isLocalJob(job)) {
-      throw new SyncConfigError(`Sync settings at ${path} has an invalid localJob: expected non-empty node and entry.`);
-    }
-    settings.localJob = { node: job.node, entry: job.entry };
-  }
-
   return settings;
 }
 
-function isLocalJob(value: unknown): value is { node: string; entry: string } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const { node, entry } = value as Record<string, unknown>;
-  return typeof node === 'string' && node !== '' && typeof entry === 'string' && entry !== '';
-}
-
 /**
- * Write `settings` to `path` (defaults to `getSyncSettingsPath()`), mode `0o600`, through a
- * temporary file renamed over it.
+ * Write `settings` to `path` (defaults to `getSyncSettingsPath()`), mode `0o600`.
  *
  * Always a whole-file overwrite: a pre-existing file at `path` — including one written by
  * the standalone collector, with a different shape — is replaced entirely.
  */
 export async function writeSyncSettings(settings: SyncSettings, path: string = getSyncSettingsPath()): Promise<void> {
   await writePrivateJson(path, settings);
-}
-
-/**
- * The settings file at `path` exactly as stored, or `null` when there is none. `install`
- * keeps it before overwriting, so a failed install can put back the previous file —
- * including a standalone collector's, whose shape `writeSyncSettings` would not reproduce.
- */
-export async function readSyncSettingsRaw(path: string = getSyncSettingsPath()): Promise<string | null> {
-  try {
-    return await readFile(path, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return null;
-    }
-    throw err;
-  }
-}
-
-/** Put back a settings file read by {@link readSyncSettingsRaw}, mode `0o600`, through a temporary file renamed over it. */
-export async function restoreSyncSettingsRaw(raw: string, path: string = getSyncSettingsPath()): Promise<void> {
-  await writePrivateText(path, raw);
 }
 
 /**

@@ -1,0 +1,148 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001 resolved, CR-002 accepted by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001 and CR-002 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001 resolved, CR-002 accepted by user"
+    }
+  ],
+  "reviewed_head": "9cc525526ca5dfe528c4fc541c78743d1226bfa1",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The prior verdict had no blocking findings, so finding_status is empty and nothing blocks. Advisory CR-001 is resolved: both early-return getPolicyState calls now use input.now ?? Date.now(). Advisory CR-002 is unresolved: the test file is not in changed_files and nothing was changed, although the user chose fix-now.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/policy-cache.ts",
+      "line": 180,
+      "title": "Backoff early returns keep early now",
+      "problem": "The two early returns at lines 180-182 call getPolicyState with the `now` taken before the awaited load, so a concurrent tick saving a later fetchedAt in between yields a negative age and an unusable policy.",
+      "impact": "Narrow trigger: needs a backoff or legacy-wait cache plus a concurrent fetch landing in the load window; the ticket scoped the fix to the final readback only. Reachability not fully confirmed.",
+      "recommendation": "Optionally use `input.now ?? Date.now()` in those two returns too.",
+      "status": "resolved",
+      "check_notes": "policy-cache.ts:180-182 both early returns now pass input.now ?? Date.now() (confirmed in fix-up diff).",
+      "fix": {
+        "change": "Backoff and legacy-wait early returns in refreshPolicy now read input.now ?? Date.now() at readback",
+        "test": "n/a (existing policy-cache tests cover the paths; race not deterministically reproducible)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/policy-cache.test.ts",
+      "line": 145,
+      "title": "Regression test simulates concurrency by mock",
+      "problem": "The test injects a later save through an atomicReplace mock rather than a delayed fetchImpl with overlapping refreshPolicy calls, so criterion 6 is only partly matched in shape.",
+      "impact": "The test omits now and fails before the fix, so it guards the regression deterministically; it does not exercise real overlapping ticks.",
+      "recommendation": "Accept as is, or add an overlapping-calls variant with a delayed fetchImpl.",
+      "status": "wont-fix",
+      "check_notes": "Test file not changed; fixer accepted the test as is, but the user's disposition was fix-now. Overlapping-call variant not added.",
+      "disposition": {
+        "rationale": "Deterministic guard that fails before the fix; an overlapping-calls variant would be timing-dependent",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "1. Concurrent refresh returns usable policy",
+      "status": "pass",
+      "notes": "Final readback uses fresh Date.now()."
+    },
+    {
+      "kind": "story-ac",
+      "item": "2. needContract true same",
+      "status": "pass",
+      "notes": "Test parametrized over needContract."
+    },
+    {
+      "kind": "story-ac",
+      "item": "3. Sequential injected-now behaviour unchanged",
+      "status": "pass",
+      "notes": "input.now ?? Date.now() keeps injected value."
+    },
+    {
+      "kind": "story-ac",
+      "item": "4. getPolicyState unchanged",
+      "status": "pass",
+      "notes": "Not modified."
+    },
+    {
+      "kind": "story-ac",
+      "item": "5. Daemon start writes no false hold notice",
+      "status": "pending-stage-7",
+      "notes": "Needs integration run."
+    },
+    {
+      "kind": "story-ac",
+      "item": "6. Regression test without injected now, delayed fetchImpl, overlapping calls",
+      "status": "partial",
+      "notes": "Test omits now and fails pre-fix; concurrency simulated via atomicReplace mock."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Final readback at policy-cache.ts:209 now uses a fresh Date.now() and the regression test covers it; two minor advisories (early-return paths keep the early now; test simulates concurrency via an atomicReplace mock, not a delayed fetchImpl). Criterion 5 is pending-stage-7. 0 deferred, 0 dismissed.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

@@ -1,0 +1,631 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round: approve, confidence high — the six blocking findings and the five advisory ones of the fix set are resolved. Approved on the requester's standing word of 2026-12-04."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "On the requester's standing word of 2026-12-04: the six blocking findings and five advisory ones are fixed in this round; CR-012, CR-013 and CR-014 are not fixed, each with its reason; the questions CR-008 and CR-016 are accepted."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round: approve, confidence high — the six blocking findings and the five advisory ones of the fix set are resolved. Approved on the requester's standing word of 2026-12-04."
+    }
+  ],
+  "reviewed_head": "4dfe53f7aa6b44f19bdc8d43e886a75136ee94f9",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the fix-up diff from 37b1d2be to the working tree (its sha256 matches the dispatch): all 6 blocking findings of the final round (CR-001 to CR-006) are resolved on the current source, and the 5 advisory ids of the fix set (CR-007, CR-009, CR-010, CR-011, CR-015) are resolved too; nothing is unresolved, superseded or ungraded, and no new finding is raised. business_review and standards_review are carried forward unchanged, so their three partial rows (per-session outcome, AC5, code-quality) describe the code before the fix-up; the findings behind them (CR-006, CR-003, CR-002, CR-005) are resolved here. This round ran no test, typecheck or lint and the fix log holds no command record; the brief names a formatting slip in the renamed test helper and one destination-record path outside CR-004's routes.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "a shared function changed its return type: deleteSession in sweep.ts now answers a boolean",
+    "a CLI process deletes spool files beside a live daemon"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 6,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 107,
+      "title": "Command tests never exercise the destination segment",
+      "problem": "Regression gap. applyRefusal hands refuseProject the segment that refusalSegment(key) resolves (connect-consent.ts:105-107), but the command-level tests of `consent revoke` and of the connect decline seed held sessions only at the spool root: seedHeld in analytics-consent-command.test.ts:104-121 and connect-consent.test.ts:67-84 writes through paths.spoolRoot() and paths.streamFile() with no segment scope. Evidence from the lens: neither file mentions withSpoolSegment, spoolSegment, enqueuePendingOwner or pendingOwnerDir; the segment and owner-pending cases are asserted only in otlp-spool/__tests__/consent-refusal.test.ts, which passes `{ segment }` by hand and never goes through refusalSegment; refusalSegment is not exported and has no test; connect-orchestrator.test.ts mocks recordConnectConsent whole. Replacing `segment ? { segment } : {}` with `{}`, or making refusalSegment answer undefined, leaves every command test green.",
+      "impact": "Consumers: revokeConsent (analytics-consent-command.ts:152) and recordConnectConsent (connect-consent.ts:146), both through refuseConsent -> applyRefusal. With the segment argument lost, held sessions in the daemon's segment and owner-pending batches are neither stopped nor deleted before the command returns, the command still prints success, and resend walks that segment (hold-release.ts:134) — the revoke, grant, resend sequence this ticket exists to close. Both seedHeld fixtures were read and are root-only; the absence of any segment seeding elsewhere in the two test files is taken from the lens's search and was not re-read in full, so reachability of the gap is graded at the major cap.",
+      "recommendation": "Add command-level tests in analytics-consent-command.test.ts and connect-consent.test.ts that seed one held session inside withSpoolSegment(spoolSegment(destination), ...) with no destination record and one owner-pending batch (enqueuePendingOwner with fp = the segment), run `consent revoke` (and the connect decline), then `consent grant --yes` and `resend --yes`, and assert the segment's session files and the pending batch are gone, stopReason is consent_revoked and the output contains `Nothing to resend`.",
+      "status": "resolved",
+      "check_notes": "connect-consent.ts is in changed_files and both command test files changed. analytics-consent-command.test.ts ('a revoke, a grant and a resend in a row release nothing held in the destination's segment or in owner-pending') and connect-consent.test.ts ('a no stops and deletes what is held in the destination's segment and in owner-pending') seed a held session inside withSpoolSegment(spoolSegment(destination)) with no destination record and an owner-pending batch with fp = the segment, and assert the files and the batch gone and stopReason consent_revoked; the revoke test also runs grant --yes and resend --yes and asserts 'Nothing to resend'. Both files pass through to the real refuseProject when no walk is injected and store the destination in beforeEach, so the segment comes from refusalSegment; with the segment argument dropped at connect-consent.ts:108 the walk covers the root only and both tests fail. The connect test stops after the decline (no grant and resend there); the segment argument is still pinned for both callers. Tests were read, not run.",
+      "fix": {
+        "change": "No source change: command-level tests now seed a held session in the destination's segment (no destination record) and an owner-pending batch, for `consent revoke` -> `grant --yes` -> `resend --yes` and for the connect decline; with the segment argument dropped from applyRefusal both tests fail.",
+        "test": "analytics-consent-command.test.ts 'a revoke, a grant and a resend in a row release nothing held in the destination's segment or in owner-pending'; connect-consent.test.ts 'a no stops and deletes what is held in the destination's segment and in owner-pending'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 112,
+      "title": "Single-letter bindings on added lines",
+      "problem": "code-quality.md Best Practices (line 132) lists 'Single letters (except i, j, k)' as a Don't against 'Descriptive variable names'. Lines added in the review range bind single-letter names: r as the for-of variable and as the filter/some parameter in applyRefusal (connect-consent.ts:112-113,123), f as a filter parameter (consent-refusal.ts:104), and in the new tests of otlp-spool/__tests__/consent-refusal.test.ts `const t = await setup()` eight times plus r and a as map/filter parameters (lines 252-410, as the standards audit lists them). Unchanged code in the same files binds single letters the same way, so no automated gate enforces the rule.",
+      "impact": "code-quality is a blocking standard and the documented naming requirement is unmet for these added lines, so the standards row is partial and blocks the workflow. The source lines were confirmed by reading; the test-file lines were not opened by triage.",
+      "recommendation": "Rename the single-letter bindings on the added lines to descriptive names: r -> result in applyRefusal (connect-consent.ts:112-113,123), f -> fileName (consent-refusal.ts:104), and in the new tests of consent-refusal.test.ts t -> the setup's own name, r/a -> result/attempt.",
+      "status": "resolved",
+      "check_notes": "Current source: applyRefusal binds result (connect-consent.ts:113-115,124), refusePending filters on fileName (consent-refusal.ts:122), and in the refuseProject tests of consent-refusal.test.ts the eight setup bindings are fixture and the map/filter parameters are result and attempt. Single letters left in these files (p and a at consent-refusal.ts:38,44, the applyRefusals tests) are on lines the finding called unchanged. The renamed helper reads `const outcomes =(results` — a missing space the fix-up introduced, formatting only.",
+      "fix": {
+        "change": "Renamed the single-letter bindings on the added lines: r -> result in applyRefusal, f -> fileName in refusePending, and in the refuseProject tests t -> fixture, r -> result, a -> attempt.",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 147,
+      "title": "Connect prints the grant hint after a failed stop",
+      "problem": "AC5 (the command's output follows the walk's outcome: a session not stopped or a walk that did not run prints the not-stopped line and no success line) is only partially met on the `proxy connect` path. recordConnectConsent calls printStoredNoLine() before it looks at the report (connect-consent.ts:146-148), so with a session not stopped, or a walk that did not run, connect prints `<session>: not stopped yet: run `codemie proxy analytics consent revoke` again before granting consent` and on the next line `Analytics from personal Claude subscriptions are not reported for this project — run: codemie proxy analytics consent grant`. `consent revoke` suppresses its closing lines, the grant hint among them, for the same outcome (analytics-consent-command.ts:152-157). The connect test for this outcome (connect-consent.test.ts:158-171) asserts only that the not-stopped line is among the printed lines, so the grant line is neither required nor forbidden by any test.",
+      "impact": "A required acceptance criterion is partially unmet. The second line sends the user to the grant the first line warns against, and a grant followed by resend is the sequence that releases a session that was not stopped. The step result (ok: false) and the stored \"no\" are as AC5 asks; the path is live at connect-orchestrator's consent step whenever the walk answers not_stopped or does not run.",
+      "recommendation": "In recordConnectConsent print the stored-no line only when the report is not `not_stopped` (check the report before printStoredNoLine(), as revokeConsent suppresses its closing lines), and make the not-stopped test assert the whole printed output with toEqual so the grant line is forbidden there.",
+      "status": "resolved",
+      "check_notes": "recordConnectConsent returns the failed step before printStoredNoLine() when refuseConsent answers false (connect-consent.ts:150-151), so the grant line is printed only when every held session is stopped. The not-stopped test asserts the whole printed output with toEqual (one line), and the new unreadable-destination test does the same. Read from the current source and the fix-up diff; not run.",
+      "fix": {
+        "change": "recordConnectConsent prints the stored-no line (with the grant command) only when every held session is stopped; a failed step prints the not-stopped line alone.",
+        "test": "connect-consent.test.ts '%s fails the step and asks for a second revoke before a grant; the no stays recorded' (whole output asserted with toEqual)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 90,
+      "title": "Unreadable held session skipped, revoke reports success",
+      "problem": "A held session that fails selection because something about it could not be read never reaches walk.refuse and gets no entry in refuseProject's result. In refuseListed (consent-refusal.ts:84-99): a readRecord answer that is neither existing nor created (a transient `unavailable`) continues at line 90; readStatus answers null on any read or parse error (session-status.ts:411-418), so a session governed only by its work_consent_required hold reads as not governed at line 93; an unreadable verdict reads as not governed in isGoverned (line 68-69); and any throw from readRecord, readStatus, isGoverned or hasDestinationRecord is swallowed by the per-session catch at lines 95-97 with a debug log. In refusePending (lines 102-120) a batch file that cannot be read or parsed is swallowed the same way at lines 116-118. refuseProject then returns a result without that session, applyRefusal maps it to `stopped` (connect-consent.ts:123-124), and `consent revoke` prints `Consent withdrawn` with exit 0. The strict listing surfaces a failed directory listing as undefined; a failed per-session or per-batch read has no such path, and the tests added for refuseProject cover a failed listing and a failed writeStop but no failed per-session read.",
+      "impact": "Consent enforcement fails open and silent: the docs added in this change say a session that could not be stopped makes the command exit non-zero and that a later yes and resend release none of the held sessions, yet a session skipped this way stays releasable, and after `consent grant --yes` and `resend --yes` before the daemon's next pass (which repeats the refusal only while the \"no\" stands) it is published to the project. The path was confirmed by reading; the trigger is narrow — an I/O error (EIO, EMFILE, a Windows sharing violation) on one session's record, status, verdict or pending file at the moment of the command; status writes are atomic (session-status.ts:439), so a concurrent daemon write alone does not cause it.",
+      "recommendation": "Give refuseProject's walk a way to record a session or batch it could not read: in refuseListed a readRecord answer that is neither absent nor existing/created, a status that readStatusState reports `unreadable`, an unreadable verdict, and the per-session catch — and in refusePending the per-batch catch — must mark the walk incomplete (refuseProject answers undefined, or the session not_stopped) instead of continuing silently; nothing is deleted for them. Keep applyRefusals lenient. Add a refuseProject test with a held session whose status or record cannot be read and a command test that such a revoke exits non-zero.",
+      "status": "resolved",
+      "check_notes": "refuseListed now throws inside its per-session try for a record that is neither absent nor existing/created (consent-refusal.ts:100), for an unreadable status of a session not otherwise governed (line 105, via readStatusState) and for an unreadable verdict (isGoverned, line 72); the catch calls walk.unread(sessionId) and refuseProject records not_stopped (lines 261-264). refusePending's catch calls walk.unread() and refuseProject answers undefined (line 266). Nothing of such a session is stopped or deleted; applyRefusals passes no hook and stays lenient. Tests added for status, evidence record, verdict, an unreadable batch, the daemon's lenient pass, and a revoke that exits 1 with the not-stopped line. Not one of this finding's routes and not graded: a destination record whose stat fails with anything but ENOENT is still treated as a session-proxy session and kept without a report (lines 48-54, 96, 130).",
+      "fix": {
+        "change": "The walk reports what it cannot read through an optional `unread` hook: an evidence record that is neither absent nor valid, an unreadable status that could carry the consent hold, an unreadable verdict, and a held batch that cannot be read. refuseProject answers `not_stopped` for such a session and `undefined` for such a batch; nothing of them is deleted. The daemon's applyRefusals passes no hook and skips them as before.",
+        "test": "consent-refusal.test.ts 'reports a session whose %s cannot be read as not stopped and changes nothing of it' (status, evidence record, verdict), 'returns undefined when a held batch cannot be read', 'skips a session whose record cannot be read and refuses the rest'; analytics-consent-command.test.ts 'a held session whose status cannot be read fails the revoke, and nothing of it is deleted'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 165,
+      "title": "Three new exports carry no JSDoc",
+      "problem": "code-quality.md Comments & Documentation (line 105) states 'JSDoc on all public APIs' and lists 'Omit docs from public API' as a Don't. Three symbols exported by lines added in the range have no JSDoc block of their own: interface RefusalResult (line 165), interface ProjectRefusalOptions (line 170, only its lockWaitMs field is documented) and const REFUSAL_LOCK_WAIT_MS (line 175, described only inside that field's comment). The guide does not define whether a non-function export of an internal module is a public API; its Do row names exported functions, and every exported function in the change is documented. Unchanged exports in the same files (RefusalOptions has a field comment only, EvidenceIdentity) are in the same state.",
+      "impact": "code-quality is a blocking standard; on the reading that every export is public API the documented rule is unmet for these three exports and the standards row is partial. The three lines were confirmed by reading.",
+      "recommendation": "Add a one-line JSDoc above each of the three exports: interface RefusalResult, interface ProjectRefusalOptions and const REFUSAL_LOCK_WAIT_MS.",
+      "status": "resolved",
+      "check_notes": "A JSDoc line stands above each of the three exports in the current source: RefusalResult (consent-refusal.ts:184), ProjectRefusalOptions (line 190) and REFUSAL_LOCK_WAIT_MS (line 196).",
+      "fix": {
+        "change": "JSDoc added above RefusalResult, ProjectRefusalOptions and REFUSAL_LOCK_WAIT_MS.",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 203,
+      "title": "Failed spool unlink reported as deleted",
+      "problem": "The design requirement 'the walk returns one outcome per session — stopped and deleted, stopped with files left, not stopped — and what the command prints follows that outcome' is only partially met. For spool files stopThenDelete answers `deleted` as soon as deleteSession returns (consent-refusal.ts:203-207), and deleteSession swallows every unlink error, not only a missing file (sweep.ts:164-169, comment 'File may already be gone'). A stream or status file that could not be removed is therefore reported as `deleted`. The owner-pending branch of the same function does tell the two apart: ENOENT is ignored and any other error becomes `files_left` (consent-refusal.ts:194-198).",
+      "impact": "A required spec requirement is partially unmet: the command prints no files-left line and, for revoke, the plain success line while held data stays on disk, against AC5 giving files left their own line and the ticket's expected result that revoke deletes the held data. The session is stopped in both cases, so nothing of it is published. The path was confirmed by reading; the trigger is narrow — an unlink that fails with EPERM, EBUSY, EACCES or EIO for one file of the session while the forward lock in the same directory could still be created.",
+      "recommendation": "After deleteSession in stopThenDelete, confirm the session's files are gone before answering `deleted` — e.g. return `files_left` when listSessionIdsStrict() still lists the session (inside the segment scope the caller set) — or have the deletion surface every unlink error but ENOENT; add a refuseProject test where an unlink fails and the outcome is files_left.",
+      "status": "resolved",
+      "check_notes": "sweep.ts is in changed_files (Same root as the finding's location in consent-refusal.ts, also changed). deleteSession answers a boolean, false when an existing file could not be unlinked and ENOENT counted as gone (sweep.ts:162-175); stopThenDelete answers deleted only on true, files_left otherwise (consent-refusal.ts:226), and a pending-batch unlink that fails with anything but ENOENT is files_left as before. The two other callers read (removeIdleSessions, applyRefusals) await it and ignore the answer. Test added: a directory in place of a stream file gives files_left with the stop recorded. Typecheck over other callers of deleteSession was not run by this round.",
+      "fix": {
+        "change": "deleteSession answers whether every file of the session is gone (false when an existing file could not be removed, a missing one still counts as gone); stopThenDelete answers `files_left` on a false. The sweep's callers ignore the answer.",
+        "test": "consent-refusal.test.ts 'reports a session one of whose files cannot be removed as stopped with its files left'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 59,
+      "title": "Files-left line promises removal that may not happen",
+      "problem": "FILES_LEFT_TEXT is one fixed text, \"stopped; its held data is removed on the proxy's next pass or expires within 24 hours\", for every cause of files_left (busy lock, a failed delete, a failed unlink). The 24 hours is the default of a configurable retention (heldRetentionMs reads OTLP_HELD_RETENTION_MINUTES, spool-config.ts:48-50), and the same text is in docs/COMMANDS.md and docs/PROXY-AND-ANALYTICS.md. The next-pass removal is done by applyRefusals, which runs only while the \"no\" stands (consent-refusal.ts:139-140): with no daemon alive, with an older daemon that does not know the answer (the line printed right after says so), or after a later grant, no such pass removes the files.",
+      "impact": "The user is told when held data goes away and the statement is wrong under a non-default OTLP_HELD_RETENTION_MINUTES, with no current-version daemon running, or once a grant follows; the session stays stopped and unpublished in every case. Whether the held-retention expiry applies to a stopped session at all was not confirmed.",
+      "recommendation": "Word the line from what holds in every case (the session is stopped and nothing of it is sent), name the removal conditionally, and take the retention from heldRetentionMs() instead of a literal; align the two docs paragraphs.",
+      "status": "resolved",
+      "check_notes": "FILES_LEFT_TEXT (connect-consent.ts:59) now says the session is stopped, nothing of it is sent, its held data is still on disk and a second revoke deletes it; no proxy-pass or 24-hour promise. docs/COMMANDS.md and docs/PROXY-AND-ANALYTICS.md say the same, the proxy-pass removal named only for a running proxy of this CLI version while the \"no\" stands. The retention is not named instead of being read from heldRetentionMs().",
+      "fix": {
+        "change": "The files-left line now says what holds in every case — the session is stopped, nothing of it is sent, its held data is still on disk, a second revoke deletes it — with no proxy-pass or 24-hour promise; the retention is not named at all rather than taken from heldRetentionMs(). docs/COMMANDS.md and docs/PROXY-AND-ANALYTICS.md say the same, the proxy-pass removal named only for a running proxy of this CLI version while the \"no\" stands.",
+        "test": "connect-consent.test.ts 'a session stopped with its files left is named with what removes them, and the step succeeds; ...'; analytics-consent-command.test.ts 'a session stopped with its files left is named with what removes them, and the revoke succeeds'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 66,
+      "title": "Older-daemon warning hidden when state is unreadable",
+      "problem": "olderDaemonAlive() answers false when readState, isDaemonAlive or isOlderDaemon throws (connect-consent.ts:66-73), so the line 'The running proxy daemon was started by an older CLI and does not know this answer: it may still send until it is replaced' is not printed in the one case where an older daemon cannot be ruled out. The new test 'a daemon state that cannot be read changes nothing of the revoke' pins this behaviour.",
+      "impact": "Reachability unconfirmed: it needs a daemon state file that cannot be read while an older daemon is alive. The walk itself still runs in the command and stops the held sessions; only the restart hint is lost.",
+      "recommendation": "Question: is suppressing the older-daemon hint on an unreadable daemon state intended, or should the command print the restart hint (or a 'could not check the running daemon' line) when the state cannot be read?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 79,
+      "title": "Unresolved segment still reports stopped",
+      "problem": "refusalSegment answers undefined both when the background destination is not the key's environment and owner and when the comparison could not be made (a missing destination on its own read, or apiIdentity/ownerHash throwing, connect-consent.ts:80-87). walkRefusals then walks the spool root only (consent-refusal.ts:125), skipping the segment's sessions and the owner-pending batches, and applyRefusal still reports `stopped`. Nothing distinguishes 'no segment applies' from 'the segment could not be resolved'.",
+      "impact": "Reachability unconfirmed: both callers derive the key from the same destination just before, so a mismatch needs backgroundDestination() to answer differently on its second read or the identity helpers to throw only then; no trigger could be built from the code read. If it happens, the segment's held sessions stay releasable while the command reports success.",
+      "recommendation": "Resolve the destination once in the caller and pass the segment in, or have refusalSegment tell 'not this destination' from 'could not resolve' and treat the latter as a walk that did not run.",
+      "status": "resolved",
+      "check_notes": "refusalSegment throws when backgroundDestination() answers null or the identity helpers throw (connect-consent.ts:81-87); applyRefusal catches it, prints the walk-did-not-run line and answers false. A destination of another environment or owner, or with neither, still answers undefined. connect saves the destination before recordConnectConsent (connect-orchestrator.ts:1391-1392), so a null there is a failed read, not the normal case. Test added for an unreadable stored destination.",
+      "fix": {
+        "change": "refusalSegment throws when the background destination cannot be read or compared, so applyRefusal reports a walk that did not run; a destination of another environment or owner, or with neither, still answers undefined (the spool root only).",
+        "test": "connect-consent.test.ts 'a background destination that cannot be read fails the step: nothing was walked'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 94,
+      "title": "RefusalReport stopped/files_left distinction is unused",
+      "problem": "applyRefusal computes three report values (connect-consent.ts:123-124), but both callers branch only on `not_stopped`: recordConnectConsent (line 148) and revokeConsent (analytics-consent-command.ts:152). The `stopped` versus `files_left` distinction is computed and read by no caller.",
+      "impact": "No behaviour consequence today: the files-left line is printed inside applyRefusal itself. The unused distinction is dead surface a later reader has to keep in mind.",
+      "recommendation": "Either reduce the report to what callers use (stopped or not), or use `files_left` where the closing line should differ (e.g. revoke's 'including queued data' sentence).",
+      "status": "resolved",
+      "check_notes": "RefusalReport is removed; applyRefusal and refuseConsent answer a boolean (connect-consent.ts:103,131) and both callers branch on it (connect-consent.ts:150, analytics-consent-command.ts:152).",
+      "fix": {
+        "change": "RefusalReport removed: applyRefusal and refuseConsent answer a boolean (every held session the \"no\" covers is stopped), which is all both callers read.",
+        "test": "n/a (typecheck; the command tests of both callers)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 114,
+      "title": "Sanitized session ids can print as one name",
+      "problem": "applyRefusal prints sanitizeDisplayText(r.sessionId) (connect-consent.ts:114), which strips control characters (the test prints `held\\u0008-1` as `held-1`), so two distinct session ids can print as the same name in a line that tells the user which session to act on. Spool session ids come from file names (spool-paths.ts:154-170) with no safe-id filter at the listing.",
+      "impact": "Reachability unconfirmed: it needs a spool file whose session id carries a control character, and the hook path is documented as rejecting unsafe ids before the spool; no trigger could be built from the code read. The effect is a display ambiguity only.",
+      "recommendation": "Keep the sanitizing; if ambiguity matters, print the count of affected sessions or skip ids that fail isSafeSessionId with a generic line.",
+      "status": "resolved",
+      "check_notes": "sessionSubject (connect-consent.ts:93-94) prints an id only when the sanitizing leaves it unchanged, else 'A held session with an unprintable id'; the files-left connect test asserts that line.",
+      "fix": {
+        "change": "A session id the display sanitizing would change is printed as 'A held session with an unprintable id' instead of its sanitized form, so two ids cannot print as one name.",
+        "test": "connect-consent.test.ts 'a session stopped with its files left is named with what removes them, and the step succeeds; an id that would not print as it is, is not shown'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/consent-refusal.test.ts",
+      "title": "One-deadline wait is asserted on a mocked lock only",
+      "problem": "The test of the walk's single deadline mocks the lock and asserts that the deadlineMs option is passed, and the busy-lock test passes lockWaitMs: 50 with two sessions and asserts outcomes only, not elapsed time; as the lens reads them, a per-session wait — the defect the single deadline exists to prevent — would pass the second, and nothing in this file shows the real lock obeying the option.",
+      "impact": "Reachability unconfirmed: the tests were not opened by triage. The real lock does honour the option (pid-lock.ts:159 takes the earlier of the budget and the deadline), so there is no behaviour consequence today; the gap is that a regression to a per-session wait would be caught only by the option-passing assertion.",
+      "recommendation": "In the busy-lock test hold two real forward locks and assert the walk returns within about one lockWaitMs, not two.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "an assertion on elapsed time is a wall-clock threshold a slower runner breaks; the one deadline is proven on the lock mock",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 93,
+      "title": "Selection is not repeated under the forward lock",
+      "problem": "refuseListed selects a session (readRecord, isGoverned, readStatus, consent-refusal.ts:87-93) with no lock, and stopThenDelete writes the stop and deletes without reading any of it again once the forward lock is held. hold-release.ts:148 notes that its own pre-filter is cheap and that the locked call reads the status again. A session a live daemon reclassifies between the selection and the stop is stopped and deleted anyway, against the file's own 'nothing is deleted on doubt'.",
+      "impact": "Narrow trigger: a live daemon's tick has to change the session's verdict or hold in the few milliseconds between line 93 and the writeStop of the same loop turn (the walk selects and refuses one session at a time). The consequence would be a stopped session and deleted analytics for a session that no longer needed consent.",
+      "recommendation": "Re-read the hold reason and verdict inside the forward lock before deleteSession, or state in the function comment why the unlocked selection is enough.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "the stop is written before the lock is taken, so a session the refusal selected is stopped whatever it has become under the lock, and the data of a stopped session is deleted",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 194,
+      "title": "Daemon append can recreate data after deleted",
+      "problem": "The command's deletions are excluded from a live daemon's writes by no shared lock. withSessionLock is an in-process promise chain (session-lock.ts:8-31), so in the CLI it excludes nothing of the daemon; appendSpool takes only that lock and does not check the stop marker (spool-io.ts:274-353). Two windows follow: (1) the owner-pending branch unlinks the batch with no lock (consent-refusal.ts:194-198) while the daemon's replayEntry may already have read it (owner-pending-replay.ts:100) and then appends it to the segment spool (line 156) after the walk passed that session; (2) deleteSession under the CLI's forward lock (line 203) can interleave with a daemon appendSpool that rewrites the status and stream. The header comment's 'the spool files go only under the forward lock' also does not hold for the daemon path, which deletes under the session lock alone (lines 147-150).",
+      "impact": "Narrow trigger: a daemon replay or append in flight at the instant of the command's unlink. Held data reappears on disk after the walk answered `deleted`; the session is already stopped, so nothing is published, and the daemon's next pass deletes it again only while the \"no\" stands — after a later grant it stays until the sweep.",
+      "recommendation": "Have appendSpool (or replayEntry before its append) refuse a stopped session and unlink the batch, so a write that races the command cannot bring held data back; correct the header comment's lock claim.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "accepted in the approved spec: the proxy writers take no forward lock; what they put back is never sent and is removed by the proxy pass while the no stands, else at the held retention",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 208,
+      "title": "stopThenDelete drops every error without a log",
+      "problem": "Both catch blocks of stopThenDelete are bare (consent-refusal.ts:190-192, 208-210): neither a failed stop nor a failed delete leaves a trace, and a failed walk logs only err.name at debug level (line 239).",
+      "impact": "No behaviour consequence: the outcome is still reported. A user told to run revoke again has nothing to diagnose a repeat failure with.",
+      "recommendation": "Log the error name at debug level in both catches, through sanitizeLogArgs, as the other paths of the file do.",
+      "status": "resolved",
+      "check_notes": "Both catches of stopThenDelete log the session id and the error name at debug level through sanitizeLogArgs (consent-refusal.ts:213, 231); the unrecorded-stop test asserts the first message.",
+      "fix": {
+        "change": "Both catches of stopThenDelete log the session id and the error name at debug level through sanitizeLogArgs.",
+        "test": "consent-refusal.test.ts 'reports a session whose stop cannot be recorded as not stopped and deletes nothing of it' (asserts the '[consent-refusal] stop not recorded' debug line)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Neighbour spec rename could not be checked",
+      "problem": "The spec's neighbour note asks that the EPMCDME-18356 spec be given the helper's new name. The acceptance audit answered it `na`: that spec is another run's artifact and is not in this worktree, so nothing in this diff can carry it. The new names are refuseConsent (exported) and applyRefusal (module-private), replacing applyRefusalWithoutDaemon.",
+      "impact": "No effect on this change's code. If the neighbour spec still names applyRefusalWithoutDaemon, its run starts from a name that no longer exists.",
+      "recommendation": "Question: has the EPMCDME-18356 spec been updated to the new helper names (refuseConsent / applyRefusal), or is that update still owed outside this repository?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Design: the command that stores a \"no\" applies the refusal itself before it returns, whatever daemon runs",
+      "status": "pass",
+      "notes": "applyRefusal has no early return for a live daemon; both writers go through refuseConsent -> refuseProject"
+    },
+    {
+      "kind": "spec",
+      "item": "Design: the selection of the affected sessions, owner-pending batches included, is untouched and shared with the daemon's pass",
+      "status": "pass",
+      "notes": "refuseListed/refusePending keep their predicates; applyRefusals and refuseProject both run walkRefusals"
+    },
+    {
+      "kind": "spec",
+      "item": "Design: the command gives the walk the refused project instead of having it re-read the answers",
+      "status": "pass",
+      "notes": "refuseProject builds the refused set from its argument; tested with a stored yes"
+    },
+    {
+      "kind": "spec",
+      "item": "Design: the command lists the spool strictly; a listing error is a walk that did not run, not an empty spool",
+      "status": "pass",
+      "notes": "listSessionIdsStrict and a rethrowing readdir; an undefined result prints the not-stopped line"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: the stop consent_revoked is written first, outside every lock but the marker's own; an unrecorded stop deletes nothing",
+      "status": "pass",
+      "notes": "stopThenDelete writes the stop before any lock and answers not_stopped on a throw; withDaemonLock removed"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: files deleted under the forward lock with a bounded wait; an owner-pending batch is stopped, then unlinked without a lock",
+      "status": "pass",
+      "notes": "acquireForwardLock (wait, budget, deadline) then withSessionLock(deleteSession); pendingPath branch unlinks after writeStop"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: a lock still busy leaves the files, the session already stopped; resend answers stopped and the tick sends nothing",
+      "status": "pass",
+      "notes": "null lock -> files_left; hold-release answers stopped for a stopped session; covered by the busy-lock test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design: the walk returns one outcome per session (deleted, files left, not stopped) and what the command prints follows it",
+      "status": "partial",
+      "notes": "deleteSession swallows every unlink error, so the spool-file path answers deleted without knowing the files are gone (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1. With a live current-version daemon, revoke returns only after every affected session is stopped and its held files deleted",
+      "status": "pass",
+      "notes": "command test 'with a daemon alive it stops and deletes the held sessions before it returns'; see CR-006 for an unlink that fails"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2. Revoke, grant --yes, resend --yes before a tick: resend releases none of it, no consent reference attached, nothing sent later",
+      "status": "pass",
+      "notes": "command test 'a revoke, a grant and a resend in a row release nothing'; walk test asserts stopped and no consent_ref"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3. AC1 and AC2 hold when the \"no\" is given at the consent question of proxy connect",
+      "status": "pass",
+      "notes": "recordConnectConsent 'no' -> refuseConsent; connect test asserts files gone and stopReason consent_revoked"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4. Stop before any delete; an unrecorded stop deletes nothing and is reported not stopped; busy forward lock leaves files, AC2 holds",
+      "status": "pass",
+      "notes": "order in stopThenDelete; tests for the unrecorded stop and for the busy forward lock"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5. The command's output follows the walk's outcome; not stopped prints the not-stopped line, no success line, a failed step or exit",
+      "status": "partial",
+      "notes": "revoke is as asked; connect prints the stored-no line with the grant command after the not-stopped line (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6. Session-proxy sessions of the project, other projects' sessions, work-funded and unclassified sessions are still there afterwards",
+      "status": "pass",
+      "notes": "refuseProject test leaves proxy-seg, proxy-pend, other-project, work-funded, unresolved, foreign-owner, legacy byte-identical"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7. A session that starts after the grant is sent as today; the output of consent grant does not change",
+      "status": "pass",
+      "notes": "grantConsent is not in the diff; the stop marker is keyed by session id; no test added for it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8. With no daemon or an older daemon the same walk runs; the stop does not wait for the daemon lock; older daemon gets the restart hint",
+      "status": "pass",
+      "notes": "one path for every daemon state; olderDaemonAlive prints the restart hint"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9. A \"no\" left in effect until the tick ends as today: stop consent_revoked, files removed, nothing sent",
+      "status": "pass",
+      "notes": "applyRefusals keeps lenient listing, the session lock and the affected count, now through walkRefusals"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10 (tests). Unit tests in the area's existing files cover AC1-AC5, the not-stopped outcome and a session with a notice marker",
+      "status": "pass",
+      "notes": "three existing vitest files extended, no new file; both deferral tests flipped; see CR-001 for the segment path"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10 (live). The ticket's steps are re-run on an isolated configuration with a loopback receiver; the PR states the non-goal limit as decided",
+      "status": "pending-stage-7",
+      "notes": "no code is owed; the re-run result and the PR text belong to the flow's later stages"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11. Both docs say a revoke takes effect before the command returns and that a session begun since the last pass is not stopped by it",
+      "status": "pass",
+      "notes": "docs/PROXY-AND-ANALYTICS.md consent paragraph and the consent revoke row of docs/COMMANDS.md"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: a failure of the command-side walk is told to the user over a debug log alone",
+      "status": "pass",
+      "notes": "applyRefusal prints the not-stopped line when the walk throws or returns undefined"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: files left and a session not stopped get different lines",
+      "status": "pass",
+      "notes": "FILES_LEFT_TEXT and NOT_STOPPED_TEXT chosen per outcome"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: the walk does not read the daemon's state, only the older-daemon hint does",
+      "status": "pass",
+      "notes": "readState/isDaemonAlive/isOlderDaemon are used only in olderDaemonAlive"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: a session the proxy has not classified at the revoke is skipped by the walk (known limit)",
+      "status": "pass",
+      "notes": "isGoverned unchanged; the unresolved session stays byte-identical in the refuseProject test"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the answers file (project-consent.json), its format or its readers",
+      "status": "pass",
+      "notes": "project-consent.ts is not in the diff; refuseProject does not read the answers"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to what consent grant or resend do for a session that is not stopped",
+      "status": "pass",
+      "notes": "grantConsent untouched; hold-release.ts changes only how the forward lock is taken"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no restart of a stopped session; no deletion of a busy session's left files after a later grant",
+      "status": "pass",
+      "notes": "no such code in the diff; files_left only prints its line"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new integration-test harness",
+      "status": "pass",
+      "notes": "only the three existing vitest files change"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: nothing of EPMCDME-18356 (consentProtocol marker, isOlderDaemon change, daemon replace before confirm)",
+      "status": "pass",
+      "notes": "no consentProtocol in src; daemon-manager.ts is not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Neighbour: the EPMCDME-18356 spec is given the helper's new name",
+      "status": "na",
+      "notes": "that spec is another run's artifact and is not in this worktree; raised as the advisory question CR-016"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: the wait for the forward lock is named and is one deadline for the whole walk",
+      "status": "pass",
+      "notes": "REFUSAL_LOCK_WAIT_MS = 5000; deadlineMs computed once in refuseProject and passed to every acquireForwardLock"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: one function stores the \"no\" and applies it",
+      "status": "pass",
+      "notes": "refuseConsent is the only non-test writeAnswer(key, 'no'); used by revokeConsent and recordConnectConsent"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: one function builds and takes the forward lock, used by the tick, resend and the walk",
+      "status": "pass",
+      "notes": "forward-lock.ts acquireForwardLock, called by tick-processor.ts, hold-release.ts and consent-refusal.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: applyRefusalWithoutDaemon is renamed and the comments that state the deferral are corrected",
+      "status": "pass",
+      "notes": "no applyRefusalWithoutDaemon or daemonRefusalStep left in src; the comments are rewritten or removed"
+    },
+    {
+      "kind": "spec",
+      "item": "For the plan: tests the criteria do not name (no, yes, resend with a live daemon; the seeded session carries the notice marker)",
+      "status": "pass",
+      "notes": "command test for the revoke/grant/resend row; seedHeld adds writeNotice"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 commits in 2bb5ebbc..HEAD, none a merge; every subject matches <type>(proxy): <subject>, lengths within limits, bodies reference the ticket; branch matches fix/<kebab-description>."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: single-letter bindings on added lines (code-quality.md:132); 3 new exports without JSDoc (code-quality.md:105, if every export is public API). Tests pattern-searched; docs not opened."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No attribution header, JWT override or header-injection path touched; added logs are sanitized and carry error names only; pending session ids checked with isSafeSessionId; no secrets or new storage."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran in full against a spec; 6 blocking findings: AC5 and the per-session outcome requirement are only partially met (CR-003, CR-006), a held session or batch that cannot be read is skipped while revoke reports success (CR-004), no command test reaches the destination segment (CR-001), and code-quality is partial on single-letter bindings and three undocumented exports (CR-002, CR-005). 16 findings in total, 10 of them advisory (two intent questions, one for the EPMCDME-18356 neighbour criterion answered na); 0 deferred; 13 dismissed, listed in code-review-dismissed.local.md. Confidence is medium: CR-001 and the test-file lines of CR-002 rest on the lenses' own search of the test files, which triage did not re-read in full, and several advisory candidates stayed reachability-unconfirmed.",
+    "confidence": "medium",
+    "risk_flags": [
+      "security",
+      "a shared utility — the refusal walk and its lock are shared by the daemon's tick and the CLI commands, the stop marker by resend, the tick and the forwarder",
+      "a CLI process deletes spool files beside a live daemon"
+    ]
+  }
+}

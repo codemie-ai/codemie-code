@@ -107,6 +107,16 @@ export async function markerState(key: string): Promise<MarkerState> {
   }
 }
 
+/** The reason of a stop marker; undefined when there is none, it is a notice only, or it cannot be read. */
+export async function stopReason(key: string): Promise<StopReason | undefined> {
+  try {
+    const m = JSON.parse(await readFile(pathOf(key), 'utf-8')) as Partial<MarkerFile>;
+    return m.stop !== false && typeof m.reason === 'string' ? bounded(m.reason) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The pending notice reason, once: marks it shown before returning. Undefined when none, already shown or unreadable. */
 export async function takeNotice(key: string): Promise<StopReason | undefined> {
   // Only the ack file is written (never the marker), under the lock so two hooks do not both show it.

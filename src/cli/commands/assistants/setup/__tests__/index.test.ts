@@ -40,7 +40,7 @@ describe('Assistants Setup Command - index.ts', () => {
 
 			const agentOption = command.options.find(opt => opt.long === '--agent');
 			expect(agentOption).toBeDefined();
-			expect(agentOption?.description).toBe('Target agent(s), comma-separated: claude, codex, gemini');
+			expect(agentOption?.description).toBe('Target agent(s), comma-separated: claude, codex, gemini, agy');
 
 			const verboseOption = command.options.find(opt => opt.long === '--verbose');
 			expect(verboseOption).toBeDefined();

@@ -17,6 +17,8 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { coworkServedMarkPath } from './cowork-served-mark.js';
 import { withSessionLock } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-lock.js';
 import { AnalyticsSourceError } from '@/utils/errors.js';
+import { ConfigLoader } from '@/utils/config.js';
+import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 export type CoworkProjectSource = 'linked_folder' | 'profile' | 'none';
 
@@ -28,6 +30,23 @@ export interface CoworkAttribution {
 }
 
 const SOURCES: readonly string[] = ['linked_folder', 'profile', 'none'];
+
+/**
+ * The project background sessions are reported to: the stored background destination's (`proxy connect`) when one is
+ * stored, else the analytics project of the daemon's `profile` (its global record only, `ConfigLoader.analyticsProjectOf`);
+ * `undefined` when neither names one. An unreadable stored destination, or a stored one without a project, fails the
+ * lookup (the caller retries; nothing is pinned or appended, and no other source stands in for it).
+ */
+export async function backgroundAttribution(profile: string | undefined): Promise<CoworkAttribution | undefined> {
+  const stored = await readStoredDestination();
+  if (stored.kind === 'unreadable') throw new AnalyticsSourceError('The background destination record is unreadable; retrying before pinning or appending');
+  if (stored.kind === 'stored') {
+    if (!stored.value.project) throw new AnalyticsSourceError('Session project is unresolved; retrying before pinning or appending');
+    return { project: stored.value.project, projectSource: 'profile' };
+  }
+  const project = await ConfigLoader.analyticsProjectOf(profile);
+  return project ? { project, projectSource: 'profile' } : undefined;
+}
 
 function attributionPath(cliSessionId: string): string {
   return getCodemiePath('analytics', 'state', `${cliSessionId}.cowork-attribution.json`);

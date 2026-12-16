@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { keyedDigest } from '@/agents/core/analytics-event-key.js';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
+import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { ensureCodeMieSsoAuth, type AuthGateResult } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin, type DetachedLoginOutcome } from '@/providers/plugins/sso/sso.detached-login.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
@@ -11,6 +13,7 @@ import {
 } from '@/agents/core/copilot-analytics-gate.js';
 import { readCopilotConnectorScope } from '@/agents/core/copilot-connector-scope.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
+import { whereToLook } from '@/agents/core/copilot-where-to-look.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from './copilot-chat-otlp.constants.js';
 import { type ChatBlockOutput, type ChatForwardDecision, type CopilotChatHookInput, isCopilotChatHookInput } from './copilot-chat-otlp.types.js';
 
@@ -27,6 +30,14 @@ const HOOK_EVENT_TYPE_MAP: Record<string, string> = {
 
 /** Enforcement points: block the session/prompt, deny tools as defense in depth. */
 const ENFORCED_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse']);
+
+/** The block reason of a hook that failed inside CodeMie. */
+const INTERNAL_ERROR = 'an internal CodeMie error';
+
+/** `text` with its first letter upper-cased, for the start of a sentence. */
+function capitalised(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 
 /**
  * The user turned analytics off (or excluded this project, or the opt-out file is unreadable).
@@ -48,9 +59,12 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
   }
 
   protected extractHookContext(hookInput: CopilotChatHookInput): OtlpHookContext {
+    // The session id pins the session's analytics project (no evidence inputs: nothing is stamped).
+    const sessionId = this.sessionIdOf(hookInput);
     return {
       cwd: typeof hookInput.cwd === 'string' ? hookInput.cwd : '',
       prompt: hookInput.hook_event_name === 'UserPromptSubmit' ? hookInput.prompt : undefined,
+      ...(sessionId ? { sessionId } : {}),
     };
   }
 
@@ -112,6 +126,13 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
     };
   }
 
+  /** Copilot Chat has no slash command: only auto markers and ticket and MR refs are kept. */
+  protected override reducePromptBody(hookEvent: Record<string, unknown>): string {
+    const prompt = hookEvent['prompt'];
+    // No prompt is no prompt body, as in the base class: never the fixed phrase, which the backend would take as one.
+    return typeof prompt === 'string' && prompt !== '' ? reducePrompt(prompt, { commandName: '' }) : '';
+  }
+
   protected resolveEventType(event: Record<string, unknown>): string {
     return HOOK_EVENT_TYPE_MAP[String(event['hook_event_name'] ?? '')] ?? 'agent.event';
   }
@@ -119,10 +140,11 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
   protected buildEventId(
     event: Record<string, unknown>,
     payload: Record<string, unknown>,
-    timestamp: string
+    timestamp: string,
+    options: { reduced: boolean } = { reduced: false }
   ): string {
     const content = JSON.stringify({ ...payload, timestamp }) ?? 'null';
-    const digest = createHash('sha256').update(content).digest('hex');
+    const digest = options.reduced ? keyedDigest(content) : createHash('sha256').update(content).digest('hex');
     return `${String(event['type'] ?? '')}:${String(event['session_id'] ?? '')}:${digest}`;
   }
 
@@ -185,7 +207,7 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
       ? loginOutcome === 'signed-in-recently'
         ? describeLogin(loginOutcome)
         : `CodeMie SSO authentication is invalid (${reason ?? 'unknown reason'}).\n${describeLogin(loginOutcome)}`
-      : `CodeMie cannot safely process this event (${reason ?? 'unknown reason'}). Fix the issue, then re-send your prompt.`;
+      : `CodeMie cannot safely process this event (${reason ?? 'unknown reason'}). ${reason === INTERNAL_ERROR ? `${capitalised(whereToLook())}, fix` : 'Fix'} the issue, then re-send your prompt.`;
 
     const hookSpecificOutput: ChatBlockOutput =
       eventName === 'PreToolUse'
@@ -203,7 +225,8 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
   /**
    * An internal failure (daemon start, forward) during an enforcement event must still produce
    * VS Code's block output — otherwise the hook exits with an uncaught error and the prompt
-   * goes through unblocked. On any other event, log and swallow: a sync failure on
+   * goes through unblocked. Under a policy that answers `'pass'` for a batch the intake did not
+   * take, such a batch never reaches here. On any other event, log and swallow: a sync failure on
    * `Stop`/`PostToolUse`/etc. must not surface as a host-visible hook failure.
    */
   protected async onHookError(err: unknown, input: CopilotChatHookInput): Promise<void> {
@@ -212,7 +235,7 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
     if (!ENFORCED_EVENTS.has(input.hook_event_name)) {
       return;
     }
-    this.emitBlock(this.buildBlock(input.hook_event_name, 'an internal CodeMie error', false));
+    this.emitBlock(this.buildBlock(input.hook_event_name, INTERNAL_ERROR, false));
   }
 
   private async ensureProxyAuth() {

@@ -66,4 +66,17 @@ describe('gateDecision', () => {
     expect(gateDecision(spool({ hooks: 1 }), statusWith(limit - 1))).toBe('wait');
     expect(gateDecision(spool({ hooks: 1 }), statusWith(limit))).toBe('hooks-only-force');
   });
+
+  it('on stop an ended hooks-only session is sent without the three-tick wait', () => {
+    process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+    expect(gateDecision(spool({ hooks: 1 }), statusWith(0), { final: true, ended: true })).toBe('hooks-only-force');
+    // Only the final flush, only an ended session: a normal tick and a still-open session keep the wait.
+    expect(gateDecision(spool({ hooks: 1 }), statusWith(0), { final: false, ended: true })).toBe('wait');
+    expect(gateDecision(spool({ hooks: 1 }), statusWith(0), { final: true, ended: false })).toBe('wait');
+    expect(gateDecision(spool({ hooks: 1 }), statusWith(0))).toBe('wait');
+    // The hooks-only switch and the OTEL-only invariant still hold on stop.
+    expect(gateDecision(spool({ logs: 1 }), statusWith(0), { final: true, ended: true })).toBe('wait');
+    process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'false';
+    expect(gateDecision(spool({ hooks: 1 }), statusWith(0), { final: true, ended: true })).toBe('wait');
+  });
 });

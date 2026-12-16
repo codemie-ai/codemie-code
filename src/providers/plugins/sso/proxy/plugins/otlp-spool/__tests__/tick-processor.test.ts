@@ -3,10 +3,10 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import { mkdtemp, mkdir, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SSOCredentials } from '../../../../../../core/types.js';
 
 const state = vi.hoisted(() => ({ root: '' }));
 
@@ -39,7 +39,7 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-const credentials = { cookies: {}, apiUrl: 'http://localhost' } as unknown as SSOCredentials;
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: {}, apiUrl: 'http://localhost' } }, 'http://localhost');
 const SESSION = 'sess-1';
 
 async function seed(files: Record<string, string>): Promise<void> {
@@ -264,6 +264,29 @@ describe('processSessionTick (project gate)', () => {
     expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
   });
 
+  it('the final flush forwards an ended bound hooks-only session at once; an open one keeps waiting', async () => {
+    process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+    const { writeStatus, createStatus } = await import('../session-status.js');
+    const { forwardSession } = await import('../forwarder.js');
+    const { processSessionTick } = await import('../tick-processor.js');
+    const bound = { ...createStatus(), project: 'A', projectScanned: true };
+
+    await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A') });
+    await writeStatus(SESSION, bound);
+    await processSessionTick(SESSION, credentials, { final: true });
+    expect(forwardSession).not.toHaveBeenCalled();
+    expect((await readStatusRaw()).waitTicks).toBe(1);
+
+    const end = JSON.stringify({ agentName: 'x', hookEvent: JSON.stringify({ type: 'agent.session.end', session_id: SESSION, codemie_project_name: 'A' }) }) + '\n';
+    await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A') + end });
+    await writeStatus(SESSION, bound);
+    await processSessionTick(SESSION, credentials);
+    expect(forwardSession).not.toHaveBeenCalled();
+
+    await processSessionTick(SESSION, credentials, { final: true });
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+  });
+
   it('does not rewrite the status of an already discarded conflicted session', async () => {
     const hooks = hookLine('A') + hookLine('B');
     await tickWith({ [`${SESSION}.hooks.ndjson`]: hooks });
@@ -376,7 +399,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
   const EMAIL = 'dev@example.com';
   const payload = Buffer.from(JSON.stringify({ email: EMAIL })).toString('base64url');
   // Fabricated token: header.payload.signature with an email claim only.
-  const evidenceCreds = { cookies: { codemie_access_token: `e30.${payload}.sig` }, apiUrl: API } as unknown as SSOCredentials;
+  const evidenceCreds = toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: `e30.${payload}.sig` }, apiUrl: API } }, API);
   const hookEnvelope = (project: string, mark: boolean): string =>
     JSON.stringify({
       agentName: 'claude-code-otlp',

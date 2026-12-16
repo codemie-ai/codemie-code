@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "task": "Slice 3c of the analytics-proxy proposal: remove code left dead by four earlier slices, triage 113 advisory review findings and fix the real user-facing defects, update docs and CHANGELOG for the whole target state, and run the no-sign-in real-session verification with a report of what stays unverified.",
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Base L, bumped to XL. Four work streams (dead-code removal, defect fixes, docs, verification) spread over the CLI proxy commands (connect/disconnect orchestrators, connect-destination, resend, analytics report, doctor), the shared analytics-collection modules, agent-core identity and evidence code, the SSO proxy spool plugins (sweep, session destination, consent refusal), several agent plugins and launchers (BaseAgentAdapter, Claude, Copilot CLI) and the tips validator. No new abstraction is introduced, which keeps the base at L; the bump comes from the candidate fixes reaching several agents and launchers at once."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "The triage rule and the constraints are stated precisely, but the amount of work is not: the 61 'user can meet' findings are grouped from review text and not re-verified at head, 11 more are open questions, and some are probably moot. Which of about fourteen recorded-profile read sites may go is a design decision, because the hook's daemon cold start depends on the same record. Stale sentences sit in docs outside the named list, a second deprecation table is not named in the requirements, the Copilot own-login wording was not located in the proposal, and whether copied credentials may be used for verification is not stated."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest patterns all exist (deprecation registry with marked tables, ConfigurationError with hints, the isolated-home verification recipe), so nothing is novel. The risk is in the content of the fixes and removals: races and unlocked read-modify-writes on stored state, non-atomic record writes, sweep and session-lock ordering, consent recorded under the wrong owner, and a removal that sits next to the cold start, where a wrong cut means the daemon silently does not start. Verification runs against a real backend and must not touch the real home, the user's daemons or launchctl, which crosses isolated homes. Scored L without a red-flag bump; consent and access-check fixes are corrections inside existing mechanisms, not new auth work."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Well past the 16-file threshold on any reading: about ten documentation files plus CHANGELOG, the removed module and its test, nine test files mocking the cold-start target and two mocking the pending-owner count, and the source and test files for however many of the 61 candidate defects prove real (they name roughly forty distinct source files). New files are few: one follow-ups list and the verification report."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "CLI surface (commands, notices, doctor rows), service logic (agent core, analytics collection), persistence (stored destination, consent and connection records: write atomicity, validation and locking, no schema change or migration) and infrastructure (proxy daemon, spool sweep, scheduled task install). The external backend is exercised only by verification, not changed. Four layers including persistence gives L; the lack of a schema change is why it is not higher."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "Checked against the project example profile-provider-decoupling (L, 23): the same shape of wide scope, XXL file count and no new dependencies. This task has no data migration but has less settled scope, so requirements clarity sits one step higher and the total lands one above the example. No disagreement with the example."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows or agents (fix candidates span the shared agent adapter base, the Claude and Copilot plugins, other launchers, and the connect, disconnect, resend, sync and doctor commands)."
+  ],
+  "split_recommendation": null
+}

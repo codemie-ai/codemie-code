@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { SyncIdentityMissingError } from '@/utils/errors.js';
 
 import { formatLogLine } from '../run-sync.js';
 import { parseLastFailure, parseLastRun, runStatus } from '../status.js';
 import type { StatusDeps } from '../status.js';
-import type { JobState, Scheduler } from '../scheduler/index.js';
+import type { JobCommand, JobState, Scheduler } from '../scheduler/index.js';
 import type { SyncSettings } from '../types.js';
 
 const NOW = new Date('2026-10-29T12:00:00.000Z');
@@ -31,7 +33,7 @@ function schedulerStub(state: JobState): Scheduler {
   return {
     preflight: async () => undefined,
     register: async () => ({}),
-    unregister: async () => false,
+    unregister: async () => ({ removed: false }),
     query: async () => state,
     exists: async () => 'present',
   };
@@ -48,13 +50,16 @@ function makeDeps(overrides: Partial<StatusDeps> = {}): Harness {
   const deps: StatusDeps = {
     loadSettings: async () => BASE_SETTINGS,
     schedulerFor: () => schedulerStub('enabled'),
+    readSettingsRaw: async () => null,
     readLog: async () => null,
     readMarker: async () => null,
+    reductionStatus: async () => 'off globally',
+    readEmailMarker: async () => null,
+    resolveIdentity: async () => 'new@example.com',
     now: () => NOW,
     print: (line: string): void => {
       printed.push(line);
     },
-    modeLines: () => [],
     ...overrides,
   };
 
@@ -210,21 +215,21 @@ describe('parseLastFailure', () => {
       outcome: 'fail send second failure',
     });
   });
+
+  it('a delivery with a part not built is the last failure, printed as failed with what was sent', async () => {
+    const outcome = 'fail export JSON report not built, the marker stays and the next run tries it again: boom (sent 2 files 2048)';
+    const log = ['2026-10-28T03:00:05.000Z ok sent report.json 1234 target=git', `2026-10-29T03:00:05.000Z ${outcome} target=git`].join('\n');
+
+    expect(parseLastFailure(log, 'git')).toEqual({ at: '2026-10-29T03:00:05.000Z', outcome });
+    const { deps, printed } = makeDeps({ loadSettings: async () => GIT_SETTINGS, readLog: async () => log });
+    await runStatus(deps);
+    expect(lineStarting(printed, 'Last failure:')).toBe(
+      '  Last failure:          2026-10-29T03:00:05.000Z — failed (export JSON report not built, the marker stays and the next run tries it again: boom (sent 2 files 2048))'
+    );
+  });
 });
 
 describe('runStatus', () => {
-  it('prints the mode\'s lines right after the first line of an installed status', async () => {
-    const { deps, printed } = makeDeps({ modeLines: () => ['Mode: local — delivers the OTLP files of ~/.codemie/analytics/sessions beside the JSON report'] });
-
-    const code = await runStatus(deps);
-
-    expect(code).toBe(0);
-    expect(printed.slice(0, 2)).toEqual([
-      'Analytics sync: enabled',
-      'Mode: local — delivers the OTLP files of ~/.codemie/analytics/sessions beside the JSON report',
-    ]);
-  });
-
   it('reports "not installed" with the install command and exits 0 when there are no settings', async () => {
     const { deps, printed } = makeDeps({ loadSettings: async () => null });
 
@@ -234,6 +239,95 @@ describe('runStatus', () => {
     const output = printed.join('\n');
     expect(output).toMatch(/not installed/i);
     expect(output).toContain('codemie analytics sync install --webhook <url>');
+  });
+
+  it('a settings file holding only the names a refused uninstall kept: names the left job and the uninstall, no install hint', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', taskNames: ['team-sync'] }),
+      schedulerFor: () => ({ ...schedulerStub('enabled'), command: async () => null }),
+    });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(printed).toEqual([
+      'Analytics sync is not installed.',
+      '  The OS job team-sync was left by an uninstall the OS refused; run `codemie analytics sync uninstall` again.',
+    ]);
+  });
+
+  it('a name-only file: a kept job that is gone gets the install hint, one whose presence is unknown the unchecked line', async () => {
+    const NOT_INSTALLED = 'Analytics sync is not installed.';
+    const HINT = '  No sync target configured. Run: codemie analytics sync install --webhook <url> or --git-repo <url>';
+    const status = async (presence: 'absent' | 'unknown'): Promise<string[]> => {
+      const { deps, printed } = makeDeps({
+        loadSettings: async () => null,
+        readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', taskNames: ['team-sync'] }),
+        schedulerFor: () => ({ ...schedulerStub('disabled'), exists: async () => presence, command: async () => null }),
+      });
+      expect(await runStatus(deps)).toBe(0);
+      return printed;
+    };
+
+    expect(await status('absent')).toEqual([NOT_INSTALLED, HINT]);
+    expect(await status('unknown')).toEqual([
+      NOT_INSTALLED,
+      '  The OS job team-sync could not be checked and may still be registered; run `codemie analytics sync uninstall` again.',
+    ]);
+  });
+
+  it('a name-only file with a job left and one unchecked: a line for each', async () => {
+    const presence: Record<string, 'present' | 'unknown'> = { 'team-sync': 'present', 'old-sync': 'unknown' };
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', taskNames: ['team-sync', 'old-sync'] }),
+      schedulerFor: (name) => ({ ...schedulerStub('disabled'), exists: async () => presence[name], command: async () => null }),
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed).toEqual([
+      'Analytics sync is not installed.',
+      '  The OS job team-sync was left by an uninstall the OS refused; run `codemie analytics sync uninstall` again.',
+      '  The OS job old-sync could not be checked and may still be registered; run `codemie analytics sync uninstall` again.',
+    ]);
+  });
+
+  it("a name-only file whose kept names run another home's sync and another program: neither listed, the install hint", async () => {
+    vi.stubEnv('CODEMIE_HOME', '/homes/a/.codemie');
+    try {
+      const commands: Record<string, JobCommand> = {
+        'team-sync': { node: '/n', entry: '/e/codemie.js', args: ['analytics', 'sync', 'run', '--scheduled'], env: { CODEMIE_HOME: '/homes/b/.codemie' } },
+        backup: { node: '/usr/bin/python3', entry: '/opt/backup/run.py', args: ['--nightly'], env: {} },
+      };
+      const { deps, printed } = makeDeps({
+        loadSettings: async () => null,
+        readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', taskNames: ['team-sync', 'backup'] }),
+        schedulerFor: (name) => ({ ...schedulerStub('enabled'), command: async () => commands[name] ?? null }),
+      });
+
+      expect(await runStatus(deps)).toBe(0);
+      expect(printed).toEqual([
+        'Analytics sync is not installed.',
+        '  No sync target configured. Run: codemie analytics sync install --webhook <url> or --git-repo <url>',
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a raw file that loads as null and holds more than the names: the install hint', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => null,
+      readSettingsRaw: async () => JSON.stringify({ taskName: 'team-sync', webhookUrl: '' }),
+      schedulerFor: () => ({ ...schedulerStub('enabled'), command: async () => null }),
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed).toEqual([
+      'Analytics sync is not installed.',
+      '  No sync target configured. Run: codemie analytics sync install --webhook <url> or --git-repo <url>',
+    ]);
   });
 
   it('fails with a redacted message and a non-zero exit when settings are invalid', async () => {
@@ -421,5 +515,70 @@ describe('runStatus', () => {
     expect(output).not.toContain('Webhook:');
     expect(output).not.toContain('Last run:');
     expect(output).not.toContain('Last successful send:');
+  });
+});
+
+describe('runStatus — the lines of the machine\'s collection', () => {
+  it('prints them right after the first line, with the job of the saved name', async () => {
+    const job = schedulerStub('enabled');
+    const { deps, printed } = makeDeps({
+      schedulerFor: () => job,
+      collectionLines: async (context) => [
+        context.job === job ? 'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report' : 'another job',
+        '  Sync email:            dev@example.com',
+      ],
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.slice(0, 3)).toEqual([
+      'Analytics sync: enabled',
+      'Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report',
+      '  Sync email:            dev@example.com',
+    ]);
+  });
+});
+
+describe('runStatus — a change of the sync email', () => {
+  const NOTE = '  Note: sync email changed from old@example.com to new@example.com: the sessions of the lookback go out under new@example.com too';
+  const deliveredUnderOld = async () => ({ email: 'old@example.com' });
+
+  it('a webhook-only machine prints the note while the last delivery\'s email differs from the one resolved now', async () => {
+    const { deps, printed } = makeDeps({ readEmailMarker: deliveredUnderOld });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.at(-1)).toBe(NOTE);
+  });
+
+  it('a local machine prints the note beside its Sync email row', async () => {
+    const { deps, printed } = makeDeps({
+      readEmailMarker: deliveredUnderOld,
+      collectionLines: async () => ['Mode: local — delivers the OTLP files of /h/analytics/sessions beside the JSON report', '  Sync email:            new@example.com'],
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed).toContain('  Sync email:            new@example.com');
+    expect(printed.at(-1)).toBe(NOTE);
+  });
+
+  it.each([
+    ['a delivery under the new email (case aside)', async () => ({ email: 'New@Example.com' })],
+    ['no marker', async () => null],
+  ])('%s → no note', async (_case, readEmailMarker) => {
+    const { deps, printed } = makeDeps({ readEmailMarker });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.some((line) => line.includes('sync email changed'))).toBe(false);
+  });
+
+  it('no sync email resolves now → no note, status still answers 0', async () => {
+    const { deps, printed } = makeDeps({
+      readEmailMarker: deliveredUnderOld,
+      resolveIdentity: async () => {
+        throw new SyncIdentityMissingError();
+      },
+    });
+
+    expect(await runStatus(deps)).toBe(0);
+    expect(printed.some((line) => line.includes('Note:') || line.includes('sync email changed'))).toBe(false);
   });
 });

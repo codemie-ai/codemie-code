@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "task": "Add `codemie sdk` hosted-app commands (deploy file/ZIP/folder as new app or version with configuration and optional activation, activate, list/search, view, edit, delete, download, cancel-on-interrupt) using the raised SDK hosted service with the codemie-cli client marker and non-interactive auth, plus the codemie-claude skill flow (codemie-sdk hosted guidance, CDN-free html-report hosted build with external-resource reporting, ask-before-live, app link, plugin version raise).",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 4, "label": "L" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 28,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: 4+ components across multiple subsystems with new abstractions. These are a new hosted command module (about 8 subcommands) and its service wrapper, folder packing with file-count and expanded-size limits, cancel-on-interrupt, and stream-to-disk download. The change also reaches the shared client construction (getSdkClient / sdk-client / auth), the shared handleSdkError printer, two Claude plugin skills plus the html-report build script, and plugin.json. Bumped to XXL because it touches core shared utilities that every sdk command depends on, and because it moves the SDK contract, which breaks 2 existing consumers." },
+    { "dimension": "requirements_clarity", "reason": "The ACs and decisions are enumerated (AC7-AC21, D1/D2), but several are open or contradicted. AC13 and AC20 are contradicted by the current error printer and build exit code. AC10 (limits) and AC12 (cancel without an SDK abort input or a known version id) have no mechanism in reach. AC19 (TTY under the agent Bash tool) is unverified. The UI origin for the app link has no stored source. The target SDK release is unpublished, so design decisions remain open with rework risk." },
+    { "dimension": "technical_risk", "reason": "Base L: there is no precedent for the hosted deploy flow. The closest patterns are the existing sdk commands (list/view/edit/delete copy-adapt), the fflate in-memory zip in the analytics flow-package, and the assistant-builder writeFile. None of them covers interrupt-time cancellation of upload slots (4 slots held for 24 h), streaming a download to a user path, or the validate/configure/activate sequence. The target SDK version is unpublished. Path-within-directory validation and the handleSdkError error-path test template already exist, so no auto-bump was applied for those. Bumped to XL because the change affects authentication and authorization (see red flags)." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 13-16 modified files: sdk/index.ts, cli-utils.ts, sdk-client.ts, auth.ts, two tsc-break fixes (assistants/setup/helpers.ts, sdk/services/assistants.ts), package.json, the lock file, codemie-sdk SKILL.md, html-report SKILL.md, build.mjs and README, plugin.json and the root README, with optional html-report reference docs. Roughly 4-6 new files: the hosted command module, the hosted service, packing/limits and download helpers, the skill examples file, and tests. They span CLI commands, utils, the Claude plugin skills and the manifests, which puts this at the XL band and borderline XXL if every doc touchpoint lands." },
+    { "dimension": "dependencies", "reason": "No new packages; fflate is already present for zip packing. The codemie-sdk dependency moves from ^0.1.648 to an unpublished >0.1.699 release. That raise needs a compatibility check because it already breaks tsc in 2 files (nullable fields)." },
+    { "dimension": "affected_layers", "reason": "Four layers, no persistence: the CLI surface (new commands and the agent-facing skill content), Service (sdk service wrappers), Infrastructure (authenticated client construction, manifest/lock, plugin packaging gated by the plugin.json version), and External (hosted-application backend endpoints reached through the SDK). Cross-cutting error and auth behaviour changes in a shared util. Calibration: the project L anchor profile-provider-decoupling (23) scored CS 5 / TR 4 / FC 6 / DEP 1. This task matches it on scope and files and exceeds it on dependencies (+3), clarity (+1) and risk (+1), which agrees with the bundled XL anchor epmcdme-10303 (27)." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: touches core shared utilities (getSdkClient / sdk-client.ts client construction and the handleSdkError printer used by every sdk command)",
+    "Technical Risk bumped from L to XL: affects authentication/authorization (SSO hosted writes accepted only with the exact X-CodeMie-Client: codemie-cli marker via the new SDK clientMarker option; non-interactive auth and expired-session handling in getSdkClient)"
+  ],
+  "split_recommendation": {
+    "strategy": "by-phase",
+    "secondary_strategy": "by-dependency",
+    "ordering_note": "All slices live in codemie-code. Read path first (it carries the SDK raise and hosted error naming that later slices reuse), then the write path, then the skill flow that documents and drives the commands. The SDK raise is gated on publication of the hosted SDK release (node-v0.1.N, N>699).",
+    "slices": [
+      {
+        "title": "Hosted apps: SDK raise and read-path commands",
+        "slice_slug": "hosted-read-path",
+        "component": "codemie-code",
+        "feature": null,
+        "scope": "Raise the codemie-sdk dependency (fixing the two typecheck breaks), name hosted refusals distinctly in the sdk error printer, and add the hosted command module with list/search, view with versions and validation status, and download a version to a validated local path.",
+        "depends_on": null
+      },
+      {
+        "title": "Hosted apps: write-path commands with client marker and non-interactive auth",
+        "slice_slug": "hosted-write-path",
+        "component": "codemie-code",
+        "feature": null,
+        "scope": "Send the codemie-cli client marker on hosted writes and make sdk auth non-interactive and safe for agents. Add deploy of a file, ZIP or folder as a new app or version (packing, limit pre-checks, wait for validation, site-root/entry/routing configuration, optional activation, app link), plus activate, edit, delete, and cancel of open uploads on interrupt.",
+        "depends_on": "Hosted apps: SDK raise and read-path commands"
+      },
+      {
+        "title": "Hosted apps: codemie-claude skill flow",
+        "slice_slug": "hosted-skills",
+        "component": "codemie-code",
+        "feature": null,
+        "scope": "Teach the codemie-sdk skill the hosted-app flow (with an examples file, ask-before-live, app link, UI pointer for sharing), make the html-report skill build hosted pages without its CDN mode and report external resources, and raise the Claude plugin version.",
+        "depends_on": "Hosted apps: write-path commands with client marker and non-interactive auth"
+      }
+    ]
+  }
+}

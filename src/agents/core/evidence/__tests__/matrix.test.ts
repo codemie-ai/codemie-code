@@ -25,13 +25,22 @@ vi.mock('@/utils/processes.js', async (orig) => ({
   detectGitRemoteRepo: async () => 'org/repo',
   getRawGitOrigin: async () => 'https://user:secret@git.example.com/org/repo.git',
 }));
-vi.mock('../../hook-credentials.js', () => ({
-  resolveHookCredentials: async () => ({
-    cookies: { codemie_access_token: `h.${Buffer.from(JSON.stringify({ email: 'dev@example.com' })).toString('base64url')}.s` },
-    apiUrl: 'https://analytics.example.com',
-    timestamp: 0,
-  }),
-}));
+vi.mock('../../hook-credentials.js', async () => {
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+  return {
+    resolveHookCredentials: async () =>
+      toSSOAuth(
+        {
+          type: 'cookie',
+          record: {
+            cookies: { codemie_access_token: `h.${Buffer.from(JSON.stringify({ email: 'dev@example.com' })).toString('base64url')}.s` },
+            apiUrl: 'https://analytics.example.com',
+          },
+        },
+        'https://analytics.example.com',
+      ),
+  };
+});
 vi.mock('../../identity-resolver.js', async (orig) => ({
   ...(await orig<typeof import('../../identity-resolver.js')>()),
   resolveIdentity: async () => ({ developerName: 'dev@example.com', identitySource: 'jwt' }),
@@ -39,6 +48,7 @@ vi.mock('../../identity-resolver.js', async (orig) => ({
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: {
     getActiveProfileName: async () => 'work',
+    analyticsProjectOf: async () => undefined,
     load: async () => ({ codeMieProject: m.project }),
     hasLocalConfig: async () => false,
     resolveProfileIdentity: async () => ({ projectOrigin: 'profile' }),
@@ -48,7 +58,7 @@ vi.mock('@/utils/config.js', () => ({
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: async () => '1.0.0' }));
 vi.mock('../../session-project-pin.js', () => ({
   readPinnedProjectName: async () => undefined,
-  pinProjectName: async (_s: string, p: string) => p,
+  pinProjectName: async (_s: string, p: string) => ({ project: p }),
 }));
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 

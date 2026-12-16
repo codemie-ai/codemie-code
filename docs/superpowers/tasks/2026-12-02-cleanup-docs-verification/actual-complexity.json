@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 51,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four subsystems are touched with no new abstraction: the agent core (BaseAgentAdapter, identity fields, evidence owner-pending, session types), the proxy and analytics CLI commands (connect destination, resend, project report, Copilot CLI connector, removal of consent-project), the shared analytics-collection module (stored destination, local mode, local doctor) and the proxy daemon's OTLP spool (session destination record, sweep, OTLP plugin). Base L; bumped to XL because the shared launcher base class and the shared evidence record store are in the change."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "The review-finding fixes change cross-process file behaviour in the spool: the session destination record moves to the evidence store's temp-file plus hard-link publish with a rename fallback for filesystems without hard links (atomic but, as the code comment states, not exclusive), the sweep now counts undelivered sessions of every destination segment before evicting evidence records, and a background daemon recomputes its segment after a re-login. The publish pattern exists and is reused, but the no-hard-link fallback and the cross-segment eviction rule have no exact precedent, and a mistake loses or misroutes held analytics."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "51 files per the diffstat (16+ band): 13 documentation files, 2 run artifacts, 17 source files of which one is deleted, and 19 unit test files, across the guides, docs, agent core, CLI commands and provider proxy plugin directories."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "The dead-code removal, documentation and verification parts are well defined, but the triage of earlier review findings left many items as 'needs a product decision' or 'needs a new mechanism' in follow-ups.md, so which findings were in scope to fix was settled during the work rather than up front."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L (4) to XL (5): touches core shared utilities (BaseAgentAdapter and the shared evidence record store used by the spool)."
+  ],
+  "split_recommendation": null
+}

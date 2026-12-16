@@ -1,7 +1,7 @@
 /**
  * Git delivery target for `codemie analytics sync`.
  *
- * Pushes the analytics export's files, in one commit, into a team-owned git repository, under
+ * Pushes the analytics export as a JSON file into a team-owned git repository, under
  * `<git-path>/<lowercased email slug>/` only — never anywhere else in the repo, and the
  * working copy is never force-pushed. Member identity isolation (each developer only ever
  * writes inside their own slug folder) means one member's push can never race another's:
@@ -22,10 +22,9 @@
  * Every positional value reaches git after `--` or behind a fixed prefix (`origin/`,
  * `HEAD:`, `refs/heads/`), so none can be parsed as an option.
  *
- * `deliver`/`testPush` write under the target's slug folder, stage only the files they wrote,
- * by path and with ignore rules overridden (`git add -f --`), skip the commit entirely when
- * nothing changed (`git diff --cached --quiet` exits 0), and otherwise commit with
- * `-c user.email=<email> -c user.name=<email>`
+ * `deliver`/`testPush` write under the target's slug folder, stage only what they wrote (`deliver`: its files by
+ * path, `git add -f --`; `testPush`: the folder, `git add --`), skip the commit entirely when nothing changed (`git diff --cached
+ * --quiet` exits 0), and otherwise commit with `-c user.email=<email> -c user.name=<email>`
  * (so the shared working copy never depends on a locally configured git identity), with
  * commit signing off, hooks disabled and `--no-verify`, so the unattended job never blocks
  * on a signing prompt or a user's global hook, before pushing (also `--no-verify`). A push
@@ -42,13 +41,14 @@
 import { mkdir, rm, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
 
-import { SyncGitError } from '@/utils/errors.js';
+import { ExportTooLargeError, SyncGitError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { getCodemiePath, isPathWithinDirectory } from '@/utils/paths.js';
 
 import { emailSlug } from '../../report/report-generator.js';
 import type { GitSettings, SyncReport } from '../types.js';
 import type { GitRunner } from './git-client.js';
+import { MAX_EXPORT_BYTES } from './webhook-target.js';
 
 /** Total push attempts (first try + retries) before a rejected push gives up. */
 export const MAX_PUSH_ATTEMPTS = 3;
@@ -83,8 +83,21 @@ export class GitTarget {
     private readonly dir: string = gitWorkingCopyPath()
   ) {}
 
-  /** Writes every report as `<git-path>/<slug>/<fileName>`, then commits and pushes them as one commit. */
+  /**
+   * Writes every report as `<git-path>/<slug>/<fileName>`, stages them by path with `add -f` (an ignore rule of the
+   * repository never leaves one out) and commits and pushes them as one commit. A file above {@link MAX_EXPORT_BYTES}
+   * is refused alone, as the webhook refuses it: the other files are delivered, then the `ExportTooLargeError` of the
+   * first refused file is thrown; when every file is refused no git command runs.
+   */
   async deliver(reports: SyncReport[]): Promise<void> {
+    const tooLarge = reports.find((report) => report.bytes.length > MAX_EXPORT_BYTES);
+    const refused = tooLarge && new ExportTooLargeError(tooLarge.bytes.length, MAX_EXPORT_BYTES);
+    const accepted = reports.filter((report) => report.bytes.length <= MAX_EXPORT_BYTES);
+    if (accepted.length > 0) await this.commitFiles(accepted);
+    if (refused) throw refused;
+  }
+
+  private async commitFiles(reports: SyncReport[]): Promise<void> {
     const branch = await this.ensureWorkingCopy();
     const relFolder = this.slugFolder();
 
@@ -100,7 +113,7 @@ export class GitTarget {
       reports.length === 1
         ? `analytics sync: ${relFolder}/${reports[0].fileName}`
         : `analytics sync: ${relFolder} (${reports.length} files)`;
-    await this.commitAndPush(branch, relFolder, paths, message);
+    await this.commitAndPush(branch, relFolder, message, paths);
   }
 
   /** Commits and pushes `<git-path>/<slug>/.codemie-sync-check`, used by `install` to prove
@@ -114,12 +127,7 @@ export class GitTarget {
     await mkdir(absFolder, { recursive: true });
     await writeFile(join(absFolder, CHECK_FILE_NAME), new Date().toISOString());
 
-    await this.commitAndPush(
-      branch,
-      relFolder,
-      [`${relFolder}/${CHECK_FILE_NAME}`],
-      'analytics sync: connectivity check'
-    );
+    await this.commitAndPush(branch, relFolder, 'analytics sync: connectivity check');
   }
 
   private slugFolder(): string {
@@ -251,10 +259,9 @@ export class GitTarget {
     );
   }
 
-  /** Stages `paths` (relative to the working copy) with `-f`, so an ignore rule of the target
-   * repository never leaves a written file out of the commit. */
-  private async commitAndPush(branch: string, relFolder: string, paths: string[], message: string): Promise<void> {
-    await this.run(['add', '-f', '--', ...paths], { cwd: this.dir });
+  /** Stages `paths` by path with `-f` when given, else the whole slug folder. */
+  private async commitAndPush(branch: string, relFolder: string, message: string, paths?: string[]): Promise<void> {
+    await this.run(paths ? ['add', '-f', '--', ...paths] : ['add', '--', relFolder], { cwd: this.dir });
 
     if (!(await this.hasStagedChanges(relFolder))) {
       logger.debug(`[sync:git] nothing to commit for ${relFolder}`);

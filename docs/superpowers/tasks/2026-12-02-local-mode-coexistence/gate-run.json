@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "branch": "feat/analytics-proxy-approach",
+  "head": "1067974fdc189a6b18b660ef29350831573e2a5d",
+  "runner": "npm",
+  "started_at": "2026-12-02T19:30:11Z",
+  "completed_at": "2026-12-02T19:38:54.194Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1327,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2341,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3965,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6736,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 166585,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 53635,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 893,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skipped: \"No staged changes to scan\" — the script scans only `git diff --staged` and nothing is staged. Container engine was available. The committed branch diff was scanned instead by the ci-sourced gate secrets-ci."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 401,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Guide command checks HEAD~1..HEAD only; the other commits on the branch were not linted by this gate."
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7170,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 235882,
+      "command": "npm run ci",
+      "exit_code": 0,
+      "notes": "Aggregate re-run of license-check, lint, build, unit and cli projects; all stages passed."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 420,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Self-skipped: \"lint-staged could not find any staged files.\" Runs only on staged files (eslint + vitest related); to run locally, stage the changed .ts files. Its eslint and vitest work is covered by the lint, unit and integration gates over the whole tree."
+    },
+    {
+      "id": "secrets-ci",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 609,
+      "command": "git diff 618ed58c6b46822ad6731165b3c32133c135353a...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "CI job secrets-detection (reusable workflow, gitleaks-action) approximated locally: same Gitleaks v8.30.1 image and .gitleaks.toml as scripts/validate-secrets.js, fed the merge_base...HEAD diff, with --redact added. Output: \"no leaks found\" (234.73 KB scanned). CI scans with its own action and may cover a different range; only CI settles it."
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "exit_code": null,
+      "notes": "Needs a windows-latest runner; not reachable locally. Unit and cli projects passed on darwin. Only CI can settle it."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml (PR title)",
+      "exit_code": null,
+      "notes": "Lints the pull request title; no PR exists in this context. Needs a Conventional Commits PR title at PR creation."
+    },
+    {
+      "id": "codeql-actions",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-codeql.yml (language: actions)",
+      "exit_code": null,
+      "notes": "CodeQL analysis of GitHub Actions workflows runs in a remote reusable workflow; not runnable locally. The diff changes no workflow files."
+    }
+  ],
+  "failures": {}
+}

@@ -3,10 +3,10 @@
  *
  * Fixed order (spec §Install): validate options -> platform preflight -> resolve the task name
  * and check it does not overwrite a foreign task -> resolve email -> detect the standalone collector -> test-push the git target (if configured) -> resolve
- * the job command -> snapshot the previous install -> the mode's plan steps (undone, last first,
- * on a failure from here on) -> unregister any existing job (collector's or a previous CLI
- * install's — same job identities, see `./scheduler/generators.ts`) -> write settings with the
- * plan's extras -> register the job -> print the summary with the plan's lines.
+ * the job command (with `CODEMIE_HOME` when set) -> the local folder (`installLocalFolder`: its plan, or why the
+ * JSON report alone is delivered) -> unregister any existing job (collector's or a previous CLI install's — same job
+ * identities, see `./scheduler/generators.ts`) -> write settings -> register the job (a failure undoes the local
+ * plan) -> print the summary.
  * Every side effect is injected via {@link InstallDeps} so tests run without touching the
  * real scheduler, filesystem or a terminal.
  *
@@ -25,35 +25,36 @@ import { existsSync } from 'fs';
 import { rm } from 'fs/promises';
 
 import { ConfigLoader } from '@/utils/config.js';
-import { SyncGitError } from '@/utils/errors.js';
+import { SyncGitError, SyncSchedulerRegisterError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
-import {
-  deleteSyncSettings,
-  readSyncSettingsRaw,
-  restoreSyncSettingsRaw,
-  validateInstallOptions,
-  writeSyncSettings
-} from './config-store.js';
-import { lookbackText, webhookHost } from './format.js';
+import { deleteSyncSettings, validateInstallOptions, writeSyncSettings } from './config-store.js';
 import { EMAIL_REGEX, realIdentityDeps, resolveSyncIdentity } from './identity.js';
-import { errorMessage, redactSecrets } from './redact.js';
+import { keptNamesOf, restorePreviousInstall, snapshotPreviousInstall } from './install-previous.js';
+import { errorMessage, firstReasonLine } from './redact.js';
+import { reductionStatusText } from './reduction-status.js';
+import { isNameOnlySettings, readSyncSettingsRaw, restoreSyncSettingsRaw, storedTaskName } from './settings-raw.js';
 import {
   createRealSchedulerDeps,
   createScheduler,
   defaultSchedulerName,
   resolveJobCommand,
+  resolveSchedulerName,
   sameSchedulerName,
   assertNameSupportedOnPlatform,
   validateSchedulerName
 } from './scheduler/index.js';
 import type { JobCommand, RegisterResult, Scheduler } from './scheduler/index.js';
+import {
+  installLocalFolder,
+  realLocalFolderDeps,
+  type LocalFolderOutcome
+} from '../../shared/analytics-collection/local-install.js';
 import { createGitRunner, gitHint } from './targets/git-client.js';
+import { jobCommandAndLocalFolder } from './install-job-command.js';
+import { printSummary } from './install-summary.js';
 import { GitTarget, gitWorkingCopyPath } from './targets/git-target.js';
 import type { GitSettings, InstallOptions, SyncSettings } from './types.js';
-import type { InstallPlan } from '../../shared/analytics-collection/types.js';
-import { applyPlanSteps, printFailure, undoSteps } from './install-plan.js';
-import { previousTaskName, replaceJob, snapshotPreviousInstall } from './install-job.js';
 
 /** Every side effect `runInstall` needs, injected so tests run without a real scheduler, fs
  * or terminal. `createRealInstallDeps()` below wires the real ones. */
@@ -70,6 +71,8 @@ export interface InstallDeps {
    * `SyncIdentityMissingError` when neither resolves. */
   resolveIdentity(): Promise<string>;
   isTTY: boolean;
+  /** The `Prompt reduction:` summary text (`./reduction-status.ts`); never throws. */
+  reductionStatus(): Promise<string>;
   /** Only called when `isTTY` is true and `resolveIdentity()` throws. */
   promptEmail(): Promise<string>;
   /** Only called when `isTTY` is true and no `--task-name` was given. `defaultName` is the
@@ -90,55 +93,8 @@ export interface InstallDeps {
    * never lingers. Real deps: `rm(gitWorkingCopyPath(), { recursive: true, force: true })`. */
   removeWorkingCopy(): Promise<void>;
   print(line: string): void;
-  /** The mode's own steps around the job and settings replace. */
-  plan: InstallPlan;
-}
-
-function printSummary(
-  deps: InstallDeps,
-  settings: SyncSettings,
-  email: string,
-  collectorPresent: boolean,
-  registerResult: RegisterResult,
-  planSummary: string[]
-): void {
-  deps.print('Analytics sync installed.');
-  deps.print(`  Run time:         ${settings.at} local`);
-  deps.print(`  Lookback window:  ${lookbackText(settings)}`);
-  deps.print(`  Include external: ${settings.includeExternal}`);
-  if (settings.webhookUrl !== undefined) {
-    deps.print(`  Webhook:          ${webhookHost(settings.webhookUrl)}`);
-  }
-  if (settings.git !== undefined) {
-    deps.print(`  Repository:       ${redactSecrets(settings.git.repoUrl)}`);
-    if (settings.git.branch !== undefined) {
-      deps.print(`  Branch:           ${settings.git.branch}`);
-    }
-    if (settings.git.path !== undefined) {
-      deps.print(`  Path:             ${settings.git.path}`);
-    }
-  }
-  deps.print(`  Email:            ${email}`);
-  for (const line of planSummary) {
-    deps.print(line);
-  }
-  deps.print('');
-  deps.print('Try it now:   codemie analytics sync run');
-  deps.print('Check status: codemie analytics sync status');
-
-  if (collectorPresent) {
-    deps.print('');
-    deps.print(
-      'The standalone collector\'s job was taken over by this install; its last-sent marker ' +
-        'was kept. Its folder can be deleted:'
-    );
-    deps.print(`  ${getCodemiePath('codemie-onboarding')}`);
-  }
-
-  if (registerResult.lingerWarning) {
-    deps.print('');
-    deps.print(`Warning: ${redactSecrets(registerResult.lingerWarning)}`);
-  }
+  /** The local folder of this install: its plan run, or the lines of a JSON-report install. */
+  localFolder(): Promise<LocalFolderOutcome>;
 }
 
 /**
@@ -158,6 +114,10 @@ async function resolveInstallEmail(deps: InstallDeps): Promise<string | null> {
     await deps.saveUserEmail(email);
     return email;
   }
+}
+
+function printFailure(deps: InstallDeps, err: unknown): void {
+  deps.print(`Install failed: ${errorMessage(err)}`);
 }
 
 /** Same as {@link printFailure}, plus `gitHint(err.gitCause)` naming the likely cause when
@@ -222,6 +182,45 @@ async function testGitTarget(deps: InstallDeps, settings: SyncSettings, email: s
   }
 }
 
+/**
+ * Replaces the OS job and settings with `settings`: unregisters every owned job found, writes
+ * the settings, registers the resolved name. On any failure after an old job was removed,
+ * restores the previous settings and jobs ({@link restorePreviousInstall}), so a failed
+ * install never silently stops a delivery that used to work. Only the names of
+ * {@link snapshotPreviousInstall} are ever queried or touched. Over a name-only file, a kept
+ * job not removed that is still there ("could not be removed") or cannot be checked ("could not
+ * be removed or checked") stops the install before the settings are written; a failure after
+ * every kept job was removed deletes the file.
+ */
+async function replaceJob(deps: InstallDeps, settings: SyncSettings, cmd: JobCommand): Promise<RegisterResult | null> {
+  const newName = resolveSchedulerName(settings, process.platform);
+  const previous = await snapshotPreviousInstall(deps);
+  let keptRemoved = 0;
+  try {
+    for (const name of previous.names) {
+      const scheduler = deps.schedulerFor(name);
+      const result = await scheduler.unregister();
+      if (!previous.kept.includes(name)) continue;
+      const presence = result.removed ? 'absent' : await scheduler.exists();
+      if (presence !== 'absent') {
+        const shown = firstReasonLine(result.reason);
+        const what = presence === 'unknown' ? 'could not be removed or checked' : 'could not be removed';
+        throw new SyncSchedulerRegisterError(
+          `the OS job ${name} ${what}${shown === undefined ? '' : ` (${shown})`}; run \`codemie analytics sync uninstall\` again`,
+          shown
+        );
+      }
+      keptRemoved += 1;
+    }
+    await deps.writeSettings(settings);
+    return await deps.schedulerFor(newName).register(cmd, settings.at);
+  } catch (err) {
+    printFailure(deps, err);
+    await restorePreviousInstall(deps, previous, cmd, newName, previous.kept.length > 0 && keptRemoved === previous.kept.length);
+    return null;
+  }
+}
+
 /** Where the install's task name came from: the `--task-name` flag, an answer typed at the
  * prompt, or nothing (the platform default). */
 type TaskNameSource = 'flag' | 'prompt' | 'default';
@@ -263,8 +262,8 @@ async function resolveTaskName(opts: InstallOptions, settings: SyncSettings, dep
 }
 
 /**
- * Before anything is removed: when the chosen name is neither the previously saved name nor
- * the platform default, checks whether a scheduler task with that name already exists (enabled
+ * Before anything is removed: when the chosen name is neither the previously saved name (over a
+ * name-only file, a name it keeps for this home) nor the platform default, checks whether a scheduler task with that name already exists (enabled
  * or not). An existing foreign task, or one whose presence cannot be determined, is only
  * replaced on `--force` or after an interactive yes (name typed at the prompt). Returns
  * `true` to proceed; `false` (after printing why) leaves everything untouched.
@@ -279,8 +278,10 @@ async function confirmNameAvailable(
     return true;
   }
 
-  const saved = previousTaskName(await deps.readSettingsRaw().catch(() => null));
-  if (saved !== undefined && sameSchedulerName(name, saved, process.platform)) {
+  const raw = await deps.readSettingsRaw().catch(() => null);
+  const stored = storedTaskName(raw);
+  const saved = isNameOnlySettings(raw) ? await keptNamesOf(deps, raw) : stored === undefined ? [] : [stored];
+  if (saved.some((owned) => sameSchedulerName(name, owned, process.platform))) {
     return true;
   }
 
@@ -341,38 +342,28 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  let cmd: JobCommand;
-  try {
-    cmd = await deps.resolveJobCommand();
-  } catch (err) {
-    printFailure(deps, err);
-    deps.print('Nothing was changed.');
+  const prepared = await jobCommandAndLocalFolder(deps, printFailure);
+  if (prepared === null) {
     return 1;
   }
+  const { cmd, local } = prepared;
 
-  const previous = await snapshotPreviousInstall(deps);
-  const planRun = await applyPlanSteps(deps, settings);
-  if (planRun === null) {
-    return 1;
-  }
-
-  const extras = planRun.stoodDown ? {} : deps.plan.settingsExtras(cmd);
-  const registerResult = await replaceJob(deps, { ...settings, ...extras }, cmd, previous);
+  const registerResult = await replaceJob(deps, settings, cmd);
   if (registerResult === null) {
-    await undoSteps(deps, planRun.applied);
+    if (local.kind === 'local') await local.undo().catch((err: unknown) => printFailure(deps, err));
+    if (local.givenBack) deps.print(local.givenBack);
     return 1;
   }
 
-  printSummary(deps, settings, email, collectorPresent, registerResult, planRun.summary);
-  return 0;
+  printSummary(deps, settings, email, collectorPresent, registerResult, await deps.reductionStatus(), local.summary);
+  return local.kind === 'json' && local.exitCode === 1 ? 1 : 0;
 }
 
 /** Real dependencies for `runInstall`: the real scheduler, settings store, identity
  * resolution, an inquirer email prompt, `ConfigLoader.saveUserEmail`, the real collector-dir
- * check and job command, `console.log`, and the mode's install `plan`. */
-export function createRealInstallDeps(plan: InstallPlan): InstallDeps {
+ * check and job command, and `console.log`. */
+export function createRealInstallDeps(): InstallDeps {
   return {
-    plan,
     schedulerFor: (name: string) => createScheduler(createRealSchedulerDeps(), name),
     writeSettings: (settings: SyncSettings) => writeSyncSettings(settings),
     deleteSettings: () => deleteSyncSettings(),
@@ -380,6 +371,7 @@ export function createRealInstallDeps(plan: InstallPlan): InstallDeps {
     restoreSettingsRaw: (raw: string) => restoreSyncSettingsRaw(raw),
     resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
     isTTY: Boolean(process.stdin.isTTY),
+    reductionStatus: reductionStatusText,
     promptEmail: async (): Promise<string> => {
       const inquirer = (await import('inquirer')).default;
       const { email } = await inquirer.prompt<{ email: string }>([
@@ -431,6 +423,7 @@ export function createRealInstallDeps(plan: InstallPlan): InstallDeps {
     removeWorkingCopy: () => rm(gitWorkingCopyPath(), { recursive: true, force: true }),
     print: (line: string): void => {
       console.log(line);
-    }
+    },
+    localFolder: () => installLocalFolder(realLocalFolderDeps((line) => console.log(line)))
   };
 }

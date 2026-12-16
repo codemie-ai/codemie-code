@@ -29,7 +29,7 @@
 //     too, as a normal TS import — see the companion routing-headers.d.mts for its types, since
 //     this file itself is plain JS, not compiled.
 // Because tsc does not compile `.mjs`, scripts/copy-plugins.js has an explicit copy entry for it
-// (same pattern as pricing.json).
+// (same pattern as bedrock-pricing.mjs).
 
 const CODEMIE_ROUTING_HEADERS = [
   'x-codemie-routed-model',

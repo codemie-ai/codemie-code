@@ -1,0 +1,1 @@
+{"schema":1,"hosts":[],"targets":[{"url":"http://localhost:8080","class":"local"},{"url":"http://localhost:5173","class":"local"}],"compose_services":[]}
