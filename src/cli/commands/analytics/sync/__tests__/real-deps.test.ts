@@ -7,12 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SyncReport, SyncSettings } from '../types.js';
 
 const mocks = vi.hoisted(() => ({
-  sendWebhook: vi.fn(async () => {}),
+  sendWebhookFiles: vi.fn(async () => {}),
   gitDeliver: vi.fn(async () => {}),
   gitTargetCtor: vi.fn(),
 }));
 
-vi.mock('../targets/webhook-target.js', () => ({ sendWebhook: mocks.sendWebhook }));
+vi.mock('../targets/webhook-target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../targets/webhook-target.js')>()),
+  sendWebhookFiles: mocks.sendWebhookFiles,
+}));
 
 vi.mock('../targets/git-target.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../targets/git-target.js')>();
@@ -26,13 +29,11 @@ vi.mock('../targets/git-target.js', async (importOriginal) => {
 });
 
 const { realSyncDeps } = await import('../run-sync.js');
-const { ReportSource } = await import('../report-builder.js');
-const COLLECTION = { exportSource: () => new ReportSource() };
 const { createRealStatusDeps } = await import('../status.js');
 
 const NOW = new Date('2026-11-03T12:00:00.000Z');
 const SENT_AT = new Date('2026-11-03T03:00:00.000Z');
-const REPORT: SyncReport = { fileName: 'r.report.json', bytes: Buffer.from('{}'), contentType: 'application/json' };
+const REPORT: SyncReport = { fileName: 'r.report.json', bytes: Buffer.from('{}') };
 const SETTINGS: SyncSettings = {
   webhookUrl: 'https://example.invalid/hook?sig=FAKE',
   git: { repoUrl: 'https://example.invalid/team/repo.git' },
@@ -69,7 +70,7 @@ describe('real sync/status deps: per-target marker routing and delivery dispatch
   });
 
   it('writes the git marker to analytics-last-sent-git and leaves the webhook marker untouched', async () => {
-    const deps = realSyncDeps(COLLECTION);
+    const deps = realSyncDeps();
 
     await deps.writeMarker('git', SENT_AT);
 
@@ -80,7 +81,7 @@ describe('real sync/status deps: per-target marker routing and delivery dispatch
   });
 
   it('writes the webhook marker to the collector-compatible analytics-last-sent only', async () => {
-    const deps = realSyncDeps(COLLECTION);
+    const deps = realSyncDeps();
 
     await deps.writeMarker('webhook', SENT_AT);
 
@@ -91,26 +92,24 @@ describe('real sync/status deps: per-target marker routing and delivery dispatch
   });
 
   it('status reads each target from its own marker file', async () => {
-    await realSyncDeps(COLLECTION).writeMarker('git', SENT_AT);
-    const modeLines = (): string[] => ['mode: test'];
-    const statusDeps = createRealStatusDeps(modeLines);
+    await realSyncDeps().writeMarker('git', SENT_AT);
+    const statusDeps = createRealStatusDeps();
 
-    expect(statusDeps.modeLines).toBe(modeLines);
     await expect(statusDeps.readMarker('git', NOW)).resolves.toEqual(SENT_AT);
     await expect(statusDeps.readMarker('webhook', NOW)).resolves.toBeNull();
   });
 
-  it('dispatches webhook delivery to sendWebhook and git delivery to GitTarget.deliver', async () => {
-    const deps = realSyncDeps(COLLECTION);
+  it('dispatches webhook delivery to sendWebhookFiles and git delivery to GitTarget.deliver', async () => {
+    const deps = realSyncDeps();
 
     await deps.deliver('webhook', SETTINGS, 'jane@example.com', [REPORT]);
-    expect(mocks.sendWebhook).toHaveBeenCalledWith(SETTINGS.webhookUrl, [REPORT]);
+    expect(mocks.sendWebhookFiles).toHaveBeenCalledWith(SETTINGS.webhookUrl, [REPORT]);
     expect(mocks.gitDeliver).not.toHaveBeenCalled();
 
     await deps.deliver('git', SETTINGS, 'jane@example.com', [REPORT]);
     expect(mocks.gitDeliver).toHaveBeenCalledWith([REPORT]);
     expect(mocks.gitTargetCtor.mock.calls[0]?.[0]).toEqual(SETTINGS.git);
     expect(mocks.gitTargetCtor.mock.calls[0]?.[1]).toBe('jane@example.com');
-    expect(mocks.sendWebhook).toHaveBeenCalledTimes(1);
+    expect(mocks.sendWebhookFiles).toHaveBeenCalledTimes(1);
   });
 });

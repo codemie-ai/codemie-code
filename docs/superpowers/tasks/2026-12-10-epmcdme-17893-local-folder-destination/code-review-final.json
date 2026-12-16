@@ -1,0 +1,408 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Final round: approve, confidence low (the diff is about 1 MB in 170 files), no blocking finding. Approved by the requester on 2026-12-10; the four advisory findings are not fixed, each with its reason."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Final round: approve, confidence low (the diff is about 1 MB in 170 files), no blocking finding. Approved by the requester on 2026-12-10; the four advisory findings are not fixed, each with its reason."
+    }
+  ],
+  "reviewed_head": "04285cd1a2f35be0b05355c493188113e8dc243b",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Oversized diff (~1 MB, 170 files): the lenses audited targeted hunks only, and acceptance did not read runLocalPlan in local-plan.ts line by line, so coverage is partial; all 4 lenses and the standards audit ran clean with every criterion pass. 4 findings, all advisory minors (none blocking); 1 deferred (the shared default gateway key the local daemon reuses predates this change), see code-review-deferred.local.md; 23 dismissed as noise, mostly behaviour the spec intends.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "breaking-change",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/otlp-file-builder.ts",
+      "line": 112,
+      "title": "Unreadable session streams silently treated as outside window",
+      "problem": "sessionPieces computes newest as Math.max over the streams whose stat answered. When every stream's stat fails with a non-ENOENT error (e.g. EACCES), newest is -Infinity, so the window check returns [] before statError is rethrown. The session is skipped without a warning, and the marker can move past it.",
+      "impact": "A finished session can be left out of delivery for good without being named. Narrow trigger: every folder file of the session must fail stat other than by being missing, e.g. a permissions change on files written 0o600 by the same user.",
+      "recommendation": "Throw statError before the window check when every stat failed, so the session goes into notRead and the marker stays: if (infos.every((i) => i === null) && statError !== undefined) throw statError;",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Not fixed, the requester approved over it: a session that no readable stream puts inside the run's window is left out as it was before; naming it in the run's warning would keep the delivery marker from moving at every run for a session that may lie outside every window.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/scheduler/windows.ts",
+      "line": 32,
+      "title": "Windows job drops CODEMIE_HOME containing % or \"",
+      "problem": "windowsTaskCommand leaves any env variable whose value holds % or \" out of the scheduled task, and the job is still registered with only a warning. A CODEMIE_HOME of that shape is dropped, so the job runs on the default home.",
+      "impact": "Narrow trigger: Windows only, and only with a CODEMIE_HOME path containing % or \". The scheduled run then reads and acts on the default home, not the configured one. The install prints a warning, and the workaround is a home path without those characters.",
+      "recommendation": "Refuse the job registration (or pass CODEMIE_HOME through an escaped or wrapper form) when CODEMIE_HOME itself would be dropped, instead of registering with a warning.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Not fixed, the requester approved over it: a CODEMIE_HOME that holds a percent sign or a double quote cannot be written into a Task Scheduler command safely; the install registers the job and prints the warning, and the hooks it wrote keep the value.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-lines.ts",
+      "title": "Status and doctor stat every folder file",
+      "problem": "folderSessions stats each analytics-folder file one at a time on every proxy status, proxy doctor and sync status call. Per D19 the folder and exclusion marks are never cleaned by themselves, so the work grows without bound.",
+      "impact": "These commands slow down as the stored folder grows over months. There is no behaviour consequence today, and reachability at a size that hurts is unconfirmed.",
+      "recommendation": "Stat the files concurrently with a bounded pool, or summarise from readdir with withFileTypes and stat only what a row needs.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Not fixed, the requester approved over it: the status commands are run by hand, the stored sessions are never removed by design, and no measurement shows a folder size at which the listing costs a noticeable time.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-switch.ts",
+      "line": 140,
+      "title": "Switch attempt recorded before the switch runs",
+      "problem": "switchToLocalFolder writes the attempt file (wx) before switchNow runs. A transient failure of the switch, such as the daemon lock held by a hook at that moment, still counts as the one attempt, so no later scheduled run tries again.",
+      "impact": "Narrow trigger: a one-off failure during the single scheduled switch run. Afterwards the machine stays on the JSON-report job until the developer runs codemie analytics sync install again, which is the workaround. Whether the notice names the failure was not confirmed.",
+      "recommendation": "Record the attempt only after switchNow finishes (or remove the attempt file when switchNow fails on a transient error), keeping the wx guard against two concurrent switches.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Not fixed, the requester approved over it: the one-time switch is made once by design; its attempt is recorded before the plan so that a plan that fails is not run again by every later scheduled run, and the failure is the run's log line and the notice the next command prints.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/cli/commands/proxy/local-daemon.ts",
+      "line": 45,
+      "title": "Shared default gateway key admits local injection",
+      "problem": "The local daemon falls back to the fixed default gateway key, so any local process or other user can POST hook or OTLP data to 127.0.0.1, which is then delivered under this developer's email.",
+      "preexisting": "DEFAULT_GATEWAY_KEY fallback predates this change (origin/main desktop.ts:1147, claude-client-config-state.ts:162); the local daemon reuses it."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: sync install with no CodeMie destination turns local mode on, lists clients, gathers with no login, sends nothing to a backend",
+      "status": "pass",
+      "notes": "local-install.ts installLocalFolder; local-plan.ts clientLines; NoUpstreamPlugin"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: a session is gathered only when --include-external admits the platform",
+      "status": "pass",
+      "notes": "policy.ts leadAdmits; local-analytics.plugin.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: with --include-external never nothing is gathered and no command warns",
+      "status": "pass",
+      "notes": "leadAdmits false; no warning added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: folder filters and exclusion marks stop gathering; moved data stays, unmoved dropped",
+      "status": "pass",
+      "notes": "LocalPolicy.onUntracked; analytics-folder.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: finished sessions stored as OTLP JSON lines under ~/.codemie, every line with an id",
+      "status": "pass",
+      "notes": "spool-config.ts graces; hook-record-format.ts encodeHookRecord"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: gzip OTLP files <=50 MB (70 MB single line), named slug+hash+date, user.email, report beside",
+      "status": "pass",
+      "notes": "otlp-file-builder.ts; export-name.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: same line keeps its id across runs; different bytes never share an id",
+      "status": "pass",
+      "notes": "hook-record-format.ts lineIdOf"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: no stored session in window -> no OTLP file; nothing sent is logged",
+      "status": "pass",
+      "notes": "buildOtlpFiles null; run-sync.ts filesLine"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: sync bootstrap keeps its commands, flags and steps",
+      "status": "pass",
+      "notes": "analytics/index.ts description text only"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: a stopped local proxy is restarted by the next client event",
+      "status": "pass",
+      "notes": "local-daemon.ts ensureLocalOtlpProxy"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: proxy doctor shows local-mode health with hints that never name a refusing command",
+      "status": "pass",
+      "notes": "local-lines.ts; local-hint.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: over a CodeMie destination sync install shows the replacement and asks; failure paths restore",
+      "status": "pass",
+      "notes": "local-install.ts; concludePlan undo (runLocalPlan body not read line by line)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: first scheduled run switches an earlier install once; next command says so",
+      "status": "pass",
+      "notes": "local-switch.ts maySwitch/recordAttempt; local-notice.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: analytics --export json unchanged, no deprecation notice",
+      "status": "pass",
+      "notes": "no deprecation on export path"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: proxy start/restart act on local proxy; connect and --profile ask before replacing",
+      "status": "pass",
+      "notes": "proxy/index.ts; local-replacement.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: sync uninstall removes local mode, job and client entries together, rerunnable",
+      "status": "pass",
+      "notes": "local.ts localTeardown; uninstall.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17: clients sending elsewhere or with broken files are skipped and listed",
+      "status": "pass",
+      "notes": "local-plan.ts skipped states; concludePlan"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC18: earlier CLIs on a local machine: local proxy applies --include-external itself",
+      "status": "pass",
+      "notes": "local-analytics.plugin.ts admits (connection record removal relies on plan description)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC19: docs describe commands, local proxy lifecycle, limitations and file contents",
+      "status": "pass",
+      "notes": "docs/ANALYTICS-SYNC.md"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: local mode is the background destination; uninstall removes local parts regardless",
+      "status": "pass",
+      "notes": "stored-destination; leftoversTeardown"
+    },
+    {
+      "kind": "spec",
+      "item": "D2: --include-external default stays never, no warning",
+      "status": "pass",
+      "notes": "option text unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "D3: mode chosen once at command entry",
+      "status": "pass",
+      "notes": "backgroundCollection at proxy/index.ts entry"
+    },
+    {
+      "kind": "spec",
+      "item": "D5: hook-event OTLP log-record encoder used only for stored lines",
+      "status": "pass",
+      "notes": "hook-record-format.ts; forwarder untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "D6: finish 15 min / 1 h; daemon moves at start and every 15 min",
+      "status": "pass",
+      "notes": "local-analytics.plugin.ts; local-spool.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "D7: every delivered resource carries the sync email as user.email",
+      "status": "pass",
+      "notes": "otlp-file-builder.ts setUserEmail"
+    },
+    {
+      "kind": "spec",
+      "item": "D8: rule applied while session runs; Claude telemetry stored whole",
+      "status": "pass",
+      "notes": "skipOtlpWrite"
+    },
+    {
+      "kind": "spec",
+      "item": "D9: install leaves foreign client settings; uninstall removes only CodeMie entries",
+      "status": "pass",
+      "notes": "local-plan.ts; localTeardown hasEntries"
+    },
+    {
+      "kind": "spec",
+      "item": "D10: no question, consent or notice about file contents at install",
+      "status": "pass",
+      "notes": "installLocalFolder"
+    },
+    {
+      "kind": "spec",
+      "item": "D11: --export json not deprecated; JSON report stays beside OTLP files",
+      "status": "pass",
+      "notes": "run-sync.ts buildFiles"
+    },
+    {
+      "kind": "spec",
+      "item": "D12: local proxy applies lead's value; stores nothing while settings unreadable",
+      "status": "pass",
+      "notes": "policy.ts leadAdmits catch -> false"
+    },
+    {
+      "kind": "spec",
+      "item": "D13: start/restart act on local proxy; --profile and connect ask",
+      "status": "pass",
+      "notes": "local.ts daemon; start.ts/restart.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "D14: 50 MB parts, marker rules, 70 MB single line left out and named",
+      "status": "pass",
+      "notes": "otlp-file-builder.ts; run-sync.ts; targets"
+    },
+    {
+      "kind": "spec",
+      "item": "D16: local hints name sync install; consent/resend say local folder",
+      "status": "pass",
+      "notes": "analytics-consent-command.ts; analytics-resend-command.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "D17: unreadable sync settings keep mode, gather nothing, stop status/uninstall",
+      "status": "pass",
+      "notes": "leadAdmits; uninstall.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "D18: a hook on a local machine replaces other background proxies with the local one",
+      "status": "pass",
+      "notes": "local-daemon.ts spawnLocalDaemon"
+    },
+    {
+      "kind": "spec",
+      "item": "D19: exclusion marks and unfinished moves not self-cleaned; uninstall settles them",
+      "status": "pass",
+      "notes": "local-lines.ts; local.ts; local-replacement.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "D20: local machine keeps delivering the JSON report for the same window",
+      "status": "pass",
+      "notes": "run-sync.ts buildReport"
+    },
+    {
+      "kind": "spec",
+      "item": "D21: telemetry export split by session, one file per session",
+      "status": "pass",
+      "notes": "splitJsonBySession: true"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18117: missing recorded Node/script named by status and doctor with install hint",
+      "status": "pass",
+      "notes": "hook-runtime.ts; local-lines.ts; docs Limitations"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18127: delivered names carry 8 hex of SHA-256(email+id); bad id fails run, keeps marker",
+      "status": "pass",
+      "notes": "export-name.ts; run-sync.ts; CHANGELOG"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18128: broken session record left out and named; report delivered; marker moves",
+      "status": "pass",
+      "notes": "report-builder.ts leftOutInWindow; run-sync.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: unreadable installation id file is kept and reported, not replaced",
+      "status": "pass",
+      "notes": "export-name.ts; utils/config.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: daily run holds gzipped OTLP files in memory, not their text",
+      "status": "pass",
+      "notes": "otlp-file-builder.ts forEachChunk"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in range all use <type>(<scope>): <subject> with allowed types (feat, fix, test, refactor) and allowed scope analytics, imperative, 78-91 chars (limit 100), no ticket key in subject"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new source files are kebab-case and under 500 lines (largest local-plan.ts 458); added imports grep clean for missing .js, require() and any; pre-existing files already over 500 lines (proxy/index.ts 509->522, analytics/index.ts 516->524, hook.ts, config.ts, connect-orchestrator.ts) grew by a few lines but the change does not push any new file past the limit and shrinks claude-code-otlp.ts and sync/install.ts; added console.log calls are user-facing CLI output (consistent with existing commands), not debug output, which is what the guide targets"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "added log paths route errors through sanitizeLogArgs; new files written with mode 0o600 and dirs 0o700 under getCodemiePath(); session ids used to build file names are checked with isSafeSessionId (analytics-exclusion-mark.ts, otlp-intake.ts) before any join; local daemon carries no credentials and requires a gateway key; no X-CodeMie attribution header or header-injection path added or rewritten in the changed files"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Oversized diff (~1 MB, 170 files): the lenses audited targeted hunks only, and acceptance did not read runLocalPlan in local-plan.ts line by line, so coverage is partial; all 4 lenses and the standards audit ran clean with every criterion pass. 4 findings, all advisory minors (none blocking); 1 deferred (the shared default gateway key the local daemon reuses predates this change), see code-review-deferred.local.md; 23 dismissed as noise, mostly behaviour the spec intends.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "public-api"
+    ]
+  }
+}

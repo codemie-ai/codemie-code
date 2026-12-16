@@ -1,0 +1,165 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17232_hosted-app-commands",
+  "head": "81df6e28ffdb94934c53f12f13e1d436e2e6f647",
+  "runner": "npm",
+  "started_at": "2026-12-02T18:29:26Z",
+  "completed_at": "2026-12-02T18:40:15Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1210,
+      "command": "npm run license-check",
+      "exit_code": 0,
+      "notes": "Re-run at HEAD 81df6e28 after the verification fix commit. Ran once, outside the sandbox (attempt 4 showed the sandbox blocks npx license-checker: E403 from the registry, EPERM on ~/.npm/_cacache). Guide mismatch carried over: the guide describes Apache-2.0 source headers, but scripts/license-check.js checks dependency licenses (MIT 393, Apache-2.0 108, ...). It checked the local unreleased codemie-sdk tarball, not the ^0.1.648 registry package that CI installs. Log: gate-logs.81df6e28.local/license-check.log"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2969,
+      "command": "npm run lint",
+      "exit_code": 0,
+      "notes": "Zero errors, zero warnings. On macOS, /bin/sh (bash 3.2) expands the unquoted {src,tests}/**/*.ts to depth-2 paths only, so this local run skips most of the tree. ci-lint is the CI-equivalent whole-tree run."
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3571,
+      "command": "npm run typecheck",
+      "exit_code": 0,
+      "notes": "No diagnostics against the local unreleased codemie-sdk tarball. CI's npm ci resolves codemie-sdk ^0.1.648 (no hostedApplications), so CI typecheck and build are still owed after the SDK release and pin raise (known merge blocker, see ci-npm-ci)."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5590,
+      "command": "npm run build",
+      "exit_code": 0,
+      "notes": "The Skip-if condition (pure docs) did not hold: the branch changes .ts sources. dist/ rebuilt; statusline.bundle.mjs (46.9K) and omp codemie-models.bundle.js (8.8K) emitted. No tracked file changed: no claude.plugin.ts version bump and no bin/*.js mode change. Same codemie-sdk caveat as typecheck for CI."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 167224,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "Ran once, alone, outside the sandbox (local port binding). 1-min load before start was 8.33 (sysctl vm.loadavg { 8.33 5.66 5.91 } at 18:30:29Z, right after the build), with no stray vitest or Elasticsearch process. 762 files passed; 14539 tests passed, 13 skipped (vitest Duration 166.63 s). That is 3 more passing tests than at ceaf1aa0, from the new deploy-upload tests in 81df6e28."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 53897,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "Ran once, alone, outside the sandbox. 1-min load before start was 4.08 (sysctl vm.loadavg { 4.08 6.20 6.22 } at 18:33:29Z), with no stray vitest or Elasticsearch process. 61 files passed, 4 skipped; 513 tests passed, 39 skipped (vitest Duration 53.03 s). No failures, so no re-run-alone check was needed."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 606,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: 'No staged changes to scan' (exit 0). The Skip-if condition did not hold: the Docker daemon is running (docker ps, outside the sandbox, listed codemie-validator, codemie-clamd and postgres). The script scans only the staged diff, so it does real work only once changes are staged. ci-secrets-detection scanned the branch range instead (PASS)."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 318,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Checks HEAD~1..HEAD only (81df6e28, 'fix(cli): retry an interrupted deploy's cancel with backoff'): 'found 0 problems, 0 warnings'. commit-msg-range checks all 22 branch commits."
+    },
+    {
+      "id": "pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6501,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0,
+      "notes": "typecheck && lint, both passed. The lint half has the same macOS glob limitation noted on lint."
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 233718,
+      "command": "npm run ci",
+      "exit_code": 0,
+      "notes": "Ran once, alone, outside the sandbox. 1-min load before start was 7.79 (sysctl vm.loadavg { 7.79 9.13 7.56 } at 18:35:33Z), after waiting about 25 s for it to drop from 11.73 to below 8, with no stray vitest or Elasticsearch process. license-check, lint and build passed. unit: 762 files, 14539 passed, 13 skipped (166.27 s). cli: 61 files passed, 4 skipped; 513 passed, 39 skipped (57.71 s). No tracked file changed afterwards."
+    },
+    {
+      "id": "commit-msg-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 472,
+      "command": "npx --no -- commitlint --from 5086659a5d1a74951e8e797835b2d9f3df4c192f --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": ".husky/commit-msg runs commitlint --edit on each commit. Replayed over all 22 commits from merge_base to HEAD: 'found 0 problems, 0 warnings' 22 times."
+    },
+    {
+      "id": "ci-lint",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 11735,
+      "command": "npx eslint '{src,tests}/**/*.ts' 'src/agents/plugins/pi/extension/*.js' --max-warnings=0",
+      "exit_code": 0,
+      "notes": "CI equivalent of the ci.yml 'Lint code' step (on ubuntu, dash leaves the glob for ESLint to expand). Whole tree: zero errors, zero warnings, empty output."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 714,
+      "command": "git log -p --no-color 5086659a5d1a74951e8e797835b2d9f3df4c192f..HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "Local equivalent of CI's remote reusable-secrets-detection.yml: pinned gitleaks v8.30.1 with .gitleaks.toml over git log -p of the 22 branch commits. Output: 'scanned ~503702 bytes (503.70 KB) in 235ms', 'no leaks found'. Ran outside the sandbox (docker socket). Pipe mode ignores the config's path exclusions, so this scan is stricter than CI."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx lint-staged",
+      "notes": "First command of .husky/pre-commit. Nothing is staged, so it would do nothing. ci-lint, unit and license-check cover its steps. The typecheck and secrets gates cover the hook's other commands (typecheck, validate:secrets)."
+    },
+    {
+      "id": "ci-npm-ci",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npm ci",
+      "notes": "Not run: the caller forbids npm install and npm ci because they would replace the local codemie-sdk tarball (package.json pins ^0.1.648). Owed to CI: every CI job runs npm ci and gets a codemie-sdk without hostedApplications, so CI Build/Test will fail until the SDK is released and the pin is raised (known merge blocker)."
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "notes": "The ci.yml 'Test (Windows)' job needs a Windows runner, and the guide's Windows section has no Run field. The guide's local repro is to convert a specific file to CRLF and re-run its test. Only CI can settle this gate."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-codeql.yml@main (language: actions)",
+      "notes": "codeql.yml runs the remote reusable-codeql.yml for language 'actions'. This branch changes no .github files. It runs only on remote infrastructure, so only CI can settle it."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml@main",
+      "notes": "pr-title-lint.yml lints the PR title (Squash-and-Merge) through the remote reusable workflow. No PR exists yet; the title must follow Conventional Commits when the PR is created."
+    }
+  ],
+  "failures": {}
+}

@@ -3,12 +3,8 @@
  * read it, so they agree on what is connected.
  * @group unit
  */
-import { backendDoctorPlan } from '../doctor/backend-plan.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripVTControlCharacters } from 'node:util';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 vi.mock('@/utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() },
@@ -125,11 +121,12 @@ vi.mock('../analytics-clients.js', async (importOriginal) => ({
   collectAnalyticsClients: (...args: unknown[]) => collectAnalyticsClients(...args),
 }));
 const ANALYTICS_ROWS = [
-  { client: 'claude-code', label: 'Claude Code', found: true, connected: true, flag: '--claude-otlp', otherGateway: false },
-  { client: 'vscode-claude-code', label: 'VS Code Claude Code extension', found: true, connected: false, flag: '--claude-otlp', otherGateway: false },
-  { client: 'claude-desktop', label: 'Claude Desktop', found: true, connected: true, flag: '--claude-otlp', otherGateway: false },
-  { client: 'copilot-chat', label: 'Copilot Chat', found: true, connected: false, flag: '--copilot-otlp', otherGateway: false },
-  { client: 'copilot-cli', label: 'Copilot CLI', found: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
+  { client: 'claude-code', label: 'Claude Code', found: true, installed: true, connected: true, flag: '--claude-otlp', otherGateway: false },
+  { client: 'vscode-claude-code', label: 'VS Code Claude Code extension', found: true, installed: true, connected: false, flag: '--claude-otlp', otherGateway: false },
+  { client: 'vscode-claude-code-insiders', label: 'VS Code Insiders Claude Code extension', found: false, installed: false, connected: false, flag: '--claude-otlp --insiders', otherGateway: false },
+  { client: 'claude-desktop', label: 'Claude Desktop', found: true, installed: true, connected: true, flag: '--claude-otlp', otherGateway: false },
+  { client: 'copilot-chat', label: 'Copilot Chat', found: true, installed: true, connected: false, flag: '--copilot-otlp', otherGateway: false },
+  { client: 'copilot-cli', label: 'Copilot CLI', found: false, installed: false, connected: false, flag: '--copilot-otlp', otherGateway: false },
 ];
 
 const removers = vi.hoisted(() => ({
@@ -224,7 +221,7 @@ describe('client-target table', () => {
     expect((await listConnectedClientTargets()).map((target) => target.id)).toEqual(connected.map((row) => row.id));
 
     const { composeProxyDoctor } = await import('../doctor/compose.js');
-    const report = await composeProxyDoctor({ authProbe: false, verbose: false, plan: backendDoctorPlan });
+    const report = await composeProxyDoctor({ authProbe: false, verbose: false });
     const clients = report.sections.filter((section) => section.id === 'clients');
     expect(clients).toEqual([
       { id: 'clients', status: 'ok', message: `Clients connected: ${connected.map((row) => row.label).join(', ')}` },
@@ -310,7 +307,10 @@ describe('client-target table', () => {
     expect(byId('copilot-cli-otlp')).toMatchObject({
       found: false, hint: 'not found — run: codemie proxy connect --copilot-otlp',
     });
-    for (const id of ['vscode-claude-code-insiders', 'codex-desktop', 'vscode', 'vscode-insiders', 'omp']) {
+    expect(byId('vscode-claude-code-insiders')).toMatchObject({
+      found: false, hint: 'not found — run: codemie proxy connect --claude-otlp --insiders',
+    });
+    for (const id of ['codex-desktop', 'vscode', 'vscode-insiders', 'omp']) {
       expect(byId(id), id).not.toHaveProperty('hint');
       expect(byId(id), id).not.toHaveProperty('found');
     }
@@ -324,7 +324,16 @@ describe('client-target table', () => {
     const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
 
     expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint)
-      .toBe('analytics on (uses your Claude login; model routing unchanged)');
+      .toBe('configured (uses your Claude login; model routing unchanged)');
+  });
+
+  it('says an extension with analytics on and no VS Code installed is not configured', async () => {
+    collectAnalyticsClients.mockResolvedValue(ANALYTICS_ROWS.map((row) =>
+      row.client === 'vscode-claude-code' ? { ...row, installed: false, connected: true, routed: false } : row));
+
+    const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
+
+    expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint).toBe('analytics on (VS Code not installed yet)');
   });
 
   it('names the proxy route and the disconnect command for a routed extension', async () => {
@@ -335,6 +344,42 @@ describe('client-target table', () => {
 
     expect(out).toContain('routed through the proxy');
     expect(out).toContain('codemie proxy disconnect --vscode-claude-code');
+  });
+
+  it('on a home whose record is the local folder: the hints name the lead\'s install line, none codemie proxy connect', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'clients-local-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+
+      const out = stripVTControlCharacters(await runClients([]));
+
+      expect(out).toMatch(/Copilot Chat\s+not connected — run the `codemie analytics sync install` line your team lead shared\n/);
+      expect(out).toMatch(/Copilot CLI\s+not found — run the `codemie analytics sync install` line your team lead shared\n/);
+      expect(out).not.toContain('codemie proxy connect');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('gives the Insiders row its own routed note and leaves the stable row unaffected', async () => {
+    collectAnalyticsClients.mockResolvedValue(ANALYTICS_ROWS.map((row) =>
+      row.client === 'vscode-claude-code-insiders' ? { ...row, found: true, installed: true, connected: true, routed: true } : row));
+
+    const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
+
+    expect(rows.find((row) => row.id === 'vscode-claude-code-insiders')).toMatchObject({
+      found: true, hint: expect.stringContaining('codemie proxy disconnect --vscode-claude-code --insiders'),
+    });
+    expect(rows.find((row) => row.id === 'vscode-claude-code')).toMatchObject({
+      found: true, hint: 'not connected — run: codemie proxy connect --claude-otlp',
+    });
+    expect(rows.find((row) => row.id === 'vscode-claude-code')?.hint).not.toContain('--insiders');
   });
 
   it('prints the hint on the not connected rows of the text output', async () => {
@@ -353,31 +398,5 @@ describe('client-target table', () => {
     readDaemonStatus.mockResolvedValue({ running: true, state: { ...STATE, version: undefined } });
     const rows = (JSON.parse(await runClients(['--json'])) as { clients: ClientRow[] }).clients;
     expect(rows.find((row) => row.id === 'copilot-chat-otlp')?.hint).toBe('not connected');
-  });
-
-  it('in the local mode a hint names `codemie analytics sync install`, and no line names proxy connect or disconnect', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'proxy-clients-local-'));
-    vi.stubEnv('CODEMIE_HOME', home);
-    try {
-      writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify({
-        webhookUrl: 'https://hooks.example.invalid/x?sig=FAKE',
-        format: 'json',
-        includeExternal: 'never',
-        at: '03:00',
-        local: true,
-        localJob: { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js' },
-      }));
-
-      const out = stripVTControlCharacters(await runClients([]));
-
-      expect(out).toMatch(/Copilot Chat\s+not connected — run: codemie analytics sync install/);
-      for (const line of out.split('\n')) {
-        expect(line).not.toContain('proxy connect');
-        expect(line).not.toContain('proxy disconnect');
-      }
-    } finally {
-      vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true });
-    }
   });
 });

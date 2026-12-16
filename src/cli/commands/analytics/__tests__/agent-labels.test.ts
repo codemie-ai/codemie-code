@@ -13,6 +13,11 @@ describe('agentLabel', () => {
     expect(unlabeled).toEqual([]);
   });
 
+  it('labels Antigravity CLI and its ACP mode', () => {
+    expect(agentLabel('agy')).toBe('Antigravity CLI');
+    expect(agentLabel('agy-acp')).toBe('Antigravity CLI ACP');
+  });
+
   it('returns the key unchanged for unknown agents', () => {
     expect(agentLabel('unknown-agent')).toBe('unknown-agent');
   });

@@ -35,6 +35,21 @@ function costBannerHarness(): (meta: unknown) => string {
   return runInNewContext(`${source.slice(start, end)} costBannerMessage`, {}) as never;
 }
 
+/** app.js's number formatters and `tdNum`, run in isolation (see the harness above). */
+function numberFormattersHarness(): { fmtNum: (n: unknown) => string; fmtTokens: (n: unknown) => string; tdNum: (v: unknown) => string } {
+  const appPath = fileURLToPath(new URL('../client/app.js', import.meta.url));
+  const source = readFileSync(appPath, 'utf-8');
+  const slice = (from: string, to: string): string => {
+    const start = source.indexOf(from);
+    const end = source.indexOf(to, start);
+    if (start === -1 || end === -1) throw new Error(`${from} slice markers not found in app.js`);
+    return source.slice(start, end);
+  };
+  const helpers = slice('function fmtNum(n) {', '// ---- aggregation helpers');
+  const tdNum = slice('function tdNum(v) {', '// numericCols:');
+  return runInNewContext(`${helpers}${tdNum} ({ fmtNum: fmtNum, fmtTokens: fmtTokens, tdNum: tdNum })`, {}) as never;
+}
+
 const template = `<style>/* __CODEMIE_CSS__ */</style>
 <script>window.__ANALYTICS__ = /*__ANALYTICS_DATA__*/ null;</script>
 <script>/* __CLIENT_APP__ */</script>`;
@@ -67,6 +82,32 @@ describe('report views contract', () => {
     const sortedNavIds = Array.from(navIdSet).sort();
     const sortedViewKeys = Array.from(viewKeySet).sort();
     expect(sortedNavIds).toEqual(sortedViewKeys);
+  });
+});
+
+describe('number formatters', () => {
+  it('escape a value that is not a number instead of putting it into the markup', () => {
+    const { fmtNum, fmtTokens, tdNum } = numberFormattersHarness();
+    const markup = '<img src=x onerror=alert(document.domain)>';
+    const escaped = '&lt;img src=x onerror=alert(document.domain)&gt;';
+
+    expect(fmtNum(markup)).toBe(escaped);
+    expect(fmtTokens(markup)).toBe(escaped);
+    expect(tdNum(markup)).toBe(`<span class="td-number">${escaped}</span>`);
+    expect(tdNum(`0${markup}`)).toBe(`<span class="td-number">0${escaped}</span>`);
+  });
+
+  it('format numbers and the text cells callers build as before', () => {
+    const { fmtNum, fmtTokens, tdNum } = numberFormattersHarness();
+
+    expect([fmtNum(1234), fmtNum(0), fmtNum(undefined), fmtNum(NaN)]).toEqual(['1,234', '0', '0', '0']);
+    expect([fmtTokens(950), fmtTokens(0), fmtTokens(12_500), fmtTokens(3_400_000)]).toEqual(['950', '0', '12.5K', '3.4M']);
+    expect([tdNum(1234), tdNum('+1,234'), tdNum('97.5%'), tdNum('$1.20')]).toEqual([
+      '<span class="td-number">1,234</span>',
+      '<span class="td-number">+1,234</span>',
+      '<span class="td-number">97.5%</span>',
+      '<span class="td-number">$1.20</span>',
+    ]);
   });
 });
 

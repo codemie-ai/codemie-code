@@ -63,3 +63,39 @@ describe('canPromptForProject (EPMCDME-15411)', () => {
     expect(canPromptForProject()).toBe(false);
   });
 });
+
+describe('canPromptUser', () => {
+  const stdinTTY = process.stdin.isTTY;
+  const noPrompts = process.env.CODEMIE_NO_PROMPTS;
+  const agent = process.env.CODEMIE_AGENT;
+
+  afterEach(() => {
+    process.stdin.isTTY = stdinTTY;
+    if (noPrompts === undefined) delete process.env.CODEMIE_NO_PROMPTS;
+    else process.env.CODEMIE_NO_PROMPTS = noPrompts;
+    if (agent === undefined) delete process.env.CODEMIE_AGENT;
+    else process.env.CODEMIE_AGENT = agent;
+  });
+
+  it('is true only with a TTY, no CODEMIE_NO_PROMPTS=1 and no CODEMIE_AGENT', async () => {
+    const { canPromptUser } = await import('../interactive.js');
+    process.stdin.isTTY = true;
+    delete process.env.CODEMIE_NO_PROMPTS;
+    delete process.env.CODEMIE_AGENT;
+    expect(canPromptUser()).toBe(true);
+
+    process.env.CODEMIE_NO_PROMPTS = '0';
+    expect(canPromptUser()).toBe(true);
+
+    process.env.CODEMIE_NO_PROMPTS = '1';
+    expect(canPromptUser()).toBe(false);
+    delete process.env.CODEMIE_NO_PROMPTS;
+
+    process.env.CODEMIE_AGENT = 'claude';
+    expect(canPromptUser()).toBe(false);
+    delete process.env.CODEMIE_AGENT;
+
+    process.stdin.isTTY = undefined as unknown as true;
+    expect(canPromptUser()).toBe(false);
+  });
+});

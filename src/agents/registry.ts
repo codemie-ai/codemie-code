@@ -6,6 +6,8 @@ import { CopilotCliOtlpPlugin } from './plugins/copilot-cli-otlp/copilot-cli-otl
 import { CodeMieCodePlugin } from './plugins/codemie-code.plugin.js';
 import { GeminiPlugin } from './plugins/gemini/gemini.plugin.js';
 import { GeminiAcpPlugin } from './plugins/gemini/gemini-acp.plugin.js';
+import { AgyPlugin } from './plugins/agy/agy.plugin.js';
+import { AgyAcpPlugin } from './plugins/agy/agy-acp.plugin.js';
 import { OpenCodePlugin } from './plugins/opencode/index.js';
 import { OpenCodeAcpPlugin } from './plugins/opencode/opencode-acp.plugin.js';
 import { CodexPlugin } from './plugins/codex/index.js';
@@ -45,6 +47,8 @@ export class AgentRegistry {
     AgentRegistry.registerPlugin(new ClaudeAcpPlugin());
     AgentRegistry.registerPlugin(new GeminiPlugin());
     AgentRegistry.registerPlugin(new GeminiAcpPlugin());
+    AgentRegistry.registerPlugin(new AgyPlugin());
+    AgentRegistry.registerPlugin(new AgyAcpPlugin());
     AgentRegistry.registerPlugin(new OpenCodePlugin());
     AgentRegistry.registerPlugin(new OpenCodeAcpPlugin());
     AgentRegistry.registerPlugin(new CodexPlugin());

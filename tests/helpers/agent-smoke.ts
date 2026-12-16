@@ -16,7 +16,7 @@ import { spawnSync, execFileSync, type SpawnSyncReturns } from 'node:child_proce
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { copySsoCredentials, ssoCleanEnv } from './sso-auth.js';
+import { copySsoCredentials, ssoCleanEnv, withTestProject } from './sso-auth.js';
 import { getTempDir } from './temp-workspace.js';
 import { getCodemieTestUrl } from './test-env.js';
 
@@ -70,6 +70,7 @@ function writeSmokeProfile(home: string, model: string): void {
         model,
         timeout: 300,
         debug: false,
+        ...withTestProject(),
       },
     },
     workspace: { codeMieUrl: url },

@@ -69,6 +69,18 @@ describe('ConfigLoader.updateProfile', () => {
     expect((await read(GLOBAL_CONFIG)).profiles.demo.claudeExtraModels).toBeUndefined();
   });
 
+  it('updates the global profile when the repository file is partial, even if it lists that name', async () => {
+    await write(GLOBAL_CONFIG, { version: 2, activeProfile: 'x', profiles: { x: { ...profile } } });
+    await fs.mkdir(path.dirname(LOCAL_CONFIG), { recursive: true });
+    const localContent = JSON.stringify({ version: 2, profiles: { x: { name: 'x', provider: 'litellm' } } }, null, 2);
+    await fs.writeFile(LOCAL_CONFIG, localContent);
+
+    await ConfigLoader.updateProfile('x', { model: 'm2' }, WORKING_DIR);
+
+    expect((await read(GLOBAL_CONFIG)).profiles.x.model).toBe('m2');
+    expect(await fs.readFile(LOCAL_CONFIG, 'utf-8')).toBe(localContent);
+  });
+
   it('throws a ConfigurationError for an unknown profile', async () => {
     await expect(ConfigLoader.updateProfile('missing', { claudeExtraModels: [] }, WORKING_DIR))
       .rejects.toBeInstanceOf(ConfigurationError);

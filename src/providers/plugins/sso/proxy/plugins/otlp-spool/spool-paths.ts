@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getCodemiePath } from '@/utils/paths.js';
@@ -18,12 +19,63 @@ export function useSpoolRoot(dir: string): void {
   namedRoot = dir;
 }
 
+/** The destination segment the current async call chain reads and writes, set by `withSpoolSegment`. */
+const segmentScope = new AsyncLocalStorage<string>();
+
+/** The spool root the current async call chain reads and writes, set by `withSpoolRoot`. */
+const rootScope = new AsyncLocalStorage<string>();
+
 /**
- * Root directory where all OTLP analytics spool files are stored: the one an analytics plugin named, else the
- * proxy's (a CLI process that starts no plugin reads the proxy's spool).
+ * The spool root itself, never a segment of it: the one `withSpoolRoot` set for this async call chain, else the one an
+ * analytics plugin named, else the proxy's (a CLI process that starts no plugin reads the proxy's spool).
+ */
+export function spoolBaseRoot(): string {
+  return rootScope.getStore() ?? namedRoot ?? proxySpoolRoot();
+}
+
+/**
+ * Runs `fn` with the spool root `dir`: for a CLI process that works on a spool other than the proxy's (the local
+ * spool) without renaming the process's own root.
+ */
+export function withSpoolRoot<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  return rootScope.run(dir, fn);
+}
+
+/**
+ * Directory where the OTLP analytics spool files of the current call are stored: the segment `withSpoolSegment` set
+ * for this async call chain (`<base>/<segment>`), else the spool root itself.
  */
 export function spoolRoot(): string {
-  return namedRoot ?? proxySpoolRoot();
+  const segment = segmentScope.getStore();
+  return segment ? join(spoolBaseRoot(), segment) : spoolBaseRoot();
+}
+
+/**
+ * Runs `fn` with every spool path (`spoolRoot`, `streamFile`, `statusFile`, the epoch) resolved inside the destination
+ * segment `segment` — a name from `spoolSegment()`, never a path.
+ */
+export function withSpoolSegment<T>(segment: string, fn: () => Promise<T>): Promise<T> {
+  return segmentScope.run(segment, fn);
+}
+
+/** The segment `withSpoolSegment` set for the current async call chain; undefined at the spool root. */
+export function currentSpoolSegment(): string | undefined {
+  return segmentScope.getStore();
+}
+
+/** The destination segments present under the spool root: its subdirectories, never a file. Empty when unreadable. */
+export async function listSpoolSegments(): Promise<string[]> {
+  try {
+    const entries = await readdir(spoolBaseRoot(), { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+/** The record of the destination a session was first spooled with, at the spool root (never inside a segment). */
+export function destinationRecordFile(sessionId: string): string {
+  return join(spoolBaseRoot(), sessionId + DESTINATION_EXT);
 }
 
 /** OTEL binary streams (protobuf payloads produced by the agent runtime). */
@@ -63,6 +115,8 @@ const STREAM_EXT: Record<SpoolStream, string> = {
 };
 
 export const STATUS_EXT = '.status';
+/** Not a spool artifact: `listSessionIds` and the sweep never see it. */
+export const DESTINATION_EXT = '.destination.json';
 
 /** Spool data file for one stream of a session. */
 export function streamFile(sessionId: string, stream: SpoolStream): string {
@@ -92,9 +146,14 @@ export async function listSessionIds(): Promise<string[]> {
 
 /** Like `listSessionIds`, but only a missing spool root is empty; any other read failure is thrown. */
 export async function listSessionIdsStrict(): Promise<string[]> {
+  return sessionIdsOf(spoolRoot());
+}
+
+async function sessionIdsOf(root: string): Promise<string[]> {
   let entries: string[];
   try {
-    entries = await readdir(spoolRoot());
+    // Files only: a destination segment (a subdirectory) is never a session, whatever its name.
+    entries = (await readdir(root, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // spool root may not exist yet
     throw err;

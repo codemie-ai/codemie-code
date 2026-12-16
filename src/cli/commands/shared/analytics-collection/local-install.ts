@@ -1,317 +1,196 @@
 /**
- * The install of the local mode: the analytics folder and the settings with `local: true` first, so a hook fired
- * during the install already collects locally; then the local proxy daemon; then the hooks of each client found on
- * this machine. Each step is undone, last first, when the install fails after it; of the analytics folder and its
- * parents, only the directories this install made are removed, each while it is still empty.
+ * The local folder of `codemie analytics sync install`: the question over a CodeMie destination, the proxy
+ * applications given back their own login, and the conclusion of the local plan.
  */
-import { isCopilotConnectorEnabled } from '@/agents/core/copilot-connector-scope.js';
-import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
-import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
+import { getErrorMessage } from '@/utils/errors.js';
+import { plannedAppLines, type RouteCheck } from '../../proxy/disconnect-orchestrator.js';
+import { codemieDestination, type CodemieDestination } from './destination.js';
+import { LEAD_INSTALL_LINE } from './local-hint.js';
 import {
-  analyticsFolderRoot,
-  ensureAnalyticsFolder,
-  removeMadeAnalyticsFolder,
-} from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
-import { CodeMieError, ConfigurationError } from '@/utils/errors.js';
-import { logger } from '@/utils/logger.js';
-import { sanitizeLogArgs } from '@/utils/security.js';
-import {
-  deleteSyncSettings,
-  readSyncSettingsRaw,
-  restoreSyncSettingsRaw,
-  writeSyncSettings,
-} from '../../analytics/sync/config-store.js';
-import type { SyncSettings } from '../../analytics/sync/types.js';
-import { isMemberFound, type AnalyticsMember } from '../../proxy/analytics-clients.js';
-import { requestedDaemonPort } from '../../proxy/connect-orchestrator.js';
-import {
-  hasClaudeCodeOtlpEntries,
-  hasClaudeCodeOtlpHooks,
-  readClaudeCodeSignalEndpoints,
-  removeClaudeCodeOtlpConfig,
-  writeClaudeCodeOtlpConfig,
-} from '../../proxy/connectors/claude-code-otlp.js';
-import {
-  hasCopilotChatOtlpHooks,
-  removeCopilotChatOtlpConfig,
-  writeCopilotChatOtlpConfig,
-} from '../../proxy/connectors/copilot-chat-otlp.js';
-import {
-  hasCopilotCliOtlpHooks,
-  removeCopilotCliOtlpConfig,
-  writeCopilotCliOtlpConfig,
-} from '../../proxy/connectors/copilot-cli-otlp.js';
-import { readState, stopDaemon } from '../../proxy/daemon-manager.js';
-import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
-import { isLiveLocal, spawnLocalDaemon } from '../../proxy/local-daemon.js';
-import type { InstallPlan, InstallStep, StepOutcome } from './types.js';
-
-const CLIENT_LABELS: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  'copilot-cli': 'Copilot CLI',
-  'copilot-chat': 'Copilot Chat',
-};
+  anyClientCanBeSetUp,
+  clientLines,
+  LocalPlanUndoError,
+  localModeText,
+  memberFound,
+  runLocalPlan,
+  type LocalPlanOptions,
+  type LocalPlanRun,
+} from './local-plan.js';
+import { readBackgroundChoice, unreadableRecordText, type BackgroundChoice } from './stored-destination.js';
 
 /**
- * The reason a client's writer refused, as the install's note: the writer's own fix (`--overwrite`, `proxy start`)
- * is left out — neither applies to this install.
+ * A proxy client whose config points at the daemon: listed before the question, given back its own login on yes, then
+ * asked again whether it still is.
  */
-function skipNote(error: ConfigurationError): string {
-  return error.message
-    .split(' — ')[0]
-    .replace('Claude Code settings already contain conflicting env values for: ', 'its settings already set ')
-    .replace(/ or re-run with --overwrite[^.]*\.?$/, '');
+export interface ProxyApp {
+  label: string;
+  check: RouteCheck;
+  disconnect(): Promise<void>;
+  isConnected(): Promise<boolean>;
 }
 
-interface LocalClient {
-  name: string;
-  member: AnalyticsMember;
-  /**
-   * The install's question: whether CodeMie had set the client up before this install — the hooks of Claude Code, the
-   * enabled scope record of a Copilot client (what its writer writes last and the gate collects by). A client step
-   * undoes its write only when this answered no.
-   */
-  setUp(): Promise<boolean>;
-  /**
-   * The teardown's question: whether any of CodeMie's own entries of the client is in place now — anything its
-   * `remove` would take away; `sync uninstall` runs `remove` only then.
-   */
-  hasEntries(): Promise<boolean>;
-  write(): Promise<void>;
-  remove(): Promise<void>;
-}
-
-/** The clients of the local mode, in install order: what the install writes and `sync uninstall` removes. */
-export const LOCAL_CLIENTS: readonly LocalClient[] = [
-  {
-    name: 'claude-code',
-    member: 'claudeCodeOtlp',
-    setUp: hasClaudeCodeOtlpHooks,
-    hasEntries: hasClaudeCodeOtlpEntries,
-    async write() {
-      // A per-signal endpoint of the user's would keep that signal away from the local proxy.
-      const signalEndpoints = await readClaudeCodeSignalEndpoints();
-      if (signalEndpoints.length > 0) throw new ConfigurationError(`its settings already set ${signalEndpoints.join(', ')}`);
-      if (!(await isLiveLocal(await readState(), false))) throw new CodeMieError('The local proxy stopped during the install.');
-      await writeClaudeCodeOtlpConfig({ keepProjectList: true, promptStatus: null });
-    },
-    remove: async () => {
-      await removeClaudeCodeOtlpConfig({});
-    },
-  },
-  {
-    name: 'copilot-cli',
-    member: 'copilotCliOtlp',
-    setUp: () => isCopilotConnectorEnabled(COPILOT_CLI_OTLP_AGENT_NAME),
-    hasEntries: hasCopilotCliOtlpHooks,
-    write: async () => {
-      await writeCopilotCliOtlpConfig({ keepProjectList: true });
-    },
-    remove: async () => {
-      await removeCopilotCliOtlpConfig();
-    },
-  },
-  {
-    name: 'copilot-chat',
-    member: 'copilotChatOtlp',
-    setUp: () => isCopilotConnectorEnabled(COPILOT_CHAT_OTLP_AGENT_NAME),
-    hasEntries: hasCopilotChatOtlpHooks,
-    write: async () => {
-      await writeCopilotChatOtlpConfig({ keepProjectList: true });
-    },
-    remove: async () => {
-      await removeCopilotChatOtlpConfig();
-    },
-  },
+/** The proxy clients `proxy disconnect` gives back their own login, in its table's order. */
+const PROXY_CLIENT_IDS = [
+  'claude-desktop', 'vscode-claude-code', 'vscode-claude-code-insiders', 'codex-desktop', 'vscode', 'vscode-insiders', 'omp',
 ];
 
-/** A Node system error of the filesystem (`EACCES`, `EPERM`, `EBUSY`, `EROFS`, …): its `code`, else null. */
-function systemErrorCode(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null) return null;
-  const { code, errno, syscall } = error as { code?: unknown; errno?: unknown; syscall?: unknown };
-  return typeof code === 'string' && typeof errno === 'number' && typeof syscall === 'string' ? code : null;
+/** Every proxy client whose config points at the daemon; a check that throws counts as one, listed as not checked. */
+async function routedProxyApps(): Promise<ProxyApp[]> {
+  const { CLIENT_TARGETS } = await import('../../proxy/client-targets.js');
+  const apps: ProxyApp[] = [];
+  for (const target of CLIENT_TARGETS.filter((entry) => PROXY_CLIENT_IDS.includes(entry.id))) {
+    const disconnect = target.disconnect;
+    if (!disconnect) continue;
+    let check: RouteCheck | null;
+    try {
+      check = (await target.isConnected()) ? 'routed' : null;
+    } catch {
+      check = 'unchecked';
+    }
+    if (check) apps.push({ label: target.label, check, disconnect, isConnected: () => target.isConnected() });
+  }
+  return apps;
+}
+
+/** A `y/N` question, No by default. */
+export async function confirmNo(question: string): Promise<boolean> {
+  const inquirer = (await import('inquirer')).default;
+  const { answer } = await inquirer.prompt<{ answer: boolean }>([{ type: 'confirm', name: 'answer', message: question, default: false }]);
+  return answer === true;
+}
+
+export interface LocalFolderDeps {
+  readChoice(): Promise<BackgroundChoice>;
+  destination(choice: BackgroundChoice): Promise<CodemieDestination | null>;
+  isTTY: boolean;
+  print(line: string): void;
+  confirm(question: string): Promise<boolean>;
+  anyClientCanBeSetUp(): Promise<boolean>;
+  proxyApps(): Promise<ProxyApp[]>;
+  runPlan(opts: Pick<LocalPlanOptions, 'replace'>): Promise<LocalPlanRun>;
 }
 
 /**
- * A client's step: `absent` when the client is not on this machine; `skipped`, with no write attempted, when asking
- * for the client's entries before the write throws a `ConfigurationError` (a file that cannot be read or does not
- * parse). When the writer throws, its remover takes back what this write left: only when none of CodeMie's own
- * entries of the client was in place before the write and some is in place after it (a failed removal is logged and
- * changes neither the outcome nor the error); then the write's error decides: a `ConfigurationError` is `skipped`
- * with the writer's reason, a Node system error (a numeric `errno` and a string `syscall` beside its `code`) is
- * `skipped` with `its files could not be written (<code>)`, and any other error fails the install. The undo removes
- * the client's entries only when CodeMie had not set the client up before this step.
+ * What the install does about the local folder: `local` — the plan ran, its summary, its undo for a failed job
+ * replace; `json` — the JSON-report job alone, with the lines that say why, and exit code 1 when an application kept
+ * its route; `failed` — the machine was local already and the plan set no client up: nothing changed; or the plan's
+ * undo rejected. `givenBack` — the line naming the applications already given back their own login, also in the
+ * summary, for a job that cannot be registered after this step.
  */
-function clientStep(spec: LocalClient): InstallStep {
-  let added = false;
-  return {
-    name: spec.name,
-    async apply(): Promise<StepOutcome> {
-      if (!(await isMemberFound(spec.member, { insiders: false }))) return { name: spec.name, state: 'absent' };
-      const before = await spec.setUp();
-      let entriesBefore: boolean;
-      try {
-        entriesBefore = await spec.hasEntries();
-      } catch (error) {
-        if (error instanceof ConfigurationError) return { name: spec.name, state: 'skipped', note: skipNote(error) };
-        throw error;
-      }
-      try {
-        await spec.write();
-      } catch (error) {
-        if (!entriesBefore) {
-          await (async () => {
-            if (await spec.hasEntries()) await spec.remove();
-          })().catch((removal: unknown) =>
-            logger.debug(
-              '[local-install] client removal after a failed write failed',
-              ...sanitizeLogArgs({ client: spec.name, err: removal instanceof Error ? removal.message : String(removal) })
-            )
-          );
-        }
-        if (error instanceof ConfigurationError) return { name: spec.name, state: 'skipped', note: skipNote(error) };
-        const code = systemErrorCode(error);
-        if (code !== null) return { name: spec.name, state: 'skipped', note: `its files could not be written (${code})` };
-        throw error;
-      }
-      added = !before;
-      return { name: spec.name, state: 'done' };
-    },
-    async undo(): Promise<void> {
-      if (added) await spec.remove();
-    },
-  };
+export type LocalFolderOutcome =
+  | { kind: 'local'; summary: string[]; givenBack?: string; undo(): Promise<void> }
+  | { kind: 'json'; summary: string[]; givenBack?: string; exitCode?: 1 }
+  | { kind: 'failed'; lines: string[] };
+
+const NO_CLIENT = 'no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat)';
+
+/** The line naming the applications given back their own login; none when there are none. */
+function givenBackLine(givenBack: string[]): string | undefined {
+  return givenBack.length > 0 ? `Given back their own login: ${givenBack.join(', ')}` : undefined;
 }
 
-/** What the settings step and the daemon step of one install share. */
-interface InstallState {
-  /** The settings file as it was before the install, `null` when there was none. */
-  snapshot: string | null;
-  /** The install started the local daemon. */
-  started: boolean;
-  /**
-   * Whether a live local daemon ran before the settings step wrote anything: one a hook starts inside the install's
-   * window, once `local: true` is written, is the install's to stop on undo.
-   */
-  liveBefore: boolean;
-  madeFolder?: string;
+/** `outcome` with the given-back line at the end of its summary and on its own. */
+function withGivenBack<T extends Exclude<LocalFolderOutcome, { kind: 'failed' }>>(outcome: T, givenBack: string[]): T {
+  const line = givenBackLine(givenBack);
+  return line === undefined ? outcome : { ...outcome, summary: [...outcome.summary, `  ${line}`], givenBack: line };
 }
 
-async function restoreSettings(state: InstallState): Promise<void> {
-  if (state.snapshot === null) await deleteSyncSettings();
-  else await restoreSyncSettingsRaw(state.snapshot);
-}
-
-function settingsStep(settings: SyncSettings, state: InstallState): InstallStep {
-  return {
-    name: 'settings',
-    async apply() {
-      state.liveBefore = await isLiveLocal(await readState(), true);
-      state.snapshot = await readSyncSettingsRaw();
-      // An install leaves an empty folder, not a missing one: the doctor warns of a missing folder. Made before the
-      // settings: a step that throws is not undone, so a folder that cannot be made must leave nothing written, and a
-      // settings write that fails takes back the directories this step made, and fails with its own error.
-      state.madeFolder = await ensureAnalyticsFolder();
-      try {
-        await writeSyncSettings({ ...settings, local: true });
-      } catch (error) {
-        await removeMadeAnalyticsFolder(state.madeFolder).catch((removal: unknown) =>
-          logger.debug(
-            '[local-install] analytics folder removal failed',
-            ...sanitizeLogArgs({ err: removal instanceof Error ? removal.message : String(removal) })
-          )
-        );
-        throw error;
-      }
-      return { name: 'settings', state: 'done' };
-    },
-    async undo() {
-      await restoreSettings(state);
-      await removeMadeAnalyticsFolder(state.madeFolder);
-    },
-  };
-}
-
-function daemonStep(state: InstallState): InstallStep {
-  return {
-    name: 'daemon',
-    apply: () =>
-      withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async (): Promise<StepOutcome> => {
-        if (!(await isLiveLocal(await readState(), false))) {
-          await spawnLocalDaemon(await requestedDaemonPort());
-          state.started = true;
-        }
-        return { name: 'daemon', state: 'done' };
-      }),
-    // The settings go back first, so no hook starts the local daemon again once it is stopped. The daemon is stopped
-    // when this install started it or when none was live before the settings step.
-    undo: () =>
-      withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
-        try {
-          await restoreSettings(state);
-        } finally {
-          if (state.started || !state.liveBefore) await stopDaemon();
-        }
-      }),
-  };
-}
-
-function steps(settings: SyncSettings): InstallStep[] {
-  const state: InstallState = { snapshot: null, started: false, liveBefore: false };
-  return [settingsStep(settings, state), daemonStep(state), ...LOCAL_CLIENTS.map(clientStep)];
-}
-
-/** The local mode named in the install summary and in `sync status`, each under its own label; the folder's real path. */
-export function localModeText(): string {
-  return `local — delivers the OTLP files of ${analyticsFolderRoot()} beside the JSON report`;
-}
-
-/** The `Skipped:` and `Not installed:` lines of the client steps. */
-function clientLines(clients: StepOutcome[]): string[] {
-  const label = (outcome: StepOutcome): string => CLIENT_LABELS[outcome.name];
-  const lines = clients
-    .filter((outcome) => outcome.state === 'skipped')
-    .map((skipped) => `  Skipped:          ${label(skipped)} — ${skipped.note}`);
-  const absent = clients.filter((outcome) => outcome.state === 'absent').map(label);
-  if (absent.length > 0) lines.push(`  Not installed:    ${absent.join(', ')}`);
-  return lines;
+/** How a CodeMie destination is named: the stored project and its environment, else the profile and its target. */
+function destinationText(destination: CodemieDestination): { name: string; environment: string } {
+  return destination.kind === 'project'
+    ? { name: `project \`${destination.project}\``, environment: destination.environmentUrl }
+    : { name: `profile \`${destination.profile}\``, environment: destination.targetUrl || 'not running' };
 }
 
 /**
- * The local plan's conclusion for an install where no client could be set up — `noClient` — and the summary of one
- * where some client was.
+ * Runs the plan and concludes it: a client set up → `local`; none on a machine that was local already → undone and
+ * `failed`; none, or a plan failure, on one that was not → undone and `json`, the summary naming the applications
+ * already given back their own login. An undo that rejects — the plan's own or the one run here — is `failed` on any
+ * machine: what the plan changed is not known to be put back.
  */
-function concludeWith(
-  noClient: (clients: StepOutcome[]) => ReturnType<InstallPlan['conclude']>
-): InstallPlan['conclude'] {
-  return (outcomes) => {
-    const clients = outcomes.filter((outcome) => outcome.name in CLIENT_LABELS);
-    if (!clients.some((outcome) => outcome.state === 'done')) return noClient(clients);
-    const written = clients.filter((outcome) => outcome.state === 'done').map((outcome) => CLIENT_LABELS[outcome.name]);
+async function concludePlan(deps: LocalFolderDeps, wasLocal: boolean, replace: boolean, givenBack: string[]): Promise<LocalFolderOutcome> {
+  let run: LocalPlanRun;
+  try {
+    run = await deps.runPlan({ replace });
+  } catch (error) {
+    const reason = getErrorMessage(error);
+    if (wasLocal || error instanceof LocalPlanUndoError) return { kind: 'failed', lines: [`Install failed: ${reason}`] };
+    return withGivenBack({ kind: 'json', summary: [`  Local folder:     not turned on — ${reason}; the JSON report is delivered`] }, givenBack);
+  }
+  if (run.clients.some((outcome) => outcome.state === 'done')) {
+    return withGivenBack({ kind: 'local', summary: [`  Mode:             ${localModeText()}`, ...clientLines(run.clients)], undo: run.undo }, givenBack);
+  }
+  try {
+    await run.undo();
+  } catch (error) {
+    return { kind: 'failed', lines: [`Install failed: ${NO_CLIENT}; ${getErrorMessage(error)}`, ...clientLines(run.clients)] };
+  }
+  if (wasLocal) return { kind: 'failed', lines: [`Install failed: ${NO_CLIENT}.`, ...clientLines(run.clients)] };
+  return withGivenBack(
+    { kind: 'json', summary: [`  Local folder:     not turned on — ${NO_CLIENT}; the JSON report is delivered`, ...clientLines(run.clients)] },
+    givenBack
+  );
+}
+
+/**
+ * The local folder of `codemie analytics sync install`. A machine whose record is the local folder runs the plan again
+ * with no question; an unreadable record runs none: the JSON-report job and the writers' refusal. Else, with no CodeMie destination, the plan runs. With one: no terminal → the JSON-report job and
+ * one line; no client that can be set up → the JSON-report job, no question, nothing of the proxy changed; else the
+ * replacement is shown and asked (`y/N`) — yes gives the proxy clients back their own login, each asked again after
+ * its disconnect: one still connected, or whose route cannot be checked, stops the replacement (the JSON-report job, exit code 1); else the plan runs,
+ * whose lock hold stops the profile's daemon and removes the connection record; no → the JSON-report job.
+ */
+export async function installLocalFolder(deps: LocalFolderDeps): Promise<LocalFolderOutcome> {
+  const choice = await deps.readChoice();
+  if (choice.kind === 'local-folder') return concludePlan(deps, true, false, []);
+  if (choice.kind === 'unreadable') return { kind: 'json', summary: [`  Local folder:     not turned on — ${unreadableRecordText()}`] };
+  const destination = await deps.destination(choice);
+  if (destination === null) return concludePlan(deps, false, false, []);
+  const { name, environment } = destinationText(destination);
+  if (!deps.isTTY) {
     return {
-      summary: [`  Mode:             ${localModeText()}`, `  Clients set up:   ${written.join(', ')}`, ...clientLines(clients)],
+      kind: 'json',
+      summary: [`Local folder not turned on: the background proxy sends to ${name}. To replace it, run ${LEAD_INSTALL_LINE} in a terminal.`],
     };
-  };
+  }
+  if (!(await deps.anyClientCanBeSetUp())) {
+    return { kind: 'json', summary: [`  Local folder:     not turned on — ${NO_CLIENT}; the background proxy still sends to ${name}`] };
+  }
+  const apps = await deps.proxyApps();
+  deps.print(`The local folder replaces ${name} (\`${environment}\`).`);
+  if (apps.length > 0) for (const line of plannedAppLines(apps)) deps.print(line);
+  deps.print(`What the proxy has not sent to ${name} yet is sent only by a CodeMie launcher on that login.`);
+  if (!(await deps.confirm('Replace it with the local folder?'))) {
+    return { kind: 'json', summary: [`  Local folder:     not turned on — the background proxy still sends to ${name}`] };
+  }
+  const givenBack: string[] = [];
+  const stopped = (why: string): LocalFolderOutcome =>
+    withGivenBack({ kind: 'json', exitCode: 1, summary: [`  Local folder:     not turned on — ${why}; the background proxy still sends to ${name}`] }, givenBack);
+  for (const app of apps) {
+    // A disconnect reports its failure on its own and answers nothing: the check after it is what tells.
+    await app.disconnect();
+    let connected: boolean;
+    try {
+      connected = await app.isConnected();
+    } catch (error) {
+      return stopped(`${app.label}'s CodeMie proxy route could not be checked (${getErrorMessage(error)})`);
+    }
+    if (connected) return stopped(`${app.label} kept its CodeMie proxy route`);
+    givenBack.push(app.label);
+  }
+  return concludePlan(deps, false, true, givenBack);
 }
 
-/** The local plan of a machine that may be local already: an install where no client could be set up fails. */
-export const localInstallPlan: InstallPlan = {
-  steps,
-  settingsExtras: (job) => ({ local: true, localJob: { node: job.node, entry: job.entry } }),
-  conclude: concludeWith(() => ({ summary: [], failure: 'No supported client could be set up (Claude Code, Copilot CLI, Copilot Chat).' })),
-};
-
-/**
- * The local plan of a machine that is not local yet: an install where no client could be set up stands down and goes
- * on without the local mode, delivering the JSON report.
- */
-export const standingDownLocalInstallPlan: InstallPlan = {
-  ...localInstallPlan,
-  conclude: concludeWith((clients) => ({
-    standDown: { undoFailed: 'The local mode was not turned on, and a step of the attempt could not be undone.' },
-    summary: [
-      '  Local mode:       not turned on — no supported client could be set up (Claude Code, Copilot CLI, Copilot Chat); the JSON report is delivered',
-      ...clientLines(clients),
-    ],
-  })),
-};
+/** The real dependencies of `installLocalFolder`. */
+export function realLocalFolderDeps(print: (line: string) => void): LocalFolderDeps {
+  return {
+    readChoice: readBackgroundChoice,
+    destination: codemieDestination,
+    isTTY: Boolean(process.stdin.isTTY),
+    print,
+    confirm: confirmNo,
+    anyClientCanBeSetUp: () => anyClientCanBeSetUp(memberFound),
+    proxyApps: routedProxyApps,
+    runPlan: ({ replace }) => runLocalPlan({ replace, startDaemon: true, found: memberFound }),
+  };
+}

@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
-import { buildClaudeEventId } from '../claude-code-otlp.event-id.js';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildClaudeEventId, resetEventKeyCache } from '../claude-code-otlp.event-id.js';
 
 /** The built event supplies type/session; the payload is the record before enrichment. */
 const event = (type: string, sessionId = 's1') => ({ type, session_id: sessionId });
@@ -66,6 +70,43 @@ describe('buildClaudeEventId', () => {
     );
   });
 
+  describe('agent.session.summary with price_meta', () => {
+    const timestamp = '2026-10-01T00:00:00.000Z';
+    const meta = (input: number, sourceDate = '2026-12-01') => ({
+      version: 1,
+      source: 'litellm',
+      source_date: sourceDate,
+      models: { 'claude-sonnet-4-5': { input, output: 1.5e-5 } },
+    });
+    const summaryId = (payload: Record<string, unknown>) =>
+      buildClaudeEventId(event('agent.session.summary'), payload, 't');
+
+    it('shares one id for equal phase, timestamp and meta, so an identical re-send dedups', () => {
+      const first = summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) });
+      expect(summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) })).toBe(first);
+      expect(first).toMatch(/^agent\.session\.summary:s1:summary:final:2026-10-01T00:00:00\.000Z:[0-9a-f]{12}$/);
+    });
+
+    it('gets a new id when the meta changes', () => {
+      expect(summaryId({ is_final: true, timestamp, price_meta: meta(4e-6) })).not.toBe(
+        summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) })
+      );
+    });
+
+    it('keeps the id when only source_date changes', () => {
+      expect(summaryId({ is_final: true, timestamp, price_meta: meta(3e-6, '2026-12-02') })).toBe(
+        summaryId({ is_final: true, timestamp, price_meta: meta(3e-6) })
+      );
+    });
+
+    it('keeps today\'s id byte-for-byte without a meta', () => {
+      expect(summaryId({ is_final: true, timestamp })).toBe(`agent.session.summary:s1:summary:final:${timestamp}`);
+      expect(summaryId({ is_final: false, started_at: timestamp })).toBe(
+        `agent.session.summary:s1:summary:incremental:${timestamp}`
+      );
+    });
+  });
+
   it('keys agent.session.compact.done by its boundary timestamp', () => {
     expect(
       buildClaudeEventId(event('agent.session.compact.done'), { timestamp: '2026-10-01T00:10:00.000Z' }, 't')
@@ -83,5 +124,81 @@ describe('buildClaudeEventId', () => {
 
   it('content-hashes an event type without a template', () => {
     expect(buildClaudeEventId(event('agent.event'), { a: 1 }, 't')).toMatch(/^agent\.event:s1:[0-9a-f]{64}$/);
+  });
+});
+
+describe('buildClaudeEventId under reduction', () => {
+  let home: string;
+  const savedHome = process.env.CODEMIE_HOME;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'codemie-event-key-'));
+    process.env.CODEMIE_HOME = home;
+    resetEventKeyCache();
+  });
+
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = savedHome;
+    resetEventKeyCache();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const hook = (prompt: string) => ({ prompt });
+
+  it('keeps unreduced ids equal to the unkeyed hash, with or without the option', () => {
+    const payload = { provider: 'anthropic' };
+    const plain = buildClaudeEventId(event('agent.event'), payload, 't');
+    expect(buildClaudeEventId(event('agent.event'), payload, 't', { reduced: false })).toBe(plain);
+    expect(plain).toBe(
+      `agent.event:s1:${createHash('sha256').update('{"provider":"anthropic","timestamp":"t"}').digest('hex')}`
+    );
+  });
+
+  it('keys a reduced id: it differs from the unkeyed hash and is stable across calls', () => {
+    const reduced = buildClaudeEventId(event('agent.event'), hook('secret'), 't', { reduced: true });
+    expect(reduced).toMatch(/^agent\.event:s1:[0-9a-f]{64}$/);
+    expect(reduced).not.toBe(buildClaudeEventId(event('agent.event'), hook('secret'), 't'));
+    expect(buildClaudeEventId(event('agent.event'), hook('secret'), 't', { reduced: true })).toBe(reduced);
+    resetEventKeyCache();
+    expect(buildClaudeEventId(event('agent.event'), hook('secret'), 't', { reduced: true })).toBe(reduced);
+  });
+
+  it('gives two distinct prompts distinct reduced ids', () => {
+    const a = buildClaudeEventId(event('agent.event'), hook('one'), 't', { reduced: true });
+    const b = buildClaudeEventId(event('agent.event'), hook('two'), 't', { reduced: true });
+    expect(a).not.toBe(b);
+  });
+
+  it('cannot be reproduced by hashing a guessed payload', () => {
+    const guess = createHash('sha256').update('{"prompt":"secret","timestamp":"t"}').digest('hex');
+    expect(buildClaudeEventId(event('agent.event'), hook('secret'), 't', { reduced: true })).not.toContain(guess);
+  });
+
+  it('writes the key once, 32 bytes, mode 0600', () => {
+    buildClaudeEventId(event('agent.event'), hook('x'), 't', { reduced: true });
+    const keyPath = join(home, 'analytics-event-key');
+    const first = readFileSync(keyPath);
+    expect(first.length).toBe(32);
+    if (process.platform !== 'win32') expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    resetEventKeyCache();
+    buildClaudeEventId(event('agent.event'), hook('y'), 't', { reduced: true });
+    expect(readFileSync(keyPath).equals(first)).toBe(true);
+  });
+
+  it('does not touch the key file for unreduced ids', () => {
+    buildClaudeEventId(event('agent.event'), hook('x'), 't');
+    expect(existsSync(join(home, 'analytics-event-key'))).toBe(false);
+  });
+
+  it('falls back to a random per-process key, never the unkeyed hash, when the key cannot be stored', () => {
+    // A file where the home directory should be makes the key unreadable and uncreatable.
+    const blocker = join(home, 'blocker');
+    writeFileSync(blocker, 'x');
+    process.env.CODEMIE_HOME = blocker;
+    resetEventKeyCache();
+    const first = buildClaudeEventId(event('agent.event'), hook('secret'), 't', { reduced: true });
+    expect(first).not.toBe(buildClaudeEventId(event('agent.event'), hook('secret'), 't'));
+    expect(buildClaudeEventId(event('agent.event'), hook('secret'), 't', { reduced: true })).toBe(first);
   });
 });

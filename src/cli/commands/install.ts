@@ -1,6 +1,8 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '@/agents/registry.js';
 import { getAgentInstallCommand, getAgentLauncherCommand, getUserFacingAgentName, resolveAgentAlias } from '@/agents/core/agent-aliases.js';
+import { resolveAgentReplacement } from '@/cli/commands/shared/agent-replacement.js';
+import { deprecateRunningReplacement } from '@/cli/deprecation.js';
 import { AgentInstallationError, getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { restoreCliBinLink } from '@/utils/cli-bin.js';
@@ -131,9 +133,13 @@ export function createInstallCommand(): Command {
 
         // Try agent first
         const canonicalName = resolveAgentAlias(name) || name;
-        const agent = AgentRegistry.getAgent(canonicalName);
+        const requestedAgent = AgentRegistry.getAgent(canonicalName);
 
-        if (agent) {
+        if (requestedAgent) {
+          // A retired agent's install installs the agent its launcher runs instead
+          const { adapter: agent, notice } = resolveAgentReplacement(requestedAgent, getAgentInstallCommand);
+          if (notice) deprecateRunningReplacement(notice);
+
           // Agents whose own settings can select a cloud provider (Claude: Bedrock) check them before any other
           // prompt; the agreed switch is applied only once the run really installs.
           // A later failure in this run points at the switch's backup folder again.
@@ -170,7 +176,7 @@ export function createInstallCommand(): Command {
           } else if (version) {
             versionToInstall = version;
             actualVersionToInstall = version;
-          } else if ((agent.name === 'claude' || agent.name === 'codex') && agent.checkVersionCompatibility) {
+          } else if ((agent.name === 'claude' || agent.name === 'codex' || agent.name === 'opencode') && agent.checkVersionCompatibility) {
             // Default to supported version for agents whose backend compatibility is version-sensitive
             versionToInstall = 'supported';
             const compat = await agent.checkVersionCompatibility();
@@ -198,19 +204,23 @@ export function createInstallCommand(): Command {
                 const versionDisplay = options?.supported ? `${actualVersionToInstall} (supported)` : actualVersionToInstall;
                 console.log(chalk.yellow(`${agent.displayName} v${installedVersion} is already installed (requested: ${versionDisplay})`));
                 await printPathShadowAdvice(agent);
-                const inquirer = (await import('inquirer')).default;
-                const { confirm } = await inquirer.prompt([
-                  {
-                    type: 'confirm',
-                    name: 'confirm',
-                    message: `Reinstall with version ${versionDisplay}?`,
-                    default: false,
-                  },
-                ]);
 
-                if (!confirm) {
-                  console.log(chalk.gray('Installation cancelled'));
-                  return;
+                // OpenCode moves between incompatible major lines, so it switches without asking
+                if (agent.name !== 'opencode') {
+                  const inquirer = (await import('inquirer')).default;
+                  const { confirm } = await inquirer.prompt([
+                    {
+                      type: 'confirm',
+                      name: 'confirm',
+                      message: `Reinstall with version ${versionDisplay}?`,
+                      default: false,
+                    },
+                  ]);
+
+                  if (!confirm) {
+                    console.log(chalk.gray('Installation cancelled'));
+                    return;
+                  }
                 }
               }
             } else if (!actualVersionToInstall) {

@@ -1,0 +1,1136 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User override (Known merge blocker): 16 of 17 findings resolved; CR-001 (codemie-sdk raise) disposed fix-later until the SDK release ships; merge waits for it"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Full roster ran; 17 blocking findings (5 critical spec gaps, 7 standards incl. CR-017 decision_needed, 5 majors); confidence low from the oversized diff"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Targeted verifier: 16 of 17 resolved; CR-001 (codemie-sdk raise) unresolved — no published SDK release ships hostedApplications yet"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User override (Known merge blocker): 16 of 17 findings resolved; CR-001 (codemie-sdk raise) disposed fix-later until the SDK release ships; merge waits for it"
+    }
+  ],
+  "reviewed_head": "07f4e791a3ba7ab21c1a6a3934cb60dd9fca1d00",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "16 of the 17 blocking findings in the fix set are resolved: CR-002 to CR-016 on current source, and CR-017 on the user's recorded decision (a guide exception at security-practices.md:48 and a CRITICAL PR, with the human security sign-off still to come on the PR). CR-001 is unresolved: package.json:132 still reads ^0.1.648 because the SDK release that ships hostedApplications is unpublished, and the user chose to keep it as a known merge blocker. The 22 advisory findings (CR-018 to CR-039) are outside the fix set and were not checked again; tests were read, not run (Stage 7); no deferred or dismissed items.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "public-api",
+    "auth"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 15,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "package.json",
+      "line": 132,
+      "title": "codemie-sdk dependency not raised to hosted release",
+      "problem": "Spec A1 requires raising codemie-sdk from ^0.1.648 to the first published release that ships hostedApplications. package.json:132 still reads ^0.1.648, and the diff touches neither package.json nor the lockfile. The code depends on hostedApplications, HostedAppError, ValidationTimeoutError, the clientMarker option and the new transport error shape, which only the locally linked, unreleased SDK provides.",
+      "impact": "A clean install resolves an SDK without the hosted surface, so the hosted-apps commands, the client marker and the network-error classification fail to type-check or run. The spec's Assumptions make the merge wait on this raise. It is known and intentionally pending the SDK release (Task 13).",
+      "recommendation": "Once the SDK release ships (node-v0.1.N, N>699), raise codemie-sdk in package.json and package-lock.json to it, then rerun typecheck and the full suite. Do not merge before then.",
+      "status": "wont-fix",
+      "check_notes": "package.json is not in changed_files and package.json:132 still reads ^0.1.648. The user chose to keep it as a known merge blocker until the hosted SDK release ships (npm latest 0.1.700 has no hostedApplications).",
+      "fix": {
+        "change": "not fixable this round, a known merge blocker by the user's choice: npm latest codemie-sdk 0.1.700 ships no hostedApplications, so package.json stays at ^0.1.648 until the release that ships hostedApplications is published",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "User decision in chat (\"Known merge blocker\"): finish review, QA and e2e on the branch and keep CR-001 as the one open item. Merge waits for the codemie-sdk release that ships hostedApplications (npm latest 0.1.700 has none); then raise codemie-sdk in package.json and package-lock.json and re-run typecheck and the full suite before merging.",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-html-report/scripts/external-loads.mjs",
+      "line": 44,
+      "title": "--hosted check misses script-driven cross-site loads",
+      "problem": "hostedLoads matches only a literal absolute URL passed directly to fetch, .open, WebSocket, EventSource, sendBeacon or import( inside an inline script (external-loads.mjs:44-49). It misses a static import from an https URL in a module script, URLs held in variables or templates, new Worker and new Image().src, inline on* handlers, object data, form action, meta refresh and second srcset candidates. Per the blind lens, README.md, SKILL.md and the build.mjs header say --hosted refuses any load from another site.",
+      "impact": "A page whose script reaches another site in one of these ways builds with exit 0 and is published as ready, then breaks on the hosted origin, which answers only for itself. The user and agent were told the page was checked. Keeping an API URL in a constant is common in hand-written scripts.",
+      "recommendation": "Add a static-import pattern (import ... from 'https://...' and import 'https://...' in inline module scripts), plus new Worker( and new Image().src cases, to hostedLoads. Reword README.md, SKILL.md and the build.mjs header to say the check finds literal URLs written into the page, not every load a script makes at run time.",
+      "status": "resolved",
+      "check_notes": "external-loads.mjs:47-51 adds static import/export-from, new Worker/SharedWorker and .src = patterns. README.md:53, SKILL.md:198-200 and the build.mjs:26-27 header now say only literal URLs are found. Test at html-report-hosted.test.ts:42.",
+      "fix": {
+        "change": "hostedLoads also counts static import/export-from URLs, new Worker/SharedWorker URLs and .src = URLs in inline scripts; build.mjs header, README and SKILL now say the check finds literal URLs only, not URLs a script builds",
+        "test": "src/agents/plugins/claude/__tests__/html-report-hosted.test.ts: counts static imports, workers and sources written into inline scripts as absolute URLs"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted-apps.ts",
+      "line": 34,
+      "title": "Hosted exports lack JSDoc",
+      "problem": "code-quality.md:105 and :109 require JSDoc with @throws on exported functions and list 'omit docs from public API' under Don't. createHostedAppsSubcommand (hosted-apps.ts:34), addWriteCommands (write-commands.ts:18), toAppRow (services/hosted-apps.ts:40), listHostedApps (:51) and getAppDetails (:59) have none. No ESLint rule enforces this (eslint.config.mjs has no jsdoc rule).",
+      "impact": "New public code breaks a documented project rule that no automated gate catches. Later callers lose the contract, including which errors these functions throw.",
+      "recommendation": "Add a short JSDoc block to each listed export, with @throws where it can throw.",
+      "status": "resolved",
+      "check_notes": "JSDoc present on createHostedAppsSubcommand (hosted-apps.ts:204), addWriteCommands (write-commands.ts:236), toAppRow, listHostedApps and getAppDetails (services/hosted-apps.ts:40-82), with @throws or a note that nothing is thrown.",
+      "fix": {
+        "change": "JSDoc with @throws or failure notes on createHostedAppsSubcommand, addWriteCommands, toAppRow, listHostedApps and getAppDetails",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted-apps.ts",
+      "line": 34,
+      "title": "List/get registration function is 134 lines",
+      "problem": "createHostedAppsSubcommand (hosted-apps.ts:34-167) registers list and get with their action bodies inline in one 134-line function. code-quality.md:95 and :133 set functions under 50 lines and list 100+ line functions under Don't. No ESLint max-lines rule enforces this.",
+      "impact": "New code breaks a documented structure rule. The inline list and get actions are harder to test and change on their own.",
+      "recommendation": "Move the list and get registrations and their action handlers into separate named functions called from createHostedAppsSubcommand.",
+      "status": "resolved",
+      "check_notes": "createHostedAppsSubcommand (hosted-apps.ts:211-219) is 9 lines. list and get moved into addListCommand/runList and addGetCommand/runGet, each 27 lines or fewer.",
+      "fix": {
+        "change": "hosted-apps.ts split into addListCommand/runList/toListParams/printAppRows and addGetCommand/runGet/printAppDetails; createHostedAppsSubcommand is 8 lines",
+        "test": "src/cli/commands/sdk/hosted/__tests__/read-commands.test.ts (unchanged, green)"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/__tests__/deploy-settle.test.ts",
+      "title": "Two new test files exceed 500 lines",
+      "problem": "deploy-settle.test.ts (530 lines) and deploy-upload.test.ts (541 lines) exceed the 500-line file limit in code-quality.md:97. No automated gate enforces the limit.",
+      "impact": "New files break a documented standard. Shared fixtures are spread across two large suites, which slows later edits to deploy.",
+      "recommendation": "Split each file by scenario group (settle outcomes vs deadline handling; upload happy path vs cancel/retry), or move shared fixtures into a helper module.",
+      "status": "resolved",
+      "check_notes": "deploy-settle.test.ts is 155 lines and deploy-upload.test.ts 373. The split-off deploy-ending (403), deploy-upload-command (137) and deploy-fixtures (102) are all under 500.",
+      "fix": {
+        "change": "deploy-settle.test.ts and deploy-upload.test.ts split into deploy-settle, deploy-ending, deploy-upload and deploy-upload-command tests, with shared fixtures in __tests__/deploy-fixtures.ts; every file under 410 lines",
+        "test": "the four deploy test files, green"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy-flow.ts",
+      "line": 297,
+      "title": "runUpload exceeds the 50-line function limit",
+      "problem": "runUpload (deploy-flow.ts:297-370) is 74 lines covering create, start, transfer, complete, the failure description and cancel. code-quality.md:95 sets functions under 50 lines, and no automated gate enforces it.",
+      "impact": "New code breaks a documented structure rule in the most failure-sensitive part of deploy. The cancel and failure branches cannot be changed without touching the happy path.",
+      "recommendation": "Extract the create/start step and the failure/cancel handling of runUpload into separate functions.",
+      "status": "resolved",
+      "check_notes": "runUpload (deploy-flow.ts:374-399) is 26 lines; startVersion, sendVersion and logUploadStop were extracted, each 30 lines or fewer.",
+      "fix": {
+        "change": "runUpload split into startVersion, sendVersion and logUploadStop helpers; runUpload is now 26 lines and owns only the cancel and the redeploy hint",
+        "test": "src/cli/commands/sdk/hosted/__tests__/deploy-upload.test.ts (unchanged, green)"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy-input.ts",
+      "line": 229,
+      "title": "Swapped subfolder link escapes the input folder",
+      "problem": "folderInput checks the tree with lstat while it walks it and records read: () => readNoFollow(full) (deploy-input.ts:229). readNoFollow opens the file with O_NOFOLLOW (deploy-input.ts:42, :138-145), which guards only the last path component. If a subfolder is replaced by a link after the walk and before packing, the read follows that link.",
+      "impact": "Files from outside the working directory can be packed and uploaded to the hosted app, which defeats the path-security rule the spec requires. The trigger is narrow: something must swap a directory inside the input folder during the deploy.",
+      "recommendation": "Before each read during packing, realpath the entry's parent directory and refuse it with PathSecurityError unless isPathWithinDirectory(realInputRoot, realParent) holds, or open the path without following directory links.",
+      "status": "resolved",
+      "check_notes": "folder entries now read via readInside (deploy-input.ts:152-158): realpath of the parent plus an isPathWithinDirectory check against the real root, then O_NOFOLLOW, as the recommendation asked. Test at deploy-input.test.ts:296.",
+      "fix": {
+        "change": "a folder entry is read on packing only after the realpath of its folder is checked to lie inside the real input root; otherwise PathSecurityError",
+        "test": "src/cli/commands/sdk/hosted/__tests__/deploy-input.test.ts: refuses an entry whose folder was swapped for a link to outside after the walk"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy.ts",
+      "line": 64,
+      "title": "Dry run with --version configures and activates",
+      "problem": "validateDeployOptions (deploy.ts:64-90) accepts --app A --version V --dry-run. With no path, checks stays undefined, so the dry-run branch (if (opts.dryRun && checks), deploy.ts:388) is skipped. uploadAndReport then runs settleAndReport, which configures the version with --site-root/--entry and activates it with --activate (deploy.ts:238-241).",
+      "impact": "A command the user ran to change nothing writes the version's configuration and can make it live. Spec C3 (--dry-run uploads and changes nothing) is only partly met.",
+      "recommendation": "In validateDeployOptions, refuse --dry-run together with --version ('--dry-run checks a path; it cannot be combined with --version.'), and add a test for the combination.",
+      "status": "resolved",
+      "check_notes": "validateDeployOptions refuses --version with --dry-run (deploy.ts:71-73) before any request. Test at deploy-dry-run.test.ts:131 asserts exit 1 and that capabilities is never called.",
+      "fix": {
+        "change": "validateDeployOptions refuses --dry-run together with --version before any request",
+        "test": "src/cli/commands/sdk/hosted/__tests__/deploy-dry-run.test.ts: refuses --dry-run together with --version before any request"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy.ts",
+      "line": 185,
+      "title": "Deploy prints no app link unless activated",
+      "problem": "Spec C11 says deploy, activate and get print <ui>/apps/<id>/view from launch_policy.ui_origins[0]. deploy prints the link only after --activate succeeds (deploy.ts:187-190). An accepted version without --activate, a timeout or a failure prints no link, and the --json document hardcodes link: null (deploy.ts:185).",
+      "impact": "The skill's default flow deploys without --activate, so deploy gives the user no link even though the app exists. Spec C11 is only partly met.",
+      "recommendation": "Compute appLink(end.capabilities, appId) on every outcome where the app id is known, and print and return it (saying when the version is not live yet). Keep null only when ui_origins is absent.",
+      "status": "resolved",
+      "check_notes": "finalDocument computes link whenever the app id and capabilities are known (deploy.ts:145); linkLine prints 'App page' when not live (deploy.ts:153-157) on settle and upload outcomes. Tests at deploy-ending.test.ts:110-135.",
+      "fix": {
+        "change": "every deploy final document carries link from launch_policy.ui_origins[0] when the app id is known; human output prints 'Open it at' when live and 'App page' otherwise; null only without a UI origin",
+        "test": "src/cli/commands/sdk/hosted/__tests__/deploy-ending.test.ts: returns the app link in the --json document of a version that is not live / of a failed version"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy.ts",
+      "line": 246,
+      "title": "Deploy activation-failure path untested",
+      "problem": "When settleVersion's activate call fails, the catch in settleAndReport (deploy.ts:246-255) must exit 1, print the reason and the get/activate commands, and emit a --json document with status 'error'. Every deploy test mocks activate to resolve, and no test in src/cli/commands/sdk/hosted/__tests__ rejects activate.",
+      "impact": "If a regression swallowed the activation error or reported the version as accepted, deploy --activate would exit 0 and call the app live although activation was refused, and no test would fail. Agents act on this exit code and document per hosted-apps.md step 6.",
+      "recommendation": "In deploy-settle.test.ts, add a case with h.activate.mockRejectedValue(new HostedAppError('Forbidden', { statusCode: 403 })) and run('page.html','--app','app-1','--activate','--json'). Expect exit 1, a JSON document with status 'error', app_id 'app-1' and version_id 'v1', and stderr naming the activate command.",
+      "status": "resolved",
+      "check_notes": "deploy-ending.test.ts:146 rejects activate with HostedAppError 403 and expects exit 1, status 'error' with app-1/v1, and the activate command on stderr; settleAndReport catch is at deploy.ts:259-268.",
+      "fix": {
+        "change": "test added for a refused activation: exit 1, error document with both ids, activate command on stderr",
+        "test": "src/cli/commands/sdk/hosted/__tests__/deploy-ending.test.ts: exits 1 with an error document and the activate command when activation is refused"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy.ts",
+      "line": 266,
+      "title": "uploadAndReport and runDeploy exceed 50 lines",
+      "problem": "uploadAndReport (deploy.ts:266-350, 85 lines) and runDeploy (deploy.ts:371-424, 54 lines) exceed the 50-line limit in code-quality.md:95. No automated gate enforces it.",
+      "impact": "New code breaks a documented structure rule. Dependency wiring, signal handling and outcome reporting share one function body.",
+      "recommendation": "Extract the dependency and log wiring and the outcome-reporting branches of uploadAndReport, and the option validation of runDeploy, into helpers.",
+      "status": "resolved",
+      "check_notes": "uploadAndReport (deploy.ts:350-372) is 23 lines and runDeploy (deploy.ts:422-449) 28. Helpers deployDeps, forcedExit, uploadInput, failDeploy and endWithError are each 38 lines or fewer.",
+      "fix": {
+        "change": "uploadAndReport split into deployDeps, forcedExit and uploadInput; runDeploy split into reportDryRun, failDeploy and endWithError; all under 45 lines",
+        "test": "deploy-ending and deploy-upload-command tests, green"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/deploy.ts",
+      "line": 277,
+      "title": "--json final document missing on failure paths",
+      "problem": "Spec C4 says the final --json document carries both ids on every outcome. With --app/--version, capabilities() at deploy.ts:277 runs outside every outcome handler. If it fails, the error reaches runDeploy's catch and handleHostedError (deploy.ts:409-419), which print to stderr only. Option-validation errors (deploy.ts:375-377), a ConfigurationError (deploy.ts:414-416) and a capabilities failure inside checkAndScan also write nothing to stdout. The blind lens reports the same pattern in download's runDownload (not re-read).",
+      "impact": "Under --json, an agent reading stdout gets no document and loses the app and version ids it already passed in, which breaks the status table in hosted-apps.md step 6. Spec C4 is only partly met.",
+      "recommendation": "Under --json, have runDeploy's catch emit finalDocument('error', ids, checks, { error }) before exiting, taking the ids from opts.app/opts.version and any ids already emitted. Do the same for option-validation and ConfigurationError exits, and apply the same rule to download's --json failure path.",
+      "status": "resolved",
+      "check_notes": "Under --json, failDeploy and endWithError (deploy.ts:402-420) emit a final document on option, configuration, refusal and service (capabilities) failures. Download emits an error document (download.ts:342-345). Tests at deploy-ending.test.ts:337-364 and download.test.ts:331.",
+      "fix": {
+        "change": "under --json, option errors, input/configuration errors, refusals and service failures (capabilities included) print a final document with status, both ids, link and error before exiting; download prints {app_id, version_id, path: null, bytes: null, error} on failure or interrupt",
+        "test": "deploy-ending.test.ts: ends with an error document when capabilities fails / options are refused / input cannot be read; download.test.ts: prints an error document naming the app and the version before the refusal under --json"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/download.ts",
+      "line": 49,
+      "title": "Server file name can create dot-files",
+      "problem": "The default download name is the server's original filename cut to its base name. It is refused only when empty, '.' or '..', or when it holds a separator or a control character (assertSafeName at download.ts:49-60; originalName at :70-75). A leading dot and any extension pass, and Windows reserved names (CON, NUL.html) and ':' are not refused. The platform stores the filename the uploader sent at start (codemie uploads.py:212).",
+      "impact": "A co-manager who uploads a version named .npmrc or .envrc can make another manager's default download create that dot-file in the working directory. Exclusive create stops it overwriting an existing file, not creating a new one. Reachability unconfirmed: triage did not establish whether the platform's start validation accepts such a filename.",
+      "recommendation": "Accept a default name only when it ends in .html, .htm or .zip and does not start with '.'. Refuse Windows reserved device names and ':', and otherwise fall back to <app-id>.<ext>.",
+      "status": "resolved",
+      "check_notes": "isPlainOriginal (download.ts:73-80) keeps only .html/.htm/.zip names with no leading dot, no ':' and no WINDOWS_DEVICE match (download.ts:23); otherwise the file is named <app-id>+ext. Test at download.test.ts:111.",
+      "fix": {
+        "change": "the server's original name is kept only when it is .html/.htm/.zip with no leading dot, no ':' and no Windows device name; otherwise the file is <app-id> plus the content type's (or page/ZIP) extension",
+        "test": "src/cli/commands/sdk/hosted/__tests__/download.test.ts: names the file after the app id when the original name is a dot-file, a device name or not a page or ZIP"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/external-loads.ts",
+      "line": 51,
+      "title": "Folder and ZIP other_sites scan untested",
+      "problem": "scanOtherSites (external-loads.ts:51-61) adds up hosts across every non-metadata .html, .htm and .css entry of a folder or ZIP. The only other_sites assertion (deploy-dry-run.test.ts:79) uses a single HTML page with one script tag. No test checks the CSS scan, the summing across files, the metadata skip, or other_sites in a non-dry-run final document.",
+      "impact": "Dropping .css from SCANNED_EXTENSIONS, overwriting counts instead of adding them, or scanning only the first entry would under-report other sites for a folder or ZIP with no test failing. That weakens the user-consent step in hosted-apps.md step 4.",
+      "recommendation": "In deploy-dry-run.test.ts, deploy a folder (and the same content as a .zip) with index.html loading cdn.test, style.css importing fonts.test, and a second page loading cdn.test. Expect other_sites [{host:'cdn.test',count:2},{host:'fonts.test',count:1}], and also assert other_sites in a non-dry-run --json final document.",
+      "status": "resolved",
+      "check_notes": "This was a test gap, so the cited external-loads.ts was left unchanged. deploy-dry-run.test.ts:138 (changed) covers folder and zip with CSS, summing and the __MACOSX skip; deploy-ending.test.ts:366 covers other_sites in a non-dry-run document.",
+      "fix": {
+        "change": "tests added: other_sites summed across pages and CSS of a folder and of a ZIP (metadata skipped) in --dry-run, and in a non-dry-run final document",
+        "test": "deploy-dry-run.test.ts: adds up the other sites of every page and stylesheet of a folder/zip; deploy-ending.test.ts: reports the other sites of a folder in the final --json document"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/hosted/write-commands.ts",
+      "line": 18,
+      "title": "addWriteCommands is 181 lines",
+      "problem": "addWriteCommands (write-commands.ts:18-198) registers activate, update, delete, cancel and uploads, with their action bodies inline, in one 181-line function. code-quality.md:95 and :133 set functions under 50 lines and list 100+ line functions under Don't. No automated gate enforces it.",
+      "impact": "New code breaks a documented structure rule. Five commands share one body, so a change to one risks the others.",
+      "recommendation": "Split each subcommand registration into its own function (addActivateCommand, addUpdateCommand, addDeleteCommand, addCancelCommand, addUploadsCommand) called from addWriteCommands.",
+      "status": "resolved",
+      "check_notes": "addWriteCommands (write-commands.ts:243-249) is 7 lines, calling addActivate/Update/Delete/Cancel/UploadsCommand (40 lines or fewer each) plus printUploads, cancelUploads and reportCancels.",
+      "fix": {
+        "change": "addWriteCommands split into addActivateCommand, addUpdateCommand, addDeleteCommand, addCancelCommand and addUploadsCommand, with printUploads, cancelUploads and reportCancels helpers",
+        "test": "src/cli/commands/sdk/hosted/__tests__/write-commands.test.ts (unchanged, green)"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/utils/auth.ts",
+      "line": 67,
+      "title": "No-session path prints more than the sign-in message",
+      "problem": "Spec A3 says that with no session, getSdkClient prints one sign-in message and exits 1. getAuthenticatedClient still calls getCodemieClient() without quiet (auth.ts:67). Its ora spinner prints 'Loading configuration...' in a non-TTY run, then fails with 'No valid SSO credentials found' (sdk-client.ts:38, :78) and logs an error (sdk-client.ts:80), all before getSdkClient prints SIGN_IN_MESSAGE. cli-utils.test.ts mocks getAuthenticatedClient, so the test cannot see this.",
+      "impact": "Agent and no-TTY runs get several sign-in lines instead of the single message the spec and the B4 mapper define. Spec A3 is only partly met.",
+      "recommendation": "Pass quiet to getCodemieClient when options.nonInteractive is set (or whenever getSdkClient builds the client). Add a test that runs the real getAuthenticatedClient with no stored credentials and asserts that stderr holds only SIGN_IN_MESSAGE.",
+      "status": "resolved",
+      "check_notes": "getSdkClient passes quiet when it cannot prompt (cli-utils.ts:27-28); getAuthenticatedClient forwards it to getCodemieClient(quiet) (auth.ts:69-79), so there is no spinner. logger.error reaches the console only in debug mode (logger.ts:383). Test at no-session.test.ts:20.",
+      "fix": {
+        "change": "AuthenticationOptions gains quiet; getSdkClient passes quiet when it cannot prompt, so getCodemieClient runs without its spinner and only SIGN_IN_MESSAGE is printed",
+        "test": "src/cli/commands/sdk/utils/__tests__/no-session.test.ts: prints only the sign-in message and exits 1 in a run that cannot prompt; auth.test.ts: builds the SSO client without status output when asked to be quiet"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/utils/sdk-client.ts",
+      "line": 26,
+      "title": "Client marker header lacks security sign-off",
+      "problem": "The change makes both SDK client builders send X-CodeMie-Client: codemie-cli on hosted writes through the SDK clientMarker option (sdk-client.ts:26, :111; auth.ts:62). security-practices.md:18-55 treats any added attribution header as a CRITICAL change (X-CodeMie-Client is listed at :42). Rule 1 requires explicit security-review sign-off, and rule 4 keeps header injection in header-injection.plugin.ts only. The only documented exception is /v1/metrics (:46).",
+      "impact": "The spec and backend EPMCDME-17230 require this marker, and the server relies on the header to accept SSO hosted writes. Merging without the sign-off and a documented exception breaks a CRITICAL security-governance rule.",
+      "recommendation": "Have security review sign off on the PR and mark it CRITICAL, then document the SDK hosted-write marker as an explicit exception in security-practices.md next to the /v1/metrics MetricsApiClient exception.",
+      "status": "decided",
+      "check_notes": "fix_evidence decision: the user chose a guide exception plus a CRITICAL PR, with a non-empty rationale. The exception is at security-practices.md:48. The human security sign-off belongs on the PR and no agent records it.",
+      "fix": {
+        "change": "user chose option (a): documented exception for the SDK clientMarker HOSTED_WRITE_CLIENT_MARKER = 'codemie-cli' (hosted-application writes only) added to .ai-run/guides/security/security-practices.md next to the /v1/metrics exception; header-injection.plugin.ts unchanged; PR to be marked CRITICAL for a human security reviewer's sign-off",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Guide exception + CRITICAL PR (option a): a narrow documented exception for the SDK clientMarker HOSTED_WRITE_CLIENT_MARKER = 'codemie-cli' was added to .ai-run/guides/security/security-practices.md next to the /v1/metrics MetricsApiClient exception; header-injection.plugin.ts is unchanged; the PR is marked CRITICAL and a human security reviewer signs off on it there.",
+        "rationale": "Decided by the user in chat. Backend EPMCDME-17230 accepts an SSO hosted write only with exactly one X-CodeMie-Client: codemie-cli header. The codemie-sdk client sends the fixed constant only on hosted-application writes to the CodeMie API: never as a default header, never on reads, never on LLM proxy traffic, so the proxy's single injection layer stays as it is. The security sign-off belongs on the PR and is not recorded by an agent."
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/__tests__/html-report-hosted.test.ts",
+      "line": 85,
+      "title": "Non-hosted build output unasserted after refactor",
+      "problem": "build.mjs now imports externalLoads from the shared external-loads.mjs (build.mjs:397). The non-hosted CDN test (html-report-hosted.test.ts:84-85) asserts only exit 0 and the absence of 'Not ready for hosting'. deploy-dry-run.test.ts:141-149 checks the rewiring with a regex over the build.mjs source, which it reads through __dirname.",
+      "impact": "A rewiring regression that drops the 'Not self-contained' line from builds without --hosted would ship unnoticed. The trigger is narrow (a later edit to the shared import), and the line is advisory output only.",
+      "recommendation": "Assert that r.out contains 'Not self-contained' and 'cdn.test (1)' in the non-hosted test, and drop the source-text test from deploy-dry-run.test.ts.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/__tests__/html-report-hosted.test.ts",
+      "title": "No --hosted test covers charts or controls",
+      "problem": "hostedLoads scans the whole built page (build.mjs:397), including the inlined design system, the presenter controls and Chart.js. Today none of them holds a URL call that it matches (style-guide/js/chart.umd.min.js, scripts/inject-controls.mjs), but no test builds a --hosted page with charts or deck controls.",
+      "impact": "If a Chart.js vendor refresh or an edit to the controls added such a call, every --hosted chart or deck build would fail, and only users would notice. The trigger is narrow and tied to asset updates.",
+      "recommendation": "Add an html-report-hosted test that builds a --hosted page with a chart and the deck controls and expects exit 0 with no 'Not ready for hosting'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-html-report/scripts/build.mjs",
+      "line": 398,
+      "title": "Question: refuse sibling files under --hosted?",
+      "problem": "With --hosted, hostedLoads returns the relative files that externalLoads finds, and build.mjs:398-401 counts them as 'Not ready for hosting' with the reason 'A hosted page answers only for its own address'. A folder or ZIP deploy can serve those files from the app's own origin, so the refusal is right only for a page published on its own.",
+      "impact": "If html-report output is meant to be publishable as a folder or ZIP, --hosted wrongly fails it. If --hosted always means a single page, the behavior is right but the stated reason is misleading. Neither the spec nor the task settles which.",
+      "recommendation": "Is --hosted meant for single-page publishing only? If so, reword the message to say that sibling files are not uploaded with a single page. If not, stop counting relative files as hosting problems.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-html-report/scripts/external-loads.mjs",
+      "line": 44,
+      "title": "window.open link counted as a load",
+      "problem": "The hostedLoads call pattern makes the method argument optional for .open (external-loads.mjs:44), so window.open('https://other.site/x') in an inline script is counted as a cross-site load.",
+      "impact": "A page that opens an external link in a new tab fails build --hosted with exit 2 and a false 'Not ready for hosting'. Workaround: use an anchor with target=_blank.",
+      "recommendation": "Require the method argument for .open (XMLHttpRequest.open('GET', url)), and keep the form without it only for fetch, WebSocket, EventSource, sendBeacon and import.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted-apps.ts",
+      "line": 66,
+      "title": "list --limit and filters not validated",
+      "problem": "list calls parseInt(opts.limit, 10) with no check (hosted-apps.ts:66), so --limit abc sends NaN. --scope, --sort, --shared and --status are passed through unchecked.",
+      "impact": "A mistyped flag reaches the SDK or the platform and fails with their validation error instead of a CLI message. Reachability unconfirmed: the SDK schema may reject NaN cleanly.",
+      "recommendation": "Validate --limit as an integer from 1 to 100, and check the enumerated filters against their documented values before calling listApplications.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted-apps.ts",
+      "line": 133,
+      "title": "get human output untested",
+      "problem": "The human output of get (hosted-apps.ts:133-151: the Etag row and the Versions table with its Validation column) has no test. Every get test in read-commands.test.ts (:80, :89, :94, :101) passes --json.",
+      "impact": "hosted-apps.md tells the agent to read the etag and the version state from plain get, so a mislabelled row would break update --etag and timeout recovery unnoticed. The same data under --json is tested and gives the agent a fallback.",
+      "recommendation": "In read-commands.test.ts, run get app-1 without --json, capture stdout, and expect the etag, the version id with 'accepted', and the app link.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-flow.ts",
+      "line": 113,
+      "title": "Local Node errors replayed as network failures",
+      "problem": "isNetworkFailure (deploy-flow.ts:113-122) treats any plain Error with a string code and no status or response as a network failure. That includes local Node and programming errors such as ERR_INVALID_ARG_TYPE.",
+      "impact": "Such an error makes the start or complete step replay once and is reported as a network error, which hides the real cause. The trigger is narrow (a local bug or Node error during those steps).",
+      "recommendation": "Limit the plain-Error branch to known transport codes (ECONNRESET, ECONNREFUSED, ETIMEDOUT, EPIPE, ENOTFOUND, EAI_AGAIN, ECONNABORTED).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-flow.ts",
+      "line": 237,
+      "title": "--timeout does not bound the upload phase",
+      "problem": "deploy's single deadline starts in complete() (deploy-flow.ts:236-237). Folder packing, createApplication, startVersion and the artifact transfer, which all run before it, have no limit. hosted-apps.md nevertheless sizes --timeout 540 under the 600 s Bash limit as if it covered the whole run.",
+      "impact": "A large artifact on a slow link can push deploy past the Bash limit. hosted-apps.md:46 already tells the agent not to stop or redeploy when the tool moves the command to the background, so the cost is a backgrounded run, not a lost upload.",
+      "recommendation": "Either start the deadline when deploy starts and race the transfer against it, or say in the skill and in the --timeout help that it bounds only the checks.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-flow.ts",
+      "line": 310,
+      "title": "Lost create response leads to a duplicate app",
+      "problem": "createApplication is sent once with a fresh idempotency key and is not wrapped in withReplay (deploy-flow.ts:310). If the response is lost after the server created the app, no app id is known or printed.",
+      "impact": "The user reruns deploy and gets a second app with the same name. The trigger is narrow (a network loss on exactly the create response).",
+      "recommendation": "Wrap createApplication in withReplay and reuse one idempotency key across the replay, as start and complete do.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-flow.ts",
+      "line": 327,
+      "title": "Failed start replay leaves an unnamed open version",
+      "problem": "If startVersion fails on the network and its single replay fails too (deploy-flow.ts:326-327), versionId stays undefined. Nothing is canceled and no hint is printed, although the server may have created an uploading version.",
+      "impact": "An orphan uploading version can count against the open-upload limit, and the user is not pointed at hosted-apps uploads. The trigger is narrow (two network failures in a row on start).",
+      "recommendation": "When start fails after a network failure, print a hint to run codemie sdk hosted-apps uploads (and --cancel) for that app.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-input.ts",
+      "line": 172,
+      "title": "Unsupported ZIP compression surfaces a raw error",
+      "problem": "zipInput inflates only stored or deflated entries (deploy-input.ts:194). scanOtherSites later reads every .html, .htm and .css entry through zipEntryBytes, whose unzipSync call (deploy-input.ts:172) is not wrapped, so an LZMA, BZip2 or Deflate64 entry throws a raw fflate error.",
+      "impact": "Deploy and --dry-run fail with an unmapped error instead of a named refusal. The trigger is narrow (archives made with non-default compression), and the platform would reject the upload anyway.",
+      "recommendation": "Wrap the unzipSync call in zipEntryBytes and throw a ConfigurationError saying the entry uses an unsupported ZIP compression method.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-input.ts",
+      "line": 310,
+      "title": "Single HTML file name skips the path rule",
+      "problem": "checkDeployInput applies entryRefusal only when input.kind is not 'html' (deploy-input.ts:310). An HTML input whose own name fails the platform's path rule (.page.html, a%20b.html, con.html) therefore passes the local checks and --dry-run.",
+      "impact": "The platform may then refuse the upload after the app has been created. Reachability unconfirmed: triage did not establish whether the platform applies the path rule to the name of a single-file upload.",
+      "recommendation": "Run entryRefusal(input.filename) for kind 'html' as well, and add its refusal to the list.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy-input.ts",
+      "line": 331,
+      "title": "File changed after the walk fails unnamed",
+      "problem": "If a folder entry is deleted or made unreadable between the walk and packEntries (deploy-input.ts:331), entry.read() throws a raw ENOENT or EACCES that reaches handleHostedError as an unmapped error. file_bytes and expanded_bytes are checked only against the sizes seen during the walk.",
+      "impact": "A file edited or removed during deploy produces an unclear error, and a file that grew is refused by the platform instead of locally. The trigger is narrow (concurrent edits during deploy).",
+      "recommendation": "Map ENOENT and EACCES from entry.read() to a ConfigurationError naming the file, and check each buffer's length against file_bytes while packing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/deploy.ts",
+      "line": 328,
+      "title": "New-app flags silently ignored with --app",
+      "problem": "With --app, runUpload receives { id: opts.app }, and --name, --description and --project are dropped without a warning (deploy.ts:328-330). validateDeployOptions does not refuse them.",
+      "impact": "A user who expects a rename gets only a new version, with no notice. Workaround: run hosted-apps update.",
+      "recommendation": "Refuse or warn when --name, --description or --project is given with --app, and point to hosted-apps update.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/download.ts",
+      "line": 227,
+      "title": "Compressed response can fail the length check",
+      "problem": "saveDownload compares the bytes written with dl.content_length (download.ts:223-229), which comes from the Content-Length header. If a server or proxy sends Content-Encoding gzip with the compressed length, the HTTP client inflates the stream and the counts differ.",
+      "impact": "A valid download would fail as incomplete. Reachability unconfirmed: the backend registers no gzip middleware, and compressing proxies usually drop Content-Length.",
+      "recommendation": "Skip the length comparison when the response was content-encoded, or request the stream with decompression turned off.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/download.ts",
+      "line": 255,
+      "title": "Second Ctrl-C leaves temp and reservation files",
+      "problem": "trapSignals exits 130 at once on a repeated signal (download.ts:255-256), skipping saveDownload's cleanup. While downloadOriginal (download.ts:291) waits for a response, the first signal does nothing visible, because the request takes no abort signal.",
+      "impact": "A user who presses Ctrl-C twice is left with a .codemie-download-*.tmp file and, without --force, an empty reservation file at the target, so the next run fails with 'already exists. Pass --force'. Workaround: delete the file or pass --force.",
+      "recommendation": "Remove the temp file and the reservation synchronously before process.exit on the second signal, and pass the abort signal to downloadOriginal once the SDK accepts one.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/external-loads.ts",
+      "line": 51,
+      "title": "Sibling files of a single page not reported",
+      "problem": "scanOtherSites collects only hosts (external-loads.ts:51-61). For a single .html input it ignores externalLoads(text).files (relative img and link references), so --dry-run reports a pass.",
+      "impact": "A hand-written page that references logo.png or app.css is published without those assets. html-report --hosted builds already refuse such references, so the trigger is pages built outside that skill.",
+      "recommendation": "For an html input, report externalLoads(text).files as a warning, plus a missing_files field under --json.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/write-commands.ts",
+      "line": 34,
+      "title": "activate exits 1 after a successful activation",
+      "problem": "activate calls svc.capabilities() after svc.activate() has succeeded, only to build the link (write-commands.ts:33-34). If capabilities fails, the catch reports 'activate hosted app version' as failed.",
+      "impact": "The version is live but the command exits 1, so an agent may retry or tell the user activation failed. The trigger is narrow (a transient failure of the capabilities read right after the write).",
+      "recommendation": "Build the link with svc.capabilities().then((c) => appLink(c, appId), () => null) so a link failure never fails the activation.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/write-commands.ts",
+      "line": 65,
+      "title": "update with no changes is sent anyway",
+      "problem": "update with neither --name nor --description sends an empty change request (write-commands.ts:65-70) instead of refusing.",
+      "impact": "The command prints 'Updated app' with nothing changed, or shows an opaque server error. The trigger is narrow (a call missing both flags).",
+      "recommendation": "Exit 1 with 'Pass --name or --description.' when both are undefined.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/hosted/write-commands.ts",
+      "line": 184,
+      "title": "uploads --cancel prints raw error text",
+      "problem": "uploads --cancel records error.message for each failed cancel (write-commands.ts:184) instead of passing it through describeHostedRefusal, as the other hosted commands do.",
+      "impact": "A refused cancel shows the SDK's raw text instead of the named hosted refusal. The trigger is narrow (a cancel that fails).",
+      "recommendation": "Describe each failed cancel with describeHostedRefusal (falling back to the message) before printing it and returning it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/services/hosted-apps.ts",
+      "line": 65,
+      "title": "Capabilities failure fails all of get",
+      "problem": "getAppDetails fetches capabilities() in the same Promise.all as getApplication and listVersions (services/hosted-apps.ts:65-69), only to build the link.",
+      "impact": "A capabilities failure fails the whole get command even though the app and its versions were readable. The trigger is narrow (capabilities unavailable while the app is readable).",
+      "recommendation": "Fetch capabilities separately and fall back to link: null when the call fails.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/services/hosted-apps.ts",
+      "line": 67,
+      "title": "get lists only the first page of versions",
+      "problem": "getAppDetails calls listVersions(appId) once and ignores next_cursor (services/hosted-apps.ts:67, :73), while listOpenUploads in the same file pages through its results.",
+      "impact": "For an app with more versions than one page, get leaves some out. If the newest ones fall off the page, the skill may read 'no version' and redeploy. Reachability unconfirmed: triage did not establish the page size or the ordering.",
+      "recommendation": "Page through listVersions with next_cursor, as listOpenUploads does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Constraint: SSO hosted writes pass only with exactly one X-CodeMie-Client: codemie-cli",
+      "status": "pass",
+      "notes": "HOSTED_WRITE_CLIENT_MARKER='codemie-cli' passed as clientMarker in both client builders (sdk-client.ts:111, auth.ts:62); the SDK adds the header on hosted writes only"
+    },
+    {
+      "kind": "spec",
+      "item": "Constraint: limits come only from the platform capabilities; file paths follow security-practices",
+      "status": "pass",
+      "notes": "checkAndScan reads capabilities().limits (deploy.ts:98-110); no local limit constants; realpath containment in deploy-input.ts:246-275 and download.ts:107-135"
+    },
+    {
+      "kind": "spec",
+      "item": "A1: codemie-sdk raised from ^0.1.648 to the first published release with hostedApplications",
+      "status": "fail",
+      "notes": "package.json:132 still ^0.1.648; no package.json change in the diff (spec Assumptions: the raise, and so the merge, waits for the unpublished release)"
+    },
+    {
+      "kind": "spec",
+      "item": "A1: typecheck breaks at assistants/setup/helpers.ts:132 and sdk/services/assistants.ts:77 fixed",
+      "status": "pass",
+      "notes": "helpers.ts:132 description ?? undefined; services/assistants.ts:77-93 merged literal cast to Writeable<Partial<AssistantUpdateParams>>"
+    },
+    {
+      "kind": "spec",
+      "item": "A1: existing sdk commands, their tests and the skill examples still pass",
+      "status": "pending-stage-7",
+      "notes": "only execution evidence remains (full suite, typecheck); network-error-sdk.test.ts control expectation adjusted to the new SDK message"
+    },
+    {
+      "kind": "spec",
+      "item": "A2: every SDK client CodeMie Code builds sets clientMarker 'codemie-cli' whatever agent runs; writes carry one marker, reads none",
+      "status": "pass",
+      "notes": "the only two new CodeMieClient( sites (sdk-client.ts:107, auth.ts:58) set the fixed marker; tests stub CODEMIE_CLIENT_TYPE=codemie-claude"
+    },
+    {
+      "kind": "spec",
+      "item": "A3: getSdkClient passes nonInteractive from one rule exported from utils/interactive.ts (no stdin TTY, CODEMIE_NO_PROMPTS, CODEMIE_AGENT)",
+      "status": "pass",
+      "notes": "canPromptUser() at interactive.ts:33-37; getSdkClient passes { nonInteractive: !canPromptUser() }; covered by interactive.test.ts and cli-utils.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "A3: with no session it prints one sign-in message (the one B4 uses) and exits 1, never prompts, no unhandled rejection",
+      "status": "partial",
+      "notes": "getSdkClient prints SIGN_IN_MESSAGE and exits 1, but getAuthenticatedClient calls getCodemieClient() non-quiet (auth.ts:67); its spinner prints 'No valid SSO credentials found' first"
+    },
+    {
+      "kind": "spec",
+      "item": "A3: hosted commands call getSdkClient like every other command",
+      "status": "pass",
+      "notes": "list/get (hosted-apps.ts), download, deploy, activate/update/delete/cancel/uploads all call getSdkClient()"
+    },
+    {
+      "kind": "spec",
+      "item": "B: hosted-apps registered like the other assets (sdk/index.ts, README.md:595); every subcommand takes --json",
+      "status": "pass",
+      "notes": "sdk/index.ts adds createHostedAppsSubcommand; README.md:595 lists hosted apps; --json on every hosted subcommand"
+    },
+    {
+      "kind": "spec",
+      "item": "B1: list takes every SDK catalog filter; rows show id, name, project, creator, live version id or whether one exists",
+      "status": "pass",
+      "notes": "all 12 HostedApplicationListParams fields mapped (hosted-apps.ts:46-58, 64-76); Active version column falls back to yesNo(has_active_version)"
+    },
+    {
+      "kind": "spec",
+      "item": "B2: get shows the app, its etag, versions with validation and security state, and the link; --version adds the validation report",
+      "status": "pass",
+      "notes": "getAppDetails (services/hosted-apps.ts:60-81) + hosted-apps.ts:112-161; covered by read-commands.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: download saves the original of the live or named version; --output is a file or a directory that gets the base name; default cwd",
+      "status": "pass",
+      "notes": "downloadOriginal(appId, opts.version); resolveDownloadTarget + originalName base-name cut (download.ts:71-135)"
+    },
+    {
+      "kind": "spec",
+      "item": "B3: target directory inside cwd after links; exclusive create refuses an existing file or link; --force writes a temp file renamed over the target",
+      "status": "pass",
+      "notes": "realpath both sides + isPathWithinDirectory (download.ts:130-134); open 'wx' reservation (download.ts:138-175); temp + rename (download.ts:204-244)"
+    },
+    {
+      "kind": "spec",
+      "item": "B4: hosted-only mapper gives each of the eight refusal cases its own message and exit 1; key never printed",
+      "status": "pass",
+      "notes": "describeHostedRefusal (errors.ts:44-90) covers all eight; handleHostedError exits 1; SIGN_IN_MESSAGE reused; errors.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "B4: the mapper runs before handleSdkError, which stays unchanged",
+      "status": "partial",
+      "notes": "isGenericNetworkFailure rewritten (cli-utils.ts:106-120). Triage: the new SDK sets headers on every HTTP response, so classification is kept; finding dismissed as false positive"
+    },
+    {
+      "kind": "spec",
+      "item": "C1: deploy takes .html/.htm, .zip or a folder; <path> refused when it is a link or its real path is outside cwd",
+      "status": "pass",
+      "notes": "readDeployInput lstat link refusal + realpath containment (deploy-input.ts:246-275); deploy-input.test.ts 'deploy input path'"
+    },
+    {
+      "kind": "spec",
+      "item": "C1: without --app, --name, --description and --project are required and the app is created private",
+      "status": "pass",
+      "notes": "validateDeployOptions (deploy.ts:82-89); create request sends only name/description/project, no shared flag (deploy.ts:330)"
+    },
+    {
+      "kind": "spec",
+      "item": "C1: with --app the upload becomes a new version and the current live version stays live",
+      "status": "pass",
+      "notes": "runUpload uses req.app.id and starts a version; activate only when --activate (deploy-flow.ts:455-458)"
+    },
+    {
+      "kind": "spec",
+      "item": "C1: a folder is packed with fflate, contents at the ZIP root, NFC names; symlinks not followed and named",
+      "status": "pass",
+      "notes": "folderInput lstat walk + NFC (deploy-input.ts:217-238); packEntries deflate (deploy-input.ts:332-369); 'Link not followed' warnings (deploy.ts:362-369)"
+    },
+    {
+      "kind": "spec",
+      "item": "C2: type, sizes and file count checked against capabilities before start, naming the limit; dot-prefixed, .map and path-rule entries refused",
+      "status": "pass",
+      "notes": "checkDeployInput + entryRefusal/failsPathRule (deploy-input.ts:61-102, 284-322); metadata exemption matches codemie validation.py:377-382"
+    },
+    {
+      "kind": "spec",
+      "item": "C3: HTML and CSS scanned with externalLoads patterns; warning and deploy goes on; --json field; --dry-run runs C2 and C3 and uploads nothing",
+      "status": "partial",
+      "notes": "scan via shared external-loads.mjs, other_sites in output; but --dry-run with --version and no path skips the dry-run branch (deploy.ts:388) and configures/activates"
+    },
+    {
+      "kind": "spec",
+      "item": "C4: deploy drives start, transfer and complete; prints the app id on create and the version id after start; under --json one JSON line each on stderr",
+      "status": "pass",
+      "notes": "runUpload emits after createApplication and startVersion (deploy-flow.ts:313-331); emit writes JSON.stringify(found) to stderr under --json (deploy.ts:283-292)"
+    },
+    {
+      "kind": "spec",
+      "item": "C4: the final --json document carries both ids on every outcome",
+      "status": "partial",
+      "notes": "finalDocument used on upload/settle outcomes, but on --app/--version a failing capabilities() at deploy.ts:277 goes to handleHostedError (deploy.ts:419) with no JSON document"
+    },
+    {
+      "kind": "spec",
+      "item": "C4: a failure before a version exists names the created app and deploy <path> --app <id>",
+      "status": "pass",
+      "notes": "redeployHint (deploy-flow.ts:161-164) logged after runUpload and in onForcedExit (deploy.ts:306-307)"
+    },
+    {
+      "kind": "spec",
+      "item": "C5: deploy waits for validation (--timeout default 1200); failed/rejected exit 1 with reasons, no activation; timeout exit 1 with check/activate commands",
+      "status": "pass",
+      "notes": "DEFAULT_TIMEOUT_SECONDS=1200; reportSettled failed/rejected/timeout branches (deploy.ts:192-214); deploy-settle.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "C6: awaiting configuration exits 1 listing roots and entries; --version with --site-root/--entry configures without upload; --spa sets SPA routing",
+      "status": "pass",
+      "notes": "reportSettled awaiting_configuration (deploy.ts:200-207); settleVersion configure (deploy-flow.ts:385-402); routing spa_history (deploy.ts:333)"
+    },
+    {
+      "kind": "spec",
+      "item": "C7: --activate makes a passing version live in the same command; activate <app-id> <version-id> makes any accepted version live",
+      "status": "pass",
+      "notes": "settleVersion activates on accepted && activate (deploy-flow.ts:453-458); activate command (write-commands.ts:21-47)"
+    },
+    {
+      "kind": "spec",
+      "item": "C8: update takes --name/--description and --etag verbatim; stale etag overwrites nothing; without --etag the SDK reads it; delete deletes",
+      "status": "pass",
+      "notes": "if_match = opts.etag only when given (write-commands.ts:66-71); RevisionConflictError message names get (errors.ts:65-67); delete (write-commands.ts:84-106)"
+    },
+    {
+      "kind": "spec",
+      "item": "C9: Ctrl-C, SIGTERM, SIGHUP or a failure between start and complete cancels the version",
+      "status": "pass",
+      "notes": "trapDeploySignals (interrupt.ts:11-27); runUpload finally cancels when versionId set and not queued (deploy-flow.ts:354-358); deploy-upload.test.ts signal cases"
+    },
+    {
+      "kind": "spec",
+      "item": "C9: the wait-for-a-running-check refusal at complete keeps the version, retries every poll within --timeout, cancels only on run-out or signal",
+      "status": "pass",
+      "notes": "complete loop on VALIDATION_CONCURRENCY_LIMIT with announce + pause (deploy-flow.ts:228-270)"
+    },
+    {
+      "kind": "spec",
+      "item": "C9: a network failure at start or complete replays that step once with the same idempotency key, never printed",
+      "status": "pass",
+      "notes": "withReplay reuses the same options object (deploy-flow.ts:189-197, 327-328, 241-252); deploy-upload.test.ts replay tests"
+    },
+    {
+      "kind": "spec",
+      "item": "C9: a failed cancel prints the version id and cancel <app-id> <version-id>; a signal during the wait leaves the version and prints the next commands",
+      "status": "pass",
+      "notes": "cancel() fallback line (deploy-flow.ts:273-289); settleVersion returns interrupted without cancel; reportSettled prints keptVersionLines (deploy.ts:215-218)"
+    },
+    {
+      "kind": "spec",
+      "item": "C10: uploads lists open uploads with start time; --cancel ids; cancel <app> <version>; too-many-uploads refusal names uploads and the creator variant",
+      "status": "pass",
+      "notes": "listOpenUploads scope mine + version_state uploading (services/hosted-apps.ts:93-125); uploads command (write-commands.ts:135-198); uploadLimitMessage (errors.ts:32-38)"
+    },
+    {
+      "kind": "spec",
+      "item": "C11: deploy, activate and get print <ui>/apps/<id>/view from launch_policy.ui_origins[0], no local override, no link when absent",
+      "status": "partial",
+      "notes": "appLink from ui_origins[0] only, used by get and activate; deploy prints a link only after --activate and sets link: null otherwise (deploy.ts:182-190)"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: codemie-sdk skill adds hosted apps to triggers and asset list plus examples/hosted-apps.md",
+      "status": "pass",
+      "notes": "SKILL.md description triggers, Asset Types, examples table row, Hosted Apps section; new examples/hosted-apps.md"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: build a page to publish with build.mjs --hosted, never --cdn",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md step 1 (lines 10-16)"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: pass a known app id; otherwise search mine and project scopes, show matches, ask which app or whether to create one",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md step 2 (lines 18-23)"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: confirm a new app's name, description and project before deploying",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md step 3 (line 25)"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: run deploy --dry-run first; name other sites, say only HTML/CSS references are found, deploy only after the user confirms",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md step 4 (lines 27-35)"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: deploy without --activate, --timeout under the Bash limit, report each id; after timeout run get then activate; redeploy only when canceled or no version",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md steps 5-6 (lines 37-67): timeout 600000 / --timeout 540, ids reported, get-then-activate rule"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: activate only after a yes; return the link; say a new app is private; point to the UI for sharing, share links and marketplace",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md step 7 (lines 69-75)"
+    },
+    {
+      "kind": "spec",
+      "item": "D1: when changing an app, edit and rebuild workspace source; otherwise download the live original, change it, deploy with --app",
+      "status": "pass",
+      "notes": "examples/hosted-apps.md 'Change an app' (lines 77-87)"
+    },
+    {
+      "kind": "spec",
+      "item": "D2: html-report pages for hosting built with --hosted, never --cdn (SKILL and README); SKILL points to codemie-sdk examples/hosted-apps.md",
+      "status": "pass",
+      "notes": "codemie-html-report SKILL.md:196-199 and README.md:53; references/analytics.md and deck.md also updated"
+    },
+    {
+      "kind": "spec",
+      "item": "D2: --hosted exits non-zero with 'not ready for hosting' for other-site loads, including absolute URLs in network calls in inline scripts",
+      "status": "pass",
+      "notes": "hostedLoads (external-loads.mjs:44-54); build.mjs adds a problem and prints 'Not ready for hosting'; html-report-hosted.test.ts expects exit 2"
+    },
+    {
+      "kind": "spec",
+      "item": "D2: --hosted together with --cdn is refused",
+      "status": "pass",
+      "notes": "build.mjs:51-55 exits 1 'cannot be combined'; html-report-hosted.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "D2: other builds keep today's exit code",
+      "status": "pass",
+      "notes": "hosted check gated on the hosted flag (build.mjs ~397-402); test 'keeps the exit code of a build without --hosted'"
+    },
+    {
+      "kind": "spec",
+      "item": "D3: plugin.json goes up one patch from 1.0.32",
+      "status": "pass",
+      "notes": "plugin.json version 1.0.32 -> 1.0.33"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no fix to JWT login or other auth modes",
+      "status": "pass",
+      "notes": "JWT branch of auth.ts only gains clientMarker (A2)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: sharing, share links, marketplace, covers, admin actions and launch stay in the UI",
+      "status": "pass",
+      "notes": "no such subcommands; create request omits shared/categories; skill points to the UI"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the auth, prompting or error output of the other sdk commands beyond A3's no-session path",
+      "status": "partial",
+      "notes": "isGenericNetworkFailure rewrite (cli-utils.ts:106-120). Triage: the new SDK sets headers on every HTTP response, so other commands keep today's classification; finding dismissed"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no build inside deploy, no download of served files, no download for users who cannot update the app",
+      "status": "pass",
+      "notes": "deploy takes a built input only; download uses downloadOriginal only; access left to the platform (NotManagerError mapping)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no changes to the codemie-sdk package",
+      "status": "pass",
+      "notes": "no codemie-sdk package files in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: deploy's C3 scan does not detect resources scripts load at runtime",
+      "status": "pass",
+      "notes": "scanOtherSites uses externalLoads, not hostedLoads (external-loads.ts:52-62); skill states the HTML/CSS-only caveat"
+    },
+    {
+      "kind": "spec",
+      "item": "Assumption check: Bash tool limit, timeout signal, output and stdin TTY recorded before Part C; D1 --timeout and C9 follow it",
+      "status": "pass",
+      "notes": "bash-tool-check.md records 120 s default / 600 s max, no signal on timeout, stdin not a TTY; skill step 5 uses 600000/540 and covers the background move"
+    },
+    {
+      "kind": "spec",
+      "item": "Verification: unit tests for the hosted module, mapper, packing and limits, scan, interrupts, A2 and A3",
+      "status": "pass",
+      "notes": "deploy-input/dry-run/settle/upload, download, errors, read/write-commands, html-report-hosted, cli-utils, interactive, auth, sdk-client tests added"
+    },
+    {
+      "kind": "spec",
+      "item": "Verification: 17232 end-to-end check on the local stack (deploy ZIP with --activate, open in UI, download from UI and CLI, change, redeploy)",
+      "status": "pending-stage-7",
+      "notes": "runtime and browser evidence only; no code change missing"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "16 subjects in 5086659a..HEAD match <type>(<scope>): <subject>; types and scopes in the commitlint enums; longest subject 69 chars, body line 122; imperative; ticket in body footer"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: functions >50 lines (addWriteCommands 181, createHostedAppsSubcommand 134, uploadAndReport 85, runUpload 74, runDeploy 54); 2 test files >500 lines; 5 exports lack JSDoc"
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "Met: realpath containment, lstat walk, safe download names, wx writes, sanitized logs. Unmet: X-CodeMie-Client marker added via SDK clientMarker outside header-injection.plugin.ts, no sign-off"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran with no failure, truncation or standards coverage gap, but the diff is oversized (about 244 KB), so the lenses may not have read every hunk and triage verified only the flagged locations; reachability stayed unconfirmed for CR-013, CR-022, CR-029, CR-032 and CR-039. Of 39 findings, 17 block: 5 critical spec gaps (codemie-sdk not raised, --dry-run that activates with --version, missing --json final document, no deploy link, extra no-session output), 7 standards violations including CR-017 decision_needed (X-CodeMie-Client security sign-off), and 5 more majors; 22 are advisory. 0 deferred; 17 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "public-api",
+      "auth"
+    ]
+  }
+}

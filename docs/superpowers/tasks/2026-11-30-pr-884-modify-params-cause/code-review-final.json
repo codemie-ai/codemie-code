@@ -1,0 +1,98 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved; 0 findings"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved; 0 findings"
+    }
+  ],
+  "reviewed_head": "947cc1552988be372a5d42b21f129948ae59d004",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and acceptance lenses ran clean on a comment/docs-only diff; all five acceptance items pass, item 6 (lint/typecheck) is pending-stage-7. 0 findings, 0 deferred, 0 dismissed.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "1. Header states narrowed cause as reviewer's unconfirmed claim, drops three-candidate list",
+      "status": "pass",
+      "notes": "Header lines 26-30 of the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "2. Header and 6.6 state checked / to-check and name codemie as owner",
+      "status": "pass",
+      "notes": "Both do."
+    },
+    {
+      "kind": "spec",
+      "item": "3. 'follow-up ticket linked here' absent from src and ARCHITECTURE-PROXY.md",
+      "status": "pass",
+      "notes": "No matches."
+    },
+    {
+      "kind": "spec",
+      "item": "4. Removal condition appears once in header and matches 6.6",
+      "status": "pass",
+      "notes": "Merged into one sentence."
+    },
+    {
+      "kind": "spec",
+      "item": "5. Header and 6.6 agree in facts; 6.6 stays one bullet",
+      "status": "pass",
+      "notes": "Versions and items agree."
+    },
+    {
+      "kind": "spec",
+      "item": "6. No code/test/config diff; lint and typecheck unaffected",
+      "status": "pending-stage-7",
+      "notes": "Comment and docs only; lint and typecheck not run."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses ran clean on a comment/docs-only diff; all five acceptance items pass, item 6 (lint/typecheck) is pending-stage-7. 0 findings, 0 deferred, 0 dismissed.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

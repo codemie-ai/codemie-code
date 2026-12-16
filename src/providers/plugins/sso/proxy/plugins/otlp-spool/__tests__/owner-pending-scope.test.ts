@@ -5,7 +5,8 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -35,7 +36,7 @@ vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), w
 
 const SESSION = 'sess-scope';
 const API = 'https://api.example.com/code-assistant-api';
-const credentials = { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: API, email: 'a@example.com' };
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: API, email: 'a@example.com' } }, API);
 const event = (n: number) => ({ type: 'agent.tool.end', session_id: SESSION, codemie_project_name: 'work', event_id: `e${n}`, n });
 
 describe('owner-pending replay scope', () => {
@@ -68,9 +69,9 @@ describe('owner-pending replay scope', () => {
       project: 'work', project_source: 'none' as const, api_identity: apiIdentity(API),
       funding_route: 'subscription' as const, collection_generation: 0, negotiate_publication: true as const, ...over,
     });
-    const hold = (n: number, projectAtCwd: string, over: Record<string, unknown> = {}) => store.enqueuePendingOwner({
-      fp: credentialFingerprint(credentials as never), agentName: 'claude-code-otlp', api_identity: apiIdentity(API),
-      session_id: SESSION, fields: fields(over), cwd: join(tmpdir(), 'folder'), project_at_cwd: projectAtCwd, events: [event(n)],
+    const hold = (n: number, projectAtCwd: string, over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}, fp: string = credentialFingerprint(credentials as never)) => store.enqueuePendingOwner({
+      fp, agentName: 'claude-code-otlp', api_identity: apiIdentity(API),
+      session_id: SESSION, fields: fields(over), cwd: join(tmpdir(), 'folder'), project_at_cwd: projectAtCwd, events: [{ ...event(n), ...extra }],
     }, Date.now() + n);
     const existing = (over: Record<string, unknown> = {}) =>
       rs.createOrRead(key, { ...fields(over), owner_hash: ownerHash('a@example.com') } as never);
@@ -88,7 +89,29 @@ describe('owner-pending replay scope', () => {
         fp: credentialFingerprint(credentials as never), fields: fields({ profile: activeProfile }),
       });
     };
-    return { sm, key, hold, capture, existing, hooksBytes, queued, run: () => processPendingOwner(credentials as never) };
+    return {
+      sm, key, hold, capture, existing, hooksBytes, queued,
+      run: (now?: number) => processPendingOwner(credentials as never, now),
+      runUnbound: (fp: string, project: string) => processPendingOwner(credentials as never, Date.now(), undefined, 'seg', { fp, project }),
+    };
+  }
+
+  /** A recorded session with one held batch whose consent cannot be told: the store is unreadable. Returns the store as it was. */
+  async function untold(m: Awaited<ReturnType<typeof mods>>): Promise<string> {
+    const { apiIdentity, ownerHash } = await import('@/agents/core/evidence/api-identity.js');
+    const { consentStorePath, resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+    const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+    const { connectFolder } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+    const scope = { api_identity: apiIdentity(API), owner_hash: ownerHash('a@example.com'), project: 'work' };
+    const folder = join(tmpdir(), 'folder');
+    await connectFolder(scope, folder);
+    const consent_ref = (await resolveConsent(scope, folder))!;
+    await writeAnswer(scope, 'yes');
+    await m.existing({ po: 'p', consent_ref });
+    await m.hold(1, 'work');
+    const stored = await readFile(consentStorePath(), 'utf8');
+    await writeFile(consentStorePath(), 'garbage');
+    return stored;
   }
 
   it('content held for another folder is dropped and stops the recorded session; nothing reaches the spool', async () => {
@@ -110,6 +133,35 @@ describe('owner-pending replay scope', () => {
     expect(await m.hooksBytes()).toBeGreaterThan(0);
   });
 
+  it('a reduced held event keeps its redacted identity and binds the session reduction (CR-005, CR-006)', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const m = await mods();
+    await m.existing();
+    await m.hold(1, 'work', {}, { analytics_reduction: true, user_email: 'REDACTED:USER-EMAIL', developer_name: 'REDACTED:USER-EMAIL' });
+    await m.run();
+    const line = JSON.parse((await readFile(join(state.root, SESSION + '.hooks.ndjson'), 'utf-8')).trim().split('\n')[0]) as { hookEvent: string };
+    const sent = JSON.parse(line.hookEvent) as Record<string, unknown>;
+    expect(sent['user_email']).toBe('REDACTED:USER-EMAIL');
+    expect(sent['developer_name']).toBe('REDACTED:USER-EMAIL');
+    expect(sent['identity_source']).not.toBe('jwt');
+    expect(JSON.stringify(sent)).not.toContain('a@example.com');
+    const { readStatus } = await import('../session-status.js');
+    expect((await readStatus(SESSION))?.reduction).toBe(true);
+  });
+
+  it('a reduced batch held with no destination is replayed under the destination project, identity still redacted', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const m = await mods();
+    await m.hold(1, 'work', {}, { analytics_reduction: true, user_email: 'REDACTED:USER-EMAIL', developer_name: 'REDACTED:USER-EMAIL' }, 'unbound-fp');
+    await m.runUnbound('unbound-fp', 'dest-project');
+    const line = JSON.parse((await readFile(join(state.root, SESSION + '.hooks.ndjson'), 'utf-8')).trim().split('\n')[0]) as { hookEvent: string };
+    const sent = JSON.parse(line.hookEvent) as Record<string, unknown>;
+    expect(sent['codemie_project_name']).toBe('dest-project');
+    expect(sent['user_email']).toBe('REDACTED:USER-EMAIL');
+    expect(sent['identity_source']).not.toBe('jwt');
+    expect(JSON.stringify(sent)).not.toContain('a@example.com');
+  });
+
   it('a fresh session is still created from its held facts, but a later entry from another folder stops it', async () => {
     const m = await mods();
     await m.hold(1, 'work');
@@ -128,6 +180,38 @@ describe('owner-pending replay scope', () => {
     await m.run();
     expect(await m.sm.isStopped(m.key)).toBe(true);
     expect(await m.hooksBytes()).toBe(0);
+  });
+
+  it('a consent that cannot be told leaves the held content queued and the session open; it is appended once the consent can be told', async () => {
+    const m = await mods();
+    const { consentStorePath } = await import('@/agents/core/evidence/consent-store.js');
+    const stored = await untold(m);
+
+    await m.run();
+    expect(await m.sm.isStopped(m.key)).toBe(false);
+    expect(await m.queued()).toBe(1);
+    expect(await m.hooksBytes()).toBe(0);
+
+    await writeFile(consentStorePath(), stored);
+    await m.run();
+    expect(await m.queued()).toBe(0);
+    expect(await m.hooksBytes()).toBeGreaterThan(0);
+  });
+
+  it('held content whose consent still cannot be told at the held retention expires as a named loss, with no stop', async () => {
+    const m = await mods();
+    const { heldRetentionMs } = await import('../spool-config.js');
+    const { readStatus } = await import('../session-status.js');
+    await untold(m);
+
+    await m.run();
+    expect(await m.queued()).toBe(1);
+
+    await m.run(Date.now() + heldRetentionMs() + 60_000);
+    expect(await m.queued()).toBe(0);
+    expect(await m.hooksBytes()).toBe(0);
+    expect((await readStatus(SESSION))?.stampLoss).toMatchObject({ reason: 'owner_unresolved_expired', events: 1 });
+    expect(await m.sm.isStopped(m.key)).toBe(false);
   });
 
   const legacy = { funding_route: undefined, negotiate_publication: undefined, collection_generation: undefined };

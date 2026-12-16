@@ -7,6 +7,11 @@ import { join } from 'node:path';
 import axios from 'axios';
 
 // Real SDK, real axios, real local server; only config, terminal and logging are replaced.
+// No OS keychain: a fresh keytar build makes macOS ask for keychain access and the test hangs
+// until someone answers. Credentials go to the file store instead.
+vi.mock('keytar', () => {
+  throw new Error('no keychain in this test');
+});
 const mockConfigLoad = vi.fn();
 vi.mock('ora', () => ({ default: () => ({ start: () => ({ text: '', succeed: vi.fn(), fail: vi.fn() }) }) }));
 vi.mock('@/utils/config.js', () => ({ ConfigLoader: { load: () => mockConfigLoad() } }));
@@ -76,14 +81,14 @@ describe('SDK network failure reporting against a redirect loop', () => {
   });
 
   // Must run first: no factory has installed the capture yet.
-  it('control: without the capture the SDK reports only a generic HTTP 500', async () => {
+  it('control: without the capture the SDK reports only the bare transport message', async () => {
     const client = new CodeMieClient({
       codemie_api_domain: baseUrl,
       cookies: { _oauth2_proxy: 'cookie-value' },
       verify_ssl: true,
     });
     const out = printed(await failure(() => client.assistants.list()));
-    expect(out).toContain('HTTP 500');
+    expect(out).toContain('Maximum number of redirects exceeded');
     expect(out).not.toContain('ERR_FR_TOO_MANY_REDIRECTS');
   });
 

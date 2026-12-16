@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 27,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 47,
+  "routing": "split-required",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Base XL: a new `codemie sdk hosted-apps` command group with 9 subcommands (list, get, download, deploy, activate, update, delete, cancel, uploads) and new abstractions (DeployDeps / UploadOutcome / SettleOutcome in deploy-flow, DeployInput in deploy-input, the hosted refusal mapper, the hosted-apps service), plus the Claude plugin's html-report skill (build.mjs --hosted, external-loads.mjs scanner) and the codemie-sdk skill. The CLI loads the skill's external-loads.mjs scanner at runtime from the plugin tree, so the change crosses an architectural boundary. It also adds the X-CodeMie-Client hosted-write marker, a contract shared with the backend. Bumped to XXL because it touches core shared utilities (src/utils/auth.ts, sdk-client.ts, interactive.ts, sdk/utils/cli-utils.ts) that every SDK and assistants command uses."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base L: nothing in the repo already does a multi-step deploy (create/upload/validate/poll/configure/activate against a deadline), a cancel retried with backoff on a revision conflict, or Ctrl-C/SIGTERM/SIGHUP handling during a transfer. The closest pattern, the existing `codemie sdk` CRUD commands with handleSdkError, covers list/get/update/delete but not the security-sensitive parts: path rules ported from the backend for folder and ZIP input (zip-slip, reserved names, NFC), O_NOFOLLOW reads, and downloads written under safe names with an inode-checked atomic rename and a byte-count check. That gap bumps it to XL, and the change to authentication (no-prompt sign-in for agent/non-TTY runs, and the write marker the backend's SSO hosted-write rule requires) bumps it to XXL."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "47 files changed (6217 insertions, 71 deletions). About 28 are new: the hosted/ command modules, services/hosted-apps.ts, 16 new test files, the hosted-apps skill example and the external-loads scanner. About 19 are modified (auth, sdk-client, interactive, cli-utils, sdk index, assistants setup helpers, html-report skill files, README, the security guide, plugin.json). They span src/cli, src/utils, src/agents/plugins/claude and .ai-run, which is well past the 16+ file threshold for XXL."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "4 layers: the CLI command surface and its rendering (API/UI), Service (the hosted-apps service and deploy-flow orchestration), Infrastructure (SDK client factory, auth, the prompt rule, signal handling) and External (the backend hosted-applications API through codemie-sdk, under the write-marker contract). Cross-cutting concerns such as the no-prompt rule and refusal mapping land in several layers, but there is no persistence or schema change and it stays in one system, so it scores L, not XL."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "Agrees with the bundled XL anchor epmcdme-10303-integrate-new-cloud-service (total 27, 14 files, external integration with security risk). This diff is about 3x larger but adds no new packages. The project L anchor profile-provider-decoupling (23) scored Component Scope XL without applying the shared-utility red flag even though it touched ConfigLoader. Here that flag is applied, which is the 1-point difference that moves this from 26 to 27. Even without it, the 26-to-27 borderline rule would lean higher because Technical Risk is XXL."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL (5) to XXL (6): touches core shared utilities (src/utils/auth.ts, src/utils/sdk-client.ts, src/utils/interactive.ts, sdk/utils/cli-utils.ts); the 'affects multiple workflows' flag (sdk commands, assistants setup, html-report and codemie-sdk skills) also applies but the dimension is already capped",
+    "Technical Risk bumped from L (4) to XL (5): auto-bump for a security gap; the closest pattern (existing sdk CRUD commands) does not cover path-traversal/zip-slip input checks, no-follow reads or safe-name atomic download writes",
+    "Technical Risk bumped from XL (5) to XXL (6): affects authentication/authorization (no-prompt sign-in in getAuthenticatedClient/getSdkClient; X-CodeMie-Client hosted-write marker required by the backend's SSO hosted-write authorization); the 'Security requirements' flag also applies but the dimension is already capped"
+  ],
+  "split_recommendation": "Looking back, this should have been split by-dependency + by-phase inside the single codemie-code repo, into 2 children. (1) hosted-foundation-and-read: the no-prompt sign-in rule, the hosted-write client marker, hosted refusal mapping, list/get/download, and the small write commands (activate/update/delete/cancel/uploads). (2) hosted-deploy: deploy with dry-run/upload/wait/configure/activate, signal handling and cancel with backoff, folder/ZIP input checks, the external-loads scanner shared with html-report --hosted, and the codemie-sdk skill hosted flow. Child 2 depends on child 1."
+}

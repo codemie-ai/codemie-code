@@ -9,7 +9,7 @@ import type { ProxyContext } from '../../proxy-types.js';
 import type { ProxyHTTPClient } from '../../proxy-http-client.js';
 import { NoUpstreamPlugin } from '../no-upstream.plugin.js';
 import { getPluginRegistry } from '../registry.js';
-import { logger } from '../../../../../../utils/logger.js';
+import { logger } from '@/utils/logger.js';
 
 describe('NoUpstreamPlugin', () => {
   it.each(['/v1/messages', '/v1/chat/completions', '/anything?x=1'])('%s → 404 and the chain ends, with no outbound request', async (url) => {
@@ -24,6 +24,7 @@ describe('NoUpstreamPlugin', () => {
 
     expect(handled).toBe(true);
     expect(res.statusCode).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({ type: 'error', error: { type: 'not_found_error', message: 'This proxy has no upstream' } });
     expect(forward).not.toHaveBeenCalled();
   });
 
@@ -36,7 +37,8 @@ describe('NoUpstreamPlugin', () => {
   });
 
   it('the default plugin set enables neither plugin of the local daemon', async () => {
-    const { LocalAnalyticsPlugin } = await import('../index.js');
+    await import('../index.js');
+    const { LocalAnalyticsPlugin } = await import('../local-analytics.plugin.js');
     const registry = getPluginRegistry();
 
     expect(registry.getConfig(new NoUpstreamPlugin().id)?.enabled).toBe(false);

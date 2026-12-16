@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "12 files changed per diffstat (11-15 band): 4 source files (new daemon-compat module, daemon-manager, connect-consent, proxy-daemon bin), 1 architecture doc, 7 test files including a new reproduce-first test for consent revoke against an incompatible daemon. Most of the count is test fixture updates adding the consentProtocol marker, so effort is lighter than the raw count implies." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing version-based isOlderDaemon check. The new consent protocol marker extends it, but it also has to cover a privacy and consent enforcement gap: a same-version daemon kept publishing analytics after a revoke. Replacing an incompatible daemon before a refusal is confirmed is a cross-process lifecycle change. Edge-case it.each tables already exist in daemon-manager tests, so no extra bump for the test template." },
+    { "dimension": "component_scope", "reason": "Three runtime components across the CLI-to-daemon boundary: daemon state and compatibility (daemon-manager, daemon-compat), the connect consent refusal flow (connect-consent), and the daemon process that writes its state (proxy-daemon). The existing version-check pattern is clear." },
+    { "dimension": "requirements_clarity", "reason": "Narrowly scoped bug with a known root cause (a pre-#956 daemon at the same version 0.17.5) and a reproduce-first test. One small design choice: treating a daemon with no marker as older." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: consent and compliance enforcement (analytics kept publishing after a consent revoke)"
+  ],
+  "split_recommendation": null
+}

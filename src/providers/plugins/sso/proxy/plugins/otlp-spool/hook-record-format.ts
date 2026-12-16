@@ -195,6 +195,55 @@ export function parseHookEnvelope(
   }
 }
 
+/**
+ * The `type`, `timestamp`, `event_id`, `is_final` and `ended_at` of one encoded hook record — the inverse of
+ * `encodeHookRecord` for those fields; a `timestamp` that was a number or a boolean comes back as its text, a missing
+ * one as `''`; `event_id`, `is_final` (a boolean only) and `ended_at` only when the record holds them. `analytics_reduction`
+ * only when the event was stamped `analytics_reduction: true`, at the top level or inside `raw`, as `hookEventReduced`
+ * reads a spool event (EPMCDME-19108). `null` for a line that does not parse or holds no `event_type`. Never throws.
+ */
+export function decodeHookRecord(
+  line: string
+): { type: string; timestamp: string; event_id?: string; is_final?: boolean; ended_at?: string; analytics_reduction?: true } | null {
+  let attributes: unknown;
+  try {
+    const parsed = JSON.parse(line) as {
+      resourceLogs?: { scopeLogs?: { logRecords?: { attributes?: unknown }[] }[] }[];
+    };
+    attributes = parsed?.resourceLogs?.[0]?.scopeLogs?.[0]?.logRecords?.[0]?.attributes;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(attributes)) return null;
+  const valueOf = (key: string): Record<string, unknown> => {
+    const entry: unknown = attributes.find((a: unknown) => isObject(a) && a['key'] === key);
+    return isObject(entry) && isObject(entry['value']) ? entry['value'] : {};
+  };
+  const scalar = (key: string): string | undefined => {
+    const value = valueOf(key);
+    const scalarValue = value['stringValue'] ?? value['intValue'] ?? value['doubleValue'] ?? value['boolValue'];
+    return ['string', 'number', 'boolean'].includes(typeof scalarValue) ? String(scalarValue) : undefined;
+  };
+  const type = scalar(EVENT_TYPE_KEY);
+  if (type === undefined) return null;
+  const eventId = scalar('event_id');
+  const isFinal = valueOf('is_final')['boolValue'];
+  const endedAt = scalar('ended_at');
+  const raw = valueOf('raw')['kvlistValue'];
+  const rawValues: unknown = isObject(raw) ? raw['values'] : undefined;
+  const rawReduced = Array.isArray(rawValues) && rawValues.some((kv: unknown) =>
+    isObject(kv) && kv['key'] === 'analytics_reduction' && isObject(kv['value']) && kv['value']['boolValue'] === true);
+  const reduced = valueOf('analytics_reduction')['boolValue'] === true || rawReduced;
+  return {
+    type,
+    timestamp: scalar('timestamp') ?? '',
+    ...(eventId !== undefined && { event_id: eventId }),
+    ...(typeof isFinal === 'boolean' && { is_final: isFinal }),
+    ...(endedAt !== undefined && { ended_at: endedAt }),
+    ...(reduced && { analytics_reduction: true as const }),
+  };
+}
+
 /** The `event_id` of one encoded hook record; `undefined` for a line without one or one that does not parse. */
 export function hookRecordEventId(line: string): string | undefined {
   try {

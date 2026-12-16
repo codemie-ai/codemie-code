@@ -5,7 +5,8 @@
  * identifier aborts before any write happens, every interactive prompt (and
  * agent auto-detection) stays unreachable, and both wiring sites
  * (`createAssistantsSetupCommand()` / `createAssistantsSetupCommand('claude')`)
- * expose the same flag surface.
+ * expose the same flag surface. The last block drives the interactive wizard with the same
+ * mocks, for which scope's registrations it changes.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -17,6 +18,7 @@ import {
 } from '@/utils/errors.js';
 import { StorageScope } from '@/env/types.js';
 import { ACTIONS } from '@/cli/commands/assistants/constants.js';
+import { ACTION_TYPE } from '@/cli/commands/assistants/setup/constants.js';
 import type { SetupCommandOptions } from '../index.js';
 
 vi.mock('@/utils/logger.js', () => ({
@@ -103,7 +105,7 @@ import { ConfigLoader, loadRegisteredAssistants } from '@/utils/config.js';
 import { getAuthenticatedClient } from '@/utils/auth.js';
 import { createDataFetcher } from '@/cli/commands/assistants/setup/data.js';
 import { promptAssistantSelection } from '@/cli/commands/assistants/setup/selection/index.js';
-import { promptModeSelection } from '@/cli/commands/assistants/setup/configuration/index.js';
+import { promptModeSelection, CONFIGURATION_CHOICE } from '@/cli/commands/assistants/setup/configuration/index.js';
 import { promptManualConfiguration } from '@/cli/commands/assistants/setup/manualConfiguration/index.js';
 import { promptStorageScope } from '@/cli/commands/shared/prompts/storage-scope.js';
 import { resolveAgentSetupTargets } from '@/cli/commands/shared/agent-targets.js';
@@ -260,6 +262,27 @@ describe('setupAssistantsHeadless', () => {
     );
   });
 
+  it("adds an agent to a registered assistant and keeps the agents it already had, with Claude Code's mode", async () => {
+    const claudeSubagent = {
+      id: 'id-1',
+      name: 'Assistant One',
+      slug: 'assistant-one',
+      registeredAt: '2025-01-01T00:00:00.000Z',
+      registrationMode: 'agent',
+      agentTargets: ['claude'],
+    };
+    vi.mocked(ConfigLoader.loadAssistantsByScope).mockResolvedValue([claudeSubagent] as any);
+
+    const { setupAssistantsHeadless } = await import('../index.js');
+
+    await setupAssistantsHeadless({ ...fullOptions, assistant: 'id-1', agent: 'agy', mode: 'skill' });
+
+    expect(unregisterAssistant).not.toHaveBeenCalled();
+    expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, [
+      expect.objectContaining({ id: 'id-1', agentTargets: ['claude', 'agy'], registrationMode: 'agent' }),
+    ]);
+  });
+
   it('reads only the scope it writes, so a globally-registered assistant is never copied into the project config', async () => {
     // Arrange: the cross-scope merged view would hand the global entry to the local
     // save, which overwrites that scope's list wholesale.
@@ -318,6 +341,25 @@ describe('setupAssistantsHeadless', () => {
       expect.any(String),
       StorageScope.GLOBAL,
       [expect.objectContaining({ id: 'id-1', agentTargets: ['codex', 'gemini'] })]
+    );
+  });
+
+  it('passes an agy --agent target through to the writers and persists it', async () => {
+    const { setupAssistantsHeadless } = await import('../index.js');
+
+    await setupAssistantsHeadless({ ...fullOptions, assistant: 'id-1', agent: 'agy' });
+
+    expect(registerAssistant).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'id-1' }),
+      'agent',
+      StorageScope.GLOBAL,
+      expect.any(String),
+      ['agy']
+    );
+    expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(
+      expect.any(String),
+      StorageScope.GLOBAL,
+      [expect.objectContaining({ id: 'id-1', agentTargets: ['agy'] })]
     );
   });
 
@@ -424,5 +466,85 @@ describe('setupAssistantsHeadless', () => {
     expect(defaultOptionNames).toEqual(
       expect.arrayContaining(['--assistant', '--scope', '--mode', '--yes', '--agent'])
     );
+  });
+});
+
+describe('setup assistants wizard, per scope', () => {
+  const projectAgy = {
+    id: 'id-1',
+    name: 'Assistant One',
+    slug: 'assistant-one',
+    registeredAt: '2025-01-01T00:00:00.000Z',
+    agentTargets: ['agy'],
+  };
+  const globalClaude = { ...projectAgy, registrationMode: 'agent', agentTargets: ['claude'] };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('default');
+    vi.mocked(ConfigLoader.load).mockResolvedValue({ codemieAssistants: [] } as any);
+    vi.mocked(ConfigLoader.saveAssistantsToProjectConfig).mockResolvedValue(undefined);
+    vi.mocked(ConfigLoader.getConfigLocationLabel).mockReturnValue('Global (~/.codemie/)');
+    vi.mocked(getAuthenticatedClient).mockResolvedValue({} as any);
+    vi.mocked(resolveAgentSetupTargets).mockResolvedValue(['claude', 'agy']);
+    // The merged view, where the project registration hides the global one of the same assistant
+    vi.mocked(loadRegisteredAssistants).mockResolvedValue([projectAgy] as any);
+    vi.mocked(ConfigLoader.loadAssistantsByScope).mockImplementation(async (scope) =>
+      (scope === StorageScope.GLOBAL ? [globalClaude] : [projectAgy]) as any);
+    vi.mocked(createDataFetcher).mockReturnValue({
+      fetchAssistants: vi.fn(),
+      fetchAssistantsByIds: vi.fn().mockResolvedValue({ found: [], missing: [] }),
+      fetchAllVisibleAssistants: vi.fn(),
+    });
+    vi.mocked(promptStorageScope).mockResolvedValue(StorageScope.GLOBAL);
+    vi.mocked(unregisterAssistant).mockResolvedValue(undefined);
+  });
+
+  it("removes a deselected assistant with the agents of the chosen scope's registration, not of the one the merged view shows", async () => {
+    vi.mocked(promptAssistantSelection).mockResolvedValue({ selectedIds: [], action: ACTIONS.UPDATE } as any);
+    const originalIsTty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+
+    try {
+      const { createAssistantsSetupCommand } = await import('../index.js');
+
+      await createAssistantsSetupCommand().parseAsync([], { from: 'user' });
+
+      expect(unregisterAssistant).toHaveBeenCalledWith(globalClaude, StorageScope.GLOBAL, expect.any(String), ['claude']);
+      expect(ConfigLoader.saveAssistantsToProjectConfig).toHaveBeenCalledWith(expect.any(String), StorageScope.GLOBAL, []);
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTty, configurable: true });
+    }
+  });
+
+  it("seeds the manual modes from Claude Code's registrations, not from another agent's record of the same assistant", async () => {
+    const assistant = { id: 'id-1', name: 'Assistant One', slug: 'assistant-one' };
+    vi.mocked(loadRegisteredAssistants).mockImplementation(async (agents) =>
+      (agents?.length === 1 && agents[0] === 'claude' ? [globalClaude] : [{ ...projectAgy, registrationMode: 'skill' }]) as any);
+    vi.mocked(createDataFetcher).mockReturnValue({
+      fetchAssistants: vi.fn(),
+      fetchAssistantsByIds: vi.fn().mockResolvedValue({ found: [assistant], missing: [] }),
+      fetchAllVisibleAssistants: vi.fn(),
+    });
+    vi.mocked(promptAssistantSelection).mockResolvedValue({ selectedIds: ['id-1'], action: ACTIONS.UPDATE } as any);
+    vi.mocked(promptModeSelection).mockResolvedValue({ choice: CONFIGURATION_CHOICE.MANUAL } as any);
+    vi.mocked(promptManualConfiguration).mockResolvedValue({ registrationModes: new Map(), action: ACTION_TYPE.CANCEL } as any);
+    const originalIsTty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+
+    try {
+      const { createAssistantsSetupCommand } = await import('../index.js');
+
+      await createAssistantsSetupCommand().parseAsync([], { from: 'user' });
+
+      expect(promptManualConfiguration).toHaveBeenCalledWith(
+        [assistant],
+        new Set(['id-1']),
+        [globalClaude],
+        [],
+      );
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTty, configurable: true });
+    }
   });
 });

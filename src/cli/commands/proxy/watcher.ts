@@ -1,7 +1,7 @@
 /**
  * ProxyWatcher — runs inside the proxy daemon.
  *
- * Periodically runs the daemon's health check (`WatcherCallbacks.check`) on the proxy. On failure it restarts the proxy
+ * Periodically deep-checks the proxy. On failure it restarts the proxy
  * IN-PROCESS on the same pinned port (Approach A). Unauthorized failures
  * (expired SSO session) cannot be fixed without an interactive login, so the
  * watcher records an unhealthy state once, keeps watching and offers the daemon
@@ -11,11 +11,10 @@
  * event and triggers an immediate re-check.
  */
 import { logger } from '../../../utils/logger.js';
-import type { ProxyHealthResult } from './health-check.js';
+import { checkProxyHealth, ProxyHealthResult } from './health-check.js';
+import { GIVE_UP_PREFIX } from './health-reasons.js';
 
 export interface WatcherCallbacks {
-  /** The health check each tick runs. */
-  check: () => Promise<ProxyHealthResult>;
   /** Tear down the current proxy and re-listen on the same pinned port. */
   restart: () => Promise<void>;
   /** Called when a check passes (record lastHealthyAt / clear reason). */
@@ -34,8 +33,11 @@ export interface WatcherCallbacks {
 
 export interface WatcherOptions {
   port: number;
+  gatewayKey: string;
   intervalMs?: number;        // default 30000
   maxRestartAttempts?: number; // default 3
+  /** False: the check is liveness alone (`/health`), for a daemon with no upstream. Default true. */
+  deep?: boolean;
 }
 
 export class ProxyWatcher {
@@ -91,7 +93,11 @@ export class ProxyWatcher {
         return;
       }
 
-      const result = await this.callbacks.check();
+      const result = await checkProxyHealth({
+        port: this.opts.port,
+        gatewayKey: this.opts.gatewayKey,
+        deep: this.opts.deep ?? true,
+      });
 
       if (result.healthy) {
         this.restartAttempts = 0;
@@ -123,7 +129,7 @@ export class ProxyWatcher {
       if (this.restartAttempts >= this.maxRestartAttempts) {
         this.restartsExhausted = true;
         await this.callbacks.onGiveUp(
-          `Proxy did not recover after ${this.maxRestartAttempts} restart attempts. ` +
+          `${GIVE_UP_PREFIX} ${this.maxRestartAttempts} restart attempts. ` +
           `Last reason: ${result.reason ?? 'unknown'}`
         );
         return;

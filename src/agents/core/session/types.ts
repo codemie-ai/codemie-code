@@ -6,15 +6,6 @@
  */
 
 /**
- * Base normalized message format shared across all conversation processors.
- */
-export interface BaseNormalizedMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp?: string;
-}
-
-/**
  * Correlation status
  */
 export type CorrelationStatus = 'pending' | 'matched' | 'failed';
@@ -196,6 +187,19 @@ export interface Session {
   endMetricSentAt?: number;
   /** Why no end metric applies to this session (e.g. no analytics auth configured) */
   endMetricSkipped?: string;
+  /**
+   * The analytics project frozen at SessionStart for the legacy /v1/metrics path (anthropic-subscription only): the
+   * project the session's OTLP record is stamped with (`resolveLaunchAnalyticsProject`). The legacy consent, gate and
+   * metrics use it instead of `project`; absent (an older record) → `project`. See `legacyMetricsProject`.
+   */
+  analyticsProject?: string;
+  /**
+   * `'proxy'` when `analyticsProject` is the proxy profile's analytics project (a `proxy`-origin pin): a new session
+   * gets its consent from the project's answer, else the all-folders entry, never from a folder entry
+   * (`ConsentScope.proxyProject`); a session already open keeps a folder consent it froze while that entry is stored.
+   * Absent → a folder entry of the project gives a new session its consent too.
+   */
+  analyticsProjectOrigin?: 'proxy';
   /** Work consent frozen at SessionStart for the legacy /v1/metrics gate (anthropic-subscription only). Hashes, no PII. */
   legacyMetricsConsent?: { ref: string; apiIdentity: string; ownerHash: string };
   /**

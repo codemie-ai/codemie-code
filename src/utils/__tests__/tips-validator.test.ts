@@ -135,6 +135,17 @@ describe('retired flags', () => {
     expect(retiredFlags(await program(), listDeprecations(), AGENT_WRAPPER_FLAGS)).not.toContain('--silent');
   });
 
+  it('the `--yes without --profile` entry flags no real command line and retires no flag', async () => {
+    const { retiredFlags, validateCommandExample } = await import('../tips-validator.js');
+    const { listDeprecations } = await import('../../cli/deprecation.js');
+    const p = await program();
+    const OLD_FORM = 'codemie proxy connect --yes without --profile';
+    expect(listDeprecations().some((e) => e.old === OLD_FORM)).toBe(true);
+    expect(validateCommandExample(p, 'codemie proxy connect --claude-otlp --yes --profile work')).toEqual({ ok: true });
+    expect(validateCommandExample(p, 'codemie proxy connect --claude-otlp --yes')).toEqual({ ok: true });
+    expect(retiredFlags(p, listDeprecations())).toEqual(retiredFlags(p, listDeprecations().filter((e) => e.old !== OLD_FORM)));
+  });
+
   it('flags a retired flag anywhere outside a marked table, never an adapter id that is not a flag', async () => {
     const { scanRetiredFlags } = await import('../tips-validator.js');
     const file = tmpFile('r.md', [

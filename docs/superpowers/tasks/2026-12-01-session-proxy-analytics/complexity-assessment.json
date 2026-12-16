@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "task": "Slice 1 of 3 of the analytics-proxy-approach proposal: an agent launched on CodeMie inference sends its OTel and hooks to its own session proxy, which spools and forwards with the launch profile's login and project, with unsent data keeping its destination, a missing login holding only that session, and folder exclusions, scope and disable no longer applying to these sessions.",
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 26,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Base L: three subsystems change together — agent core (session proxy setup and config in BaseAgentAdapter, hook credentials, analytics project resolution, OtlpAgentAdapter), agent plugins (Claude launcher telemetry switch and per-process OTel environment, the claude-code-otlp gate and tracking check, the shared hook sender, the Copilot hook path) and the proxy plugin tree (OTLP intake, forward-endpoint resolution, spool keyed by target, forwarder and tick). Bumped to XL because the work changes core shared utilities with many consumers: daemon state read as the destination in six places, the single shared spool root, and the base adapter used by every agent. The background-proxy destination, consent store, local mode and status surfaces are left to slices 2 and 3, which keeps this below the whole proposal's XXL."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "The proposal states the Case 1 behaviour concretely (launch-profile destination fixed per session, hold on missing login, exclusions ignored, resume under another profile, known limits and an explicit left-out list), so the criteria are not vague. Gaps remain: the slice must first settle two open checks, and one of them (whether Claude user settings or the process environment wins for OTel keys) is unverified outside the repository and selects between the session-proxy design and the proposal's fallback of one background proxy. The companion document differs on a key for session-proxy routes, OTel via --settings and a feature flag. Which released flags change meaning inside this slice, as opposed to slice 2, is not enumerated. Backend deduplication against session sync is unverified."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base L: no precedent for routing a session's analytics through its own proxy. The closest existing pattern is the single background daemon path, where the hook sender, hook login and forward endpoint all read daemon state. Bumped to XL because that pattern does not cover the security-sensitive part of the new work: the analytics routes on a session proxy are unauthenticated today, hook login is SSO-only, and each proxy must forward only with its own login from a spool that every proxy shares, where today any proxy can hold another target's sessions. Further risk: sending from excluded folders for paid sessions with legal checks open, old and new CLI versions sharing one home and one spool, JWT launches that cannot send OTel, and dense existing tests (claude-code-otlp plugin 104, gate 13, forwarder 65, tick-processor 39) asserting behaviour this slice reverses, with no test today for hooks or OTel posted to a session proxy or for two proxies draining one spool."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Above 16 modified files. Source files named by the analysis for this path number about twenty: BaseAgentAdapter, OtlpAgentAdapter, hook-credentials, identity-fields, the evidence stamp, the Claude plugin, the claude-code-otlp plugin and gate, the plugin utils hook sender, the Copilot adapters, otlp.plugin, gateway-key.plugin, classification, spool-paths, forwarder, tick-processor, session-project, otlp-cold-start, the hook command, deprecation and the CHANGELOG. Test files in the same areas add at least ten more, plus new tests for the session-proxy path."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Four layers: CLI (hook command and launchers), service logic (agent core and plugins), persistence (spool records must carry their destination, with old records from a mixed-version home still readable) and infrastructure (the per-launch session proxy process takes over intake and forwarding). The analytics API and SSO credential store are used through existing contracts, and no new external integration is added, so this stays at L rather than the whole proposal's XL."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "Checked against the project L example (profile-provider-decoupling, total 23) and the bundled XL example (epmcdme-10303-integrate-new-cloud-service, total 27). This slice matches the project example on component scope, file count and layers and exceeds it on clarity gaps (4 against 3) and risk (5 against 4), giving 26; it stays below the bundled XL example because it adds no packages and no external integration. No disagreement with either example. The total is the top of the L band and the borderline rule points upward when Technical Risk or Component Scope is XL, as both are here. It is kept at L because no single dimension was undecided between two scores, and raising one only to cross the threshold would inflate the score to force a split. The caller should read this as the heaviest possible L: if the first open check fails and the fallback design is taken, Requirements Clarity and Technical Risk should be re-scored."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (BaseAgentAdapter, daemon state as destination, the shared spool root) and affects several agents (Claude and Copilot launch and hook paths)",
+    "Technical Risk bumped from L to XL: affects authentication — hook login and forwarding credentials move from the daemon to the launch profile, and the session proxy's analytics routes are unauthenticated; the security red flag and the pattern-gap auto-bump describe the same gap and were not applied a second time",
+    "Data migration flag noted but not applied: spool records gain a destination and old records must stay readable, but no stored data is rewritten; File Change Estimate is already at the cap",
+    "Requirements Clarity: proposal versus companion document noted but not applied as a bump — the disagreement is already counted in the L base score, and the proposal's left-out list resolves most of it"
+  ],
+  "split_recommendation": null
+}

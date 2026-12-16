@@ -1,0 +1,10 @@
+{"schema":1,"branch":"EPMCDME-18121_false-analytics-not-ready-notice","head":"9cc525526ca5dfe528c4fc541c78743d1226bfa1","runner":"npm","started_at":"2026-12-03T17:00:00Z","completed_at":"2026-12-03T17:30:00Z","status":"BLOCKED","drift_detected":false,
+"gates":[
+{"id":"license-check","source":"guide","status":"PASS","duration_ms":17345,"command":"npm run license-check","exit_code":0},
+{"id":"lint","source":"guide","status":"PASS","duration_ms":63971,"command":"npm run lint","exit_code":0},
+{"id":"typecheck","source":"guide","status":"PASS","duration_ms":25843,"command":"npm run typecheck","exit_code":0},
+{"id":"build","source":"guide","status":"PASS","duration_ms":35549,"command":"npm run build","exit_code":0},
+{"id":"unit","source":"guide","status":"FAIL","duration_ms":974395,"command":"npx vitest run --project unit","exit_code":1,"notes":"10 files / 16 tests failed of 13769; changed file policy-cache.test.ts passes 29/29 when run alone"},
+{"id":"integration","source":"guide","status":"FAIL","duration_ms":407150,"command":"npx vitest run --project cli","exit_code":1,"notes":"11 files / 22 tests failed; daemon spawn/CLI subprocess tests (skills, hook-stdout, proxy-daemon-lifecycle, proxy-status-otlp-mismatch, self-update); none touch changed files (policy-cache.ts)"},
+{"id":"secrets","source":"hook","status":"N/A","command":"npm run validate:secrets","notes":"Gitleaks needs Docker; not run locally, CI runs it"}],
+"failures":{"unit":"Test Files 10 failed | 720 passed (730); Tests 16 failed | 13635 passed. Per-file detail not retained (output overwritten); rerun npx vitest run --project unit.","integration":"Test Files 11 failed | 45 passed | 7 skipped (63); Tests 22 failed. Failing: cli-commands/self-update, cli-commands/skills (11), hook-stdout (6), proxy-daemon-lifecycle (2), proxy-status-otlp-mismatch (2); one asserts exitCode 7 got other."}}

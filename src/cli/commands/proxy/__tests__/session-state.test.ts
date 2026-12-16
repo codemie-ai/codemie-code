@@ -1,0 +1,131 @@
+/**
+ * The session reason-to-state table: first match wins, in table order.
+ * @group unit
+ */
+import { describe, expect, it } from 'vitest';
+import { HOLD_REASONS, DELIVERY_LOSS_REASONS, type HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
+import { sessionState, type SessionFacts } from '../session-state.js';
+
+const base: SessionFacts = { hasUnsent: true, project: 'proj' };
+const CONNECT = 'codemie proxy connect';
+
+describe('sessionState', () => {
+  it('pending, no destination saved: waiting for login, connect', () => {
+    expect(sessionState({ ...base, pending: { binding: 'no_destination' } })).toEqual({ state: 'waiting_login', command: CONNECT });
+  });
+
+  it('pending, stored segment: login with the stored url', () => {
+    expect(sessionState({ ...base, pending: { binding: 'stored_segment' }, storedLoginUrl: 'https://x.example' })).toEqual({
+      state: 'waiting_login',
+      command: 'codemie profile login --url https://x.example',
+    });
+  });
+
+  it('pending, stored segment without a stored url falls back to connect', () => {
+    expect(sessionState({ ...base, pending: { binding: 'stored_segment' } }).command).toBe(CONNECT);
+  });
+
+  it('pending, any other binding: connect', () => {
+    expect(sessionState({ ...base, pending: { binding: 'other' } })).toEqual({ state: 'waiting_login', command: CONNECT });
+  });
+
+  it('pending beats a hold', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other' }, holdReason: 'work_consent_required' });
+    expect(v.state).toBe('waiting_login');
+  });
+
+  it('work_consent_required: waiting for consent; the command carries the resend step, for status and doctor alike', () => {
+    const v = sessionState({ ...base, holdReason: 'work_consent_required' });
+    expect(v.state).toBe('waiting_consent');
+    expect(v.reason).toBe('work_consent_required');
+    expect(v.command).toBe('codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands');
+    expect(v.doctorDetail).toBeUndefined();
+  });
+
+  it('a hold or failure reason this build does not know: not sent yet with that reason, never a throw', () => {
+    expect(sessionState({ ...base, holdReason: 'future_hold' as never })).toEqual({ state: 'not_sent', reason: 'future_hold', doctorDetail: 'future_hold' });
+    expect(sessionState({ ...base, failure: { reason: 'future_failure' as never } })).toMatchObject({ state: 'not_sent', reason: 'future_failure' });
+  });
+
+  it('a retry time outside the date range names only the reason', () => {
+    expect(sessionState({ ...base, failure: { reason: 'delivery_failed', nextAt: 1e20 } }).doctorDetail).toBe('delivery_failed');
+  });
+
+  it.each(['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'] as const)(
+    'publication_stopped with %s: rejected by backend',
+    (stopCode) => {
+      expect(sessionState({ ...base, holdReason: 'publication_stopped', stopCode })).toEqual({ state: 'rejected', reason: stopCode });
+    },
+  );
+
+  it('publication_stopped with another code: not sent yet, doctor names the code', () => {
+    expect(sessionState({ ...base, holdReason: 'publication_stopped', stopCode: 'collection_disabled' })).toEqual({
+      state: 'not_sent',
+      reason: 'collection_disabled',
+      doctorDetail: 'collection_disabled',
+    });
+  });
+
+  it('publication_stopped with an unreadable marker: not sent yet', () => {
+    expect(sessionState({ ...base, holdReason: 'publication_stopped' })).toEqual({
+      state: 'not_sent',
+      reason: 'publication_stopped',
+      doctorDetail: 'publication_stopped',
+    });
+  });
+
+  it('analytics_endpoint_mismatch: not sent yet, doctor says restart', () => {
+    expect(sessionState({ ...base, holdReason: 'analytics_endpoint_mismatch' })).toEqual({
+      state: 'not_sent',
+      reason: 'analytics_endpoint_mismatch',
+      doctorDetail: 'codemie proxy restart',
+    });
+  });
+
+  const plain: HoldReason[] = HOLD_REASONS.filter(
+    (r) => !['work_consent_required', 'publication_stopped', 'analytics_endpoint_mismatch'].includes(r),
+  );
+  it.each(plain)('hold %s: not sent yet, doctor names the reason', (holdReason) => {
+    expect(sessionState({ ...base, holdReason })).toEqual({ state: 'not_sent', reason: holdReason, doctorDetail: holdReason });
+  });
+
+  it('every hold reason has a state', () => {
+    for (const holdReason of HOLD_REASONS) expect(sessionState({ ...base, holdReason }).state).not.toBeNull();
+  });
+
+  it('a hold beats endingDiscard', () => {
+    const v = sessionState({ ...base, holdReason: 'stamp_pending', endingDiscardReason: 'gone' });
+    expect(v.state).toBe('not_sent');
+  });
+
+  it('endingDiscard: rejected with the backend text', () => {
+    expect(sessionState({ ...base, endingDiscardReason: 'bad payload' })).toEqual({ state: 'rejected', reason: 'bad payload' });
+  });
+
+  it('delivery_rejected: rejected with the http code', () => {
+    expect(sessionState({ ...base, failure: { reason: 'delivery_rejected', detail: '422' } })).toEqual({ state: 'rejected', reason: '422' });
+  });
+
+  it('delivery_rejected without detail falls back to the reason', () => {
+    expect(sessionState({ ...base, failure: { reason: 'delivery_rejected' } }).reason).toBe('delivery_rejected');
+  });
+
+  it.each(DELIVERY_LOSS_REASONS.filter((r) => r !== 'delivery_rejected'))('failure %s: not sent yet with next retry', (reason) => {
+    const v = sessionState({ ...base, failure: { reason, nextAt: Date.UTC(2026, 11, 2, 10, 0, 0) } });
+    expect(v.state).toBe('not_sent');
+    expect(v.reason).toBe(reason);
+    expect(v.doctorDetail).toBe(`${reason}; next retry 2026-12-02T10:00:00.000Z`);
+  });
+
+  it('failure without nextAt names only the reason', () => {
+    expect(sessionState({ ...base, failure: { reason: 'delivery_failed' } }).doctorDetail).toBe('delivery_failed');
+  });
+
+  it('unsent data, none of the above: not sent yet, nothing else', () => {
+    expect(sessionState(base)).toEqual({ state: 'not_sent' });
+  });
+
+  it('nothing unsent: no state', () => {
+    expect(sessionState({ hasUnsent: false, project: null })).toEqual({ state: null });
+  });
+});

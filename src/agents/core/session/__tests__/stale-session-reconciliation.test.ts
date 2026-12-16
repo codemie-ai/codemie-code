@@ -37,10 +37,14 @@ vi.mock('@/utils/logger.js', () => ({
   },
 }));
 
-vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/providers/core/codemie-auth-helpers.js')>()),
-  getStoredAnalyticsCredentials: vi.fn(async () => ({ credentials: { cookies: { session: 'abc' } } })),
-}));
+vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => {
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+  return {
+    ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
+    resolveAnalyticsSSOAuth: vi.fn(async () =>
+      toSSOAuth({ type: 'cookie', record: { cookies: { session: 'abc' }, apiUrl: 'https://codemie.example.com/code-assistant-api' } }, 'https://codemie.example.com')),
+  };
+});
 
 /** The legacy gate as the start pass sees it: the real one unless a test names the native ids that wait on the backend. */
 const gate = vi.hoisted(() => ({ waiting: new Set<string>() }));
@@ -1626,6 +1630,17 @@ describe('nextRecordStart', () => {
     save(later);
 
     expect(await nextRecordStart(stranded)).toBe(t0 + HOUR);
+  });
+
+  it('gives an agy-acp record the start of the later agy record over the same conversation transcript', async () => {
+    const t0 = Date.now() - 3 * HOUR;
+    const transcript = '/brain/conv-1/.system_generated/logs/transcript_full.jsonl';
+    const acp = { ...claudeRecord(t0, transcript), agentName: 'agy-acp' };
+    const later = { ...claudeRecord(t0 + HOUR, transcript), agentName: 'agy' };
+    save(acp);
+    save(later);
+
+    expect(await nextRecordStart(acp)).toBe(t0 + HOUR);
   });
 
   it('never stats or parses a marker file', async () => {

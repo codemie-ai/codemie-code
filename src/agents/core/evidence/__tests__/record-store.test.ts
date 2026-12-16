@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   recordKey, createOrRead, readRecord, touch, sweepRecords, evidenceDir, publicationModeFileName,
-  recordFits, attachConsentRef,
+  recordFits, attachConsentRef, isProxyOrigin,
   type EvidenceFields,
 } from '../record-store.js';
 
@@ -331,5 +331,53 @@ describe('attachConsentRef', () => {
     writeFileSync(file(keyOf(f)), '{not json');
     expect(await attachConsentRef(keyOf(f), REF)).toBe('unavailable');
     expect(readFileSync(file(keyOf(f)), 'utf-8')).toBe('{not json');
+  });
+});
+
+describe('po (local-only proxy-profile marker)', () => {
+  it("'p' is stored and read back, and isProxyOrigin names it", async () => {
+    const f = contract('s1', { po: 'p' });
+    await createOrRead(keyOf(f), f);
+    const read = await readRecord(keyOf(f));
+    expect(read).toMatchObject({ kind: 'existing', record: { po: 'p' } });
+    expect(isProxyOrigin((read as { record: EvidenceFields }).record)).toBe(true);
+    expect(isProxyOrigin(contract('s0'))).toBe(false);
+  });
+
+  it('any other value makes the record invalid', async () => {
+    const g = contract('s2', { po: 'p' });
+    await createOrRead(keyOf(g), g);
+    for (const bad of ['proxy', 'cwd', true, 1, '']) {
+      const r = JSON.parse(readFileSync(file(keyOf(g)), 'utf-8'));
+      r.po = bad;
+      writeFileSync(file(keyOf(g)), JSON.stringify(r));
+      expect((await readRecord(keyOf(g)))?.kind).toBe('stamp_invalid');
+    }
+  });
+
+  it('at project 256 / profile 128 the marker costs at most 9 folder characters and a realistic long folder still fits', () => {
+    const at = (over: Partial<EvidenceFields>) => contract('9b2f3c1e-4d5a-4b6c-8d7e-0f1a2b3c4d5e', {
+      project: 'p'.repeat(256), profile: 'q'.repeat(128), project_source: 'profile',
+      organization: 'EPAM Systems', repo_key: 'github.com/epam/codemie-code', ...over,
+    });
+    const longestFolder = (over: Partial<EvidenceFields>): number => {
+      let n = 0;
+      while (recordFits({ ...at(over), session_folder: '/'.padEnd(n + 1, 'x'), consent_ref: '0'.repeat(16) })) n++;
+      return n;
+    };
+    const unmarked = longestFolder({});
+    expect(unmarked).toBeGreaterThan(0);
+    expect(unmarked - longestFolder({ po: 'p' })).toBeLessThanOrEqual(9);
+    expect(recordFits({ ...at({ po: 'p' }), session_folder: '/Users/firstname.lastname/projects/codemie-code', consent_ref: '0'.repeat(16) })).toBe(true);
+  });
+
+  it('evidenceHeaders output is unchanged by the marker', async () => {
+    const { evidenceHeaders } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/evidence-send.js');
+    const base = { schema: 1 as const, created: 0, last_used: 0, ...contract('s3') };
+    const result = { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v1' };
+    const without = evidenceHeaders('s3', { record: base, result } as never);
+    const withMarker = evidenceHeaders('s3', { record: { ...base, po: 'p' as const }, result } as never);
+    expect(withMarker).toEqual(without);
+    expect(JSON.stringify(withMarker)).not.toContain('"po"');
   });
 });

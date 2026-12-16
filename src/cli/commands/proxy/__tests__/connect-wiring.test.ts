@@ -16,7 +16,7 @@ vi.mock('../disconnect-all.js', () => ({
 }));
 
 vi.mock('../connect-orchestrator.js', () => ({
-  connectTargets: vi.fn().mockResolvedValue(undefined),
+  connectTargets: vi.fn().mockResolvedValue({ wired: false, targets: new Set<string>() }),
   // Symbols index.ts imports for other proxy subcommands (unused by these tests).
   DEFAULT_DAEMON_PORT: 4001,
   daemonMatchesRequest: vi.fn(),
@@ -409,6 +409,15 @@ describe('proxy connect --copilot-chat-otlp / --copilot-cli-otlp and proxy disco
     );
   });
 
+  it('routes `proxy disconnect --claude-otlp --yes` to disconnectTargets with yes: true', async () => {
+    const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+    const { createProxyCommand } = await import('../index.js');
+
+    await createProxyCommand().parseAsync(['disconnect', '--claude-otlp', '--yes'], { from: 'user' });
+
+    expect(disconnectTargets).toHaveBeenCalledWith(expect.objectContaining({ yes: true, aggregates: ['claude-otlp'] }));
+  });
+
   it('routes `proxy disconnect --copilot-chat-otlp` to disconnectTargets', async () => {
     const { disconnectTargets } = await import('../disconnect-orchestrator.js');
     const { createProxyCommand } = await import('../index.js');
@@ -419,6 +428,7 @@ describe('proxy connect --copilot-chat-otlp / --copilot-cli-otlp and proxy disco
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: true,
@@ -442,6 +452,7 @@ describe('proxy connect --copilot-chat-otlp / --copilot-cli-otlp and proxy disco
       scope: 'project',
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -486,6 +497,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -520,6 +532,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -543,6 +556,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: false,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -566,6 +580,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       scope: undefined,
       insiders: true,
       aggregates: [],
+      yes: false,
       targets: {
         claudeCodeOtlp: false,
         copilotChatOtlp: false,
@@ -624,6 +639,7 @@ describe('proxy connect --codex-desktop and proxy disconnect', () => {
       const { createProxyCommand } = await import('../index.js');
       vi.mocked(connectTargets).mockImplementationOnce(async () => {
         process.exitCode = 1;
+        return { wired: false, targets: new Set() };
       });
 
       await createProxyCommand().parseAsync(['connect'], { from: 'user' });
@@ -769,6 +785,7 @@ describe('proxy connect / disconnect --claude-otlp and --copilot-otlp', () => {
       scope: undefined,
       insiders: false,
       aggregates: ['claude-otlp'],
+      yes: false,
       targets: {
         claudeDesktop: true,
         vscodeClaudeCode: true,
@@ -792,6 +809,7 @@ describe('proxy connect / disconnect --claude-otlp and --copilot-otlp', () => {
       scope: 'project',
       insiders: false,
       aggregates: ['copilot-otlp'],
+      yes: false,
       targets: {
         claudeDesktop: false,
         vscodeClaudeCode: false,

@@ -21,4 +21,19 @@ export class BackendPolicy implements CollectionPolicy {
   scopeCorruptReason(): string {
     return 'connector scope configuration is corrupt; repair it and reconnect';
   }
+
+  /** An enforced event whose batch the intake did not take is blocked: the backend's events are never lost silently. */
+  onBatchNotTaken(): 'block' | 'pass' {
+    return 'block';
+  }
+}
+
+/**
+ * The policy of a hook run that carries a session-proxy destination: the backend's steps, and every session tracked
+ * whatever the developer's filters say (Behaviour 8 and 11): the launch itself asked for the analytics.
+ */
+export class SessionProxyPolicy extends BackendPolicy {
+  alwaysTracked(): boolean {
+    return true;
+  }
 }

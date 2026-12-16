@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "generated": "2026-12-02T12:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 44,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "The change spans the analytics-collection mode object (its resolvers for run, guard, install and uninstall, plus the local and backend collections), a new border reader, a new one-time switch of a scheduled run with its interactive notice, a shared folder-plus-report export source, the proxy connect flow (a new leave/finish/restore contract on the collection), the spool-to-folder sweep in the SSO proxy plugin, and the launch path (launch-agent, setup, the Claude plugin, the Copilot bin shim). Base L (3-4 components across 2-3 layers, shared utilities), bumped to XL because several user workflows change together."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No exact precedent: leaving the local mode is a multi-step state transition held under the daemon lock (settings read, daemon stopped, final sweep ignoring grace, settings rewritten) that must be undoable until a client is wired, and an unattended scheduled run rewrites the settings file and client hook entries once while preserving keys it does not model. A failed step risks lost sessions or a machine stuck between modes, so an explicit restore path was needed. No auth, secret or injection surface is touched, so no security bump."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Diffstat reports 44 files changed (1975 insertions, 1125 deletions): about 24 source and doc files plus 19 unit test files and one deleted integration test, across bin, docs, src/agents, src/cli (analytics, proxy, shared/analytics-collection, setup, launch) and src/providers. Well past the 16+ threshold. The earlier guard and refuse modules of analytics-collection are removed."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Four layers: UI (CLI commands, the confirm prompt, the stderr notice, status and summary lines), Service (collection resolution, border rules, install and uninstall planning), DB-Persistence (the sync settings file gains localSwitchTried and localSwitchNotice; spool, analytics folder and exclusion marks are moved and removed), Infrastructure (proxy daemon lifecycle and lock, the OS scheduled job). No external service integration."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "Agrees with the project L example profile-provider-decoupling (total 23): same shape of XL scope, L risk, XXL file count and L layers with a persisted-settings change and no new packages."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L (4) to XL (5): affects multiple workflows (sync install, sync uninstall, the scheduled run, proxy connect/disconnect/start/restart, agent launch and setup)."
+  ],
+  "split_recommendation": null
+}

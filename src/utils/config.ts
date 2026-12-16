@@ -1,6 +1,5 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as os from 'os';
 import dotenv from 'dotenv';
 import chalk from 'chalk';
 import {
@@ -13,6 +12,7 @@ import {
   ConfigWithSources,
   CodemieAssistant,
   CodemieSkill,
+  RegistrationTarget,
   StorageScope,
   StoredIdentity,
   IDENTITY_KEYS,
@@ -26,6 +26,7 @@ import { ProviderRegistry } from '../providers/index.js';
 import { getCodemieHome, getCodemiePath } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';
+import { registeredFor, withInstalledAssistantTargets, withInstalledSkillTargets } from './skill-registrations.js';
 
 // Re-export for backward compatibility
 export type { CodeMieConfigOptions, CodeMieIntegrationInfo, ConfigWithSource, ConfigWithSources };
@@ -91,6 +92,28 @@ interface LayerMerge extends LayeredResolution {
 }
 
 const modelResolutions = new WeakMap<CodeMieConfigOptions, ModelResolution>();
+
+/** True for a project file whose only keys are `version` and an `analytics` object: the flag writer's own output. */
+function isAnalyticsOnly(raw: Record<string, unknown>): boolean {
+  const { analytics, ...rest } = raw;
+  return typeof analytics === 'object' && analytics !== null && !Array.isArray(analytics) &&
+    Object.keys(rest).every((key) => key === 'version');
+}
+
+/** A version-2 local file without an active profile (e.g. workspace only) is `partial`. */
+type LocalConfigKind = 'empty' | 'complete' | 'partial' | 'unrecognised';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasProfiles(value: unknown): value is Record<string, ProviderProfile> {
+  return isPlainObject(value) && Object.keys(value).length > 0;
+}
+
+function hasActiveProfile(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
 
 type EnvValues = readonly (string | undefined)[];
 
@@ -497,6 +520,27 @@ export class ConfigLoader {
     };
   }
 
+  /**
+   * Analytics project of a proxy profile: the global branch of the identity rule,
+   * applied to the profile's global record only. `own` gives its project, `unowned`
+   * and `not-applicable` the shared (global workspace) project, `none` nothing.
+   * A name missing from the global profiles gives nothing; the repo-local config is
+   * never read here.
+   * Throws when the global config exists but cannot be read or parsed: an unreadable
+   * config is not a profile without a project, and the caller must not freeze a fallback for it.
+   */
+  static async analyticsProjectOf(profileName: string | undefined): Promise<string | undefined> {
+    const name = profileName?.trim();
+    if (!name) return undefined;
+    const raw = await this.readGlobalConfigStrict();
+    const globalMulti = raw !== undefined && isMultiProviderConfig(raw) ? raw : await this.loadMultiProviderConfig();
+    const record = globalMulti.profiles?.[name];
+    if (!record) return undefined;
+    const state = this.classifyGlobalProfile(record);
+    const project = this.globalProfileIdentity(record, state, pickIdentity(globalMulti.workspace)).codeMieProject;
+    return project || undefined;
+  }
+
   /** Whether the provider stores a CodeMie project per global profile (template property). */
   static carriesCodeMieProject(provider: string | undefined): boolean {
     if (!provider) return false;
@@ -620,8 +664,7 @@ export class ConfigLoader {
     workingDir: string,
     profileName?: string
   ): Promise<Partial<CodeMieConfigOptions>> {
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const rawConfig = await this.loadJsonConfig(localConfigPath);
+    const rawConfig = await this.loadLocalJsonConfig(workingDir);
 
     // Check if multi-provider config
     if (isMultiProviderConfig(rawConfig)) {
@@ -666,8 +709,7 @@ export class ConfigLoader {
       return explicitProfileName;
     }
 
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const localConfig = await this.loadJsonConfig(localConfigPath);
+    const localConfig = await this.loadLocalJsonConfig(workingDir);
 
     if (isMultiProviderConfig(localConfig) && localConfig.activeProfile) {
       return localConfig.activeProfile;
@@ -691,8 +733,7 @@ export class ConfigLoader {
     workingDir: string,
     selectedProfileName?: string
   ): Promise<string | undefined> {
-    const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const localConfig = await this.loadJsonConfig(localConfigPath);
+    const localConfig = await this.loadLocalJsonConfig(workingDir);
 
     if (!isMultiProviderConfig(localConfig)) {
       return selectedProfileName;
@@ -747,6 +788,25 @@ export class ConfigLoader {
   /**
    * Load JSON config file
    */
+  /**
+   * The global config file, parsed; undefined when it does not exist. Any other read error, or content that does not
+   * parse, throws (unlike {@link loadJsonConfig}, which reads both as an empty config).
+   */
+  private static async readGlobalConfigStrict(): Promise<unknown> {
+    let content: string;
+    try {
+      content = await fs.readFile(this.GLOBAL_CONFIG, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw new ConfigurationError(`Global config unreadable (${(error as NodeJS.ErrnoException).code ?? 'error'})`);
+    }
+    try {
+      return JSON.parse(content) as unknown;
+    } catch {
+      throw new ConfigurationError('Global config does not parse');
+    }
+  }
+
   private static async loadJsonConfig(filePath: string): Promise<Partial<CodeMieConfigOptions>> {
     try {
       const content = await fs.readFile(filePath, 'utf-8');
@@ -754,6 +814,36 @@ export class ConfigLoader {
     } catch {
       return {};
     }
+  }
+
+  /**
+   * The project config as JSON. A version-2 file that names an active profile but has no
+   * `profiles` key reads as if it had `"profiles": {}`, so it selects that profile.
+   */
+  private static async loadLocalJsonConfig(workingDir: string): Promise<Partial<CodeMieConfigOptions>> {
+    const raw: unknown = await this.loadJsonConfig(path.join(workingDir, this.LOCAL_CONFIG));
+    if (isPlainObject(raw) && raw.version === 2 && hasActiveProfile(raw.activeProfile) && raw.profiles == null) {
+      return { ...raw, profiles: {} } as Partial<CodeMieConfigOptions>;
+    }
+    return raw as Partial<CodeMieConfigOptions>;
+  }
+
+  /**
+   * The project config as a profile store, or `undefined` when there is none: no file, or a file that holds only the
+   * `analytics` setting (EPMCDME-17748), which `codemie setup` writes and which must never gain profile keys.
+   */
+  /**
+   * Whether the project config holds profiles: false for a missing file and for one that holds only the `analytics`
+   * setting (EPMCDME-17748). Use it, not `hasLocalConfig`, wherever the answer picks where profiles are read or written.
+   */
+  static async hasLocalProfileStore(workingDir: string = process.cwd()): Promise<boolean> {
+    return (await this.loadLocalProfileStore(workingDir)) !== undefined;
+  }
+
+  private static async loadLocalProfileStore(workingDir: string): Promise<Partial<CodeMieConfigOptions> | undefined> {
+    if (!(await this.hasLocalConfig(workingDir))) return undefined;
+    const config = await this.loadLocalJsonConfig(workingDir);
+    return isPlainObject(config) && isAnalyticsOnly(config) ? undefined : config;
   }
 
   /**
@@ -784,17 +874,24 @@ export class ConfigLoader {
       return rawConfig;
     }
 
+    // The analytics setting (EPMCDME-17748) must survive a rewrite of the global file, so it is carried into every result.
+    const { analytics, ...legacyFields } = rawConfig as Record<string, unknown>;
+    const analyticsBlock = typeof analytics === 'object' && analytics !== null && !Array.isArray(analytics)
+      ? { analytics: analytics as MultiProviderConfig['analytics'] }
+      : {};
+
     // Legacy format - migrate in-memory only; caller decides whether to persist
     if (isLegacyConfig(rawConfig)) {
       const defaultProfile: ProviderProfile = {
         name: 'default',
-        ...rawConfig
+        ...(legacyFields as Partial<ProviderProfile>)
       };
 
       return {
         version: 2,
         activeProfile: 'default',
-        profiles: { default: defaultProfile }
+        profiles: { default: defaultProfile },
+        ...analyticsBlock
       };
     }
 
@@ -802,27 +899,41 @@ export class ConfigLoader {
     return {
       version: 2,
       activeProfile: 'default',
-      profiles: {}
+      profiles: {},
+      ...analyticsBlock
     };
   }
 
   static async loadLocalMultiProviderConfig(workingDir: string): Promise<MultiProviderConfig> {
     const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-    const rawConfig = await this.loadJsonConfig(localConfigPath);
+    const rawConfig: unknown = await this.loadLocalJsonConfig(workingDir);
 
-    if (isMultiProviderConfig(rawConfig)) {
-      return rawConfig;
+    switch (this.classifyLocalConfig(rawConfig)) {
+      case 'complete':
+        return rawConfig as MultiProviderConfig;
+      case 'empty':
+        return { version: 2, activeProfile: 'default', profiles: {} };
+      case 'partial': {
+        const raw = rawConfig as Record<string, unknown>;
+        return {
+          ...raw,
+          version: 2,
+          profiles: isPlainObject(raw.profiles) ? (raw.profiles as Record<string, ProviderProfile>) : {},
+          activeProfile: hasActiveProfile(raw.activeProfile) ? raw.activeProfile : ''
+        };
+      }
+      default:
+        throw new ConfigurationError(`Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`);
     }
+  }
 
-    if (Object.keys(rawConfig).length === 0) {
-      return {
-        version: 2,
-        activeProfile: 'default',
-        profiles: {}
-      };
-    }
-
-    throw new ConfigurationError(`Unrecognized config format at ${localConfigPath}. Expected multi-provider (version 2) format.`);
+  private static classifyLocalConfig(raw: unknown): LocalConfigKind {
+    if (!isPlainObject(raw)) return 'unrecognised';
+    if (Object.keys(raw).length === 0) return 'empty';
+    if (isMultiProviderConfig(raw)) return 'complete';
+    if (raw.version === 2) return 'partial';
+    // A file written by `codemie setup` that holds only the analytics setting (EPMCDME-17748), with or without `version`.
+    return isAnalyticsOnly(raw) ? 'partial' : 'unrecognised';
   }
 
   /**
@@ -831,9 +942,30 @@ export class ConfigLoader {
    */
   static async saveLocalMultiProviderConfig(workingDir: string, config: MultiProviderConfig): Promise<void> {
     const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
+    const onDisk: unknown = await this.loadJsonConfig(localConfigPath);
     const configDir = path.dirname(localConfigPath);
     await fs.mkdir(configDir, { recursive: true });
-    await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
+    await fs.writeFile(localConfigPath, JSON.stringify(this.omitPlaceholderKeys(onDisk, config), null, 2), 'utf-8');
+  }
+
+  /**
+   * Keeps a partial file partial: `profiles` / `activeProfile` that are still unset in
+   * `config` are written as they are on disk, or left out when the file has none.
+   */
+  private static omitPlaceholderKeys(onDisk: unknown, config: MultiProviderConfig): Record<string, unknown> {
+    const result: Record<string, unknown> = { ...config };
+    if (this.classifyLocalConfig(onDisk) !== 'partial') return result;
+
+    const disk = onDisk as Record<string, unknown>;
+    const unsetKeys = [
+      ...(hasProfiles(config.profiles) ? [] : ['profiles']),
+      ...(hasActiveProfile(config.activeProfile) ? [] : ['activeProfile'])
+    ];
+    for (const key of unsetKeys) {
+      if (key in disk) result[key] = disk[key];
+      else delete result[key];
+    }
+    return result;
   }
 
   /**
@@ -934,7 +1066,7 @@ export class ConfigLoader {
   }
 
   /**
-   * Identity rules for a saved global profile. An explicit `key: undefined` counts as omitted.
+   * Identity rules for a saved global profile, and for the workspace of a project save. An explicit `key: undefined` counts as omitted.
    * - An update that supplies none of the trio keeps the stored values.
    * - `codeMieProject: null` stores "off CodeMie" and drops the URL and integration.
    * - A partial update on the same CodeMie origin (a setup step that was skipped or failed)
@@ -1008,31 +1140,27 @@ export class ConfigLoader {
    * Works with local config if it exists, otherwise global
    */
   static async deleteProfile(profileName: string, workingDir: string = process.cwd()): Promise<void> {
-    // Check if local config exists
-    const hasLocal = await this.hasLocalConfig(workingDir);
+    const localConfig = await this.loadLocalProfileStore(workingDir);
 
-    if (hasLocal) {
+    if (localConfig) {
       // Delete from local config
       const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadJsonConfig(localConfigPath);
-
-      if (isMultiProviderConfig(config)) {
-        if (!config.profiles[profileName]) {
-          throw new Error(`Profile "${profileName}" not found in local config`);
-        }
-
-        delete config.profiles[profileName];
-
-        // If we deleted the active profile, switch to another one (if any exist)
-        if (config.activeProfile === profileName) {
-          const remainingProfiles = Object.keys(config.profiles);
-          config.activeProfile = remainingProfiles.length > 0 ? remainingProfiles[0] : '';
-        }
-
-        await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
-      } else {
+      if (!isMultiProviderConfig(localConfig)) {
         throw new Error('Local config is not in multi-provider format');
       }
+      if (!localConfig.profiles[profileName]) {
+        throw new Error(`Profile "${profileName}" not found in local config`);
+      }
+
+      delete localConfig.profiles[profileName];
+
+      // If we deleted the active profile, switch to another one (if any exist)
+      if (localConfig.activeProfile === profileName) {
+        const remainingProfiles = Object.keys(localConfig.profiles);
+        localConfig.activeProfile = remainingProfiles.length > 0 ? remainingProfiles[0] : '';
+      }
+
+      await fs.writeFile(localConfigPath, JSON.stringify(localConfig, null, 2), 'utf-8');
     } else {
       // Delete from global config
       const config = await this.loadMultiProviderConfig();
@@ -1070,23 +1198,25 @@ export class ConfigLoader {
       );
     }
 
-    // Check if local config exists
-    const hasLocal = await this.hasLocalConfig(workingDir);
+    const config = await this.loadLocalProfileStore(workingDir);
 
-    if (hasLocal) {
+    if (config) {
       // Update activeProfile in local config
       const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadJsonConfig(localConfigPath);
 
       if (isMultiProviderConfig(config)) {
         config.activeProfile = profileName;
         await fs.writeFile(localConfigPath, JSON.stringify(config, null, 2), 'utf-8');
       } else {
-        // Create proper multi-provider structure if needed
+        // Create proper multi-provider structure if needed, keeping the analytics setting of the old file
+        const previousAnalytics = (config as Record<string, unknown>)['analytics'];
         const newConfig: MultiProviderConfig = {
           version: 2,
           activeProfile: profileName,
-          profiles: {}
+          profiles: {},
+          ...(typeof previousAnalytics === 'object' && previousAnalytics !== null && !Array.isArray(previousAnalytics)
+            ? { analytics: previousAnalytics as MultiProviderConfig['analytics'] }
+            : {})
         };
         await fs.writeFile(localConfigPath, JSON.stringify(newConfig, null, 2), 'utf-8');
       }
@@ -1124,8 +1254,7 @@ export class ConfigLoader {
     let localActiveProfile: string | null = null;
 
     if (hasLocal) {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const localConfig = await this.loadJsonConfig(localConfigPath);
+      const localConfig = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(localConfig)) {
         localActiveProfile = localConfig.activeProfile;
@@ -1177,8 +1306,7 @@ export class ConfigLoader {
     const hasLocal = await this.hasLocalConfig(workingDir);
 
     if (hasLocal) {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const localConfig = await this.loadJsonConfig(localConfigPath);
+      const localConfig = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(localConfig) && localConfig.profiles[profileName]) {
         return localConfig.profiles[profileName] as ProviderProfile;
@@ -1192,8 +1320,8 @@ export class ConfigLoader {
 
   /**
    * Set fields on an existing profile in place, in the config that defines it: the local
-   * config when it has a profile by that name (the one {@link getProfile} reads first), else
-   * the global one. A field set to `undefined` is removed. Unlike {@link saveProfile}, this
+   * config when it is complete (has `activeProfile` and `profiles`) and has a profile by that
+   * name (the one {@link getProfile} reads first), else the global one. A field set to `undefined` is removed. Unlike {@link saveProfile}, this
    * touches only the given fields, so identity and workspace keys stay as they are.
    */
   static async updateProfile(
@@ -1209,8 +1337,9 @@ export class ConfigLoader {
       }
     };
 
-    if (await this.hasLocalConfig(workingDir)) {
-      const localConfig = await this.loadLocalMultiProviderConfig(workingDir);
+    const rawLocal: unknown = await this.loadLocalJsonConfig(workingDir);
+    if (this.classifyLocalConfig(rawLocal) === 'complete') {
+      const localConfig = rawLocal as MultiProviderConfig;
       const localProfile = localConfig.profiles[profileName];
       if (localProfile) {
         apply(localProfile);
@@ -1264,8 +1393,7 @@ export class ConfigLoader {
     const hasLocal = await this.hasLocalConfig(workingDir);
 
     if (hasLocal) {
-      const localConfigPath = path.join(workingDir, this.LOCAL_CONFIG);
-      const config = await this.loadJsonConfig(localConfigPath);
+      const config = await this.loadLocalJsonConfig(workingDir);
 
       if (isMultiProviderConfig(config)) {
         return config.activeProfile || null;
@@ -1294,8 +1422,8 @@ export class ConfigLoader {
   }
 
   /**
-   * Initialize project config with optional overrides
-   * Creates .codemie/ directory and initial multi-provider config file
+   * Save a profile to the project config and make it active. Creates .codemie/ and the file when missing; an existing
+   * file keeps its other profiles and every other key (assistants, skills, analytics), and its workspace is merged.
    */
   static async initProjectConfig(
     workingDir: string,
@@ -1322,16 +1450,39 @@ export class ConfigLoader {
 
     const { profile, workspace } = this.splitProfileAndWorkspace(rawOverrides);
 
-    const config: MultiProviderConfig = {
-      version: 2,
-      activeProfile: profileName,
-      profiles: {
-        [profileName]: profile as any
-      },
-      ...(Object.keys(this.removeUndefined(workspace)).length > 0 ? { workspace } : {})
+    const configPath = path.join(configDir, 'codemie-cli.config.json');
+
+    // An unreadable file is never rewritten: a guess would turn a parse error into a lost team-wide config.
+    let existing: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(await fs.readFile(configPath, 'utf-8'));
+      if (isPlainObject(parsed)) existing = parsed;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new ConfigurationError(`Config file at ${configPath} is not valid JSON; not overwriting it. Fix or move the file, then retry.`);
+      }
+    }
+
+    const profiles = isPlainObject(existing['profiles']) ? existing['profiles'] : {};
+    // Tooling keys merge; the identity trio follows the global save's rules, so an integration of another project
+    // is never carried over.
+    const storedWorkspace: Record<string, unknown> = isPlainObject(existing['workspace']) ? existing['workspace'] : {};
+    const storedTooling = Object.fromEntries(
+      Object.entries(storedWorkspace).filter(([key]) => !(IDENTITY_KEYS as readonly string[]).includes(key))
+    );
+    const mergedWorkspace = {
+      ...storedTooling,
+      ...this.removeUndefined(this.withCarriedIdentity(workspace as ProviderProfile, storedWorkspace as ProviderProfile))
     };
 
-    const configPath = path.join(configDir, 'codemie-cli.config.json');
+    const config = {
+      ...existing,
+      version: 2,
+      activeProfile: profileName,
+      profiles: { ...profiles, [profileName]: profile },
+      ...(Object.keys(mergedWorkspace).length > 0 ? { workspace: mergedWorkspace } : {})
+    } as MultiProviderConfig;
+
     await fs.writeFile(
       configPath,
       JSON.stringify(config, null, 2),
@@ -1358,21 +1509,8 @@ export class ConfigLoader {
   ): Promise<CodemieSkill[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const skills = config.codemieSkills ?? [];
-
-    const skillsDir = scope === StorageScope.GLOBAL
-      ? path.join(os.homedir(), '.claude', 'skills')
-      : path.join(workingDir, '.claude', 'skills');
-
-    const verified = await Promise.all(skills.map(async (skill) => {
-      try {
-        await fs.access(path.join(skillsDir, skill.slug, 'SKILL.md'));
-        return skill;
-      } catch {
-        return null;
-      }
-    }));
-
-    return verified.filter((s): s is CodemieSkill => s !== null);
+    const installed = await Promise.all(skills.map((skill) => withInstalledSkillTargets(skill, scope, workingDir)));
+    return installed.filter((skill): skill is CodemieSkill => skill !== null);
   }
 
   static async loadAssistantsByScope(
@@ -1384,24 +1522,12 @@ export class ConfigLoader {
   ): Promise<CodemieAssistant[]> {
     const config = await this.loadConfigByScope(scope, workingDir);
     const assistants = config.codemieAssistants ?? [];
-    const baseDir = scope === StorageScope.GLOBAL ? os.homedir() : workingDir;
-
-    // One fs.access per assistant — acceptable for small lists (<20) but may add
+    // One fs.access per assistant and agent — acceptable for small lists (<20) but may add
     // measurable latency on agent startup if the list grows large.
-    const verified = await Promise.all(assistants.map(async (assistant) => {
-      try {
-        const isSkill = assistant.registrationMode === 'skill';
-        const filePath = isSkill
-          ? path.join(baseDir, '.claude', 'skills', assistant.slug, 'SKILL.md')
-          : path.join(baseDir, '.claude', 'agents', `${assistant.slug}.md`);
-        await fs.access(filePath);
-        return assistant;
-      } catch {
-        return null;
-      }
-    }));
-
-    return verified.filter((a): a is CodemieAssistant => a !== null);
+    const installed = await Promise.all(
+      assistants.map((assistant) => withInstalledAssistantTargets(assistant, scope, workingDir)),
+    );
+    return installed.filter((assistant): assistant is CodemieAssistant => assistant !== null);
   }
 
   static async saveSkillsToProjectConfig(
@@ -1816,9 +1942,15 @@ import { randomUUID } from 'node:crypto';
 
 const INSTALLATION_ID_PATH = getCodemiePath('installation-id');
 
+/** The file the installation ID lives in, for messages that name it. */
+export function installationIdPath(): string {
+  return INSTALLATION_ID_PATH;
+}
+
 /**
  * Get or create installation ID
- * Returns a persistent UUID that uniquely identifies this CodeMie installation
+ * Returns a persistent UUID that uniquely identifies this CodeMie installation; a new one is made and written only
+ * when the file does not exist, any other read failure is thrown and nothing is written.
  */
 export async function getInstallationId(): Promise<string> {
   try {
@@ -1826,8 +1958,9 @@ export async function getInstallationId(): Promise<string> {
     const { readFile } = await import('node:fs/promises');
     const id = await readFile(INSTALLATION_ID_PATH, 'utf-8');
     return id.trim();
-  } catch {
-    // Generate new ID if file doesn't exist
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    // Generate new ID: the file does not exist
     const id = randomUUID();
 
     // Save for future use (directory already exists via getCodemiePath)
@@ -1840,18 +1973,23 @@ export async function getInstallationId(): Promise<string> {
 }
 
 /**
- * Load registered CodeMie assistants from configuration
+ * Load registered CodeMie assistants from configuration; a project registration hides the global
+ * one of the same assistant.
+ * @param target - Only the registrations these agents have. Each scope is filtered before the
+ *   project one can hide the global one, which another agent may have.
  * @returns Array of registered assistants, or empty array if none configured
  */
-export async function loadRegisteredAssistants(): Promise<CodemieAssistant[]> {
+export async function loadRegisteredAssistants(target?: RegistrationTarget[]): Promise<CodemieAssistant[]> {
   try {
     const workingDir = process.cwd();
     const [globalAssistants, localAssistants] = await Promise.all([
       ConfigLoader.loadAssistantsByScope(StorageScope.GLOBAL, workingDir).catch(() => [] as CodemieAssistant[]),
       ConfigLoader.loadAssistantsByScope(StorageScope.LOCAL, workingDir).catch(() => [] as CodemieAssistant[]),
     ]);
+    const ofTarget = (assistants: CodemieAssistant[]): CodemieAssistant[] =>
+      target ? registeredFor(assistants, target) : assistants;
     const seen = new Set<string>();
-    return [...localAssistants, ...globalAssistants].filter(a => {
+    return [...ofTarget(localAssistants), ...ofTarget(globalAssistants)].filter(a => {
       if (seen.has(a.id)) return false;
       seen.add(a.id);
       return true;

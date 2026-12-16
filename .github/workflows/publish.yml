@@ -51,6 +51,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # zsh, fish and bash-completion (v2 loader) are needed by the shell completion tests,
+      # which `npm run ci` runs and which fail in CI when the shells are missing
+      - name: Install zsh, fish and bash-completion
+        run: sudo apt-get install -y zsh fish bash-completion
+
       - name: Run CI checks
         run: npm run ci
 

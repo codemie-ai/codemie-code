@@ -17,6 +17,13 @@ const mockConfigLoad = vi.fn();
 const mockEnsureApiBase = vi.fn();
 const mockDetectGitBranch = vi.fn();
 const mockDetectGitRemote = vi.fn();
+const mockIsReductionOn = vi.fn();
+const mockReadOptedIn = vi.fn();
+
+vi.mock('@/utils/analytics-reduction-setting.js', () => ({
+  isReductionOn: (...args: unknown[]) => mockIsReductionOn(...args),
+  readOptedInProjects: (...args: unknown[]) => mockReadOptedIn(...args),
+}));
 
 vi.mock('@/utils/config.js', () => ({
   ConfigLoader: { load: () => mockConfigLoad() },
@@ -27,11 +34,16 @@ vi.mock('@/utils/processes.js', () => ({
   detectGitRemoteRepo: (...args: unknown[]) => mockDetectGitRemote(...args),
 }));
 
-vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: class {
-    getStoredCredentials = (...args: unknown[]) => mockGetStoredCredentials(...args);
-  },
-}));
+// The stored cookie record the mock returns becomes a real cookie SSOAuth.
+vi.mock('@/providers/plugins/sso/auth/index.js', async () => {
+  const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
+  return {
+    resolveSSOAuthForUrl: async (url: string) => {
+      const record = await mockGetStoredCredentials(url);
+      return record ? toSSOAuth({ type: 'cookie', record }, url) : null;
+    },
+  };
+});
 
 vi.mock('@/providers/core/codemie-auth-helpers.js', () => ({
   ensureApiBase: (raw: string) => mockEnsureApiBase(raw),
@@ -46,6 +58,8 @@ beforeEach(() => {
   mockEnsureApiBase.mockReset().mockImplementation((raw: string) => `${raw}/code-assistant-api`);
   mockDetectGitBranch.mockReset().mockResolvedValue('feature/test');
   mockDetectGitRemote.mockReset().mockResolvedValue('codemie-ai/codemie-code');
+  mockIsReductionOn.mockReset().mockResolvedValue(false);
+  mockReadOptedIn.mockReset().mockResolvedValue([]);
 
   fetchSpy = vi.fn().mockResolvedValue({
     ok: true,
@@ -199,8 +213,8 @@ describe('skill events emitter (transport behavior)', () => {
     await emitFailed(session, { scope: 'project', error_code: 'unknown' });
 
     const [, init] = fetchSpy.mock.calls[0]!;
-    expect(init.headers.Cookie).toMatch(/session=abc/);
-    expect(init.headers.Cookie).toMatch(/other=def/);
+    expect(init.headers.cookie).toMatch(/session=abc/);
+    expect(init.headers.cookie).toMatch(/other=def/);
     expect(init.headers['Content-Type']).toBe('application/json');
     expect(init.headers['X-CodeMie-Client']).toBe('codemie-cli');
   });
@@ -219,6 +233,44 @@ describe('skill events emitter (transport behavior)', () => {
     const [, init] = fetchSpy.mock.calls[0]!;
     expect(init.headers['X-CodeMie-Repository']).toBe('codemie-ai/codemie-code');
     expect(init.headers['X-CodeMie-Branch']).toBe('feature/test');
+  });
+
+  it('cuts the branch to its ticket keys when prompt reduction is on (AC10)', async () => {
+    mockConfigLoad.mockResolvedValue({ codeMieUrl: 'https://codemie.lab.epam.com' });
+    mockGetStoredCredentials.mockResolvedValue({
+      cookies: { session: 'abc' },
+      apiUrl: 'https://codemie.lab.epam.com/code-assistant-api',
+    });
+    mockDetectGitBranch.mockResolvedValue('feature/acme-bank-ledger-EPMCDME-1');
+    mockIsReductionOn.mockResolvedValue(true);
+
+    const { startSkillMetric, emitStarted } = await importMetrics();
+    const session = await startSkillMetric('list');
+    await emitStarted(session, { scope: 'global' });
+
+    const [, init] = fetchSpy.mock.calls[0]!;
+    expect(init.headers['X-CodeMie-Branch']).toBe('EPMCDME-1');
+    expect(JSON.parse(init.body).branch).toBe('EPMCDME-1');
+  });
+
+  it('sends no skill source and a bare-slug skill_id when prompt reduction is on (AC10)', async () => {
+    mockConfigLoad.mockResolvedValue({ codeMieUrl: 'https://codemie.lab.epam.com' });
+    mockGetStoredCredentials.mockResolvedValue({
+      cookies: { session: 'abc' },
+      apiUrl: 'https://codemie.lab.epam.com/code-assistant-api',
+    });
+    mockIsReductionOn.mockResolvedValue(true);
+
+    const { startSkillMetric, emitStarted } = await importMetrics();
+    const session = await startSkillMetric('add');
+    await emitStarted(session, { scope: 'global', source: 'acme-bank/private-skills', skill_names: ['Ledger Review'] });
+
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const body = JSON.parse(init.body);
+    expect(body.source).toBeUndefined();
+    expect(body.skill_id).toBe('ledger-review');
+    expect(body.skill_name).toBe('Ledger Review');
+    expect(init.body).not.toContain('acme-bank');
   });
 
   it('percent-encodes non-Latin-1 repository header', async () => {

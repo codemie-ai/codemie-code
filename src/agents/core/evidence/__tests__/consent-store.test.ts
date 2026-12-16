@@ -1,12 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
 import {
-  connectAllFolders,
-  connectFolder,
-  consentHolds,
-  coveringEntries,
+  consentStatus,
   consentStorePath,
   disconnectAllFolders,
   disconnectFolder,
@@ -14,6 +11,9 @@ import {
   lookupConsent,
   resolveConsent,
 } from '../consent-store.js';
+import { projectConsentPath, writeAnswer } from '../project-consent.js';
+import { connectAllFolders, connectFolder } from './work-consent-seed.js';
+import { apiIdentity, ownerHash } from '../api-identity.js';
 
 let home: string;
 let work: string;
@@ -62,14 +62,15 @@ describe('consent-store', () => {
     expect(await resolveConsent(scope, work)).toBeUndefined();
   });
 
-  it('refuses a filesystem root, the home directory and its ancestors, but not a repo subfolder', async () => {
-    await expect(connectFolder(scope, parse(work).root)).rejects.toThrow(/Refusing/);
-    await expect(connectFolder(scope, homedir())).rejects.toThrow(/Refusing/);
-    await expect(connectFolder(scope, dirname(homedir()))).rejects.toThrow(/Refusing/);
-    await expect(connectFolder(scope, join(work, 'sub'))).resolves.toBeTruthy();
+  it('an old entry for a filesystem root or the home directory still reads as the consent it was', async () => {
+    // This CLI adds no entry; one an older CLI left keeps covering the folders below it until it is revoked.
+    await connectFolder(scope, parse(work).root);
+    expect(await resolveConsent(scope, join(work, 'sub'))).toBeTruthy();
+    expect(await disconnectFolder(scope, parse(work).root)).toBe(1);
+    expect(await resolveConsent(scope, join(work, 'sub'))).toBeUndefined();
   });
 
-  it('a corrupt or unknown-version store is no consent, and connect will not overwrite it', async () => {
+  it('a corrupt or unknown-version store is no consent, and a disconnect will not overwrite it', async () => {
     await connectFolder(scope, work);
     writeFileSync(consentStorePath(), '{"version":1,"entries":[{"x":1}]}');
     expect(await resolveConsent(scope, work)).toBeUndefined();
@@ -77,17 +78,18 @@ describe('consent-store', () => {
     expect(await resolveConsent(scope, work)).toBeUndefined();
     writeFileSync(consentStorePath(), 'garbage');
     expect(await resolveConsent(scope, work)).toBeUndefined();
-    await expect(connectFolder(scope, work)).rejects.toThrow(/unreadable/);
+    await expect(disconnectFolder(scope, work)).rejects.toThrow(/unreadable/);
+    expect(readFileSync(consentStorePath(), 'utf-8')).toBe('garbage');
   });
 
   it('disconnect removes consent, and a frozen reference stops holding', async () => {
     await connectFolder(scope, work);
     const ref = (await resolveConsent(scope, work))!;
-    expect(await consentHolds(ref, scope, join(work, 'sub'))).toBe(true);
-    expect(await consentHolds(ref, scope, join(home, 'elsewhere'))).toBe(false);
+    expect(await consentStatus(ref, scope, join(work, 'sub'))).toBe('holds');
+    expect(await consentStatus(ref, scope, join(home, 'elsewhere'))).toBe('revoked');
     expect(await disconnectFolder(scope, work)).toBe(1);
     expect(await resolveConsent(scope, work)).toBeUndefined();
-    expect(await consentHolds(ref, scope)).toBe(false);
+    expect(await consentStatus(ref, scope)).toBe('revoked');
   });
 
   it('repeated connect keeps the reference; disconnect then reconnect issues a new one that the old reference never matches', async () => {
@@ -99,8 +101,8 @@ describe('consent-store', () => {
     await connectFolder(scope, work);
     const second = (await resolveConsent(scope, work))!;
     expect(second).not.toBe(first);
-    expect(await consentHolds(first, scope)).toBe(false);
-    expect(await consentHolds(second, scope)).toBe(true);
+    expect(await consentStatus(first, scope)).toBe('revoked');
+    expect(await consentStatus(second, scope)).toBe('holds');
   });
 
   it('an entry without an incarnation is rejected and cannot authorize its old frozen reference', async () => {
@@ -112,8 +114,8 @@ describe('consent-store', () => {
     delete raw.entries[0].id;
     writeFileSync(consentStorePath(), JSON.stringify(raw));
     expect(await resolveConsent(scope, other)).toBeUndefined();
-    expect(await consentHolds(otherRef, scope)).toBe(false);
-    await expect(connectFolder(scope, other)).rejects.toThrow(/unreadable/);
+    expect(await consentStatus(otherRef, scope)).toBe('unknown');
+    await expect(disconnectFolder(scope, other)).rejects.toThrow(/unreadable/);
   });
 
   it('a malformed entry id makes the store unreadable (no consent)', async () => {
@@ -129,24 +131,21 @@ describe('consent-store', () => {
     expect(consentStorePath().startsWith(work)).toBe(false);
   });
 
-  it('concurrent connects of different folders and a disconnect never lose an update (serialized read-modify-save)', async () => {
-    const folders = [1, 2, 3, 4, 5, 6].map((n) => { const f = join(work, `f${n}`); mkdirSync(f); return f; });
-    await connectFolder(scope, work);
-    await Promise.all([...folders.map((f) => connectFolder(scope, f)), disconnectFolder(scope, work)]);
-    expect(await resolveConsent(scope, work)).toBeUndefined(); // the revoke is not restored by a racing connect
-    for (const f of folders) expect(await resolveConsent(scope, f)).toBeTruthy();
+  it('concurrent disconnects of different folders never lose an update (serialized read-modify-save)', async () => {
+    const folders = [1, 2, 3, 4, 5, 6].map((n) => { const f = join(home, `f${n}`); mkdirSync(f); return f; });
+    for (const f of folders) await connectFolder(scope, f);
+    await Promise.all(folders.slice(0, 5).map((f) => disconnectFolder(scope, f)));
+    for (const f of folders.slice(0, 5)) expect(await resolveConsent(scope, f)).toBeUndefined(); // no revoke is restored by a racing one
+    expect(await resolveConsent(scope, folders[5])).toBeTruthy();
   });
 
-  it('a subfolder disconnect leaves the parent entry in force and names it via coveringEntries', async () => {
+  it('a subfolder disconnect leaves the parent entry in force', async () => {
     await connectFolder(scope, work);
     const sub = join(work, 'sub');
     expect(await disconnectFolder(scope, sub)).toBe(0);
-    const covering = await coveringEntries(scope, sub);
-    expect(covering.map((e) => e.project)).toEqual([scope.project]);
     expect(await resolveConsent(scope, sub)).toBeTruthy();
-    expect(await coveringEntries({ ...scope, owner_hash: 'p'.repeat(64) }, sub)).toEqual([]);
     expect(await disconnectFolder(scope, work)).toBe(1);
-    expect(await coveringEntries(scope, sub)).toEqual([]);
+    expect(await resolveConsent(scope, sub)).toBeUndefined();
   });
   it('lists only the signed-in owner and backend entries, and keeps an unreadable store apart from none', async () => {
     await connectFolder(scope, work);
@@ -190,10 +189,10 @@ describe('consent-store: all-folders entry', () => {
   it('a frozen reference keeps holding in another cwd', async () => {
     await connectAllFolders(owner);
     const ref = (await resolveConsent(scope, work))!;
-    expect(await consentHolds(ref, scope, join(home, 'moved'))).toBe(true);
-    expect(await consentHolds(ref, scope)).toBe(true);
+    expect(await consentStatus(ref, scope, join(home, 'moved'))).toBe('holds');
+    expect(await consentStatus(ref, scope)).toBe('holds');
     expect(await disconnectAllFolders(owner)).toBe(1);
-    expect(await consentHolds(ref, scope, work)).toBe(false);
+    expect(await consentStatus(ref, scope, work)).toBe('revoked');
   });
 
   it('a folder-bound match wins over the all-folders entry', async () => {
@@ -226,13 +225,12 @@ describe('consent-store: all-folders entry', () => {
     expect(await disconnectAllFolders(owner)).toBe(0);
   });
 
-  it('is listed and covers any folder in coveringEntries', async () => {
+  it('is listed for its owner only', async () => {
     await connectAllFolders(owner);
     const listed = await listConsents(owner);
     expect(listed.kind === 'ok' ? listed.entries.map((e) => e.all_folders) : listed).toEqual([true]);
-    const covering = await coveringEntries(owner, join(home, 'anywhere'));
-    expect(covering.map((e) => e.all_folders)).toEqual([true]);
-    expect(await coveringEntries({ ...owner, owner_hash: 'p'.repeat(64) }, work)).toEqual([]);
+    const other = await listConsents({ ...owner, owner_hash: 'p'.repeat(64) });
+    expect(other.kind === 'ok' && other.entries).toEqual([]);
   });
 
   it('an all_folders entry without both sentinels makes the store unreadable', async () => {
@@ -246,7 +244,7 @@ describe('consent-store: all-folders entry', () => {
   it('refuses to overwrite an unreadable store', async () => {
     mkdirSync(dirname(consentStorePath()), { recursive: true });
     writeFileSync(consentStorePath(), '{ not json');
-    await expect(connectAllFolders(owner)).rejects.toThrow(/unreadable/);
+    await expect(disconnectAllFolders(owner)).rejects.toThrow(/unreadable/);
   });
 
   it('compat (a): an older build still loads the store, never matches the entry, and keeps it', async () => {
@@ -283,5 +281,253 @@ describe('consent-store: all-folders entry', () => {
     expect(await resolveConsent(scope, join(home, 'elsewhere'))).toBeUndefined();
     expect(await disconnectFolder(owner, work)).toBe(1);
     expect(await disconnectAllFolders(owner)).toBe(0);
+  });
+});
+
+describe('consent-store: the chosen project (proxyProject) with no answer', () => {
+  const proxy = { ...scope, project: 'Proxy-P', proxyProject: true };
+  const owner = { owner_hash: scope.owner_hash, api_identity: scope.api_identity };
+
+  it('an all-folders entry covers it in any folder and without a folder', async () => {
+    await connectAllFolders(owner);
+    const ref = await resolveConsent(proxy, join(work, 'sub'));
+    expect(ref).toBeTruthy();
+    expect(await lookupConsent(proxy, undefined)).toMatchObject({ kind: 'found', ref });
+    expect(await consentStatus(ref!, proxy, join(home, 'moved'))).toBe('holds');
+    expect(await resolveConsent({ ...proxy, owner_hash: 'p'.repeat(64) }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...proxy, api_identity: 'https://other.example.com' }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...proxy, project: ' ' }, work)).toBeUndefined();
+  });
+
+  it('a folder-only entry gives a new session no consent, and its frozen reference holds for the chosen project itself', async () => {
+    await connectFolder(scope, work);
+    await connectFolder({ ...scope, project: 'Proxy-P' }, join(work, 'sub'));
+    expect(await lookupConsent(proxy, join(work, 'sub', 'deep'))).toEqual({ kind: 'none' });
+    const folderRef = (await resolveConsent({ ...scope, project: 'Proxy-P' }, join(work, 'sub')))!;
+    expect(await consentStatus(folderRef, proxy, join(work, 'sub'))).toBe('holds');
+    // The same entries still cover a non-proxy scope as today.
+    expect(await resolveConsent({ ...proxy, proxyProject: false }, join(work, 'sub'))).toBe(folderRef);
+  });
+
+  it('the all-folders entry never covers a chosen project whose name is not Latin-1', async () => {
+    await connectAllFolders(owner);
+    expect(await resolveConsent({ ...proxy, project: 'Проект' }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...proxy, project: 'Projekt-é' }, work)).toBeTruthy();
+  });
+});
+
+describe('consent-store: an answer in the project consent record', () => {
+  const canon = { owner_hash: ownerHash('user@example.com'), api_identity: apiIdentity('https://codemie.example.com/api'), project: 'Proj-A' };
+  const owner = { owner_hash: canon.owner_hash, api_identity: canon.api_identity };
+  const chosen = { ...canon, proxyProject: true };
+  const workConsentBytes = (): string => readFileSync(consentStorePath(), 'utf-8');
+
+  it('a stored no wins over an all-folders entry and a folder entry: none and revoked', async () => {
+    await connectAllFolders(owner);
+    await connectFolder(canon, work);
+    const allRef = (await resolveConsent(chosen, join(home, 'x')))!;
+    const folderRef = (await resolveConsent(canon, work))!;
+    await writeAnswer(canon, 'no');
+    const before = workConsentBytes();
+    for (const s of [chosen, canon]) {
+      expect(await lookupConsent(s, work)).toEqual({ kind: 'none' });
+      expect(await lookupConsent(s, undefined)).toEqual({ kind: 'none' });
+      expect(await consentStatus(allRef, s, work)).toBe('revoked');
+      expect(await consentStatus(folderRef, s, work)).toBe('revoked');
+    }
+    expect(workConsentBytes()).toBe(before);
+  });
+
+  it('a yes is found in any folder and without one; a repeated yes keeps the ref, so its sessions keep publishing', async () => {
+    await writeAnswer(canon, 'yes');
+    const first = await lookupConsent(chosen, undefined);
+    expect(first).toMatchObject({ kind: 'found', ref: expect.stringMatching(/^[0-9a-f]{16}$/) });
+    const ref1 = (first as { ref: string }).ref;
+    expect(await resolveConsent({ ...chosen, project: ' proj-a ' }, join(home, 'anywhere'))).toBe(ref1);
+    expect(await consentStatus(ref1, chosen, join(home, 'anywhere'))).toBe('holds');
+    await writeAnswer(canon, 'yes');
+    expect(await resolveConsent(chosen, work)).toBe(ref1);
+    expect(await consentStatus(ref1, chosen)).toBe('holds');
+  });
+
+  it('a yes after a no is a new consent: the earlier yes no longer holds', async () => {
+    await writeAnswer(canon, 'yes');
+    const ref1 = (await resolveConsent(chosen, work))!;
+    await writeAnswer(canon, 'no');
+    await writeAnswer(canon, 'yes');
+    const ref2 = (await resolveConsent(chosen, work))!;
+    expect(ref2).not.toBe(ref1);
+    expect(await consentStatus(ref1, chosen)).toBe('revoked');
+    expect(await consentStatus(ref2, chosen)).toBe('holds');
+  });
+
+  it('a carried-over yes keeps the sessions that froze the all-folders agreement publishing (AC9)', async () => {
+    await connectAllFolders(owner);
+    const allRef = (await resolveConsent(chosen, work))!;
+    await connectFolder(canon, work);
+    const folderRef = (await resolveConsent(canon, work))!;
+    await writeAnswer(canon, 'yes');
+    expect(await resolveConsent(chosen, work)).not.toBe(allRef);
+    expect(await consentStatus(allRef, chosen, work)).toBe('holds');
+    expect(await consentStatus(allRef, chosen)).toBe('holds');
+    // A folder agreement that is still stored holds too; a reference no entry has does not.
+    expect(await consentStatus(folderRef, chosen, work)).toBe('holds');
+    expect(await consentStatus('0'.repeat(16), chosen, work)).toBe('revoked');
+    // Once the old agreement is removed, its reference no longer holds.
+    expect(await disconnectAllFolders(owner)).toBe(1);
+    expect(await consentStatus(allRef, chosen, work)).toBe('revoked');
+  });
+
+  it('another owner on the same project gets no answer and falls back to its own entries', async () => {
+    await writeAnswer(canon, 'no');
+    const other = { ...chosen, owner_hash: ownerHash('other@example.com') };
+    await connectAllFolders({ owner_hash: other.owner_hash, api_identity: other.api_identity });
+    expect(await lookupConsent(other, work)).toMatchObject({ kind: 'found' });
+  });
+
+  it('an answer for one project leaves another project as today', async () => {
+    await writeAnswer(canon, 'no');
+    await connectAllFolders(owner);
+    expect(await lookupConsent({ ...chosen, project: 'Proj-B' }, work)).toMatchObject({ kind: 'found' });
+  });
+
+  it('an unreadable answers file is unknown, never a yes, even with an all-folders entry', async () => {
+    await connectAllFolders(owner);
+    const allRef = (await resolveConsent(chosen, work))!;
+    writeFileSync(projectConsentPath(), '{"version":2,"answers":[]}');
+    expect(await lookupConsent(chosen, work)).toEqual({ kind: 'unknown' });
+    expect(await lookupConsent(canon, work)).toEqual({ kind: 'unknown' });
+    expect(await consentStatus(allRef, chosen, work)).toBe('unknown');
+    writeFileSync(projectConsentPath(), 'garbage');
+    expect(await lookupConsent(chosen, undefined)).toEqual({ kind: 'unknown' });
+  });
+
+  it('reads never change work-consent.json', async () => {
+    await connectAllFolders(owner);
+    await connectFolder(canon, work);
+    const folderRef = (await resolveConsent(canon, work))!;
+    const before = workConsentBytes();
+    await lookupConsent(chosen, work);
+    await consentStatus(folderRef, chosen, work);
+    await writeAnswer(canon, 'yes');
+    const ref = (await resolveConsent(chosen, work))!;
+    await consentStatus(ref, chosen, work);
+    await consentStatus(folderRef, chosen, work);
+    await writeAnswer(canon, 'no');
+    await lookupConsent(canon, work);
+    await consentStatus(folderRef, chosen, work);
+    expect(workConsentBytes()).toBe(before);
+  });
+});
+
+describe('consent-store: the re-check of a frozen folder reference', () => {
+  const own = { owner_hash: ownerHash('user@example.com'), api_identity: apiIdentity('https://codemie.example.com/api'), project: 'Proxy-P' };
+  const owner = { owner_hash: own.owner_hash, api_identity: own.api_identity };
+  const proxy = { ...own, proxyProject: true };
+  const other = { ...own, project: 'Other-Q' };
+  const elsewhere = (): string => join(home, 'elsewhere');
+  const anyFolder = (): Array<string | undefined> => [work, elsewhere(), undefined];
+  /** The reference an older CLI froze: the folder entry of `s.project`, resolved in its folder by a non-proxy scope. */
+  const freeze = async (s: typeof own, folder: string): Promise<string> => {
+    await connectFolder(s, folder);
+    return (await resolveConsent(s, folder))!;
+  };
+  const fileBytes = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, 'utf-8') : undefined);
+  const bothFiles = (): Array<string | undefined> => [fileBytes(consentStorePath()), fileBytes(projectConsentPath())];
+
+  it('with no answer, holds for the own project inside the folder and without one, and is revoked outside it or once removed', async () => {
+    const ref = await freeze(own, work);
+    expect(await consentStatus(ref, proxy, work)).toBe('holds');
+    expect(await consentStatus(ref, proxy, join(work, 'sub', 'deep'))).toBe('holds');
+    expect(await consentStatus(ref, proxy)).toBe('holds');
+    expect(await consentStatus(ref, proxy, elsewhere())).toBe('revoked');
+    expect(await disconnectFolder(owner, work)).toBe(1);
+    expect(await consentStatus(ref, proxy, work)).toBe('revoked');
+    expect(await consentStatus(ref, proxy)).toBe('revoked');
+  });
+
+  it('under a yes, holds whatever project the entry names and in any folder, until the entry is removed or a no is stored', async () => {
+    const side = join(home, 'side');
+    mkdirSync(side);
+    const ownRef = await freeze(own, work);
+    const otherRef = await freeze(other, side);
+    await writeAnswer(own, 'yes');
+    for (const s of [proxy, own]) {
+      for (const ref of [ownRef, otherRef]) {
+        for (const cwd of anyFolder()) expect(await consentStatus(ref, s, cwd)).toBe('holds');
+      }
+    }
+    expect(await disconnectFolder(owner, work)).toBe(1);
+    expect(await consentStatus(ownRef, proxy, work)).toBe('revoked');
+    expect(await consentStatus(otherRef, proxy, work)).toBe('holds');
+    await writeAnswer(own, 'no');
+    expect(await consentStatus(otherRef, proxy, side)).toBe('revoked');
+    expect(await consentStatus(otherRef, own, side)).toBe('revoked');
+  });
+
+  it("with no answer, another project's folder reference holds beside an all-folders entry, and without it waits for the answer", async () => {
+    const ref = await freeze(other, work);
+    await connectAllFolders(owner);
+    for (const cwd of anyFolder()) expect(await consentStatus(ref, proxy, cwd)).toBe('holds');
+    expect(await disconnectAllFolders(owner)).toBe(1);
+    for (const cwd of anyFolder()) expect(await consentStatus(ref, proxy, cwd)).toBe('unknown');
+    expect(await consentStatus(ref, own, work)).toBe('unknown');
+    await writeAnswer(own, 'yes');
+    for (const cwd of anyFolder()) expect(await consentStatus(ref, proxy, cwd)).toBe('holds');
+    await writeAnswer(own, 'no');
+    for (const cwd of anyFolder()) expect(await consentStatus(ref, proxy, cwd)).toBe('revoked');
+  });
+
+  it("with no answer, another project's folder reference is revoked once its entry is removed", async () => {
+    const ref = await freeze(other, work);
+    expect(await consentStatus(ref, proxy, work)).toBe('unknown');
+    expect(await disconnectFolder(owner, work)).toBe(1);
+    expect(await consentStatus(ref, proxy, work)).toBe('revoked');
+  });
+
+  it('a session opened under a folder consent keeps it, while a new session of the chosen project gets none', async () => {
+    const ref = await freeze(own, work);
+    // A resumed session re-checks the reference its record kept; only a new session is looked up.
+    expect(await lookupConsent(proxy, work)).toEqual({ kind: 'none' });
+    expect(await consentStatus(ref, proxy, work)).toBe('holds');
+    await writeAnswer(own, 'yes');
+    for (const cwd of anyFolder()) expect(await consentStatus(ref, proxy, cwd)).toBe('holds');
+  });
+
+  it('an unreadable store is unknown, with and without a yes, and no read changes either file', async () => {
+    const ref = await freeze(own, work);
+    writeFileSync(consentStorePath(), 'garbage');
+    expect(await consentStatus(ref, proxy, work)).toBe('unknown');
+    await writeAnswer(own, 'yes');
+    const before = bothFiles();
+    expect(await consentStatus(ref, proxy, work)).toBe('unknown');
+    expect(await consentStatus(ref, proxy)).toBe('unknown');
+    expect(await lookupConsent(proxy, work)).toMatchObject({ kind: 'found' });
+    expect(bothFiles()).toEqual(before);
+  });
+
+  it("an all-folders entry that cannot cover the project leaves another project's folder reference waiting", async () => {
+    const ref = await freeze(other, work);
+    await connectAllFolders(owner);
+    const notLatin1 = { ...proxy, project: 'Проект' };
+    for (const cwd of anyFolder()) expect(await consentStatus(ref, notLatin1, cwd)).toBe('unknown');
+  });
+
+  it('under a yes, a folder entry of another owner or another environment is revoked', async () => {
+    const strangerRef = await freeze({ ...own, owner_hash: ownerHash('other@example.com') }, work);
+    const foreignRef = await freeze({ ...own, api_identity: apiIdentity('https://other.example.com/api') }, work);
+    await writeAnswer(own, 'yes');
+    for (const s of [proxy, own]) {
+      expect(await consentStatus(strangerRef, s, work)).toBe('revoked');
+      expect(await consentStatus(foreignRef, s, work)).toBe('revoked');
+    }
+  });
+
+  it('a deleted store revokes a frozen folder reference, with and without a yes', async () => {
+    const ref = await freeze(own, work);
+    rmSync(consentStorePath());
+    expect(await consentStatus(ref, proxy, work)).toBe('revoked');
+    await writeAnswer(own, 'yes');
+    expect(await consentStatus(ref, proxy, work)).toBe('revoked');
   });
 });
