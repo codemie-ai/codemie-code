@@ -142,7 +142,7 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
       expect((await call()).routing).toEqual(UNPROVEN);
     });
 
-    describe('EPMCDME-19005: a managed --jwt-token launch whose config file names no auth method', () => {
+    describe('a managed --jwt-token launch whose config file names no auth method', () => {
       const PROXY = 'http://127.0.0.1:52620';
       const saved: Record<string, string | undefined> = {};
       const keys = ['CODEMIE_AUTH_METHOD', 'CODEMIE_BASE_URL', 'CODEMIE_TARGET_API_URL'];

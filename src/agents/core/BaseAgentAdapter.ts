@@ -1430,11 +1430,12 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       env.CODEMIE_BASE_URL = url;
       env.CODEMIE_API_KEY = 'proxy-handled';
 
-      // The single place a launch learns its session proxy's analytics intake (SSO launches, and JWT launches whose token names an email): the hook path and
-      // the agent-specific launchers read these, and add nothing but their own variables afterwards.
+      // The single place a launch learns its session proxy's analytics intake (SSO launches, and JWT launches whose
+      // token names an owner): the hook path and the agent-specific launchers read these, and add nothing but their own
+      // variables afterwards.
       if (config.analyticsKey && config.analyticsDestination) {
-        // An off marker inherited from the parent shell (a JWT launch whose token names no email or username) would win over this
-        // launch's own intake.
+        // An off marker inherited from the parent shell (a JWT launch whose token names no email or username) would
+        // win over this launch's own intake.
         delete env.CODEMIE_SESSION_ANALYTICS_OFF;
         env.CODEMIE_SESSION_ANALYTICS_URL = url;
         env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
@@ -1444,7 +1445,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         env.CODEMIE_SESSION_ANALYTICS_ENV_URL = config.analyticsDestination.environmentUrl;
       } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
         // A JWT launch with no owner to report analytics as (its token names no email or username, or the token is only
-        // in the credential store, which buildProxyConfig does not read): the marker stops every hook of this launch (the connector's included) from sending, and the user is told once. Session sync is untouched.
+        // in the credential store, which buildProxyConfig does not read): the marker stops every hook of this launch
+        // (the connector's included) from sending, and the user is told once. Session sync is untouched.
         env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
         // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
         // (the ACP variants, whose streams are the protocol's).

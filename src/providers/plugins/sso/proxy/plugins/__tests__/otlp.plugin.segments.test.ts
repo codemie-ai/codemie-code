@@ -89,7 +89,7 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
     expect(readStateMock).not.toHaveBeenCalled();
   });
 
-  it('EPMCDME-19005: a JWT session proxy forwards its segment with the launch token, never a stored sync login', async () => {
+  it('a JWT session proxy forwards its segment with the launch token, never a stored sync login', async () => {
     await seed('s-own', DEST);
     const { OtlpPlugin } = await import('../otlp.plugin.js');
     const { explicitJwtAuth } = await import('@/providers/plugins/sso/auth/index.js');

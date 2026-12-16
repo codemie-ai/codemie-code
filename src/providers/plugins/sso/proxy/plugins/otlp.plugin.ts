@@ -368,8 +368,8 @@ export class OtlpPlugin implements ProxyPlugin {
 
   createInterceptor(context: PluginContext): ProxyInterceptor {
     // A JWT launch's session proxy reports as its own token's owner (its destination's), so it forwards analytics with
-    // that token, never with a stored sync login of whatever account is signed in (EPMCDME-19005). Session sync keeps
-    // its own credential.
+    // that token, never with a stored sync login of whatever account is signed in. Session sync keeps its own
+    // credential.
     const jwtSessionProxy = context.config?.authMethod === 'jwt' && Boolean(context.config?.analyticsDestination);
     return new OtlpInterceptor(
       jwtSessionProxy

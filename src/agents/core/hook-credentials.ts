@@ -102,8 +102,8 @@ function launchAuthIsJwt(): boolean {
 /**
  * The login of a JWT launch's session-proxy destination: the launch's own token on the destination's environment, the
  * same credential the session proxy forwards with (so the stamp's fingerprint is the forwarder's). Taken only when the
- * token's email claim is the destination's owner (EPMCDME-19005); otherwise no login is named and the session is held
- * for its owner, as for a stored login of another account.
+ * token's email claim is the destination's owner; otherwise no login is named and the session is held for its owner,
+ * as for a stored login of another account.
  */
 function launchJwtOfDestination(destination: AnalyticsDestination): SSOAuth | null {
   const token = process.env.CODEMIE_JWT_TOKEN?.trim();

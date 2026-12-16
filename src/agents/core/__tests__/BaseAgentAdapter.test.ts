@@ -634,7 +634,7 @@ describe('BaseAgentAdapter', () => {
         .map((part) => Buffer.from(part).toString('base64url'))
         .join('.') + '.sig';
 
-    it('EPMCDME-19005: a JWT launch whose token names an email reports to its own session proxy as that email', async () => {
+    it('a JWT launch whose token names an email reports to its own session proxy as that email', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
       mockStoredCredentials.mockClear();
@@ -672,7 +672,7 @@ describe('BaseAgentAdapter', () => {
       err.mockRestore();
     });
 
-    it('EPMCDME-19005: a JWT launch takes its environment from the token\'s API base, not CODEMIE_SYNC_API_URL', async () => {
+    it('a JWT launch takes its environment from the token\'s API base, not CODEMIE_SYNC_API_URL', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
       const adapter = new TestAdapter(proxyCapableMetadata);
@@ -694,7 +694,7 @@ describe('BaseAgentAdapter', () => {
       expect(config.syncApiUrl).toBe('https://other.example.com/api');
     });
 
-    it('EPMCDME-19005: a JWT launch whose token names no email still reports nothing and prints the notice', async () => {
+    it('a JWT launch whose token names no email still reports nothing and prints the notice', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
       const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);

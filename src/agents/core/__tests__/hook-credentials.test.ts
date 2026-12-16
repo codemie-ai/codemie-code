@@ -215,7 +215,7 @@ describe('resolveHookCredentials', () => {
     });
   });
 
-  describe('EPMCDME-19005: inside a JWT launch a session-proxy destination names the launch token', () => {
+  describe('inside a JWT launch a session-proxy destination names the launch token', () => {
     const environmentUrl = 'https://codemie.example.com/code-assistant-api';
     const destination = { project: 'proj-a', environmentUrl, owner: 'service-account@example.com', source: 'session-proxy' as const };
     const jwtWithClaims = (claims: Record<string, unknown>): string =>
