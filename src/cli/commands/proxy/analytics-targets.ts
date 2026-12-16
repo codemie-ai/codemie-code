@@ -129,6 +129,16 @@ export function errorMessage(error: unknown): string {
   return error instanceof ConfigurationError ? error.message : error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * The sentence a command prints where it needs a project destination and the machine's destination is the local
+ * folder; none under a CodeMie project. The collection's resolver is loaded on demand: a static import would load the
+ * daemon's cold start with every command module that imports this one.
+ */
+export async function localFolderSentence(): Promise<string | undefined> {
+  const { backgroundCollection } = await import('@/cli/commands/shared/analytics-collection/resolve.js');
+  return (await backgroundCollection()).noProjectDestination;
+}
+
 export async function withErrorHandling(action: () => Promise<void>): Promise<void> {
   try {
     await action();

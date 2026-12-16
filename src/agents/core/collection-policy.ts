@@ -21,6 +21,11 @@ export class BackendPolicy implements CollectionPolicy {
   scopeCorruptReason(): string {
     return 'connector scope configuration is corrupt; repair it and reconnect';
   }
+
+  /** An enforced event whose batch the intake did not take is blocked: the backend's events are never lost silently. */
+  onBatchNotTaken(): 'block' | 'pass' {
+    return 'block';
+  }
 }
 
 /**

@@ -33,6 +33,7 @@ CodeMie CLI is the all-in-one AI coding assistant for developers.
 - 🧩 **CodeMie Assistants in Claude** - Connect your available CodeMie assistants as Claude subagents or skills.
 - 🛠️ **CodeMie Platform Skills** - Install CodeMie platform skills directly as Claude Code slash commands with auto-sync.
 - 📊 **Usage Analytics** - Track and analyze AI usage across all agents with detailed insights.
+- 🔒 **Analytics Privacy** - Opt in (`codemie setup`) to send commands and ticket numbers instead of prompt text, file paths and branch names. See [Proxy and analytics](docs/PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
 - 🔧 **CI/CD Workflows** - Automated code review, fixes, and feature implementation.
 
 Perfect for developers seeking a powerful alternative to GitHub Copilot or Cursor.
@@ -420,6 +421,8 @@ A profile binds an agent to a provider. Run `codemie setup` to create one, or `c
 
 See [Authentication](docs/AUTHENTICATION.md) and [Configuration](docs/CONFIGURATION.md) for setup details.
 
+Claude Code Remote Control works only with the Anthropic Subscription provider, see [Remote Control and /mobile](docs/AGENTS.md#remote-control-and-mobile).
+
 ### CodeMie Assistants as Claude Skills or Subagents
 
 CodeMie can connect assistants available in your CodeMie account directly into Claude Code. Register them as Claude subagents and call them with `@slug`, or register them as Claude skills and invoke them with `/slug`.
@@ -739,7 +742,7 @@ codemie proxy analytics status
 codemie proxy doctor
 ```
 
-`codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)).
+`codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)). A team with no CodeMie backend gathers the same sessions with no login into a local folder and has the daily `codemie analytics sync` job deliver them as OTLP files ([docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#the-local-folder)).
 
 `disconnect` uninstalls the hooks and allowlist entirely; `analytics disable`/`exclude` turn collection off while keeping the hooks installed, so `analytics enable`/`include` turns it back on instantly.
 

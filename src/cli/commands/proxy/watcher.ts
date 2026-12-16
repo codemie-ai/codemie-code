@@ -12,6 +12,7 @@
  */
 import { logger } from '../../../utils/logger.js';
 import { checkProxyHealth, ProxyHealthResult } from './health-check.js';
+import { GIVE_UP_PREFIX } from './health-reasons.js';
 
 export interface WatcherCallbacks {
   /** Tear down the current proxy and re-listen on the same pinned port. */
@@ -35,6 +36,8 @@ export interface WatcherOptions {
   gatewayKey: string;
   intervalMs?: number;        // default 30000
   maxRestartAttempts?: number; // default 3
+  /** False: the check is liveness alone (`/health`), for a daemon with no upstream. Default true. */
+  deep?: boolean;
 }
 
 export class ProxyWatcher {
@@ -93,7 +96,7 @@ export class ProxyWatcher {
       const result = await checkProxyHealth({
         port: this.opts.port,
         gatewayKey: this.opts.gatewayKey,
-        deep: true,
+        deep: this.opts.deep ?? true,
       });
 
       if (result.healthy) {
@@ -126,7 +129,7 @@ export class ProxyWatcher {
       if (this.restartAttempts >= this.maxRestartAttempts) {
         this.restartsExhausted = true;
         await this.callbacks.onGiveUp(
-          `Proxy did not recover after ${this.maxRestartAttempts} restart attempts. ` +
+          `${GIVE_UP_PREFIX} ${this.maxRestartAttempts} restart attempts. ` +
           `Last reason: ${result.reason ?? 'unknown'}`
         );
         return;

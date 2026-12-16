@@ -47,6 +47,12 @@ export interface ProxyConfig {
   analyticsKey?: string;
   /** Where a session proxy's analytics go: stamped on a session that has none recorded yet. No credentials. */
   analyticsDestination?: SessionAnalyticsDestination;
+  /**
+   * The local daemon's intake rule, asked once per hooks batch and per OTLP export: true when the team lead's
+   * `--include-external` admits this platform and the sync settings load; a batch it answers false for is accepted and
+   * not written.
+   */
+  localAnalyticsAdmits?: () => Promise<boolean>;
   telemetryPollIntervalMs?: number;
   telemetryInactivityTimeoutMs?: number;
   /** Shared Desktop attribution resolver; its presence enables Desktop repository lookup. */
