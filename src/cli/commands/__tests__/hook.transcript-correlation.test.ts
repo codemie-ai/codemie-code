@@ -12,13 +12,6 @@ import { logger } from '../../../utils/logger.js';
 import type { BaseHookEvent } from '../../../agents/core/types.js';
 import type { HookProcessingConfig } from '../hook.js';
 
-const mockWait = vi.fn();
-
-vi.mock('@/agents/core/session/no-transcript-correlation.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/agents/core/session/no-transcript-correlation.js')>();
-  return { ...actual, waitForTranscript: (...args: unknown[]) => mockWait(...args) };
-});
-
 vi.mock('../../../providers/plugins/sso/index.js', () => ({
   MetricsSender: vi.fn(function (this: Record<string, unknown>) {
     this.sendSessionStart = vi.fn().mockResolvedValue(undefined);
@@ -71,7 +64,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
   beforeEach(() => {
     mkdirSync(TMP, { recursive: true });
     mkdirSync(getCodemiePath('sessions'), { recursive: true });
-    mockWait.mockReset();
   });
 
   afterEach(() => {
@@ -84,7 +76,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
     const transcriptPath = join(TMP, 'claude-present.jsonl');
     writeFileSync(transcriptPath, '{"type":"user"}\n');
     cleanup(sessionId, transcriptPath);
-    mockWait.mockResolvedValue(true);
 
     const { processEvent } = await import('../hook.js');
     await processEvent(startEvent('claude-present', transcriptPath), { ...baseConfig, sessionId });
@@ -92,8 +83,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
     const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
     expect(saved.correlation.status).toBe('matched');
     expect(saved.correlation.agentSessionFile).toBe(transcriptPath);
-    expect(mockWait).toHaveBeenCalledTimes(1);
-    expect(mockWait.mock.calls[0][0]).toBe(transcriptPath);
     expect(markerFiles(transcriptPath)).toHaveLength(1);
     cleanup(sessionId, transcriptPath);
   });
@@ -102,7 +91,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
     const sessionId = 'test-corr-missing';
     const transcriptPath = join(TMP, 'claude-missing.jsonl');
     cleanup(sessionId, transcriptPath);
-    mockWait.mockResolvedValue(false);
     const warn = vi.spyOn(logger, 'warn');
     const info = vi.spyOn(logger, 'info');
 
@@ -119,7 +107,7 @@ describe('hook.ts SessionStart transcript correlation', () => {
     cleanup(sessionId, transcriptPath);
   });
 
-  it('does not wait or change correlation for a non-claude agent with a missing file', async () => {
+  it('does not change correlation for a non-claude agent with a missing file', async () => {
     const sessionId = 'test-corr-codex';
     const transcriptPath = join(TMP, 'codex-missing.jsonl');
     cleanup(sessionId, transcriptPath);
@@ -129,7 +117,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
 
     const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
     expect(saved.correlation.status).toBe('matched');
-    expect(mockWait).not.toHaveBeenCalled();
     cleanup(sessionId, transcriptPath);
   });
 
@@ -150,7 +137,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
         correlation: { status: 'pending', agentSessionId: 'claude-reentry', retryCount: 0 },
       })
     );
-    mockWait.mockResolvedValue(false);
 
     const { processEvent } = await import('../hook.js');
     await processEvent(startEvent('claude-reentry', transcriptPath, 'compact'), { ...baseConfig, sessionId });
@@ -162,7 +148,7 @@ describe('hook.ts SessionStart transcript correlation', () => {
     cleanup(sessionId, transcriptPath);
   });
 
-  it('skips the wait on re-entry of a record already matched to a transcript file', async () => {
+  it('keeps the correlation on re-entry of a record already matched to a transcript file', async () => {
     const sessionId = 'test-corr-matched';
     const transcriptPath = join(TMP, 'claude-matched.jsonl');
     cleanup(sessionId, transcriptPath);
@@ -184,41 +170,8 @@ describe('hook.ts SessionStart transcript correlation', () => {
     await processEvent(startEvent('claude-matched', transcriptPath, 'compact'), { ...baseConfig, sessionId });
 
     const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
-    expect(mockWait).not.toHaveBeenCalled();
     expect(saved.correlation.status).toBe('matched');
     expect(saved.correlation.agentSessionFile).toBe(transcriptPath);
-    cleanup(sessionId, transcriptPath);
-  });
-
-  it('waits for the transcript before taking the reconcile lock of a new generation', async () => {
-    const sessionId = 'test-corr-lock-order';
-    const transcriptPath = join(TMP, 'claude-lock-order.jsonl');
-    cleanup(sessionId, transcriptPath);
-    writeFileSync(
-      getSessionPath(sessionId),
-      JSON.stringify({
-        sessionId,
-        agentName: 'claude',
-        provider: 'ai-run-sso',
-        startTime: Date.now() - 1000,
-        workingDirectory: process.cwd(),
-        status: 'active',
-        activeDurationMs: 5,
-        correlation: { status: 'matched', agentSessionId: 'claude-old-generation', retryCount: 0 },
-      })
-    );
-    const { reconcileLockPath } = await import('../../../agents/core/session/stale-session-reconciliation.js');
-    let lockHeldDuringWait: boolean | undefined;
-    mockWait.mockImplementation(async () => {
-      lockHeldDuringWait = existsSync(reconcileLockPath(sessionId));
-      return false;
-    });
-
-    const { processEvent } = await import('../hook.js');
-    await processEvent(startEvent('claude-new-generation', transcriptPath, 'clear'), { ...baseConfig, sessionId });
-
-    expect(mockWait).toHaveBeenCalledTimes(1);
-    expect(lockHeldDuringWait).toBe(false);
     cleanup(sessionId, transcriptPath);
   });
 
@@ -255,7 +208,6 @@ describe('hook.ts SessionStart transcript correlation', () => {
       const sessionId = 'test-corr-stop-later';
       const transcriptPath = join(TMP, 'claude-stop-later.jsonl');
       cleanup(sessionId, transcriptPath);
-      mockWait.mockResolvedValue(false);
 
       const { processEvent } = await import('../hook.js');
       await processEvent(startEvent('claude-stop-later', transcriptPath), { ...baseConfig, sessionId });

@@ -30,8 +30,9 @@ import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, mo
 import { ensureOwnGeneration, generationStartEvent, isOtherGeneration } from './hook/own-generation.js';
 import { getSessionPath } from '@/agents/core/session/session-config.js';
 import { existsSync } from 'fs';
-import { isCompletedRecord, loadSessionRecord, recordLocatedTranscript, recordPendingTranscript, recordStartMetricSessionId } from './hook/session-record-updates.js';
+import { claudeTranscriptPresent, isCompletedRecord, loadSessionRecord, recordLocatedTranscript, recordPendingTranscript, recordStartMetricSessionId } from './hook/session-record-updates.js';
 import { isSharedTranscriptStore } from '@/agents/core/session/session-origin-audit.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 
 /**
  * Hook event handlers for agent lifecycle events
@@ -905,18 +906,16 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
 }
 
 /**
- * Claude announces a transcript_path it may not have flushed yet: wait briefly, and never mark the
- * record matched from a path that is not on disk (the SessionEnd back-fill matches it later).
- * Other agents and shared transcript stores are ready by definition.
+ * Claude announces a transcript_path before it writes the file (it does so at the end of the first turn), so a fresh
+ * start finds none. One check, no wait: a missing file leaves the record pending, and the next prompt, Stop or
+ * SessionEnd matches it once the file exists. Other agents and shared transcript stores are ready by definition.
  */
-async function awaitClaudeTranscript(event: SessionStartEvent, agentName: string | undefined): Promise<boolean> {
+function checkClaudeTranscriptReady(event: SessionStartEvent, agentName: string | undefined): boolean {
   if (agentName !== 'claude' || !event.transcript_path || isSharedTranscriptStore(event.transcript_path)) return true;
-  const { waitForTranscript } = await import('../../agents/core/session/no-transcript-correlation.js');
-  const ready = await waitForTranscript(event.transcript_path);
+  const ready = claudeTranscriptPresent(event.transcript_path);
   if (!ready) {
-    const { sanitizeLogArgs } = await import('../../utils/security.js');
     logger.info(...(sanitizeLogArgs(
-      `[hook:SessionStart] Transcript ${event.transcript_path} is not written yet; correlation stays pending until SessionEnd`
+      `[hook:SessionStart] Transcript ${event.transcript_path} is not written yet; correlation stays pending until a later hook matches it`
     ) as [string]));
   }
   return ready;
@@ -1009,10 +1008,10 @@ async function createSessionRecord(
     // closed and moved aside first.
     const existing = await sessionStore.loadSession(sessionId);
 
-    // A record already matched to a transcript file keeps that correlation: no wait on re-entry.
+    // A record already matched to a transcript file keeps that correlation on re-entry.
     const alreadyMatched = existing?.status === 'active' && existing.endTime === undefined
       && existing.correlation?.status === 'matched' && !!existing.correlation.agentSessionFile;
-    const transcriptReady = knownTranscriptReady ?? (alreadyMatched || await awaitClaudeTranscript(event, agentName));
+    const transcriptReady = knownTranscriptReady ?? (alreadyMatched || checkClaudeTranscriptReady(event, agentName));
 
     if (existing && existing.status === 'active' && existing.endTime === undefined) {
       const {
@@ -1184,8 +1183,7 @@ export async function createSessionRecordOverUnclosed(
       await createSessionRecord(event, sessionId, config);
       return;
     }
-    // Wait for the announced transcript before taking the lock, not while holding it.
-    const transcriptReady = await awaitClaudeTranscript(event, getConfigValue('CODEMIE_AGENT', config));
+    const transcriptReady = checkClaudeTranscriptReady(event, getConfigValue('CODEMIE_AGENT', config));
     const lock = await waitReconcileLock(sessionId, options, lockDeadlineMs);
     if (!lock) {
       logger.warn(`[hook:SessionStart] ${event.source}: ${reconcileLockPath(sessionId)} is still held; the previous generation (${record.status}) of ${sessionId} left in place, the fresh record is not written`);

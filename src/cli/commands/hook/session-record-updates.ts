@@ -40,7 +40,7 @@ export async function isCompletedRecord(sessionId: string, hookName: string): Pr
 }
 
 /** Whether the transcript is there. Returns false only when the file is confirmed missing. */
-function claudeTranscriptPresent(transcriptPath: string): boolean {
+export function claudeTranscriptPresent(transcriptPath: string): boolean {
   try {
     return transcriptExists(transcriptPath);
   } catch {
