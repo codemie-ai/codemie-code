@@ -5,8 +5,35 @@
  * where one is absent a command runs its own code for a machine with a CodeMie backend.
  */
 import type { CollectionPolicy } from '@/agents/core/types.js';
+import type { TargetId } from '../../analytics/sync/run-sync.js';
 import type { Scheduler } from '../../analytics/sync/scheduler/index.js';
 import type { AnalyticsDestination, AnalyticsIntake } from './destination.js';
+
+/** Where one session of the local folder stands: moved or not, and delivered to every configured target or not. */
+export type LocalSessionState = 'not_moved' | 'move_unfinished' | 'moved_delivered' | 'moved_not_delivered';
+
+/**
+ * One session of the local folder: when it was moved (`null` when no folder file has a time), and per configured target
+ * when it was delivered (`null`: not yet).
+ */
+export interface LocalSessionLine {
+  id: string;
+  move: string | null;
+  deliveries: Array<{ target: TargetId; at: string | null }>;
+  state: LocalSessionState;
+}
+
+/**
+ * The sessions of the local folder in the lookback of `lookbackDays`, newest first, uncapped; `unread` when the
+ * settings, a target's marker, the folder or the spool could not be read, so the lines are not all there is, and
+ * `unreadMessage` the error message of the first part that could not be read (null when all were read).
+ */
+export interface LocalSessions {
+  lines: LocalSessionLine[];
+  lookbackDays: number;
+  unread: boolean;
+  unreadMessage: string | null;
+}
 
 /** What `proxy start` / `proxy restart` run in place of a profile's daemon. */
 export interface CollectionDaemon {
@@ -36,6 +63,8 @@ export interface CollectionDoctorSection {
 }
 
 export interface AnalyticsCollection {
+  /** Which collection this is: the machine's background destination, whatever the launch says. */
+  kind: 'backend' | 'local';
   /** The policy the hook adapters collect under. */
   hookPolicy(): CollectionPolicy;
   /**
@@ -61,8 +90,8 @@ export interface AnalyticsCollection {
   noProjectDestination?: string;
   /** What `proxy status`, `proxy doctor`, `proxy analytics status` and `codemie doctor` print for the destination. */
   doctorSections?(): Promise<CollectionDoctorSection[]>;
-  /** The per-session lines those commands print. */
-  sessionLines?(): Promise<string[]>;
+  /** The sessions those commands count or list. */
+  sessionLines?(): Promise<LocalSessions>;
   /**
    * The clients' entries and the record, around `sync uninstall`'s own removal (`removeInstall`); answers whether it
    * took anything away.

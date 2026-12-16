@@ -213,28 +213,30 @@ export class MetricsDataLoader {
   /**
    * Load all sessions with optional filtering. A session record whose content is broken is left out and named in
    * the answer's `leftOut`; one whose file could not be opened, or whose build throws, is left out and not named.
+   * A sessions folder that does not exist answers no sessions; one that cannot be listed for any other reason throws.
    */
   loadSessions(filter?: AnalyticsFilter): RawSessionData[] & { leftOut?: LeftOutRecord[] } {
     const sessions: RawSessionData[] & { leftOut?: LeftOutRecord[] } = [];
     const leftOut: LeftOutRecord[] = [];
 
+    let files: string[];
     try {
-      const files = readdirSync(this.sessionsDir);
+      files = readdirSync(this.sessionsDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
 
-      // Find all .json files (session metadata). Ownership sidecars (`<id>-codemie-marker.json`)
-      // live in the same directory but carry no session fields, so they are not sessions.
-      const sessionFiles = files.filter(
-        f => f.endsWith('.json') && !f.includes('_metrics') && !f.endsWith(MARKER_FILE_SUFFIX)
-      );
-      const seenSessionIds = new Set<string>();
+    // Find all .json files (session metadata). Ownership sidecars (`<id>-codemie-marker.json`)
+    // live in the same directory but carry no session fields, so they are not sessions.
+    const sessionFiles = files.filter(
+      f => f.endsWith('.json') && !f.includes('_metrics') && !f.endsWith(MARKER_FILE_SUFFIX)
+    );
+    const seenSessionIds = new Set<string>();
 
-      for (const sessionFile of sessionFiles) {
-        const sessionData = this.sessionOfFile(sessionFile, filter, seenSessionIds, leftOut);
-        if (sessionData) sessions.push(sessionData);
-      }
-    } catch {
-      // Sessions directory doesn't exist or can't be read
-      return [];
+    for (const sessionFile of sessionFiles) {
+      const sessionData = this.sessionOfFile(sessionFile, filter, seenSessionIds, leftOut);
+      if (sessionData) sessions.push(sessionData);
     }
 
     if (leftOut.length > 0) sessions.leftOut = leftOut;

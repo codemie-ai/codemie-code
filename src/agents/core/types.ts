@@ -323,6 +323,12 @@ export interface AgentMetadata {
    */
   ownedSubcommands?: string[];
 
+  /**
+   * The agent's own subcommands that run a task with nobody to answer (codex `exec`, opencode `run`). A launch with
+   * one counts as unattended, as `--task` does, so `codemie msgraph` refuses `--yes` writes in it.
+   */
+  batchSubcommands?: readonly string[];
+
   // === Runtime Behavior ===
   /** Declarative mapping for multiple CLI flags */
   flagMappings?: FlagMappings;
@@ -796,6 +802,12 @@ export interface CollectionPolicy {
    * the event's project is resolved as for any hook.
    */
   eventProject?(): string;
+  /**
+   * What an enforced event does when the analytics intake did not take its batch: `'block'` stops the prompt or the
+   * tool call, `'pass'` lets it go on with the event dropped. The mode's answer, chosen at the hook's entry with the
+   * policy. Absent means `'block'`.
+   */
+  onBatchNotTaken?(): 'block' | 'pass';
 }
 
 export interface OtlpAdapterDeps {

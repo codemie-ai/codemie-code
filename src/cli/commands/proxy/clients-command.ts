@@ -68,8 +68,8 @@ async function readAnalyticsClientInfo(): Promise<Map<string, AnalyticsClientInf
     const commands = daemon === null || Boolean(daemon.version);
     const rows = await collectAnalyticsClients(daemon);
     return new Map(rows.map((row) => {
-      // The extension's analytics ride on hooks, apart from the route this table row is about; others judge the row's own state.
-      const extension = row.client === 'vscode-claude-code';
+      // The extension's analytics ride on hooks, apart from the route this table row is about (each edition's row is judged on its own route); others judge the row's own state.
+      const extension = row.client.startsWith('vscode-claude-code');
       return [
         ANALYTICS_CLIENT_TARGET_IDS[row.client],
         {

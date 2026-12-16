@@ -272,6 +272,7 @@ describe('CoworkEventProducer.run', () => {
     const lines = spooled();
     expect(lines.map((spoolLine) => spoolLine.event['type'])).toEqual(FIRST_PROCESSING_TYPES);
     expect(new Set(lines.map((spoolLine) => spoolLine.agentName))).toEqual(new Set(['claude-code-otlp']));
+    expect(lines.every((spoolLine) => (JSON.parse(spoolLine.raw) as { otel?: unknown }).otel === false)).toBe(true);
     for (const { event } of lines) {
       expect(event).toMatchObject({
         platform: 'claude-code', entrypoint: 'local-agent', session_id: CLI, codemie_project_name: 'synthetic-project', schema_version: 2,
@@ -750,6 +751,30 @@ describe('CoworkEventProducer.run', () => {
     const prompt = spooled().find((spoolLine) => spoolLine.event['event_id'] === `agent.prompt.submit:${CLI}:00000000-0000-4000-8000-0000000000a1`);
     expect(prompt?.event['prompt_body']).toBe('Use [REDACTED] for the synthetic notes');
     expect(readFileSync(spoolPath(), 'utf-8')).not.toContain(secret);
+  });
+
+  it('binds the session reduction to the spool status when the global flag is on (CR-007)', async () => {
+    const configPath = join(codemieHome, 'codemie-cli.config.json');
+    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as Record<string, unknown>;
+    writeFileSync(configPath, JSON.stringify({ ...config, analytics: { promptReduction: true } }));
+
+    await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+    expect(events().every((event) => event['analytics_reduction'] === true)).toBe(true);
+    expect((JSON.parse(readFileSync(spoolPath(CLI, '.status'), 'utf-8')) as { reduction?: boolean }).reduction).toBe(true);
+  });
+
+  it('reduces a session whose own project has the flag in a config that holds only that flag, global off (CR-030, CR-032)', async () => {
+    const [session] = await discoverClaudeDesktopSessions(LAST_LINE_MS - DAY_MS);
+    const localConfig = join(session.workingDirectory, '.codemie', 'codemie-cli.config.json');
+    mkdirSync(dirname(localConfig), { recursive: true });
+    writeFileSync(localConfig, JSON.stringify({ analytics: { promptReduction: true } }));
+
+    await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+    expect(events().length).toBeGreaterThan(0);
+    expect(events().every((event) => event['analytics_reduction'] === true)).toBe(true);
+    expect((JSON.parse(readFileSync(spoolPath(CLI, '.status'), 'utf-8')) as { reduction?: boolean }).reduction).toBe(true);
   });
 
   it('skips a session whose metadata carries otelConfig, with one warning', async () => {

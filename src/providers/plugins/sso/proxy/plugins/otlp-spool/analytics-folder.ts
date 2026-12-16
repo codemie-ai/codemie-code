@@ -1,6 +1,7 @@
 /**
  * The move into the analytics folder: a session past its grace leaves the local spool for the analytics folder, its hook
- * events as OTLP hook records and its JSON telemetry as it came, every line carrying its line id — the folder file's
+ * events as OTLP hook records and its JSON telemetry as it came (reduced by the native keep-list when the session's hooks
+ * bound reduction on, as the forwarder sends it), every line carrying its line id — the folder file's
  * name and a hash of the spool line, the same at every move of that line. A move is written down first
  * (`<sessionId>.moving` in the folder), so a move cut at any step repeats to the same files. The folder is only
  * appended to.
@@ -22,13 +23,16 @@ import {
   folderFileName,
   type FolderStream,
 } from './analytics-folder-paths.js';
-import { isSessionExcluded } from './analytics-exclusion-mark.js';
+import { isSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 import { encodeHookRecord, addLineId, decodeHookRecord, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
 import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile, withSpoolRoot } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
-import { createStatus, readStatus, writeStatus } from './session-status.js';
-import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
+import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
+import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
+import { readHookReduction } from './spool-files.js';
+import { holdOrSettleReductionLocked } from './spool-io.js';
 import { deleteSession, isPastGrace } from './sweep.js';
+import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
 /** The spool streams a move copies, each into its folder stream; the `.bin` streams are not copied. */
 const MOVED_STREAMS = ['hooks', 'logsJson', 'metricsJson', 'tracesJson'] as const;
@@ -49,6 +53,8 @@ interface MoveMarker {
   upto: Record<MovedStream, number>;
   /** The time of an event whose own `timestamp` does not parse. */
   nowMs: number;
+  /** The session's hooks bound reduction on (EPMCDME-17748): its JSON telemetry is reduced as it is copied. */
+  reduced?: boolean;
 }
 
 let sweeping = false;
@@ -194,8 +200,15 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
     });
   });
   if ((await fileSize(folderPath(sessionId, 'hooks'))) === 0) return;
+  // A marker written before it carried the decision takes it from the session's status.
+  const reduced = marker.reduced ?? (await readStatus(sessionId))?.reduction === true;
   for (const stream of ['logsJson', 'metricsJson', 'tracesJson'] as const) {
-    await copyStream(sessionId, stream, marker, (line, lineId) => addLineId(line, lineId));
+    await copyStream(sessionId, stream, marker, (line, lineId) => {
+      if (!reduced) return addLineId(line, lineId);
+      // Fail closed, as the forwarder: a record that cannot be reduced is not copied.
+      const reducedLine = reduceOtlpJsonRecord(line);
+      return reducedLine === undefined ? null : addLineId(reducedLine, lineId);
+    });
   }
 }
 
@@ -212,6 +225,50 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
     await unlink(markerPath(sessionId));
     if (isSessionDrained(await readSpoolState(sessionId, status))) await deleteSession(sessionId);
   });
+}
+
+/**
+ * The reduction decision of a session about to be moved (EPMCDME-19108). `on` first, so a stamp wins over a later
+ * unstamped batch: the status's bound decision, a one-time scan of spool hooks left unscanned (persisted), or the
+ * stamp on a hook record already in the folder (native data that arrived after its hooks were moved, the spool status
+ * gone with them); the folder is read only when neither of the first two answered. A folder hooks file that cannot be
+ * read answers `unbound`, so the session waits in the spool for the next sweep. Then `off` when the hooks were scanned
+ * (in local mode, a project bind, or a settled hold) and no folder line failed to decode, or when the folder hooks
+ * decoded to records and no line failed to decode, or when the hold settled. Otherwise nothing has decided yet (a
+ * folder line that does not decode may have been the stamped one): the bounded hold answers `unbound` until it
+ * settles. Caller holds the session lock.
+ */
+async function folderReductionLocked(
+  sessionId: string,
+  status: SessionStatus,
+  spool: SpoolState,
+  now: number
+): Promise<'on' | 'off' | 'unbound'> {
+  if (status.reduction) return 'on';
+  const scanned = Boolean(status.reductionScanned || status.projectScanned || status.reductionSettled);
+  if (!scanned && spool.streams.hooks.size > 0) {
+    const reduced = await readHookReduction(sessionId);
+    if (reduced) status.reduction = true;
+    status.reductionScanned = true;
+    await writeStatus(sessionId, status);
+    if (reduced) return 'on';
+  }
+  const folder = await readFolderHookFile(sessionId);
+  if (folder === 'unreadable') {
+    // A read error is no evidence that the folder holds no stamp: never answer `off` on it.
+    logger.debug('[analytics-folder] move held: the folder hook records cannot be read', ...sanitizeLogArgs({ sessionId }));
+    return 'unbound';
+  }
+  if (folder.records.some((record) => record['analytics_reduction'] === true)) return 'on';
+  // A folder line that does not decode may have been the stamped one, so the scanned flags do not answer `off` over it;
+  // only a settled hold does, so a session is not held twice.
+  const undecided = folder.undecodable > 0 && !status.reductionSettled;
+  if (!undecided && (status.reductionScanned || status.projectScanned || status.reductionSettled)) return 'off';
+  if (folder.records.length > 0 && folder.undecodable === 0) return 'off';
+  // EPMCDME-19108: nothing decided yet (a folder hooks file with a line that does not decode, which may have been the
+  // stamped one). The session is held, bounded like the forwarder's unbound hold, and settled fail-closed past it,
+  // never copied unreduced meanwhile.
+  return holdOrSettleReductionLocked(sessionId, status, now);
 }
 
 /** A session found in the spool with no marker: dropped when excluded, else moved when past its grace. */
@@ -242,7 +299,13 @@ async function startMove(sessionId: string): Promise<void> {
       upto[stream] = spool.streams[stream].size;
       from[stream] = Math.min(status.cursors[stream], upto[stream]);
     }
-    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs };
+    const decision = await folderReductionLocked(sessionId, status, spool, Date.now());
+    if (decision === 'unbound') {
+      // EPMCDME-19108: no marker, the session stays in the spool until a hook decides or the hold settles.
+      logger.debug('[analytics-folder] move held: the reduction decision is unbound', ...sanitizeLogArgs({ sessionId }));
+      return null;
+    }
+    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: decision === 'on' };
     await writeJsonFileAtomic(markerPath(sessionId), written, { directoryMode: 0o700 });
     return written;
   });
@@ -343,20 +406,41 @@ export async function resolveMarkers(): Promise<void> {
 }
 
 /**
- * The `type`, `timestamp`, `event_id`, `is_final` and `ended_at` of each hook record in the session's hooks file of
- * the analytics folder (`event_id`, `is_final` and `ended_at` when the record holds them); a
+ * The `type`, `timestamp`, `event_id`, `is_final`, `ended_at` and `analytics_reduction` of each hook record in the
+ * session's hooks file of the analytics folder (each of the last four only when the record holds it); a
  * line that does not decode is skipped, a file that is missing or cannot be read answers none. Takes no session lock;
  * never throws.
  */
 export async function readFolderHookRecords(sessionId: string): Promise<Record<string, unknown>[]> {
+  const folder = await readFolderHookFile(sessionId);
+  return folder === 'unreadable' ? [] : folder.records;
+}
+
+/** The folder hook file's decoded records and count of non-empty lines that do not decode. */
+interface FolderHookFile {
+  records: Record<string, unknown>[];
+  undecodable: number;
+}
+
+/**
+ * The session's folder hooks file, decoded: a missing file holds no record, a file that exists but cannot be read
+ * answers `unreadable`. Takes no session lock; never throws.
+ */
+async function readFolderHookFile(sessionId: string): Promise<FolderHookFile | 'unreadable'> {
   let text: string;
   try {
     text = await readFile(folderPath(sessionId, 'hooks'), 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
-    }
-    return [];
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { records: [], undecodable: 0 };
+    logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+    return 'unreadable';
   }
-  return text.split('\n').flatMap((line) => decodeHookRecord(line) ?? []);
+  const folder: FolderHookFile = { records: [], undecodable: 0 };
+  for (const line of text.split('\n')) {
+    if (line.trim().length === 0) continue;
+    const record = decodeHookRecord(line);
+    if (record) folder.records.push(record);
+    else folder.undecodable += 1;
+  }
+  return folder;
 }
