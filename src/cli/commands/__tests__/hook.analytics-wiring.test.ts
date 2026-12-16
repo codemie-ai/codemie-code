@@ -3,8 +3,22 @@
  * the ensureOtlpProxy callback.
  * @group unit
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Readable } from 'node:stream';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// A CodeMie home of this file's own, set before any module reads it (the daemon state's path is fixed at import): the
+// hook command reads the machine's stored record and daemon state there, never the user's.
+const isolated = await vi.hoisted(async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-wiring-home-'));
+  const saved = process.env.CODEMIE_HOME;
+  process.env.CODEMIE_HOME = home;
+  return { home, saved };
+});
 
 vi.mock('../proxy/otlp-cold-start.js', () => ({ ensureOtlpProxy: vi.fn() }));
 
@@ -527,5 +541,76 @@ describe('hook command stored-credentials wiring', () => {
 
     expect(metricsSenderOptions).toHaveLength(0);
     expect(sendSessionEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe('a hook of the local folder posts to a local daemon alone', () => {
+  /** Every hooks batch the stand-in daemon received. */
+  const received: unknown[] = [];
+  let server: Server;
+  let url: string;
+  const state = (extra: Record<string, unknown>) =>
+    writeFileSync(join(isolated.home, 'proxy-daemon.json'), JSON.stringify({ pid: process.pid, port: 1, url, profile: '', gatewayKey: 'codemie-proxy', startedAt: 'x', ...extra }));
+
+  beforeEach(async () => {
+    received.length = 0;
+    server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk: Buffer) => (body += chunk.toString('utf-8')));
+      req.on('end', () => {
+        received.push(JSON.parse(body));
+        res.statusCode = 202;
+        res.end('{"accepted":true}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    writeFileSync(join(isolated.home, 'background-destination.json'), JSON.stringify({ version: 2, kind: 'local-folder', savedAt: 1 }));
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(join(isolated.home, 'background-destination.json'), { force: true });
+    rmSync(join(isolated.home, 'proxy-daemon.json'), { force: true });
+  });
+
+  afterAll(async () => {
+    await logger.close();
+    if (isolated.saved === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = isolated.saved;
+    rmSync(isolated.home, { recursive: true, force: true });
+  });
+
+  /** The sender the hook command hands the adapter, under the stored record of this home. */
+  async function sender() {
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+    Object.defineProperty(process, 'stdin', {
+      value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+      configurable: true,
+    });
+    onTestFinished(() => {
+      if (stdin) Object.defineProperty(process, 'stdin', stdin);
+      vi.restoreAllMocks();
+    });
+    const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+    await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
+    return (processOtlpEvent.mock.calls[0][1] as { forwardOtlpEventsToSpool: typeof forwardOtlpEventsToSpool }).forwardOtlpEventsToSpool;
+  }
+
+  it('a daemon state that is not a local daemon\'s → the batch is not posted and not accepted', async () => {
+    state({ targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso', profile: 'work' });
+    const send = await sender();
+
+    expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(false);
+    expect(received).toEqual([]);
+  });
+
+  it('a local daemon\'s state → the batch is posted to it and accepted', async () => {
+    state({ mode: 'local' });
+    const send = await sender();
+
+    expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(true);
+    expect(received).toEqual([{ agentName: 'claude-code-otlp', hookEvents: [{ type: 'agent.prompt.submit', session_id: 's1' }] }]);
   });
 });

@@ -470,6 +470,27 @@ describe('AIConfigCheck', () => {
     ]);
   });
 
+  it('no profile on a home whose record is the local folder: the info row, no error row', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'doctor-local-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      h.listProfilesMock.mockResolvedValue([]);
+
+      const result = await new AIConfigCheck().run();
+
+      expect(result.success).toBe(true);
+      expect(result.details).toEqual([{ status: 'info', message: 'No CLI profile: the analytics of this machine go to the local folder' }]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('passes with a fully configured non-SSO provider that requires auth', async () => {
     h.listProfilesMock.mockResolvedValue([{ name: 'default', active: true }]);
     h.getActiveProfileNameMock.mockResolvedValue('default');
@@ -745,6 +766,11 @@ describe('ProxyCheck', () => {
     h.composeMock.mockResolvedValue({ sections: [{ id: 'clients', status: 'warn', message: 'w', hint: 'h' }], nothingConnected: false });
     expect((await new ProxyCheck().run()).success).toBe(true);
     h.composeMock.mockResolvedValue({ sections: [{ id: 'auth', status: 'error', message: 'e' }], nothingConnected: false });
+    expect((await new ProxyCheck().run()).success).toBe(false);
+    h.composeMock.mockResolvedValue({
+      sections: [{ id: 'daemon', status: 'error', message: 'Proxy failed to start at 2026-12-11T10:00:00.000Z: [proxy-daemon] Invalid --port value: abc. Log: /l' }],
+      nothingConnected: false,
+    });
     expect((await new ProxyCheck().run()).success).toBe(false);
   });
 

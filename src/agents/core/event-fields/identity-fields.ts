@@ -45,17 +45,20 @@ export interface IdentityCandidateFields {
  * daemon will use (see `resolveHookCredentials`); without them identity falls through to
  * the git, codemie_cli and os tiers. Each of the three is resolved independently, so a failed
  * lookup yields that field's empty value only, never a dropped event and never a wider blank-out.
+ * A given `eventProject` is the project as it is: nothing is looked up and no pin is read or written.
  */
 export async function resolveIdentityFields(
   { cwd, sessionId, destination }: OtlpHookContext,
   record?: EvidenceRecord,
   policy: ProjectPolicy = {},
   /** The login the session was stamped with: used as is, so the events and the record name the same owner. */
-  stampedCredentials?: SSOAuth
+  stampedCredentials?: SSOAuth,
+  /** The collection's own project of every event (`CollectionPolicy.eventProject`). */
+  eventProject?: string
 ): Promise<IdentityFields> {
   const [identityResult, projectName, version] = await Promise.all([
     resolveIdentityTier(cwd, stampedCredentials, destination),
-    resolveProjectName(cwd, sessionId, record, policy, destination),
+    eventProject ?? resolveProjectName(cwd, sessionId, record, policy, destination),
     getCurrentCliVersion().catch(() => null),
   ]);
   return {
@@ -367,6 +370,32 @@ export async function findNearestConfigDir(startDir: string): Promise<string> {
     if (dir === root || !root) return startDir;
     dir = path.dirname(dir);
   }
+}
+
+/**
+ * Every directory holding a project config from `startDir` up to the git worktree root, nearest first. A nested
+ * `.codemie` (a monorepo package with its own profile) must not shadow the repository's own settings, so a setting
+ * that is "on if any layer is on" reads all of them. Returns `[startDir]` when none is found.
+ *
+ * Only for the prompt-reduction setting, which a config can turn on but never off: outside a git worktree (or when
+ * the boundary is unknown) the walk continues to the filesystem root, so an opted-in non-git project is seen from
+ * its subfolders. A config planted in a parent directory can only add reduction, never weaken it. Profile and
+ * identity lookups use `findNearestConfigDir`, which keeps the worktree boundary.
+ */
+export async function findAllConfigDirs(startDir: string): Promise<string[]> {
+  const root = await gitWorktreeRoot(startDir);
+  const dirs: string[] = [];
+  let dir = startDir;
+  for (;;) {
+    if (await ConfigLoader.hasLocalConfig(dir) && (dir === startDir || !isGlobalConfigFile(dir))) {
+      dirs.push(dir);
+    }
+    if (dir === root) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return dirs.length > 0 ? dirs : [startDir];
 }
 
 /**

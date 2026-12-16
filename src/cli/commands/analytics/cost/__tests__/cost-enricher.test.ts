@@ -2,7 +2,27 @@
  * Cost enricher unit tests (dependency-injected — no fs/registry).
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// The LiteLLM price file has no estimated rows, so the estimated-row path is exercised by injecting
+// one: `claude-sonnet-4-7` resolves to an estimated $3/$15 row; `claude-haiku-9-9` to a confirmed
+// (not estimated) $1/$5 row with no cache-read rate, so reads fall back to the input rate (partial);
+// every other id uses the real table.
+vi.mock('@/utils/pricing.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/pricing.js')>();
+  const ESTIMATED_ID = 'claude-sonnet-4-7';
+  const PARTIAL_ID = 'claude-haiku-9-9';
+  const row = actual.buildPriceTable({ [ESTIMATED_ID]: { input: 3e-6, output: 1.5e-5, estimated: true } })[ESTIMATED_ID];
+  const partialRow = actual.buildPriceTable({ [PARTIAL_ID]: { input: 1e-6, output: 5e-6 } })[PARTIAL_ID];
+  const resolvePrice = (model: string): ReturnType<typeof actual.resolvePrice> =>
+    model === ESTIMATED_ID
+      ? { price: row, perToken: row.perToken, origin: row.origin, key: ESTIMATED_ID, match: 'exact', estimated: true }
+      : model === PARTIAL_ID
+        ? { price: partialRow, perToken: partialRow.perToken, origin: partialRow.origin, key: PARTIAL_ID, match: 'exact', estimated: false }
+        : actual.resolvePrice(model);
+  return { ...actual, resolvePrice, lookupPrice: (model: string) => resolvePrice(model)?.price ?? null };
+});
+
 import { existsSync } from 'node:fs';
 import { enrichCosts, buildCostSeries, realDeps, type EnricherDeps } from '../cost-enricher.js';
 import { MAX_SERIES_POINTS } from '../types.js';
@@ -311,6 +331,58 @@ describe('enrichCosts', () => {
     expect(unknownLine.estimated).toBeFalsy();
     expect(summary.estimatedModels).toContain('claude-sonnet-4-7');
     expect(summary.unpricedModels).toContain('gpt-5.9');
+  });
+
+  it('flags a model priced through a fallback rate as partial, and a fully priced one not', async () => {
+    // The injected claude-sonnet-4-7 row has no cache_read rate: reads fall back to the input rate.
+    const deps: EnricherDeps = {
+      ...baseDeps,
+      parseNative: async () =>
+        ({
+          sessionId: 's1',
+          agentName: 'claude',
+          metadata: {},
+          messages: [
+            { message: { id: 'm1', model: 'claude-sonnet-4-7', usage: { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 1_000_000 } } },
+            { message: { id: 'm2', model: 'claude-sonnet-4-5', usage: { input_tokens: 1_000, output_tokens: 5, cache_read_input_tokens: 1_000 } } },
+          ],
+        }) as never,
+    };
+    const { index } = await enrichCosts(raw, deps);
+    const c = index.get('s1')!;
+    const partialLine = c.perModel.find((m) => m.model === 'claude-sonnet-4-7')!;
+    expect(partialLine.partial).toBe(true);
+    expect(partialLine.unpriced).toBe(false);
+    expect(partialLine.costUSD).toBeCloseTo(6, 6); // 1M input + 1M cache reads, both @ $3/1M
+    expect(c.perModel.find((m) => m.model === 'claude-sonnet-4-5')!.partial).toBeFalsy();
+  });
+
+  it('reports a model priced through a fallback rate as an estimate in the summary and on its line, a fully priced one not', async () => {
+    // claude-haiku-9-9 is a confirmed row (not estimated) with no cache-read rate: the report adds a
+    // fallback charge to its total, so the banner (estimatedModels) and the line must say it is an estimate.
+    const deps: EnricherDeps = {
+      ...baseDeps,
+      parseNative: async () =>
+        ({
+          sessionId: 's1',
+          agentName: 'claude',
+          metadata: {},
+          messages: [
+            { message: { id: 'm1', model: 'claude-haiku-9-9', usage: { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 1_000_000 } } },
+            { message: { id: 'm2', model: 'claude-sonnet-4-5', usage: { input_tokens: 1_000, output_tokens: 5, cache_read_input_tokens: 1_000 } } },
+          ],
+        }) as never,
+    };
+    const { index, summary } = await enrichCosts(raw, deps);
+    const c = index.get('s1')!;
+    const partialLine = c.perModel.find((m) => m.model === 'claude-haiku-9-9')!;
+    expect(partialLine.partial).toBe(true);
+    expect(partialLine.estimated).toBe(true);
+    expect(partialLine.costUSD).toBeCloseTo(2, 6); // 1M input + 1M cache reads, both @ $1/1M
+    expect(summary.estimatedModels).toContain('claude-haiku-9-9');
+    const exactLine = c.perModel.find((m) => m.model === 'claude-sonnet-4-5')!;
+    expect(exactLine.estimated).toBeFalsy();
+    expect(summary.estimatedModels).not.toContain('claude-sonnet-4-5');
   });
 
   describe('Ollama local models', () => {

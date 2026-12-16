@@ -1,7 +1,6 @@
 import type { DispatchEventRaw, TokenUsage } from './types.js';
 import { emptyUsage, addUsage, costBreakdown } from './cost-calculator.js';
 import { lookupPrice } from '@/utils/pricing.js';
-import { normalizeModelName } from '@/utils/model-normalizer.js';
 import { sumUsageRecords, type UsageRecord } from './usage-readers.js';
 
 /**
@@ -24,8 +23,9 @@ export function enrichSkillDispatchCost(dispatch: DispatchEventRaw, sessionRecor
   let totalTokens = emptyUsage();
   let priced = false;
   for (const [rawModel, usage] of usageByModel) {
-    const model = normalizeModelName(rawModel);
-    const price = lookupPrice(model);
+    // The raw id, as the session total prices it (cost-enricher.ts priceUsage()): a provider-qualified
+    // id such as `vertex_ai/…` has its own row, which the normalized name would miss.
+    const price = lookupPrice(rawModel);
     if (price) {
       totalCost += costBreakdown(usage, price).total;
       priced = true;
@@ -36,13 +36,13 @@ export function enrichSkillDispatchCost(dispatch: DispatchEventRaw, sessionRecor
   dispatch.tokens = totalTokens;
 }
 
-/** Price accepted records with the same model normalization and token rate policy as session totals. */
+/** Price accepted records by their raw model id and with the token rate policy of the session totals. */
 export function priceAllocation(records: UsageRecord[]): { tokens: TokenUsage; costUSD?: number } {
   let tokens = emptyUsage();
   let costUSD = 0;
   let priced = records.length === 0;
   for (const [model, usage] of sumUsageRecords(records)) {
-    const price = lookupPrice(normalizeModelName(model));
+    const price = lookupPrice(model);
     tokens = addUsage(tokens, usage);
     if (price) { costUSD += costBreakdown(usage, price).total; priced = true; }
   }

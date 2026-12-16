@@ -7,13 +7,16 @@ import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
 import { atomicReplace } from '@/agents/core/evidence/record-store.js';
 
 /*
- * The stored destination: the one background destination the user chose with `codemie proxy connect`, kept user-local
- * (never in a repo or profile). Holds no credentials, intake URL, key or daemon-start values. Written only by proxy
- * connect. An unreadable or unknown-version file, or one with a blank field, is `unreadable`: readers never fall back,
- * the writer never overwrites.
+ * The stored destination: the one background destination of the machine, kept user-local (never in a repo or profile).
+ * Two kinds: a CodeMie project (version 1, written by proxy connect, and over the local folder by proxy start |
+ * restart --profile) or the local folder (version 2, `kind` `local-folder`, written by sync install). Holds no
+ * credentials, intake URL, key or daemon-start values. An unreadable or unknown-version file, or one with a blank
+ * field, is `unreadable`: readers never fall back, the writers never overwrite.
  */
 
 const STORE_VERSION = 1;
+const LOCAL_FOLDER_VERSION = 2;
+const LOCAL_FOLDER_KIND = 'local-folder';
 
 export interface StoredDestination {
   project: string;
@@ -25,6 +28,13 @@ export interface StoredDestination {
 }
 
 export type StoredDestinationRead = { kind: 'stored'; value: StoredDestination } | { kind: 'none' } | { kind: 'unreadable' };
+
+/** The machine's background choice: a CodeMie project, the local folder, none, or a record that cannot be used. */
+export type BackgroundChoice =
+  | { kind: 'project'; value: StoredDestination }
+  | { kind: 'local-folder' }
+  | { kind: 'none' }
+  | { kind: 'unreadable' };
 
 const STRING_KEYS = ['project', 'environmentUrl', 'owner', 'loginUrl'] as const;
 
@@ -47,11 +57,22 @@ function validRecord(v: unknown): v is StoredDestination & { version: number } {
   );
 }
 
+function validLocalFolderRecord(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as Record<string, unknown>;
+  return (
+    r.version === LOCAL_FOLDER_VERSION &&
+    r.kind === LOCAL_FOLDER_KIND &&
+    typeof r.savedAt === 'number' &&
+    Number.isFinite(r.savedAt)
+  );
+}
+
 /**
- * Reads the stored destination: `stored` with its value, `none` when no file exists, `unreadable` for a file that cannot
- * be read or parsed or has another version (callers never fall back to another source then). Never throws.
+ * The one reader of the record's kind: `project` with the version-1 value, `local-folder`, `none` when no file exists,
+ * `unreadable` for a file that cannot be read or parsed, has another version or an unknown kind. Never throws.
  */
-export async function readStoredDestination(): Promise<StoredDestinationRead> {
+export async function readBackgroundChoice(): Promise<BackgroundChoice> {
   let raw: string;
   try {
     raw = await readFile(storedDestinationPath(), 'utf-8');
@@ -60,33 +81,71 @@ export async function readStoredDestination(): Promise<StoredDestinationRead> {
   }
   try {
     const parsed: unknown = JSON.parse(raw);
+    if (validLocalFolderRecord(parsed)) return { kind: 'local-folder' };
     if (!validRecord(parsed)) return { kind: 'unreadable' };
     const { project, environmentUrl, owner, loginUrl, savedAt } = parsed;
-    return { kind: 'stored', value: { project, environmentUrl, owner, loginUrl, savedAt } };
+    return { kind: 'project', value: { project, environmentUrl, owner, loginUrl, savedAt } };
   } catch {
     return { kind: 'unreadable' };
   }
 }
 
-/** Replaces the stored destination. Refuses to overwrite an unreadable or unknown-version file. Only caller: proxy connect. */
-export async function writeStoredDestination(value: Omit<StoredDestination, 'savedAt'>): Promise<void> {
-  const blank = STRING_KEYS.filter((k) => !nonBlank(value[k]));
-  if (blank.length > 0) {
-    throw new ConfigurationError(`The background destination was not saved: ${blank.join(', ')} is empty.`);
-  }
+/**
+ * Reads the stored project destination: `stored` with its value, `none` when no file exists or the record is the
+ * local folder, `unreadable` for a file that cannot be read or parsed or has another version (callers never fall back
+ * to another source then). Never throws.
+ */
+export async function readStoredDestination(): Promise<StoredDestinationRead> {
+  const choice = await readBackgroundChoice();
+  if (choice.kind === 'project') return { kind: 'stored', value: choice.value };
+  if (choice.kind === 'local-folder') return { kind: 'none' };
+  return choice;
+}
+
+/** The refusal of the writers for an unreadable record: its file, left as it is. */
+export function unreadableRecordText(): string {
+  return `The background destination record is unreadable and was not changed: ${storedDestinationPath()}. Fix or delete it, then retry.`;
+}
+
+/** Runs `write` under the record's pid-lock, refusing when the file on disk is unreadable. */
+async function replaceRecord(write: (path: string) => Promise<void>): Promise<void> {
   const path = storedDestinationPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
   if (!lock) throw new ConfigurationError('The background destination store is busy and was not changed. Retry in a moment.');
   try {
-    if ((await readStoredDestination()).kind === 'unreadable') {
-      throw new ConfigurationError(`The background destination record is unreadable and was not changed: ${path}. Fix or delete it, then retry.`);
+    if ((await readBackgroundChoice()).kind === 'unreadable') {
+      throw new ConfigurationError(unreadableRecordText());
     }
-    const { project, environmentUrl, owner, loginUrl } = value;
-    await atomicReplace(path, JSON.stringify({ version: STORE_VERSION, project, environmentUrl, owner, loginUrl, savedAt: Date.now() }, null, 2));
+    await write(path);
   } finally {
     await lock.release();
   }
+}
+
+/**
+ * Saves this project as the background destination, over a project or a local-folder record. Refuses to overwrite an unreadable or
+ * unknown-version file.
+ */
+export async function writeStoredDestination(value: Omit<StoredDestination, 'savedAt'>): Promise<void> {
+  const blank = STRING_KEYS.filter((k) => !nonBlank(value[k]));
+  if (blank.length > 0) {
+    throw new ConfigurationError(`The background destination was not saved: ${blank.join(', ')} is empty.`);
+  }
+  const { project, environmentUrl, owner, loginUrl } = value;
+  await replaceRecord((path) =>
+    atomicReplace(path, JSON.stringify({ version: STORE_VERSION, project, environmentUrl, owner, loginUrl, savedAt: Date.now() }, null, 2))
+  );
+}
+
+/**
+ * Makes the local folder the background destination, over a project record too. Refuses to overwrite an unreadable or
+ * unknown-version file.
+ */
+export async function writeLocalFolderDestination(): Promise<void> {
+  await replaceRecord((path) =>
+    atomicReplace(path, JSON.stringify({ version: LOCAL_FOLDER_VERSION, kind: LOCAL_FOLDER_KIND, savedAt: Date.now() }, null, 2))
+  );
 }
 
 /** Same destination: project (trimmed, case-insensitive), canonical API identity of the environment, owner hash. */

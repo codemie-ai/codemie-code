@@ -110,8 +110,10 @@ import {
   type ScopeBaselines,
 } from './connect-scope-preflight.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
+import { profileDirToRecord } from './profile-scope.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
+import { confirmLocalReplacement, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   PROFILE_SOURCE_LABELS,
@@ -198,9 +200,9 @@ interface ClaudeRoutePlan {
   /** Clients whose model requests go through the CodeMie proxy: a first route and a refreshed one. */
   routed: AnalyticsMember[];
   /** Clients left as configured, with the line that says so; their target is cleared. */
-  skipped: { member: AnalyticsMember; line: string }[];
+  skipped: { member: AnalyticsMember; line: string; notInstalled?: true }[];
   /** For a refreshed route: the way back to the client's own login. */
-  refreshHints: string[];
+  refreshHints: { member: AnalyticsMember; line: string }[];
 }
 
 /**
@@ -221,12 +223,20 @@ export function routeBillingLine(): string {
 }
 
 const EXTENSION_SKIP_LINE =
-  '✓ VS Code Claude Code extension: analytics on (uses your Claude login; model routing unchanged)';
+  '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
 const EXTENSION_OTHER_GATEWAY_SKIP_LINE =
-  '✓ VS Code Claude Code extension: analytics on (uses another gateway or key; model routing unchanged)';
-const EXTENSION_SWITCH_HINT = '  To route it through the proxy: codemie proxy connect --vscode-claude-code';
-const DESKTOP_SWITCH_HINT =
-  'Desktop analytics needs the gateway; to switch it: codemie proxy connect --claude-desktop';
+  '✓ VS Code Claude Code extension configured (uses another gateway or key; model routing unchanged)';
+const DESKTOP_PERSONAL_ROUTE_SKIP =
+  'Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
+  'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+const DESKTOP_OTHER_GATEWAY_ROUTE_SKIP =
+  'Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
+  'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+
+/** The command that routes the extension through the proxy, in the VS Code edition of this run. */
+function extensionSwitchHint(insiders: boolean): string {
+  return `  To route it through the proxy: codemie proxy connect --vscode-claude-code${insiders ? ' --insiders' : ''}`;
+}
 
 function disconnectToLoginHint(flag: string): string {
   return `To use your Claude login instead: codemie proxy disconnect ${flag}`;
@@ -249,13 +259,26 @@ async function resolveClaudeRoutes(
 
   if (members.has('vscodeClaudeCode') && activeTargets.vscodeClaudeCode && !explicitRoutes?.vscodeClaudeCode) {
     const decision = await decideVsCodeRoute(insiders);
-    if (decision === 'skip' || decision === 'skip-other-gateway') {
+    if (decision === 'not-installed') {
+      // Nothing to route, and no later step may treat the extension as a target.
+      activeTargets.vscodeClaudeCode = false;
+      plan.skipped.push({
+        member: 'vscodeClaudeCode',
+        line: vscodeClaudeCodeNotInstalledLine(insiders ? 'VS Code Insiders' : 'VS Code', extensionRerunCommand(insiders)),
+        notInstalled: true,
+      });
+    } else if (decision === 'skip' || decision === 'skip-other-gateway') {
       activeTargets.vscodeClaudeCode = false;
       const line = decision === 'skip' ? EXTENSION_SKIP_LINE : EXTENSION_OTHER_GATEWAY_SKIP_LINE;
       plan.skipped.push({ member: 'vscodeClaudeCode', line });
     } else {
       plan.routed.push('vscodeClaudeCode');
-      if (decision === 'refresh') plan.refreshHints.push(disconnectToLoginHint('--vscode-claude-code'));
+      if (decision === 'refresh') {
+        plan.refreshHints.push({
+          member: 'vscodeClaudeCode',
+          line: disconnectToLoginHint(insiders ? '--vscode-claude-code --insiders' : '--vscode-claude-code'),
+        });
+      }
     }
   }
 
@@ -269,11 +292,18 @@ async function resolveClaudeRoutes(
     }
     if (decision === 'skip-1p' || decision === 'skip-other-gateway') {
       activeTargets.claudeDesktop = false;
-      const why = decision === 'skip-1p' ? 'uses your own Claude account' : 'it uses another gateway';
-      plan.skipped.push({ member: 'claudeDesktop', line: `– Claude Desktop: skipped — ${why}. ${DESKTOP_SWITCH_HINT}` });
+      const line = decision === 'skip-1p'
+        ? DESKTOP_PERSONAL_ROUTE_SKIP
+        : DESKTOP_OTHER_GATEWAY_ROUTE_SKIP;
+      plan.skipped.push({ member: 'claudeDesktop', line });
     } else {
       plan.routed.push('claudeDesktop');
-      if (decision === 'refresh') plan.refreshHints.push(disconnectToLoginHint('--claude-desktop'));
+      if (decision === 'refresh') {
+        plan.refreshHints.push({
+          member: 'claudeDesktop',
+          line: disconnectToLoginHint('--claude-desktop'),
+        });
+      }
     }
   }
   return plan;
@@ -300,16 +330,16 @@ function dropDeclinedClaudeRoutes(
   console.log(chalk.yellow(`${dropped.map((member) => MEMBER_LABELS[member]).join(' and ')}: not routed through the proxy.`));
 }
 
-function printClaudeRoutePlan(plan: ClaudeRoutePlan): void {
-  for (const { member, line } of plan.skipped) {
-    if (member !== 'vscodeClaudeCode') {
-      console.log(chalk.yellow(line));
+/** The skip lines. A refresh hint is printed by its client's writer, once the route is written. */
+function printClaudeRoutePlan(plan: ClaudeRoutePlan, insiders: boolean): void {
+  for (const { member, line, notInstalled } of plan.skipped) {
+    if (member !== 'vscodeClaudeCode' || notInstalled) {
+      console.log(chalk.yellow(`  ${line}`));
       continue;
     }
     console.log(chalk.green(line));
-    console.log(chalk.dim(EXTENSION_SWITCH_HINT));
+    console.log(chalk.dim(extensionSwitchHint(insiders)));
   }
-  for (const hint of plan.refreshHints) console.log(chalk.dim(hint));
 }
 
 /**
@@ -601,6 +631,7 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * spool stays for the daemon started here. One that is still alive afterwards
  * throws, so nothing is started and no answer is confirmed while it can send.
  * Called under the daemon lock.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureDaemon(
   requested: RequestedDaemonConfig,
@@ -735,13 +766,20 @@ export interface TargetResult {
   skipped?: true;
 }
 
-/**
- * The outcome of a vendor-flag member whose writer threw `ClientNotInstalledError`: one `skipped` line naming the host
- * application and the command to re-run once it is installed.
- */
-function skippedResult(label: string, host: string, rerun: string): TargetResult {
-  console.log(chalk.yellow(`${label}: skipped — ${host} not installed; re-run \`${rerun}\` after installing`));
-  return { label, ok: false, skipped: true };
+function vscodeClaudeCodeNotInstalledLine(host: string, rerun: string): string {
+  return `VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
+    `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`;
+}
+
+/** The command that connects the extension once VS Code is installed, in the edition of this run. */
+function extensionRerunCommand(insiders: boolean): string {
+  return `codemie proxy connect ${insiders ? `${aggregateFlagOf('vscodeClaudeCode')} --insiders` : aggregateFlagOf('vscodeClaudeCode')}`;
+}
+
+/** A write that finds VS Code gone after the decision (it was removed meanwhile): the same skip, not a failure. */
+function vscodeClaudeCodeNotInstalledResult(host: string, rerun: string): TargetResult {
+  console.log(chalk.yellow(`  ${vscodeClaudeCodeNotInstalledLine(host, rerun)}`));
+  return { label: 'VS Code Claude Code extension', ok: false, skipped: true };
 }
 
 function printFailures(results: TargetResult[]): void {
@@ -756,7 +794,8 @@ function printFailures(results: TargetResult[]): void {
 async function runClaudeDesktop(
   state: DaemonState,
   verbose: boolean,
-  desktopConfigFile: string | undefined
+  desktopConfigFile: string | undefined,
+  refreshHint?: string
 ): Promise<TargetResult> {
   try {
     const canonical = state.syncCodeMieUrl
@@ -817,6 +856,7 @@ async function runClaudeDesktop(
       ));
     }
     console.log(chalk.yellow('  Restart Claude Desktop to apply changes.'));
+    if (refreshHint) console.log(chalk.dim(`  ${refreshHint}`));
     return { label: 'Claude Desktop', ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -894,17 +934,23 @@ async function runVscodeByok(
  * `skipRerun`, given when a vendor flag set the extension, is the command to re-run: a missing VS Code then skips the
  * extension instead of failing it. Under `--vscode-claude-code` itself a missing VS Code stays a failure.
  */
-async function runVscodeClaudeCode(state: DaemonState, insiders: boolean, skipRerun?: string): Promise<TargetResult> {
+async function runVscodeClaudeCode(
+  state: DaemonState,
+  insiders: boolean,
+  skipRerun?: string,
+  refreshHint?: string
+): Promise<TargetResult> {
   try {
     const vsCodeResult = await writeVsCodeClaudeCodeConfig(state.url, state.gatewayKey, insiders);
     console.log(chalk.green(`✓ VS Code Claude Code extension configured (${vsCodeResult.path})`));
     console.log(chalk.yellow(routeBillingLine()));
     console.log(chalk.yellow('  Reload VS Code to apply changes.'));
+    if (refreshHint) console.log(chalk.dim(`  ${refreshHint}`));
     return { label: 'VS Code Claude Code extension', ok: true };
   } catch (error) {
     if (skipRerun && error instanceof ClientNotInstalledError) {
       logger.debug('[proxy] VS Code Claude Code extension skipped: VS Code is not installed', ...sanitizeLogArgs({ insiders }));
-      return skippedResult('VS Code Claude Code extension', insiders ? 'VS Code Insiders' : 'VS Code', skipRerun);
+      return vscodeClaudeCodeNotInstalledResult(insiders ? 'VS Code Insiders' : 'VS Code', skipRerun);
     }
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(
@@ -1189,9 +1235,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
   let otlpDisplay: ClaudeCodeOtlpDisplay | undefined;
   let agreement: ClaudeCodeOtlpAgreement | undefined;
   let projectBinding: ProjectBindingState | undefined;
+  /** The `profileDir` the connection record gets (`writeConnectionRecord`); absent keeps the record's. */
+  let recordedDir: string | null | undefined;
   let settingsSwitch: ProviderSettingsSwitch | null = null;
   /** The destination this connect saves (its owner owns the consent answer); none without a background connector. */
   let connectDestination: ConnectDestination | null | undefined;
+  /** The background record is the local folder: this connect replaces it with the project. */
+  let localFolder = false;
   /** The CodeMie Claude Desktop entry this run inspects and writes; resolved once, before the provider-settings gate. */
   let desktopConfigFile: string | undefined;
   let scopeBaselines: ScopeBaselines;
@@ -1213,7 +1263,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
 
     // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
     const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
-    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets), destinationOptions);
+    // Over the local folder every connect replaces it with the project: the one daemon has one destination.
+    localFolder = await isLocalFolderMachine();
+    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets) || localFolder, destinationOptions);
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1224,7 +1276,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     }
 
     profile = config.name ?? 'default';
-    projectBinding = await reportDaemonProfileIdentity(config, 'proxy');
+    const recordProfileDir = 'profileDir' in resolved ? resolved.profileDir : undefined;
+    const foundIn = 'foundIn' in resolved ? resolved.foundIn : undefined;
+    projectBinding = await reportDaemonProfileIdentity(config, 'proxy', recordProfileDir);
+    // A profile loaded from the working folder records it; one found through the record's folder, or built from the
+    // record, keeps the record's folder.
+    const fromWorkingFolder = resolved.profileSource !== 'record' || foundIn === 'local' || foundIn === 'global';
+    recordedDir = fromWorkingFolder ? await profileDirToRecord(profile) : undefined;
     // Resolved here because the confirmation header needs the profile and the effective URL.
     otlpDisplay = activeTargets.claudeCodeOtlp
       ? {
@@ -1263,6 +1321,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     // Confirmed before anything is started or written: a declined change leaves destination, daemon and settings as they are.
     connectDestination = 'stored' in resolved ? await confirmConnectDestination(resolved, destinationOptions) : undefined;
     if (connectDestination === null) return failBeforeDispatch();
+    if (localFolder && connectDestination && !(await confirmLocalReplacement(connectDestination.destination, Boolean(opts.yes), commandExample))) {
+      return failBeforeDispatch();
+    }
 
     // Before anything is started or written: Bedrock settings in Claude's own configuration would send
     // Claude traffic around the gateway this command is about to connect. Only the clients that will be
@@ -1293,7 +1354,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       if (confirmed) agreement = confirmed;
       // The prompt printed the profile line; the route lines come after it. A declined run turns no analytics on and
       // routes nothing the aggregate set, so its skip and hint lines would describe something that does not happen.
-      if (!declined) printClaudeRoutePlan(routePlan);
+      if (!declined) printClaudeRoutePlan(routePlan, insiders);
       routePlanPrinted = true;
       if (!confirmed) {
         activeTargets.claudeCodeOtlp = false;
@@ -1304,7 +1365,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
         if (!hasAnyTarget(activeTargets)) return failBeforeDispatch();
       }
     }
-    if (!routePlanPrinted) printClaudeRoutePlan(routePlan);
+    if (!routePlanPrinted) printClaudeRoutePlan(routePlan, insiders);
     // Once per run, when the aggregate (not an own flag) routes or refreshes Desktop or the extension.
     if (routePlan.routed.some((member) => activeTargets[member as keyof ConnectTargets] && !opts.explicitRoutes?.[member as keyof ExplicitRoutes])) {
       deprecate(CLAUDE_OTLP_APP_ROUTING_DEPRECATION);
@@ -1320,7 +1381,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
 
     // The record is written after wiring succeeds (below), not at spawn time; the lock is
     // released before the targets are written.
-    const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => ensureDaemon(
+    const ensure = async () => ensureDaemon(
       buildRequestedConfig(profile, config, projectBinding, await requestedDaemonPort()),
       config,
       // A replaced destination restarts the daemon: the match does not compare the environment or login it reports to.
@@ -1331,7 +1392,12 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       connectDestination?.destination,
       // A "no" answered now or already stored: an older daemon must not run its shutdown flush under the old rules.
       agreement?.answer === 'no' || agreement?.storedNo === true
-    ));
+    );
+    const replacing = localFolder ? connectDestination : undefined;
+    const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () =>
+      replacing ? replaceLocalFolder(replacing.destination, ensure) : ensure());
+    // The replacement wrote the project record: the saver finds nothing left to save.
+    if (replacing) connectDestination = { ...replacing, changed: false };
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
   } catch (error) {
@@ -1348,7 +1414,8 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     return NOTHING_WIRED;
   }
 
-  // The stored destination is saved once a target is wired, before any consent is recorded; proxy connect is its only writer.
+  // The stored destination is saved once a target is wired, before any consent is recorded; over the local folder the
+  // replacement above has written it already.
   const savedDestination = connectDestination;
   const saveDestination = destinationSaver(savedDestination, results);
 
@@ -1373,16 +1440,28 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
   };
   const editionFlag = (flag: string): string => (insiders ? `${flag} --insiders` : flag);
   if (activeTargets.claudeDesktop) {
-    await runClient('claudeDesktop', '--claude-desktop', runClaudeDesktop(state, verbose, desktopConfigFile), 'claudeDesktop');
+    const desktopRefreshHint = routePlan.refreshHints.find(({ member }) => member === 'claudeDesktop')?.line;
+    await runClient(
+      'claudeDesktop',
+      '--claude-desktop',
+      runClaudeDesktop(state, verbose, desktopConfigFile, desktopRefreshHint),
+      'claudeDesktop'
+    );
   }
   if (activeTargets.vscode) {
     await runClient('vscode', editionFlag('--vscode'), runVscodeByok(state, insiders, config, verbose, projectBinding));
   }
   if (activeTargets.vscodeClaudeCode) {
     const skipRerun = members.has('vscodeClaudeCode')
-      ? `codemie proxy connect ${editionFlag(aggregateFlagOf('vscodeClaudeCode'))}`
+      ? extensionRerunCommand(insiders)
       : undefined;
-    await runClient('vscodeClaudeCode', editionFlag('--vscode-claude-code'), runVscodeClaudeCode(state, insiders, skipRerun), 'vscodeClaudeCode');
+    const extensionRefreshHint = routePlan.refreshHints.find(({ member }) => member === 'vscodeClaudeCode')?.line;
+    await runClient(
+      'vscodeClaudeCode',
+      editionFlag('--vscode-claude-code'),
+      runVscodeClaudeCode(state, insiders, skipRerun, extensionRefreshHint),
+      'vscodeClaudeCode'
+    );
   }
   if (activeTargets.codexDesktop) {
     await runClient('codexDesktop', '--codex-desktop', runCodexDesktop(state, {
@@ -1412,31 +1491,33 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     }
   }
   for (const member of notFound) {
-    if (memberOk.get(member)) console.log(chalk.yellow(notInstalledLine(member)));
+    if (memberOk.get(member)) console.log(chalk.yellow(`  ${notInstalledLine(member)}`));
   }
   if (activeTargets.omp) {
     await runClient('omp', '--omp', runOmp(Boolean(opts.overwrite)));
   }
 
-  const wired = await finishConnect({ results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun });
+  const wired = await finishConnect({ results, state, profile, profileDir: recordedDir, targetOk, saveDestination, settingsSwitch, startedInThisRun });
   return { wired, targets: wiredTargets };
 }
 
 /**
- * The end of a connect run, once every requested target ran: the destination is saved and the connection recorded only
- * when something was wired, the failed targets are listed with the exit code, and a daemon this run started is rolled
- * back when nothing was. Answers whether something was wired.
+ * The end of a connect run, once every requested target ran: the destination is saved (unless the replacement of the
+ * local folder wrote it before any target ran) and the connection recorded only when something was wired, the failed
+ * targets are listed with the exit code, and a daemon this run started is rolled back when nothing was. Answers
+ * whether something was wired.
  */
 async function finishConnect(run: {
   results: TargetResult[];
   state: DaemonState;
   profile: string;
+  profileDir: string | null | undefined;
   targetOk: ReadonlyMap<string, boolean>;
   saveDestination: () => Promise<void>;
   settingsSwitch: ProviderSettingsSwitch | null;
   startedInThisRun: boolean;
 }): Promise<boolean> {
-  const { results, state, profile, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
+  const { results, state, profile, profileDir, targetOk, saveDestination, settingsSwitch, startedInThisRun } = run;
   const anyFailed = results.some((r) => !r.ok && !r.skipped);
   const allFailed = results.every((r) => !r.ok);
   const wired = results.some((r) => r.ok);
@@ -1446,7 +1527,7 @@ async function finishConnect(run: {
   // Only such a connect moves the other clients off the shared key, as `proxy start` and `proxy restart` do.
   if (wired) {
     await saveDestination();
-    await writeConnectionRecord(state, profile, { port: state.port });
+    await writeConnectionRecord(state, profile, { port: state.port, ...(profileDir !== undefined ? { profileDir } : {}) });
     await moveClientsToNamedKeys(state, targetOk);
     await printAnalyticsProject({ profile: state.profile });
   }

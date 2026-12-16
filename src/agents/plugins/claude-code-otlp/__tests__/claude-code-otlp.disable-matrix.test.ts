@@ -234,7 +234,7 @@ describe('regression: EPMCDME-16396 — analytics disable matrix', () => {
   });
 
   /**
-   * These do NOT drive the real managed `codemie claude` route (`hook.ts`'s own
+   * These do NOT drive the real managed `codemie-claude` route (`hook.ts`'s own
    * `CODEMIE_SESSION_ID`-based logging/session-id logic) — that is out of scope per the
    * documented AC4 decision (unreliable, needs a live authenticated invocation). What they do
    * prove: `evaluateClaudeAnalyticsGate`/`ClaudeCodeOtlpPlugin.isTracked` never read

@@ -721,7 +721,7 @@ export function extractKimiUsageRecords(parsed: ParsedSession): UsageRecord[] {
  *
  * `reasoning` is documented as a subset of `output` (`packages/ai/src/types.ts:375-380`), so it
  * is never billed separately. `cost` is present but always zero for CodeMie-proxied models
- * (Pi has no price table for them), which is why the report prices from `pricing.json` instead.
+ * (Pi has no price table for them), which is why the report prices from the LiteLLM price table instead.
  */
 interface PiUsage {
   input?: number;

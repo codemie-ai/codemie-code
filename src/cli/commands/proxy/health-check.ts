@@ -56,10 +56,11 @@ async function fetchWithTimeout(
 
 /**
  * The shallow liveness request: `GET /health` of the proxy on `port`, localhost by default. Rejects when nothing
- * answers in time; the same deadline aborts a body read that stalls after the headers.
+ * answers within `timeoutMs` (the shallow deadline by default); the same deadline aborts a body read that stalls after
+ * the headers.
  */
-export function fetchProxyHealth(port: number, host = '127.0.0.1'): Promise<Response> {
-  return fetch(`http://${host}:${port}/health`, { method: 'GET', signal: AbortSignal.timeout(SHALLOW_TIMEOUT_MS) });
+export function fetchProxyHealth(port: number, host = '127.0.0.1', timeoutMs = SHALLOW_TIMEOUT_MS): Promise<Response> {
+  return fetch(`http://${host}:${port}/health`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
 }
 
 /**

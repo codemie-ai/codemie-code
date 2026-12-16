@@ -116,12 +116,10 @@ export async function readKeptCopilotConnectorScope(connectorId: string): Promis
 }
 
 /**
- * Merge-writes one connector's scope record; other connectors' records are preserved.
- * Refuses to overwrite an existing file that is unreadable or corrupt, so another connector's
- * record is never silently dropped. The write is atomic (temp file + rename) so a concurrent
- * hook never reads a truncated file.
+ * The connector config a write merges into: an absent or blank file is an empty one. Throws a `ConfigurationError` when
+ * an existing file cannot be read or is corrupt, so another connector's record is never silently dropped. Only reads.
  */
-export async function writeCopilotConnectorScope(connectorId: string, scope: CopilotConnectorScope): Promise<void> {
+export async function readCopilotConnectorsFile(): Promise<CopilotConnectorsFile> {
   const path = getCopilotConnectorsConfigPath();
   let file: CopilotConnectorsFile = { version: CONFIG_VERSION, connectors: {} };
   let raw: string | undefined;
@@ -154,7 +152,17 @@ export async function writeCopilotConnectorScope(connectorId: string, scope: Cop
     }
     file = { version: CONFIG_VERSION, connectors: { ...candidate.connectors } };
   }
+  return file;
+}
 
+/**
+ * Merge-writes one connector's scope record; other connectors' records are preserved. Refuses to overwrite an existing
+ * file that is unreadable or corrupt (`readCopilotConnectorsFile`). The write is atomic (temp file + rename) so a
+ * concurrent hook never reads a truncated file.
+ */
+export async function writeCopilotConnectorScope(connectorId: string, scope: CopilotConnectorScope): Promise<void> {
+  const path = getCopilotConnectorsConfigPath();
+  const file = await readCopilotConnectorsFile();
   file.connectors[connectorId] = scope;
   await mkdir(dirname(path), { recursive: true });
   const tempPath = `${path}.${process.pid}.tmp`;

@@ -4,6 +4,9 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 beforeEach(() => {
   vi.resetModules();
@@ -78,7 +81,10 @@ describe('collection destination', () => {
   });
 
   it('builds the same shape from coldStartTarget on the background path (a connection record, none stored)', async () => {
-    vi.doMock('../stored-destination.js', () => ({ readStoredDestination: vi.fn(async () => ({ kind: 'none' })) }));
+    vi.doMock('../stored-destination.js', () => ({
+      readStoredDestination: vi.fn(async () => ({ kind: 'none' })),
+      readBackgroundChoice: vi.fn(async () => ({ kind: 'none' })),
+    }));
     vi.doMock('../../../proxy/daemon-manager.js', async (importOriginal) => ({
       ...(await importOriginal<typeof import('../../../proxy/daemon-manager.js')>()),
       readConnectionRecord: vi.fn(async () => ({ version: 1, profile: 'work', updatedAt: 'x' })),
@@ -110,5 +116,117 @@ describe('collection destination', () => {
       source: 'background',
     });
     expect(collection.hookPolicy().alwaysTracked?.() ?? false).toBe(false);
+  });
+});
+
+describe('backgroundCollection and the local-folder record', () => {
+  let home: string;
+  const launchVars = ['CODEMIE_SESSION_ANALYTICS_URL', 'CODEMIE_SESSION_ANALYTICS_KEY', 'CODEMIE_SESSION_ANALYTICS_OFF'];
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'resolve-local-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    for (const name of launchVars) vi.stubEnv(name, '');
+  });
+  afterEach(async () => {
+    await (await import('@/utils/logger.js')).logger.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const record = (bytes: string) => writeFileSync(join(home, 'background-destination.json'), bytes);
+  const localRecord = () => record(JSON.stringify({ version: 2, kind: 'local-folder', savedAt: 1 }));
+
+  it('a local-folder record with no launch env → the local collection', async () => {
+    localRecord();
+    const { resolveCollection } = await import('../resolve.js');
+    const { isLocalCollection } = await import('../local.js');
+    const { LocalPolicy } = await import('../local-policy.js');
+
+    const collection = await resolveCollection();
+
+    expect(isLocalCollection(collection)).toBe(true);
+    expect(collection.hookPolicy()).toBeInstanceOf(LocalPolicy);
+    expect(await collection.destination()).toBeNull();
+  });
+
+  it('a local-folder record with a session-proxy env → the session proxy destination and policy', async () => {
+    localRecord();
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:4555');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'FAKE-INTAKE-KEY');
+    vi.stubEnv('CODEMIE_PROJECT', 'launch-project');
+    const { resolveCollection } = await import('../resolve.js');
+    const { SessionProxyPolicy } = await import('@/agents/core/collection-policy.js');
+
+    const collection = await resolveCollection();
+
+    expect((await collection.destination())?.source).toBe('session-proxy');
+    expect(collection.hookPolicy()).toBeInstanceOf(SessionProxyPolicy);
+  });
+
+  it('a local-folder record with the JWT off marker → do-not-send under BackendPolicy, no exclusion mark written', async () => {
+    localRecord();
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_OFF', 'jwt');
+    const { resolveCollection } = await import('../resolve.js');
+    const { BackendPolicy } = await import('@/agents/core/collection-policy.js');
+
+    const collection = await resolveCollection();
+    const policy = collection.hookPolicy();
+    await policy.onUntracked('sid-1', true, async () => undefined);
+
+    expect((await collection.destination())?.source).toBe('none');
+    expect(policy).toBeInstanceOf(BackendPolicy);
+    expect(existsSync(join(home, 'analytics', 'excluded'))).toBe(false);
+  });
+
+  it('an unreadable record → the backend collection', async () => {
+    record('{not json');
+    const { resolveCollection, backgroundCollection } = await import('../resolve.js');
+    const { isLocalCollection } = await import('../local.js');
+    const { BackendPolicy } = await import('@/agents/core/collection-policy.js');
+
+    for (const collection of [await resolveCollection(), await backgroundCollection()]) {
+      expect(isLocalCollection(collection)).toBe(false);
+      expect(collection.hookPolicy()).toBeInstanceOf(BackendPolicy);
+      expect(collection.daemon).toBeUndefined();
+    }
+  });
+
+  it('backgroundCollection() under a session-proxy env reads no env: the local collection with its members', async () => {
+    localRecord();
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:4555');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'FAKE-INTAKE-KEY');
+    const { backgroundCollection } = await import('../resolve.js');
+    const { isLocalCollection } = await import('../local.js');
+
+    const collection = await backgroundCollection();
+
+    expect(isLocalCollection(collection)).toBe(true);
+    expect(collection.daemon).toBeDefined();
+    expect(collection.intake).toBeDefined();
+    expect(await collection.destination()).toBeNull();
+  });
+
+  it("intake() answers the local daemon's address and key, and null for a state that is not local", async () => {
+    localRecord();
+    const { backgroundCollection } = await import('../resolve.js');
+    const collection = await backgroundCollection();
+    const state = { pid: 1, port: 4999, url: 'http://127.0.0.1:4999', profile: '', gatewayKey: 'codemie-proxy', startedAt: 'x' };
+
+    writeFileSync(join(home, 'proxy-daemon.json'), JSON.stringify({ ...state, profile: 'work', targetUrl: 'https://x' }));
+    expect(await collection.intake!()).toBeNull();
+
+    writeFileSync(join(home, 'proxy-daemon.json'), JSON.stringify({ ...state, mode: 'local' }));
+    expect(await collection.intake!()).toEqual({ url: 'http://127.0.0.1:4999', key: 'codemie-proxy' });
+  });
+
+  it('edge: the record changes between two calls → each call resolves anew', async () => {
+    const { backgroundCollection } = await import('../resolve.js');
+    const { isLocalCollection } = await import('../local.js');
+
+    localRecord();
+    expect(isLocalCollection(await backgroundCollection())).toBe(true);
+    rmSync(join(home, 'background-destination.json'));
+    expect(isLocalCollection(await backgroundCollection())).toBe(false);
   });
 });
