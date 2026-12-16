@@ -24,6 +24,7 @@ to [the local folder](#the-local-folder), the run also delivers the sessions the
 proxy gathered there, as OTLP files beside the report.
 
 Command groups and worked use cases: [Proxy and Analytics Commands](PROXY-AND-ANALYTICS.md).
+The sync state as one machine-readable result: [Analytics Health](ANALYTICS-HEALTH.md).
 
 ## Quickstart
 

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SyncIdentityMissingError } from '@/utils/errors.js';
 
 import { formatLogLine } from '../run-sync.js';
-import { parseLastFailure, parseLastRun, runStatus } from '../status.js';
+import { keptPresence, parseLastFailure, parseLastRun, runStatus } from '../status.js';
 import type { StatusDeps } from '../status.js';
 import type { JobCommand, JobState, Scheduler } from '../scheduler/index.js';
 import type { SyncSettings } from '../types.js';
@@ -357,6 +357,18 @@ describe('runStatus', () => {
     expect(output).toContain('--git-repo <url>');
   });
 
+  it('explains an "unchecked" OS job state instead of printing the bare word', async () => {
+    const { deps, printed } = makeDeps({ schedulerFor: () => schedulerStub('unchecked') });
+
+    const code = await runStatus(deps);
+
+    expect(code).toBe(0);
+    expect(printed).toContain('Analytics sync: unchecked');
+    const output = printed.join('\n');
+    expect(output).toMatch(/could not be checked/i);
+    expect(output).not.toMatch(/install again/i);
+  });
+
   it('shows run time, lookback, policy, webhook host only, last run and last send when enabled', async () => {
     const { deps, printed } = makeDeps({
       readLog: async () => '2026-10-29T03:00:05.000Z ok sent report.json 1234',
@@ -506,6 +518,34 @@ describe('runStatus', () => {
     expect(lineStarting(printed, 'Last failure:')).toMatch(/2026-10-29T03:00:05\.000Z.*setup/);
   });
 
+  it('prints one level word per target, the same as the doctor row: a failed run is error, a fresh sent run ok', async () => {
+    const failed = makeDeps({
+      loadSettings: async () => ({ ...BASE_SETTINGS, git: GIT_SETTINGS.git }),
+      readLog: async () => '2026-10-29T03:00:05.000Z fail send HTTP 500 target=webhook\n2026-10-29T03:00:06.000Z ok sent r.json 9 target=git',
+    });
+    await runStatus(failed.deps);
+    expect(lineStarting(failed.printed, 'Webhook health:')).toMatch(/health:\s+error\b/);
+    expect(lineStarting(failed.printed, 'Repository health:')).toMatch(/health:\s+ok\b/);
+  });
+
+  it('grades git from its last run, not only its last failure: a skipped last run is warn', async () => {
+    const { deps, printed } = makeDeps({
+      loadSettings: async () => GIT_SETTINGS,
+      readLog: async () => '2026-10-29T03:00:06.000Z skip nothing new target=git',
+    });
+    await runStatus(deps);
+    expect(lineStarting(printed, 'Repository health:')).toMatch(/health:\s+warn\b/);
+  });
+
+  it('no run yet: unknown before the first scheduled run, warn after it', async () => {
+    const before = makeDeps({ settingsMtime: async () => new Date('2026-10-29T11:00:00.000Z') });
+    await runStatus(before.deps);
+    expect(lineStarting(before.printed, 'Webhook health:')).toMatch(/health:\s+unknown\b/);
+    const after = makeDeps({ settingsMtime: async () => new Date('2026-10-20T11:00:00.000Z') });
+    await runStatus(after.deps);
+    expect(lineStarting(after.printed, 'Webhook health:')).toMatch(/health:\s+warn\b/);
+  });
+
   it('omits the webhook lines when only the git target is configured', async () => {
     const { deps, printed } = makeDeps({ loadSettings: async () => GIT_SETTINGS });
 
@@ -580,5 +620,34 @@ describe('runStatus — a change of the sync email', () => {
 
     expect(await runStatus(deps)).toBe(0);
     expect(printed.some((line) => line.includes('Note:') || line.includes('sync email changed'))).toBe(false);
+  });
+});
+
+describe('keptPresence', () => {
+  const RAW = JSON.stringify({ taskName: 'a-sync', taskNames: ['a-sync', 'b-sync'] });
+  const aggregate = (presence: Record<string, 'present' | 'absent' | 'unknown'>, raw: string | null = RAW) =>
+    keptPresence(
+      makeDeps({ schedulerFor: (name) => ({ ...schedulerStub('disabled'), exists: async () => presence[name], command: async () => null }) }).deps,
+      raw,
+    );
+
+  it('is absent when no name is kept', async () => {
+    expect(await aggregate({}, null)).toBe('absent');
+  });
+  it('is present when any kept job is present, even beside an unknown one', async () => {
+    expect(await aggregate({ 'a-sync': 'unknown', 'b-sync': 'present' })).toBe('present');
+  });
+  it('is unknown when none is present and any cannot be told', async () => {
+    expect(await aggregate({ 'a-sync': 'absent', 'b-sync': 'unknown' })).toBe('unknown');
+  });
+  it('is absent when every kept job is absent', async () => {
+    expect(await aggregate({ 'a-sync': 'absent', 'b-sync': 'absent' })).toBe('absent');
+  });
+  it('bounds every scheduler probe below the health deadline', async () => {
+    const exists = vi.fn(async () => 'absent' as const);
+    const command = vi.fn(async () => null);
+    await keptPresence(makeDeps({ schedulerFor: () => ({ ...schedulerStub('disabled'), exists, command }) }).deps, RAW);
+    expect(command).toHaveBeenCalledWith(3000);
+    expect(exists).toHaveBeenCalledWith(3000);
   });
 });

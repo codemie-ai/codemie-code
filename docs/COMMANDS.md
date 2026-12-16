@@ -1792,6 +1792,20 @@ Dates are UTC calendar days and must be real calendar dates (`2026-02-30` is rej
 
 For detailed usage examples and filtering options, see the [Analytics Commands](#analytics-commands) section above.
 
+### `codemie analytics health`
+
+Print the health of this session's analytics collection as one versioned, secret-free JSON result: the OTEL proxy and its delivery, or the local sync per target. Read-only.
+
+**Usage:**
+```bash
+codemie analytics health --json
+```
+
+**Options:**
+- `--json` - Print the result as JSON (the only output format)
+
+Exits 0 whenever a result prints, `warn` and `error` included. The whole run is bound to 7 s. The fields, levels, reasons and fixes are the output contract in [Analytics Health](ANALYTICS-HEALTH.md).
+
 ### `codemie log`
 
 View, filter, and manage debug logs and agent sessions.
