@@ -144,7 +144,14 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     const own = transcript('own.jsonl', minute(6), minute(5));
     transcript('terminal-style.jsonl', minute(2 * 24 * 60 + 60), minute(2 * 24 * 60));
     // Started two days before the late transcript, last active half an hour in
-    expect(await adapter().locateTranscript(record({ activityStartedAt: minute(30) }))).toEqual([own]);
+    expect(await adapter().locateTranscript(record({ activityStartedAt: minute(30) }), { stranded: true })).toEqual([own]);
+  });
+
+  it('keeps a later chat of a live run whose hooks recorded activity before that chat began', async () => {
+    const first = transcript('first.jsonl', minute(6), minute(5));
+    const later = transcript('later-chat.jsonl', minute(40), minute(35));
+    // onSessionEnd path: no stranded flag, so the last-activity bound does not apply
+    expect(await adapter().locateTranscript(record({ activityStartedAt: minute(30) }))).toEqual([first, later]);
   });
 
   it('bounds the run at the next record of any agent in the directory', async () => {

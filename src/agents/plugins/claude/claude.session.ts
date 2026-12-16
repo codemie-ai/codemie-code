@@ -172,7 +172,7 @@ export class ClaudeSessionAdapter implements SessionAdapter {
    * its start, before the next record of any agent in that directory or past its last recorded activity), minus files another
    * record already names. Sorted by time; empty when none.
    */
-  async locateTranscript(record: Session): Promise<string[]> {
+  async locateTranscript(record: Session, options: { stranded?: boolean } = {}): Promise<string[]> {
     // Only an ACP run has no hook to name its transcript; a plain claude record keeps its hook-driven path
     if (record.agentName !== 'claude-acp') return [];
     const projectsDir = this.getProjectsDir();
@@ -192,12 +192,16 @@ export class ClaudeSessionAdapter implements SessionAdapter {
     }
 
     // Stat first: files outside the window are dropped before anything is read
-    // The run ends at the next record of any agent in this directory, or at its last recorded
-    // activity when it has any beyond its start (a hard-killed run has no end of its own)
+    // The run ends at the next record of any agent in this directory; a stranded (hard-killed) run
+    // has no end of its own, so it also ends at its last recorded activity when it has any beyond its
+    // start. A live run (onSessionEnd) is not cut there: its hooks may have gone quiet before a later chat.
     const nextStart = await nextRecordStartInDirectory(record, { anyAgent: true });
-    const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
-    const lastActivity = await lastRecordedActivityAt(record);
-    const activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
+    let activityBound: number | undefined;
+    if (options.stranded) {
+      const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
+      const lastActivity = await lastRecordedActivityAt(record);
+      activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
+    }
     const until = nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
     const inWindow: Array<{ path: string; time: number }> = [];
     let outside = 0;
