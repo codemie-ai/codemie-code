@@ -6,34 +6,36 @@
     "gate": "code-review.check",
     "decision": "approve",
     "source": "hitl",
-    "rationale": "да"
+    "rationale": "да делай"
   },
   "gates": [
     {
       "gate": "code-review.final",
       "decision": "request-changes",
       "source": "hitl",
-      "rationale": "The final round asked for the decision on the narrowed AC2 and raised five advisory findings; three of them were fixed in a fix-up commit"
+      "rationale": "The final round asked to compose the managed settings env as Claude Code does and to name who took the decision on the narrowed AC2, and raised eight advisory findings; two of them were fixed in the fix-up commit"
     },
     {
       "gate": "code-review.check",
       "decision": "approve",
       "source": "hitl",
-      "rationale": "да"
+      "rationale": "да делай"
     }
   ],
-  "reviewed_head": "b3d1a4d7199d024fe0ba5372472a99955c6c7187",
+  "reviewed_head": "cd9ad19295e6a7532b72784f24a69f5b34426fa1",
   "rounds": [
     "final",
     "check"
   ],
-  "rationale": "The one blocking finding, CR-001, is resolved by a recorded decision to accept the narrowed AC2 with no code change; the record does not name who decided, so confidence is medium. The three selected advisory findings (CR-003, CR-005, CR-006) are confirmed in the source at HEAD; the new test was read, not executed. CR-002 and CR-004 were outside the fix set and not re-checked.",
+  "rationale": "Both blocking findings are resolved: CR-001 by a composition that matches the Claude Code 2.1.281 binary (its env union applies under first-wins too, so the finding's recommended fix was not the right one), CR-002 by the recorded product-owner decision, whose ticket and PR text was not opened here. Both fix-set advisories are resolved in the docs; the newer 2.1.348 composition was not checked.",
   "confidence": "low",
-  "check_confidence": "medium",
-  "risk_flags": [],
+  "check_confidence": "high",
+  "risk_flags": [
+    "security"
+  ],
   "open": 0,
   "closed": {
-    "fixed": 0,
+    "fixed": 1,
     "moot": 0,
     "decided": 1,
     "wont_fix": 0
@@ -41,39 +43,38 @@
   "findings": [
     {
       "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/claude-settings.ts",
+      "line": 277,
+      "title": "Managed sources merged, Claude Code uses one",
+      "problem": "readManagedSettingsEnv merges the env of the managed file, the drop-ins and both macOS plists and says this is how Claude Code does it. In Claude Code 2.1.281 (CLAUDE_SUPPORTED_VERSION) the managedSourcesBehavior setting defaults to \"first-wins\": the highest source present is the managed tier alone, and a managed plist hides managed-settings.json. Sources merge only when the setting is \"merge\". The unit test for darwin pins the merged result.",
+      "impact": "On a Mac with both a managed plist and a managed-settings.json, a collector named only in the file is taken as the user's own although Claude Code ignores it. The launch then writes no telemetry settings, so Claude Code's telemetry reaches neither CodeMie nor the collector. The trigger needs both managed sources on one machine.",
+      "recommendation": "Use the first source that holds settings, in this order: per-user plist, device plist, then the managed file with its drop-ins. Merge them only when managedSourcesBehavior is \"merge\". Correct the JSDoc, the docs paragraph and the test that expects lower names to survive, and check the rule on the newest supported Claude Code.",
+      "status": "resolved",
+      "check_notes": "claude-settings.ts:286-348 uses one plist and takes exporter variables from one source. It matches the env union in the 2.1.281 binary, which applies under first-wins too; JSDoc, docs and tests are corrected. 2.1.348 was not checked.",
+      "fix": {
+        "change": "readManagedSettingsEnv (src/agents/core/claude-settings.ts) no longer merges every managed source key by key. It composes the managed env as the Claude Code 2.1.281 code does: of the macOS managed plists one counts, the first that reads (per-user, then device-level) and only when it holds a policy key; the plist source and the file source (managed-settings.json merged with its drop-ins) are a union by upper-case name, the plist owning a name it sets; the OTLP exporter variables come from one source. In 2.1.281 the env key is unioned across the managed sources also under first-wins (the composer passes every present tier's env to the union unless CLAUDE_CODE_DISABLE_ADMIN_ENV_UNION is set), so the file source is not hidden by a plist for env; the doc comment and the docs paragraph say what is composed.",
+        "test": "src/agents/core/__tests__/claude-settings.test.ts, describe readManagedSettingsEnv: one plist only, the device plist ignored; plist over file per name; the exporter family lock; otelHeadersHelper; case variants; the file source's fault isolation. 33 cases pass; eight mutations of the composition each fail a case."
+      }
+    },
+    {
+      "id": "CR-002",
       "kind": "decision",
       "severity": "critical",
       "triage": "decision_needed",
       "file": "src/agents/plugins/claude/claude.plugin.ts",
       "line": 698,
-      "title": "Connected machine gives the collector nothing",
-      "problem": "AC2 asks that metrics, logs and traces reach the user's collector when configured. When the user settings hold CodeMie's local-daemon endpoint and header, `!isOwnedLocalDaemonOtlpEnv(userSettings)` makes the launch write CodeMie's set (SSO) or telemetry off (JWT), even if the environment or managed file names a collector. The ticket comment and the PR narrow AC2 to allow this, but neither says the product owner decided it.",
-      "impact": "A user who ran `codemie proxy connect --claude-otlp` or `codemie analytics sync install` and also sets a collector gets no telemetry there until they disconnect. The docs state the limit and the way out. For a collector set only in the environment, user settings already win in Claude Code, so leaving the launch alone would not help either.",
-      "recommendation": "Have the product owner confirm the narrowed AC2 recorded in the ticket comment (name who decided); no code change is then needed. Otherwise make the launch honour the user's collector on a connected machine.",
+      "title": "AC2 unmet on a connected machine",
+      "problem": "AC2 says metrics, logs and traces reach the user's collector when it is configured. On a machine whose user settings hold CodeMie's own endpoint, the launch writes CodeMie's settings even when the user's collector is fully set in the environment. A collector named only in --settings, server-managed settings or the Windows registry policy is overridden too. The ticket comment and the PR record this as a decision, but name no product owner.",
+      "impact": "A user who ran proxy connect --claude-otlp or analytics sync install gets nothing in their own collector until they undo it. The docs say so, and CLI 0.17.5 behaved the same on such a machine, but the criterion as written is only partly met.",
+      "recommendation": "Have the product owner confirm the narrowed AC2 on the ticket by name, or deliver the telemetry to the user's collector on a connected machine as well.",
       "status": "decided",
-      "check_notes": "Mapped decision: accepted as is, AC2 narrowed for a connected machine, with a rationale. The record does not name who decided. No code change needed; claude.plugin.ts:698 matches the decision.",
+      "check_notes": "The mapped decision has an outcome and a rationale: the named product owner accepted the narrowed AC2 on 2026-12-16. The ticket comment and PR description it cites were not opened in this round.",
       "decision": {
-        "outcome": "accepted as is: on a connected machine the launch keeps sending Claude Code's telemetry to CodeMie and the user's collector gets none; AC2 is narrowed to that",
-        "rationale": "On a connected machine the Claude Code user settings hold CodeMie's own endpoint and header, and Claude Code takes a user-settings value over the environment. A launch that wrote nothing there would still leave a collector of the environment with nothing, and the launch's telemetry would go to the background proxy's destination instead of the launch profile's project: measured on a home after `codemie analytics sync install` with the collector in the shell, the collector got nothing both with and without the launch's own set. CLI 0.17.5 gave the collector nothing on a connected machine either, so the ticket's expected result (as with CLI 0.17.5) holds. `codemie proxy disconnect --claude-otlp` or `codemie analytics sync uninstall` undoes the connection, and docs/PROXY-AND-ANALYTICS.md (A connected machine) says so. The ticket comment and the PR description state this as the decision on AC2; it is taken and no further confirmation is pending."
-      }
-    },
-    {
-      "id": "CR-002",
-      "kind": "code",
-      "severity": "minor",
-      "triage": "advisory",
-      "type": "question",
-      "file": "docs/COMMANDS.md",
-      "line": 556,
-      "title": "Model list lost with own --settings",
-      "problem": "withLaunchTelemetrySettings merges the per-launch file into the user's `--settings` only when that file has an `env` block. A launch that leaves telemetry to the user's collector writes none, so CodeMie's `/model` options are dropped when the user passes `--settings`. The docs say so; the ticket does not list it among the costs.",
-      "impact": "Only a launch with both an own collector and an own `--settings` argument is affected: `/model` does not offer the CodeMie catalog. `--model` still works.",
-      "recommendation": "Question: is losing the CodeMie `/model` list in this case intended? If not, merge the per-launch file into the user's `--settings` even when it has no `env`.",
-      "status": "wont-fix",
-      "disposition": {
-        "rationale": "Accepted cost, stated on the ticket and in docs/COMMANDS.md: the per-launch file is merged into a user's --settings only when it carries telemetry settings, and a launch that leaves the telemetry to the user's collector carries none, as a launch with no CodeMie proxy behaves today.",
-        "source": "hitl",
-        "action": "accept"
+        "outcome": "accepted as is by the product owner, Aliaksei Piatrovich (2026-12-16): on a connected machine the launch keeps sending Claude Code's telemetry to CodeMie and the user's collector gets none; AC2 is narrowed to that",
+        "rationale": "On a connected machine the Claude Code user settings hold CodeMie's own endpoint and header, and Claude Code takes a user-settings value over the environment. A launch that wrote nothing there would still leave a collector of the environment with nothing, and the launch's telemetry would go to the background proxy's destination instead of the launch profile's project: measured on a home after `codemie analytics sync install` with the collector in the shell, the collector got nothing both with and without the launch's own set. CLI 0.17.5 gave the collector nothing on a connected machine either, so the ticket's expected result (as with CLI 0.17.5) holds. `codemie proxy disconnect --claude-otlp` or `codemie analytics sync uninstall` undoes the connection, and docs/PROXY-AND-ANALYTICS.md (A connected machine) says so. The decision is taken by the ticket's product owner, Aliaksei Piatrovich, on 2026-12-16, and the ticket comment and the PR description name him as the one who took it; no further confirmation of it is pending. A collector named only in --settings, in server-managed settings or in the Windows registry policy is not read, as the ticket comment lists under what is not seen: such a launch behaves as before this change."
       }
     },
     {
@@ -82,15 +83,19 @@
       "severity": "minor",
       "triage": "advisory",
       "file": "docs/PROXY-AND-ANALYTICS.md",
-      "line": 114,
-      "title": "Documented opt-out does not work",
-      "problem": "The docs say \"To send the telemetry to CodeMie, remove the address\". The section's own example also exports OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf and three otlp exporters, so with only the endpoint removed hasOwnCollector still returns true (own-collector.ts:35-38).",
-      "impact": "Trigger: a user of the documented example removes only the endpoint. Telemetry then goes to Claude Code's default local address and CodeMie still gets none. Workaround: unset the switch or the exporters.",
-      "recommendation": "Change the sentence to name what works: unset CLAUDE_CODE_ENABLE_TELEMETRY or the otlp exporters; removing only the endpoint is not enough while a protocol is set.",
+      "line": 104,
+      "title": "Collector example delivers no traces",
+      "problem": "The example sets OTEL_TRACES_EXPORTER=otlp but not CLAUDE_CODE_ENHANCED_TELEMETRY_BETA, and the text promises logs, metrics and traces. In Claude Code 2.1.281 tracing is off unless that variable is on. CodeMie's own set turns it on, but that set is no longer written.",
+      "impact": "A user of 2.1.281 who follows the example gets logs and metrics but no traces. Workaround: set the variable. The ticket's live check on 2.1.348 did receive a trace, so newer versions may not need it.",
+      "recommendation": "Add CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1 to the example and say which Claude Code versions need it for traces.",
       "status": "resolved",
-      "check_notes": "PROXY-AND-ANALYTICS.md:114 now says to unset the switch or the otlp exporters, and that removing the endpoint alone is not enough; this matches own-collector.ts:28-39.",
+      "check_notes": "docs/PROXY-AND-ANALYTICS.md:105 and :111 add CLAUDE_CODE_ENHANCED_TELEMETRY_BETA and say that traces need it.",
+      "fix": {
+        "change": "docs/PROXY-AND-ANALYTICS.md: the example sets CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1 and the section says Claude Code sends traces only with it on. Checked live on 2.1.281 and 2.1.348: without it logs and metrics arrive and traces do not.",
+        "test": "docs only"
+      },
       "disposition": {
-        "rationale": "Fixed in the fix-up commit: the section now names what returns the telemetry to CodeMie — unset the switch or the otlp exporters.",
+        "rationale": "Fixed in the fix-up commit: the docs example sets CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1 and the section says Claude Code sends traces only with it on; checked live on Claude Code 2.1.281 and 2.1.348.",
         "source": "hitl",
         "action": "fix-now"
       }
@@ -100,15 +105,15 @@
       "kind": "code",
       "severity": "minor",
       "triage": "advisory",
-      "file": "src/agents/plugins/claude/claude.plugin.ts",
-      "line": 693,
-      "title": "Collector decision inlined in oversized beforeRun",
-      "problem": "code-quality.md asks for functions under 50 lines with one responsibility and files under 500 lines. The change adds the settings reads, the merge and the collector decision inline to beforeRun (lines 340-781), in a file of 1145 lines. Both limits were already exceeded before this change.",
-      "impact": "No behaviour consequence today; the guide does not make the limit a merge blocker. The function becomes a little harder to change.",
-      "recommendation": "Move the settings reads, the merge and the isOwnedLocalDaemonOtlpEnv check into one async helper, for example in own-collector.ts, and call it from beforeRun.",
+      "file": "src/agents/core/claude-settings.ts",
+      "line": 70,
+      "title": "BOM in settings hides the collector",
+      "problem": "readSettingsLayer passes the raw text to JSON.parse, which rejects a file that starts with a UTF-8 byte order mark. The layer is then malformed and adds nothing to the own-collector check.",
+      "impact": "Only for a settings file saved with a BOM, as some Windows editors do: a collector kept there is missed and overridden as before this change. Whether Claude Code accepts such a file was not confirmed. Workaround: save the file without a BOM.",
+      "recommendation": "Strip a leading BOM before JSON.parse in readSettingsLayer.",
       "status": "wont-fix",
       "disposition": {
-        "rationale": "The collector test is a pure function and the merge of the settings layers is one function in core; beforeRun is the one caller of both, and what stays in it is the two reads and the connected test. beforeRun was over the size limit before this change.",
+        "rationale": "readSettingsLayer is the settings reader the repository already had; this change calls it and does not change it, and whether Claude Code itself takes a settings file with a byte order mark is not measured. A collector in such a file is overridden as before this change.",
         "source": "hitl",
         "action": "accept"
       }
@@ -118,18 +123,17 @@
       "kind": "code",
       "severity": "minor",
       "triage": "advisory",
-      "file": "src/agents/plugins/claude/claude.plugin.ts",
-      "line": 695,
-      "title": "Collector in user's --settings is overridden",
-      "problem": "Detection reads the environment, the user settings and the managed file, not the file or JSON the user passes with `--settings`. A collector set only there is not found, and withLaunchTelemetrySettings merges the launch's `env` last (default-agent-hooks.ts:90), overriding it. The ticket's list of sources that are not read does not name this one.",
-      "impact": "Trigger: the collector is set only in a `--settings` argument. That collector gets nothing, as before this change. Workaround: export the variables or put them in the user settings.",
-      "recommendation": "Include the `env` of the user's `--settings` in the decision, or state in PROXY-AND-ANALYTICS.md that it is not read.",
-      "status": "resolved",
-      "check_notes": "Fixed by the documentation option of the recommendation, so claude.plugin.ts is unchanged: PROXY-AND-ANALYTICS.md:112 says a --settings file is not read and is overridden, matching default-agent-hooks.ts:90.",
+      "file": "src/agents/plugins/claude/__tests__/claude.plugin.otlp-preflight.test.ts",
+      "line": 500,
+      "title": "Test file over the length guideline",
+      "problem": "code-quality.md asks for files under 500 lines. This change grows the file from 323 to 635 lines.",
+      "impact": "No behavior consequence; the file is harder to navigate. The guideline does not say it blocks a merge.",
+      "recommendation": "Move the own-collector launch cases into their own test file beside it.",
+      "status": "wont-fix",
       "disposition": {
-        "rationale": "Fixed in the fix-up commit: the section says that a file passed with --settings is not read and a collector named only there is overridden.",
+        "rationale": "The launch cases share the file's module mocks and its beforeRun harness; a second test file would copy both. The guideline is not a merge gate.",
         "source": "hitl",
-        "action": "fix-now"
+        "action": "accept"
       }
     },
     {
@@ -138,135 +142,254 @@
       "severity": "minor",
       "triage": "advisory",
       "file": "src/agents/plugins/claude/claude.plugin.ts",
-      "line": 719,
-      "title": "Emptied settings path untested at reader",
-      "problem": "beforeRun now sets CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS to an empty string. Regression gap: the preflight tests check only that value, and the claude.enrichArgs tests use the variable unset or set to a real file (providers-core.test.ts:391, 414).",
-      "impact": "No defect today: the reader skips an empty value (default-agent-hooks.ts:163). If that became a presence check, a nested launch would pass an empty `--settings` value and no test would fail.",
-      "recommendation": "Add a claude.enrichArgs case with the variable set to '': no `--settings` is added, and a user's own `--settings` is unchanged.",
-      "status": "resolved",
-      "check_notes": "providers-core.test.ts:551-558 sets the variable to '' and asserts unchanged args with and without a user --settings. The fix is a test, so claude.plugin.ts is unchanged. Test not executed here.",
+      "line": 693,
+      "title": "Collector decision inlined in beforeRun",
+      "problem": "code-quality.md asks for functions under 50 lines with one responsibility. The settings read and the own-collector decision are added inline to beforeRun, which spans about 440 lines and was already over the limit.",
+      "impact": "No behavior consequence; the hook gets one more responsibility.",
+      "recommendation": "Move the settings read and the hasOwnCollector / isOwnedLocalDaemonOtlpEnv decision into one helper in own-collector.ts and call it from beforeRun.",
+      "status": "wont-fix",
       "disposition": {
-        "rationale": "Fixed in the fix-up commit: a claude.enrichArgs case pins that an empty per-launch settings path adds no --settings.",
+        "rationale": "The collector test is a pure function and the reading of the settings layers lives in core; beforeRun is the one caller of both, and what stays in it is the two reads and the connected test. beforeRun was over the size limit before this change.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 695,
+      "title": "--setting-sources is ignored by the check",
+      "problem": "The check always reads the user settings. A launch given --setting-sources without user makes Claude Code skip that file, so the check sees a collector Claude Code never loads.",
+      "impact": "Only with that flag and a collector kept only in the user settings: the launch writes no telemetry settings and the telemetry reaches neither CodeMie nor the collector. Workaround: set the collector in the environment.",
+      "recommendation": "Leave the user settings out of the check when --setting-sources excludes user, or add the flag to the documented limits.",
+      "status": "resolved",
+      "check_notes": "Fixed by the recommendation's second option: docs/PROXY-AND-ANALYTICS.md:113 documents the --setting-sources limit. claude.plugin.ts:695 is unchanged, so the behavior remains.",
+      "fix": {
+        "change": "docs/PROXY-AND-ANALYTICS.md: the limits paragraph says the user settings are read whatever --setting-sources the launch is given, and what follows when user is left out.",
+        "test": "docs only"
+      },
+      "disposition": {
+        "rationale": "Fixed in the fix-up commit: the docs say the user settings are read whatever --setting-sources the launch is given, and what follows when user is left out.",
         "source": "hitl",
         "action": "fix-now"
       }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 701,
+      "title": "Own collector is taken silently",
+      "problem": "When the launch leaves telemetry to the user's collector, the only trace is a debug log line. The ticket accepts the loss of CodeMie's telemetry but does not say whether the user is told.",
+      "impact": "A user with leftover OTel variables loses active time, API timings and skill names in CLI Analytics without a visible sign. The docs describe it.",
+      "recommendation": "Is the silent switch intended, or should the launch or codemie doctor say that telemetry goes to the user's own collector?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Decided: the launch prints nothing when it leaves the telemetry to the user's collector, a debug log line only. CLI 0.17.5 printed nothing there either, a line would not reach a --task or claude -p launch, and the docs describe what CodeMie still gets for such a session.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/own-collector.ts",
+      "line": 30,
+      "title": "Traces-only setup counts without tracing flag",
+      "problem": "OTEL_TRACES_EXPORTER=otlp alone counts as an exported signal. In Claude Code 2.1.281 traces are sent only when CLAUDE_CODE_ENHANCED_TELEMETRY_BETA is on, and the check does not look at it.",
+      "impact": "Only when traces is the single exported signal and the flag is unset: the launch writes nothing, and no telemetry reaches either receiver. Workaround: set the flag.",
+      "recommendation": "Count TRACES only when the tracing flag is on, after checking whether newer Claude Code versions still need it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Decided: the launch does not second-guess a mismatched configuration of the user's own collector; such a launch behaves as CLI 0.17.5 did. The docs now say that traces need CLAUDE_CODE_ENHANCED_TELEMETRY_BETA.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/own-collector.ts",
+      "line": 34,
+      "title": "Endpoint of an unexported signal counts",
+      "problem": "Any endpoint variable counts as an address for any exported signal. With only OTEL_LOGS_EXPORTER=otlp, only OTEL_EXPORTER_OTLP_METRICS_ENDPOINT and no protocol, the check says the user has a collector. The protocol branch below does check each exported signal.",
+      "impact": "Only for such a mismatched setup: logs have no address, and the launch does not send them to CodeMie either. Workaround: set the generic endpoint or the one of the exported signal.",
+      "recommendation": "Accept the generic endpoint, or an endpoint of a signal that is exported as otlp.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Decided: an OTLP endpoint, generic or a signal's own, counts as the address whichever signal is exported, and an exporter is not paired with its endpoint; such a launch behaves as CLI 0.17.5 did. The ticket comment and the PR description state it.",
+        "source": "hitl",
+        "action": "accept"
+      }
     }
   ],
-  "deferred": [],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/agents/plugins/claude/claude.plugin.ts",
+      "line": 703,
+      "title": "Managed endpoint receives the session proxy key",
+      "problem": "When the managed settings name an OTLP endpoint but no own collector is detected, Claude Code applies that endpoint over the --settings file and keeps the launch's Authorization header, so telemetry and the launch key go there.",
+      "preexisting": "The launch already wrote this set over any managed endpoint; the ticket keeps launches with no detected collector as they were."
+    }
+  ],
   "coverage_graded_at": "final",
   "business_review": [
     {
       "kind": "story-ac",
-      "item": "Expected Result: the user-managed collector receives Claude Code telemetry, as it did with CLI 0.17.5",
+      "item": "Expected result: the user-managed collector receives Claude Code telemetry, as with CLI 0.17.5",
       "status": "pass",
-      "notes": "No OTel env is written when hasOwnCollector matches (claude.plugin.ts:700); the connected machine is covered under AC2"
+      "notes": "claude.plugin.ts:693-706 writes no OTel env with an own collector; unit test and the ticket's live check"
     },
     {
       "kind": "story-ac",
       "item": "AC1: forward to a second endpoint, or a documented setting that preserves the user's OTEL_* destination",
       "status": "pass",
-      "notes": "Second option: the user's own OTEL_* configuration is preserved and documented in PROXY-AND-ANALYTICS.md:100-116; the ticket records the form"
+      "notes": "The user's own OTel variables are the setting; documented in docs/PROXY-AND-ANALYTICS.md"
     },
     {
       "kind": "story-ac",
-      "item": "AC2: Metrics, logs, and traces reach the user-managed collector when configured",
+      "item": "AC2: metrics, logs, and traces reach the user-managed collector when configured",
       "status": "partial",
-      "notes": "Met on an unconnected home; not on a connected one (claude.plugin.ts:698). Narrowed in a ticket comment that names no product owner: CR-001"
+      "notes": "Not on a connected machine, nor for a collector named only in --settings, server-managed or Windows registry settings; narrowing recorded without a product owner's name (CR-002)"
     },
     {
       "kind": "story-ac",
-      "item": "AC3: Custom resource attributes are preserved unchanged",
+      "item": "AC3: custom resource attributes are preserved unchanged",
       "status": "pass",
-      "notes": "The launch writes neither OTEL_SERVICE_NAME nor OTEL_RESOURCE_ATTRIBUTES; the ticket records a live check"
+      "notes": "No OTel env is written with an own collector; on-wire values rest on the ticket's live check"
     },
     {
       "kind": "story-ac",
-      "item": "AC4: Regression tests, including the default CodeMie telemetry path",
+      "item": "AC4: regression tests cover the behavior and the default CodeMie telemetry path",
       "status": "pass",
-      "notes": "own-collector, claude-settings and otlp-preflight tests; default path asserted. Tests were not executed in this review"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: what counts as the user's collector (switch, otlp exporter, address or protocols)",
-      "status": "pass",
-      "notes": "own-collector.ts:28-39"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: read from launch env, user settings env and managed settings file, in that precedence; repository settings not read",
-      "status": "pass",
-      "notes": "claude.plugin.ts:695-697"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: applies to SSO and JWT launches; launches with no CodeMie proxy do not change",
-      "status": "pass",
-      "notes": "Guard at claude.plugin.ts:694"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: CodeMie still gets session metrics, conversation and, on SSO, hook events",
-      "status": "pass",
-      "notes": "Hook marker still keyed on sessionTelemetry (claude.plugin.ts:714)"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: the OTel set an SSO launch writes names the protocol for each signal",
-      "status": "pass",
-      "notes": "claude.plugin.ts:60-62"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: a nested launch does not hand Claude Code the outer launch's per-launch settings file",
-      "status": "pass",
-      "notes": "Emptied at claude.plugin.ts:719; the reader skips an empty value (default-agent-hooks.ts:163). Reader test gap: CR-006"
-    },
-    {
-      "kind": "story-ac",
-      "item": "Comment: a connected machine keeps reporting to CodeMie, and the docs name the way out",
-      "status": "pass",
-      "notes": "claude.plugin.ts:698; PROXY-AND-ANALYTICS.md:116"
+      "notes": "own-collector.test.ts, claude-settings.test.ts, claude.plugin.otlp-preflight.test.ts"
     },
     {
       "kind": "spec",
-      "item": "PR: readSettingsEnv merges env layers; an absent, unreadable or malformed layer adds nothing",
+      "item": "Own collector: switch on, at least one otlp exporter, and an endpoint or a known protocol for every otlp signal",
       "status": "pass",
-      "notes": "claude-settings.ts:86-99 with tests"
+      "notes": "own-collector.ts hasOwnCollector"
     },
     {
       "kind": "spec",
-      "item": "PR: with no collector set, a launch behaves as before but for the three per-signal protocol keys",
+      "item": "Read from the launch environment, user settings and managed settings; settings win over environment, managed over user",
       "status": "pass",
-      "notes": "Branches at claude.plugin.ts:702-706 keep both writes"
+      "notes": "Order between the tiers is right, claude.plugin.ts:695-697; how the managed sources combine is CR-001"
     },
     {
       "kind": "spec",
-      "item": "PR: user docs section, the changed sentences in the other docs, two changelog lines",
+      "item": "A repository's .claude/settings.json and settings.local.json are not read",
       "status": "pass",
-      "notes": "All places are changed; one sentence gives an incomplete opt-out: CR-003"
+      "notes": "Only settingsLayerPaths()[0] is passed, claude.plugin.ts:695"
+    },
+    {
+      "kind": "spec",
+      "item": "With an own collector, SSO does not write the session proxy's OTel set and JWT does not write the off set",
+      "status": "pass",
+      "notes": "claude.plugin.ts:700-706; SSO and JWT tests"
+    },
+    {
+      "kind": "spec",
+      "item": "A launch with no CodeMie proxy of its own does not change",
+      "status": "pass",
+      "notes": "Settings are read only under sessionTelemetry or analyticsOff, claude.plugin.ts:694"
+    },
+    {
+      "kind": "spec",
+      "item": "The hooks of an SSO launch with an own collector still go to its session proxy",
+      "status": "pass",
+      "notes": "The marker still depends on sessionTelemetry, claude.plugin.ts:714; tested"
+    },
+    {
+      "kind": "spec",
+      "item": "A connected machine keeps reporting to CodeMie whatever the environment or managed settings hold",
+      "status": "pass",
+      "notes": "The launch writes its set, claude.plugin.ts:698; a managed endpoint still wins inside Claude Code (DF-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "readSettingsEnv merges layers lowest first; a bad layer adds nothing and never stops the launch",
+      "status": "pass",
+      "notes": "claude-settings.ts:86-105; tested"
+    },
+    {
+      "kind": "spec",
+      "item": "The launch's own OTel set names the protocol per signal",
+      "status": "pass",
+      "notes": "Three per-signal PROTOCOL keys in sessionProxyTelemetryEnv; tested with grpc"
+    },
+    {
+      "kind": "spec",
+      "item": "A nested launch never hands Claude Code the outer launch's per-launch settings file",
+      "status": "pass",
+      "notes": "claude.plugin.ts:719; default-agent-hooks.ts:161-168 ignores an empty value"
+    },
+    {
+      "kind": "spec",
+      "item": "CodeMie adds no setting, flag, profile field or question, and forwards no copy",
+      "status": "pass",
+      "notes": "None in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Docs say what is not read and how to undo a connected machine",
+      "status": "pass",
+      "notes": "docs/PROXY-AND-ANALYTICS.md:112 and :116"
+    },
+    {
+      "kind": "spec",
+      "item": "docs/COMMANDS.md: an own collector plus the user's --settings gets no CodeMie /model list",
+      "status": "pass",
+      "notes": "Matches withLaunchTelemetrySettings, default-agent-hooks.ts:74"
+    },
+    {
+      "kind": "spec",
+      "item": "Related docs are updated, with two changelog lines",
+      "status": "pass",
+      "notes": "All present in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "The per-signal protocol gap in the connect and sync install set is not changed here",
+      "status": "pass",
+      "notes": "The connector source is not touched"
     }
   ],
   "standards_review": [
     {
       "kind": "commit-format",
       "status": "pass",
-      "notes": "1 subject in range; matches <type>(<scope>): <subject> with allowed type fix and allowed scope agents, under 100 chars, imperative, ticket referenced in the footer"
+      "notes": "The 4 authored subjects match the format; the other 2 are git merge subjects, dropped by the squash merge."
     },
     {
       "kind": "code-quality",
       "status": "partial",
-      "notes": "New module meets the rules; function/file size limits unmet in claude.plugin.ts, where beforeRun (340-781) already exceeded them and this change adds inline logic; file 1118 to 1145 lines"
+      "notes": "File and function length guidelines unmet: the preflight test goes from 323 to 635 lines; claude.plugin.ts (1118 to 1145) and beforeRun were already over. The rest is met."
     },
     {
       "kind": "security",
       "status": "pass",
-      "notes": "Launch-key file still written via writeSecretConfigToTempFile; new debug log carries no values; write-failure log uses sanitizeLogArgs; fixtures use placeholder keys; guide updated"
+      "notes": "Settings values are read but not logged; the key-bearing file still goes through writeSecretConfigToTempFile; plutil runs by absolute path with an argument array."
     }
   ],
   "final_round": {
     "decision": "request-changes",
-    "rationale": "All four lenses and the standards audit ran and no code defect blocks; the one blocker is decision_needed CR-001: AC2 is not met on a connected machine, and the ticket comment that narrows it names no product owner. The other 5 of 6 findings are advisory, including the partial code-quality row (CR-004), graded non-blocking because beforeRun was already over the size limit and behaviour is unaffected. 0 deferred, 13 dismissed.",
+    "rationale": "All 4 lenses and the standards audit ran; CR-002 (decision_needed) asks for a named product-owner confirmation of the narrowed AC2, and CR-001 is a wrong model of Claude Code's managed settings, checked in the 2.1.281 binary but not in 2.1.348. 8 advisory findings do not block; 1 deferred (DF-001: a managed endpoint gets the launch key, as before this change; see code-review-deferred.local.md); 5 dismissed.",
     "confidence": "low",
-    "risk_flags": []
+    "risk_flags": [
+      "security"
+    ]
   }
 }
