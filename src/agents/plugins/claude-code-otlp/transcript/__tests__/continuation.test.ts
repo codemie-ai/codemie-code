@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { lookupIsCostly, mayHoldCopiedLines, resolveInherited, resolveInheritedUuids } from '../continuation.js';
 
 // Records every read stream the module opens, so a test can check none is left open.
-const openedStreams = vi.hoisted(() => [] as { destroyed: boolean }[]);
+const openedStreams = vi.hoisted(() => [] as { closed: boolean }[]);
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -90,7 +90,8 @@ describe('resolveInheritedUuids', () => {
 
     expect(await resolveInheritedUuids(join(dir, 'C.jsonl'), 'C')).toEqual(['u1']);
     expect(openedStreams.length).toBeGreaterThan(0);
-    expect(openedStreams.every((stream) => stream.destroyed)).toBe(true);
+    // closed, not only destroyed: destroy() releases the file asynchronously, after the lookup has returned.
+    expect(openedStreams.every((stream) => stream.closed)).toBe(true);
   });
 
   it('returns no parent for a large sibling whose whole file never names the session', async () => {
@@ -99,6 +100,9 @@ describe('resolveInheritedUuids', () => {
     writeFileSync(join(dir, 'C.jsonl'), msg('u1', 'C') + '\n');
 
     expect(await resolveInheritedUuids(join(dir, 'C.jsonl'), 'C')).toEqual([]);
+    // Read to its end, the sibling is closed before the lookup returns: an open file fails the directory's removal on Windows.
+    expect(openedStreams.length).toBeGreaterThan(0);
+    expect(openedStreams.every((stream) => stream.closed)).toBe(true);
   });
 
   it('returns null, not "no parent", when a sibling transcript cannot be read', async () => {
