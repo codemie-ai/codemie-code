@@ -6,7 +6,7 @@
 
 import ora from 'ora';
 import chalk from 'chalk';
-import { CodeMieClient } from 'codemie-sdk';
+import type { CodeMieClient } from 'codemie-sdk';
 import type { CodeMieConfigOptions } from '../env/types.js';
 import { getPlatformUrl } from '../providers/core/codemie-auth-helpers.js';
 import { resolveSSOAuth, toSdkAuthOptions } from '../providers/plugins/sso/auth/index.js';
@@ -107,7 +107,9 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
   installNetworkErrorCapture();
 
   try {
-    const client = new CodeMieClient({
+    // Imported here: the SDK is heavy and most modules that reach this file never build a client.
+    const { CodeMieClient: SdkClient } = await import('codemie-sdk');
+    const client = new SdkClient({
       codemie_api_domain: auth.apiUrl,
       ...toSdkAuthOptions(auth),
       verify_ssl: process.env.CODEMIE_INSECURE !== '1',

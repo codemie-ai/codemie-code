@@ -5,7 +5,6 @@
  * written by the replacement (`local-replacement.ts`), which `proxy start | restart --profile` run too.
  */
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import { ConfigLoader } from '@/utils/config.js';
 import { ProviderRegistry } from '@/providers/index.js';
 import { resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
@@ -206,6 +205,7 @@ async function promptForProfile(names: string[], commandExample: string): Promis
   }
   const active = await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null);
   try {
+    const inquirer = (await import('inquirer')).default;
     const { profile } = await inquirer.prompt<{ profile: string }>([
       {
         type: 'list',
@@ -386,6 +386,7 @@ function withoutSavedAt(stored: StoredDestination): DestinationValue {
 /** A Confirm / Decline list asking `message`; a closed prompt (Ctrl+C) counts as Decline. */
 export async function confirmReplace(message: string): Promise<boolean> {
   try {
+    const inquirer = (await import('inquirer')).default;
     const { confirm } = await inquirer.prompt<{ confirm: boolean }>([
       {
         type: 'list',

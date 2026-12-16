@@ -15,7 +15,6 @@
 import fs from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
 import { getLatestVersion, installGlobal } from './processes.js';
@@ -266,6 +265,7 @@ export async function promptForCliUpdate(result: CliUpdateCheckResult): Promise<
   console.log(chalk.yellow('└─────────────────────────────────────────────┘'));
   console.log();
 
+  const inquirer = (await import('inquirer')).default;
   const { shouldUpdate } = await inquirer.prompt<{ shouldUpdate: boolean }>([
     {
       type: 'confirm',
