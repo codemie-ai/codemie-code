@@ -1008,7 +1008,8 @@ describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', 
   async function otelOnlyEvidenceSession(): Promise<void> {
     const { createStatus, writeStatus } = await import('../session-status.js');
     await writeStatus(SESSION, { ...createStatus(), sendMode: 'evidence' });
-    await writeFile(file('otel_logs.ndjson'), '{"a":1}\n');
+    // An OTLP export: a hold that settles to `on` reduces the stored tail, and a line that is no export would be dropped.
+    await writeFile(file('otel_logs.ndjson'), '{"resourceLogs":[]}\n');
   }
 
   async function ageUnboundHold(): Promise<void> {
@@ -1034,7 +1035,7 @@ describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', 
     await ageUnboundHold();
 
     const snapshot = await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
-    expect(snapshot).toMatchObject({ records: ['{"a":1}'] });
+    expect(snapshot).toMatchObject({ records: ['{"resourceLogs":[]}'] });
     expect(snapshot?.reduction).toBeUndefined();
     const status = await readStatus(SESSION);
     expect(status).toMatchObject({ reductionSettled: true });

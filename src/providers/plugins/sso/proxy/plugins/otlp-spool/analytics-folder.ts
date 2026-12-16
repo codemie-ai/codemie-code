@@ -200,8 +200,10 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
     });
   });
   if ((await fileSize(folderPath(sessionId, 'hooks'))) === 0) return;
-  // A marker written before it carried the decision takes it from the session's status.
-  const reduced = marker.reduced ?? (await readStatus(sessionId))?.reduction === true;
+  // The marker's decision, or the session's now: a stamped hook that arrived after an `off` marker was written turns the move
+  // to reduction (the unforwarded tail is not rewritten while a marker exists), and reducing is idempotent. A marker written
+  // before it carried the decision takes it from the status alone.
+  const reduced = marker.reduced === true || (await readStatus(sessionId))?.reduction === true;
   for (const stream of ['logsJson', 'metricsJson', 'tracesJson'] as const) {
     await copyStream(sessionId, stream, marker, (line, lineId) => {
       if (!reduced) return addLineId(line, lineId);
@@ -219,7 +221,8 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
 async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
   await withSessionLock(sessionId, async () => {
     const status = (await readStatus(sessionId)) ?? createStatus();
-    for (const stream of MOVED_STREAMS) status.cursors[stream] = marker.upto[stream];
+    // Never past the file as it is now: a cursor beyond EOF would skip what is appended next.
+    for (const stream of MOVED_STREAMS) status.cursors[stream] = Math.min(marker.upto[stream], await fileSize(streamFile(sessionId, stream)));
     for (const stream of OTEL_STREAMS) status.cursors[stream] = await fileSize(streamFile(sessionId, stream));
     await writeStatus(sessionId, status);
     await unlink(markerPath(sessionId));
@@ -347,6 +350,12 @@ async function resumeMove(sessionId: string): Promise<void> {
   // A marker that does not parse throws here and the session stays where it is: without its lengths a repeated move
   // would write the telemetry streams' lines a second time.
   const marker = await readMarker(sessionId);
+  // A spool file shorter than the marker's range (cut since it was written) is copied up to its end, never past it.
+  for (const stream of MOVED_STREAMS) {
+    const size = await fileSize(streamFile(sessionId, stream));
+    marker.upto[stream] = Math.min(marker.upto[stream], size);
+    marker.from[stream] = Math.min(marker.from[stream], marker.upto[stream]);
+  }
   if (await isSessionExcluded(sessionId)) {
     await cutToLengths(sessionId, marker);
     await withSessionLock(sessionId, () => deleteSession(sessionId));

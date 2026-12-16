@@ -20,7 +20,7 @@ import {
 import { readOrCreateEpoch } from './epoch.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readHookReduction, readRange } from './spool-files.js';
-import { appendNativeLocked, holdOrSettleReductionLocked, reduceUnforwardedNativeLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
+import { appendNativeLocked, holdOrSettleReductionLocked, reduceUnforwardedNativeLocked, reductionDecided, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 
 export { forwarderIdentity, pendingHooksMarkedLocked } from './spool-evidence.js';
 export { appendNativeTelemetry, holdOrSettleReductionLocked, settleHeldNativeLocked } from './native-telemetry.js';
@@ -400,7 +400,7 @@ export async function appendSpool(
  */
 async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
   if (status.reduction) return { reduction: 'on' };
-  if (status.projectScanned || status.reductionSettled) return {};
+  if (reductionDecided(status)) return {};
   const decision = await holdOrSettleReductionLocked(sessionId, status, now);
   return decision === 'off' ? {} : { reduction: decision };
 }
@@ -435,9 +435,18 @@ export async function snapshotPendingBytes(
     if (!status) return null; // session was swept
     const gate = await gateStreamLocked(sessionId, status, stream);
     if (!gate) return null;
-    const cursor = status.cursors[stream];
-    const bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
-    return bytes ? { ...(await reductionFieldLocked(sessionId, status)), project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit } : null;
+    const wasReduced = Boolean(status.reduction);
+    let cursor = status.cursors[stream];
+    let bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
+    if (!bytes) return null;
+    const decision = await reductionFieldLocked(sessionId, status);
+    if (!wasReduced && status.reduction) {
+      // The hold settled to `on` and rewrote the stream tail: read again, so the bytes and the cursor match the file.
+      cursor = status.cursors[stream];
+      bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
+      if (!bytes) return null;
+    }
+    return { ...decision, project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit };
   });
 }
 
@@ -539,19 +548,27 @@ export async function snapshotPendingNdjsonRecords(
     const gate = await gateStreamLocked(sessionId, status, stream);
     if (!gate) return null;
 
-    const cursor = status.cursors[stream];
-    const pending = await readRange(sessionId, stream, cursor, gate.limit);
+    const wasReduced = Boolean(status.reduction);
+    let cursor = status.cursors[stream];
+    let pending = await readRange(sessionId, stream, cursor, gate.limit);
     if (!pending) return null;
 
     const lastNewline = pending.lastIndexOf(NEWLINE);
     if (lastNewline < 0) return null;
+    const decision = await reductionFieldLocked(sessionId, status);
+    if (!wasReduced && status.reduction) {
+      // The hold settled to `on` and rewrote the stream tail: read again, so the records and the cursor match the file.
+      cursor = status.cursors[stream];
+      pending = await readRange(sessionId, stream, cursor, gate.limit);
+      if (!pending || pending.lastIndexOf(NEWLINE) < 0) return null;
+    }
 
-    const complete = pending.subarray(0, lastNewline + 1);
+    const complete = pending.subarray(0, pending.lastIndexOf(NEWLINE) + 1);
     const records = complete
       .toString('utf-8')
       .split('\n')
       .filter((line) => line.trim().length > 0);
 
-    return { ...(await reductionFieldLocked(sessionId, status)), project: gate.project, cursor, records, byteLength: complete.length };
+    return { ...decision, project: gate.project, cursor, records, byteLength: complete.length };
   });
 }

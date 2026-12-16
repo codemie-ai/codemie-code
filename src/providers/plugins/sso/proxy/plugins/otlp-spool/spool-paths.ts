@@ -122,6 +122,11 @@ export const REDUCTION_MARKER_EXT = '.reduction';
  * the result matches no suffix a CLI that predates it lists, forwards or sweeps.
  */
 export const HELD_EXT = '.held';
+/**
+ * Suffix of the temporary copy a native stream's tail is rewritten through (appended to the stream file name). Not a
+ * listed suffix: a leftover of a crash is never a session or a stream, and `deleteSession` removes it.
+ */
+export const REDUCING_EXT = '.reducing';
 /** Not a spool artifact: `listSessionIds` and the sweep never see it. */
 export const DESTINATION_EXT = '.destination.json';
 
@@ -141,6 +146,11 @@ export const OTEL_NATIVE_STREAMS: readonly (OtelStream | OtelJsonStream)[] = [..
 /** Held native telemetry of one stream of a session: `<id>.<stream-ext>.held`, never named like a stream file. */
 export function heldFile(sessionId: string, stream: OtelStream | OtelJsonStream): string {
   return streamFile(sessionId, stream) + HELD_EXT;
+}
+
+/** The temporary rewrite copy of a JSON native stream: `<id>.<stream-ext>.reducing`. */
+export function reducingFile(sessionId: string, stream: OtelJsonStream): string {
+  return streamFile(sessionId, stream) + REDUCING_EXT;
 }
 
 /** The durable reduction marker of a session: `<id>.reduction`. */

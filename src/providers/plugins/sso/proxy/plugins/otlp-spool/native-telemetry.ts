@@ -6,6 +6,7 @@ import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-
 import {
   OTEL_JSON_STREAMS,
   OTEL_NATIVE_STREAMS,
+  REDUCING_EXT,
   heldFile,
   spoolRoot,
   streamFile,
@@ -20,6 +21,7 @@ import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
 import { fileExists, readRange } from './spool-files.js';
 import { acquireForwardLock } from './forward-lock.js';
+import { moveMarkerExists } from './analytics-folder-paths.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 import { noteProtobufDropped } from './protobuf-drop.js';
 
@@ -57,12 +59,23 @@ export async function appendNativeLocked(sessionId: string, stream: SpoolStream,
 }
 
 /**
+ * The one rule for "a decision exists" (no stamp is on `status.reduction`): a hook was scanned for a project
+ * (`projectScanned`) or, with no project, for its stamp (`reductionScanned`, set by every hooks append that scanned the
+ * session's hooks), or the bounded hold settled (`reductionSettled`). Shared by the native intake and the forwarder's
+ * snapshots, so a session never counts as undecided for one and decided for the other: the forwarder's hold would
+ * otherwise settle it fail-closed to `on` over raw native data stored under `off`.
+ */
+export function reductionDecided(status: SessionStatus): boolean {
+  return Boolean(status.projectScanned || status.reductionScanned || status.reductionSettled);
+}
+
+/**
  * The reduction decision native telemetry is stored under. `on`: a hook stamped it. `off`: the session's hooks were scanned
  * (or the hold settled) and none did. `unbound`: no hook has decided yet.
  */
 function nativeDecision(status: SessionStatus): 'on' | 'off' | 'unbound' {
   if (status.reduction) return 'on';
-  return status.projectScanned || status.reductionScanned || status.reductionSettled ? 'off' : 'unbound';
+  return reductionDecided(status) ? 'off' : 'unbound';
 }
 
 /** Each non-blank NDJSON line of `text` reduced, newline-terminated; a line that cannot be reduced is left out. */
@@ -254,7 +267,11 @@ export async function holdOrSettleReductionLocked(
   const optedIn = await readOptedInProjects();
   const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
   status.reductionSettled = true;
-  if (reduce) status.reduction = true;
+  if (reduce) {
+    status.reduction = true;
+    // Settled to `on` with no hook: raw native data stored under the unbound hold's neighbours must not stay in a stream file.
+    await reduceUnforwardedNativeLocked(sessionId, status);
+  }
   delete status.unboundSince;
   await writeStatus(sessionId, status);
   logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
@@ -284,11 +301,20 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
   }
   const tail = (await readRange(sessionId, stream, cursor, size)) ?? Buffer.alloc(0);
   const reduced = reduceNdjson(tail.toString('utf8'));
-  const temp = `${path}.reducing`;
+  const temp = streamFile(sessionId, stream) + REDUCING_EXT; // as `reducingFile`, through the same `streamFile`
   try {
     await copyFile(path, temp);
     await truncate(temp, cursor);
     if (reduced.length > 0) await appendFile(temp, reduced, { mode: 0o600 });
+    // Bytes appended to the stream file since it was read are reduced and carried over, never dropped (a few passes).
+    let covered = size;
+    for (let pass = 0; pass < 3; pass += 1) {
+      const now = (await stat(path)).size;
+      if (now <= covered) break;
+      const extra = reduceNdjson(((await readRange(sessionId, stream, covered, now)) ?? Buffer.alloc(0)).toString('utf8'));
+      if (extra.length > 0) await appendFile(temp, extra, { mode: 0o600 });
+      covered = now;
+    }
     await rename(temp, path);
   } catch (err) {
     await unlink(temp).catch(() => undefined);
@@ -303,9 +329,16 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
  * batch; reducing a reduced record gives it back unchanged. The cross-process forward lock is taken when free: CLIs
  * 0.17.5-0.17.7 read the stream files only inside a tick that holds it (`processSessionTick`), so none starts mid-rewrite.
  * A stream whose tail cannot be rewritten is discarded instead (its cursor to EOF, recorded as `lastLoss`), never left
- * raw. Mutates `status` only; the caller writes it. Caller holds the session lock.
+ * raw. Skipped while the session has a move marker (the move reduces as it copies). Mutates `status` only; the caller
+ * writes it. Caller holds the session lock.
  */
 export async function reduceUnforwardedNativeLocked(sessionId: string, status: SessionStatus): Promise<void> {
+  // A move in flight holds byte offsets into these files: shortening them would leave its marker and cursors past EOF.
+  // Nothing raw is lost by waiting: the move reduces by the session's decision as it copies (`copy` re-reads `reduction`).
+  if (await moveMarkerExists(sessionId)) {
+    logger.debug('[otlp-spool] native tail not rewritten: a move of the session is in flight', ...sanitizeLogArgs({ sessionId }));
+    return;
+  }
   const lock = await acquireForwardLock(sessionId, { mode: 'try' }).catch(() => null);
   try {
     for (const stream of OTEL_NATIVE_STREAMS) {

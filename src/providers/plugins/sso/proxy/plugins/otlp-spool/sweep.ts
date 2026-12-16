@@ -3,6 +3,7 @@ import { logger } from '@/utils/logger.js';
 import { sweepRecords } from '@/agents/core/evidence/record-store.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import {
+  OTEL_JSON_STREAMS,
   OTEL_NATIVE_STREAMS,
   SPOOL_STREAMS,
   currentSpoolSegment,
@@ -11,6 +12,7 @@ import {
   listReductionMarkerIds,
   listSessionIds,
   listSpoolSegments,
+  reducingFile,
   reductionMarkerFile,
   statusFile,
   streamFile,
@@ -187,7 +189,7 @@ async function removeIdleSessions(): Promise<void> {
 }
 
 /**
- * Removes every stream file, held file, the reduction marker and the status of a session — and, for a session of a destination segment, the record of
+ * Removes every stream file, held file, rewrite leftover, the reduction marker and the status of a session — and, for a session of a destination segment, the record of
  * its destination at the spool root. Called under the session lock. Answers whether all of them are gone: false when
  * one that exists could not be removed.
  */
@@ -195,6 +197,7 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
   const paths = [
     ...SPOOL_STREAMS.map((s) => streamFile(sessionId, s)),
     ...OTEL_NATIVE_STREAMS.map((s) => heldFile(sessionId, s)),
+    ...OTEL_JSON_STREAMS.map((s) => reducingFile(sessionId, s)), // a crash's leftover of a native tail rewrite
     reductionMarkerFile(sessionId), // before the status: a failed delete leaves a status that still carries the decision, never an orphan marker
     statusFile(sessionId),
   ];
