@@ -47,9 +47,9 @@ describe('recordLocatedTranscript', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('leaves a claude record unmatched when the transcript is missing', async () => {
+  it('leaves a claude record unmatched and warns when the transcript is missing after a prompt', async () => {
     const { recordLocatedTranscript } = await import('../session-record-updates.js');
-    const rec = record('claude');
+    const rec = { ...record('claude'), activeDurationMs: 1500 };
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
 
     await recordLocatedTranscript(rec, join(dir, 'missing.jsonl'));
@@ -59,6 +59,33 @@ describe('recordLocatedTranscript', () => {
     expect(saveSession).not.toHaveBeenCalled();
     expect(rec.correlation.status).toBe('pending');
     expect(rec.correlation.agentSessionFile).toBeUndefined();
+  });
+
+  it('warns when the transcript is missing and a prompt is still in progress', async () => {
+    const { recordLocatedTranscript } = await import('../session-record-updates.js');
+    const rec = { ...record('claude'), activityStartedAt: 1000 };
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+    await recordLocatedTranscript(rec, join(dir, 'missing.jsonl'));
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('still absent'));
+    warn.mockRestore();
+  });
+
+  it('does not warn when a claude session ended before any prompt', async () => {
+    const { recordLocatedTranscript } = await import('../session-record-updates.js');
+    const rec = { ...record('claude'), activeDurationMs: 0, activityStartedAt: undefined };
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+
+    await recordLocatedTranscript(rec, join(dir, 'missing.jsonl'));
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(expect.stringContaining('before any prompt'));
+    warn.mockRestore();
+    debug.mockRestore();
+    expect(saveSession).not.toHaveBeenCalled();
+    expect(rec.correlation.status).toBe('pending');
   });
 
   it('matches a claude record when the transcript exists', async () => {

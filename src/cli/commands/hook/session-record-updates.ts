@@ -62,7 +62,12 @@ export async function recordLocatedTranscript(record: Session, transcriptPath: s
   if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return false;
   // Claude's announced path may name a file it never wrote: match only a transcript that is on disk
   if (record.agentName === 'claude' && !claudeTranscriptPresent(transcriptPath)) {
-    logger.warn('[hook:SessionEnd] Claude transcript is still absent; correlation stays pending and metrics may be missing');
+    // Claude writes the transcript after the first turn: a session closed before any prompt has none, and no metrics to lose
+    if (record.activityStartedAt !== undefined || record.activeDurationMs > 0) {
+      logger.warn('[hook:SessionEnd] Claude transcript is still absent; correlation stays pending and metrics may be missing');
+    } else {
+      logger.debug('[hook:SessionEnd] Claude session ended before any prompt; no transcript to correlate');
+    }
     return false;
   }
   record.correlation = { ...record.correlation, status: 'matched', agentSessionFile: transcriptPath };
