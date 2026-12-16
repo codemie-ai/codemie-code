@@ -75,10 +75,22 @@ export async function recordLocatedTranscript(record: Session, transcriptPath: s
   return true;
 }
 
+/** A live, current-generation Claude record still waiting for its transcript. */
+function isPendingClaudeRecord(record: Session | null, eventSessionId: string | undefined): record is Session {
+  return (
+    !!record &&
+    record.agentName === 'claude' &&
+    record.status === 'active' &&
+    record.correlation?.status === 'pending' &&
+    !record.correlation.agentSessionFile &&
+    !isOtherGeneration(record, eventSessionId)
+  );
+}
+
 /**
  * Record the transcript on a Claude record whose correlation is still pending: SessionStart found no
  * file yet (Claude writes it at the first prompt), so a later Stop or prompt matches it once it exists.
- * The existence stat runs before any lock; the lock is try-only (a held lock means the next hook
+ * The existence stat and a record filter run before any lock, so other agents and matched records never take it; the lock is try-only (a held lock means the next hook
  * retries, never a wait); the record is re-read under it so a concurrent SessionEnd, start-id or
  * reconcile write is kept. Never throws: a failure must not break Stop or a prompt.
  */
@@ -93,6 +105,8 @@ export async function recordPendingTranscript(
     // One presence rule with recordLocatedTranscript: only a confirmed-missing file keeps the record
     // pending; an unreadable-but-existing one (EACCES/EIO) counts as present.
     if (!claudeTranscriptPresent(transcriptPath)) return;
+    // Filter before the lock so other agents and already-matched records never take it; re-checked under it
+    if (!isPendingClaudeRecord(await loadSessionRecord(sessionId), eventSessionId)) return;
 
     let release: (() => Promise<void>) | undefined;
     if (!options.holdsReconcileLock) {
@@ -110,16 +124,7 @@ export async function recordPendingTranscript(
     }
     try {
       const record = await loadSessionRecord(sessionId);
-      if (
-        !record ||
-        record.agentName !== 'claude' ||
-        record.status !== 'active' ||
-        record.correlation?.status !== 'pending' ||
-        record.correlation.agentSessionFile ||
-        isOtherGeneration(record, eventSessionId)
-      ) {
-        return;
-      }
+      if (!isPendingClaudeRecord(record, eventSessionId)) return;
       if (await recordLocatedTranscript(record, transcriptPath)) {
         logger.debug(`[hook] Session ${sessionId} matched to its transcript`, ...sanitizeLogArgs({ transcriptPath }));
       } else {

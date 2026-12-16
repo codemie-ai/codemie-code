@@ -148,12 +148,39 @@ describe('recordPendingTranscript', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves a matched record untouched', async () => {
+  it('leaves a matched record untouched and takes no lock', async () => {
     const { recordPendingTranscript } = await import('../session-record-updates.js');
     const rec = record('claude');
     rec.correlation = { ...rec.correlation, status: 'matched' };
     loadSession.mockResolvedValue(rec);
     await recordPendingTranscript('rec-1', path, options, 'native-1');
+    expect(saveSession).not.toHaveBeenCalled();
+    expect(acquirePidLock).not.toHaveBeenCalled();
+  });
+
+  it('takes no lock for a record of another agent', async () => {
+    const { recordPendingTranscript } = await import('../session-record-updates.js');
+    loadSession.mockResolvedValue(record('codex'));
+    await recordPendingTranscript('rec-1', path, options, 'native-1');
+    expect(saveSession).not.toHaveBeenCalled();
+    expect(acquirePidLock).not.toHaveBeenCalled();
+  });
+
+  it('takes no lock for the record of another generation', async () => {
+    const { recordPendingTranscript } = await import('../session-record-updates.js');
+    loadSession.mockResolvedValue(record('claude'));
+    await recordPendingTranscript('rec-1', path, options, 'native-other-generation');
+    expect(saveSession).not.toHaveBeenCalled();
+    expect(acquirePidLock).not.toHaveBeenCalled();
+  });
+
+  it('re-reads under the lock and keeps a record matched meanwhile', async () => {
+    const { recordPendingTranscript } = await import('../session-record-updates.js');
+    const matchedMeanwhile = record('claude');
+    matchedMeanwhile.correlation = { ...matchedMeanwhile.correlation, status: 'matched' };
+    loadSession.mockResolvedValueOnce(record('claude')).mockResolvedValueOnce(matchedMeanwhile);
+    await recordPendingTranscript('rec-1', path, options, 'native-1');
+    expect(acquirePidLock).toHaveBeenCalledTimes(1);
     expect(saveSession).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
   });
@@ -214,7 +241,7 @@ describe('recordPendingTranscript', () => {
     loadSession.mockResolvedValue(record('claude'));
     await recordPendingTranscript('rec-1', path, options, 'native-1');
     expect(saveSession).not.toHaveBeenCalled();
-    expect(loadSession).not.toHaveBeenCalled();
+    expect(loadSession).toHaveBeenCalledTimes(1);
     expect(acquirePidLock.mock.calls[0][1]).toMatchObject({ mode: 'try' });
   });
 
@@ -238,14 +265,23 @@ describe('recordPendingTranscript', () => {
     const fresh = { ...record('claude'), startMetricSessionId: 'start-id' } as Session;
     loadSession.mockResolvedValue(fresh);
     await recordPendingTranscript('rec-1', path, options, 'native-1');
-    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(loadSession).toHaveBeenCalledTimes(2);
     expect(saveSession.mock.calls[0][0]).toMatchObject({ startMetricSessionId: 'start-id', correlation: { status: 'matched' } });
   });
 
-  it('never throws', async () => {
+  it('never throws when the record cannot be read before the lock', async () => {
     const { recordPendingTranscript } = await import('../session-record-updates.js');
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     loadSession.mockRejectedValue(new Error('boom'));
+    await expect(recordPendingTranscript('rec-1', path, options, 'native-1')).resolves.toBeUndefined();
+    expect(acquirePidLock).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('never throws, and releases the lock, when the record cannot be read under it', async () => {
+    const { recordPendingTranscript } = await import('../session-record-updates.js');
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    loadSession.mockResolvedValueOnce(record('claude')).mockRejectedValueOnce(new Error('boom'));
     await expect(recordPendingTranscript('rec-1', path, options, 'native-1')).resolves.toBeUndefined();
     expect(release).toHaveBeenCalledTimes(1);
     warn.mockRestore();
