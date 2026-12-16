@@ -20,7 +20,7 @@ import {
 import { readOrCreateEpoch } from './epoch.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readHookReduction, readRange } from './spool-files.js';
-import { appendNativeLocked, holdOrSettleReductionLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
+import { appendNativeLocked, holdOrSettleReductionLocked, reduceUnforwardedNativeLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 
 export { forwarderIdentity, pendingHooksMarkedLocked } from './spool-evidence.js';
 export { appendNativeTelemetry, holdOrSettleReductionLocked, settleHeldNativeLocked } from './native-telemetry.js';
@@ -306,6 +306,7 @@ export async function appendSpool(
       // written BEFORE the bytes: a failed append leaves a conservative status and
       // the hook client retries the same batch.
       const status = (await readStatus(sessionId)) ?? createStatus();
+      const wasReduced = Boolean(status.reduction);
       // The exact end of everything written so far: the end of the sealed prefix if this batch conflicts.
       const sizeBefore = exists ? (await stat(path)).size : 0;
       // Age ranges describe offsets of the current incarnation, and only bytes that exist: a crashed append leaves a range
@@ -339,6 +340,8 @@ export async function appendSpool(
         status.cursors.hooks = 0;
         delete status.projectSeal;
       }
+      // Turned on now: what was stored raw under `off` and is not forwarded yet is reduced first (EPMCDME-19136).
+      if (!wasReduced && status.reduction) await reduceUnforwardedNativeLocked(sessionId, status);
       await writeStatus(sessionId, status);
       if (!hadConflict && status.projectConflict) warnConflictStarted(sessionId, status);
       await appendFile(path, data, { mode: 0o600 });
@@ -352,6 +355,7 @@ export async function appendSpool(
       // Copilot usage enrichment. No project is bound, but the reduction decision is, in the same critical section and
       // with the status written before the bytes, as above.
       const status = (await readStatus(sessionId)) ?? createStatus();
+      const wasReduced = Boolean(status.reduction);
       // A hooks file left by a daemon that did not bind the decision here: its stamps are read once. A file that cannot
       // be read does not fail the append; it stays unscanned, so a later append (or the folder move) reads it again.
       let scanned = true;
@@ -366,6 +370,7 @@ export async function appendSpool(
       if (reduced) status.reduction = true;
       if (scanned) status.reductionScanned = true;
       if (recreated) status.cursors.hooks = 0;
+      if (!wasReduced && status.reduction) await reduceUnforwardedNativeLocked(sessionId, status);
       await writeStatus(sessionId, status);
       await appendFile(path, data, { mode: 0o600 });
       await settleHeldNativeSafelyLocked(sessionId, status);

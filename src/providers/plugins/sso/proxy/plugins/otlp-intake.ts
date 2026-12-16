@@ -474,6 +474,7 @@ class SpoolIntake implements OtlpIntake {
       // A session whose hook decided reduction sends no protobuf: it is never decoded, so it cannot be reduced. One whose
       // decision is not bound yet is held where older CLIs do not read, and dropped or stored once a hook decides.
       const stored = await this.inSessionSegment(sessionId, () => appendNativeTelemetry(sessionId, signal, bytes));
+      // Only the reduction-on drop asks for JSON; a drop at the hold cap (`over-cap`) is recorded and warned of in the spool.
       if (stored === 'dropped') noteProtobufDropped();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

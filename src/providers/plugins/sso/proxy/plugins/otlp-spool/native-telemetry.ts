@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, stat, truncate, unlink } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readFile, rename, stat, truncate, unlink } from 'node:fs/promises';
 import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -18,7 +18,8 @@ import { createStatus, readStatus, writeStatus, type SessionStatus } from './ses
 import { ensureReductionMarker } from './reduction-marker.js';
 import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
-import { fileExists } from './spool-files.js';
+import { fileExists, readRange } from './spool-files.js';
+import { acquireForwardLock } from './forward-lock.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 import { noteProtobufDropped } from './protobuf-drop.js';
 
@@ -30,6 +31,9 @@ import { noteProtobufDropped } from './protobuf-drop.js';
 
 /** Cap on the native telemetry held for one session while its decision is unbound; past it new exports are dropped. */
 export const MAX_HELD_NATIVE_BYTES = 32 * 1024 * 1024;
+
+/** Sessions already warned of a drop at the hold cap: one warning per session per daemon run. */
+const capWarned = new Set<string>();
 
 /**
  * Appends to a stream file and keeps its status in step: creates the status when there is none, and resets a cursor left
@@ -78,6 +82,14 @@ function reduceNdjson(text: string): string {
 
 const isJsonStream = (stream: OtelStream | OtelJsonStream): stream is OtelJsonStream => (OTEL_JSON_STREAMS as readonly string[]).includes(stream);
 
+/** The session has a held file of any native stream. */
+async function hasHeldNative(sessionId: string): Promise<boolean> {
+  for (const stream of OTEL_NATIVE_STREAMS) {
+    if (await fileExists(heldFile(sessionId, stream))) return true;
+  }
+  return false;
+}
+
 /** Total size of the held files of a session. */
 async function heldBytesOf(sessionId: string): Promise<number> {
   let total = 0;
@@ -92,23 +104,32 @@ async function heldBytesOf(sessionId: string): Promise<number> {
 }
 
 /**
- * Holds one piece of native telemetry in `<id>.<stream-ext>.held` while the decision is unbound. The hold clock starts
- * with the first held write, persisted before the bytes. Past `MAX_HELD_NATIVE_BYTES` the piece is dropped, visibly.
- * Caller holds the session lock and has `status` as it is persisted.
+ * Holds one piece of native telemetry in `<id>.<stream-ext>.held`: while the decision is unbound, or behind held data a
+ * settle left in place (`bound`), so the stream keeps its order. An unbound hold's clock starts with the first held write,
+ * persisted before the bytes. Past `MAX_HELD_NATIVE_BYTES` the piece is dropped (`over-cap`): recorded as the session's
+ * `lastLoss` (`native_hold_cap`, bytes summed across drops) and warned once per session. Caller holds the session lock
+ * and has `status` as it is persisted.
  */
 async function holdNativeLocked(
   sessionId: string,
   stream: OtelStream | OtelJsonStream,
   data: string | Buffer,
-  status: SessionStatus
-): Promise<'held' | 'dropped'> {
+  status: SessionStatus,
+  bound = false
+): Promise<'held' | 'over-cap'> {
   const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.length;
   const held = await heldBytesOf(sessionId);
   if (held + bytes > MAX_HELD_NATIVE_BYTES) {
-    logger.warn('[otlp-spool] native telemetry dropped: the session holds too much while its reduction decision is unbound', ...sanitizeLogArgs({ sessionId, stream, held, bytes }));
-    return 'dropped';
+    const earlier = status.lastLoss?.reason === 'native_hold_cap' ? status.lastLoss.bytes : 0;
+    status.lastLoss = { reason: 'native_hold_cap', at: Date.now(), bytes: earlier + bytes, stream };
+    await writeStatus(sessionId, status);
+    if (!capWarned.has(sessionId)) {
+      capWarned.add(sessionId);
+      logger.warn('[otlp-spool] native telemetry dropped: the session holds too much while its reduction decision is unbound', ...sanitizeLogArgs({ sessionId, stream, held, bytes }));
+    }
+    return 'over-cap';
   }
-  if (status.unboundSince === undefined) {
+  if (!bound && status.unboundSince === undefined) {
     status.unboundSince = Date.now();
     await writeStatus(sessionId, status);
   }
@@ -127,7 +148,7 @@ export async function appendNativeTelemetry(
   sessionId: string,
   stream: OtelStream | OtelJsonStream,
   data: string | Buffer
-): Promise<'stored' | 'held' | 'dropped'> {
+): Promise<'stored' | 'held' | 'dropped' | 'over-cap'> {
   return withSessionLock(sessionId, async () => {
     await readOrCreateEpoch();
     await mkdir(spoolRoot(), { recursive: true, mode: 0o700 });
@@ -139,9 +160,11 @@ export async function appendNativeTelemetry(
 
     const decision = nativeDecision(status);
     if (decision === 'unbound') return holdNativeLocked(sessionId, stream, data, status);
+    if (decision === 'on') await ensureReductionMarker(sessionId);
+    if (decision === 'on' && !isJsonStream(stream)) return 'dropped';
+    // A settle that failed left held data in place: this piece waits behind it, never ahead of it in the stream file.
+    if (await hasHeldNative(sessionId)) return holdNativeLocked(sessionId, stream, data, status, true);
     if (decision === 'on') {
-      await ensureReductionMarker(sessionId);
-      if (!isJsonStream(stream)) return 'dropped';
       const reduced = reduceNdjson(typeof data === 'string' ? data : data.toString('utf8'));
       if (reduced.length === 0) return 'dropped';
       await appendNativeLocked(sessionId, stream, reduced, status);
@@ -194,6 +217,7 @@ export async function settleHeldNativeLocked(sessionId: string, status: SessionS
     if (out.length > 0) await appendNativeLocked(sessionId, stream, out, status);
     await removeSettledHeld(path);
   }
+  capWarned.delete(sessionId);
 }
 
 /**
@@ -235,4 +259,67 @@ export async function holdOrSettleReductionLocked(
   await writeStatus(sessionId, status);
   logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
   return reduce ? 'on' : 'off';
+}
+
+/**
+ * Replaces the unforwarded tail of one native stream (the bytes past `cursor`) as the decision `on` stores it: JSON lines
+ * reduced (a line that cannot be reduced is left out), protobuf dropped (truncated to the cursor). The forwarded prefix is
+ * kept byte for byte, so every cursor into it stays valid. JSON is rewritten through a temporary copy renamed over the
+ * stream file, so a crash leaves either the old file or the new one. Caller holds the session lock.
+ */
+async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJsonStream, cursor: number): Promise<void> {
+  const path = streamFile(sessionId, stream);
+  let size: number;
+  try {
+    size = (await stat(path)).size;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  if (size <= cursor) return;
+  if (!isJsonStream(stream)) {
+    await truncate(path, cursor);
+    noteProtobufDropped();
+    return;
+  }
+  const tail = (await readRange(sessionId, stream, cursor, size)) ?? Buffer.alloc(0);
+  const reduced = reduceNdjson(tail.toString('utf8'));
+  const temp = `${path}.reducing`;
+  try {
+    await copyFile(path, temp);
+    await truncate(temp, cursor);
+    if (reduced.length > 0) await appendFile(temp, reduced, { mode: 0o600 });
+    await rename(temp, path);
+  } catch (err) {
+    await unlink(temp).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * A hooks append turned a session's decision from off to on (EPMCDME-19136): native data stored raw under `off` and not
+ * forwarded yet must not stay in a stream file an older CLI forwards. Each native stream's tail past its cursor is reduced
+ * (`reduceStreamTail`). Runs before the status with `reduction` is written, so a crash repeats it with the retried hooks
+ * batch; reducing a reduced record gives it back unchanged. The cross-process forward lock is taken when free: CLIs
+ * 0.17.5-0.17.7 read the stream files only inside a tick that holds it (`processSessionTick`), so none starts mid-rewrite.
+ * A stream whose tail cannot be rewritten is discarded instead (its cursor to EOF, recorded as `lastLoss`), never left
+ * raw. Mutates `status` only; the caller writes it. Caller holds the session lock.
+ */
+export async function reduceUnforwardedNativeLocked(sessionId: string, status: SessionStatus): Promise<void> {
+  const lock = await acquireForwardLock(sessionId, { mode: 'try' }).catch(() => null);
+  try {
+    for (const stream of OTEL_NATIVE_STREAMS) {
+      try {
+        await reduceStreamTail(sessionId, stream, status.cursors[stream]);
+      } catch (err) {
+        const size = await stat(streamFile(sessionId, stream)).then((info) => info.size, () => status.cursors[stream]);
+        const bytes = Math.max(0, size - status.cursors[stream]);
+        status.cursors[stream] = Math.max(size, status.cursors[stream]);
+        status.lastLoss = { reason: 'native_unreduced_discard', at: Date.now(), bytes, stream };
+        logger.warn('[otlp-spool] unforwarded native telemetry not reduced; discarded', ...sanitizeLogArgs({ sessionId, stream, bytes, err: getErrorMessage(err) }));
+      }
+    }
+  } finally {
+    await lock?.release();
+  }
 }

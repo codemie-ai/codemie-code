@@ -58,7 +58,9 @@ export async function readSpoolState(
     OTEL_NATIVE_STREAMS.map((stream) =>
       stat(heldFile(sessionId, stream)).then(
         (info) => ({ size: info.size, mtimeMs: info.mtimeMs }),
-        () => null
+        // Only a missing file is absent. Any other error counts as held data written now (fail closed): the session is
+        // neither drained nor idle, so the sweep never deletes it.
+        (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : { size: 1, mtimeMs: Date.now() })
       )
     )
   );

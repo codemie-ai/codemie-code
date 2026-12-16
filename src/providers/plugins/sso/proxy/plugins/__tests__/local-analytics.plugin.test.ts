@@ -485,6 +485,7 @@ describe('LocalAnalyticsPlugin', () => {
 
       expect(readFileSync(join(localSpool(), `${SID}.otel_logs.ndjson.held`), 'utf-8')).toBe(JSON.stringify(body) + '\n');
       expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held'))).toEqual([`${SID}.otel_logs.ndjson.held`]);
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([]);
     });
 
     it('edge: a record whose id is no UUID v4 and one with no id stay with the session the export goes to', async () => {
@@ -513,6 +514,7 @@ describe('LocalAnalyticsPlugin', () => {
       expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held')).sort()).toEqual(
         [`${SID}.otel_logs.ndjson.held`, `${B}.otel_logs.ndjson.held`, `${C}.otel_logs.ndjson.held`].sort()
       );
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([]);
       expect(lines(SID, 'logs')).toEqual([{ resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [a] }] }] }]);
       expect(lines(B, 'logs')).toEqual([{ resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [b] }] }] }]);
       expect(lines(C, 'logs')).toEqual([{ resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [none] }] }] }]);
@@ -533,6 +535,7 @@ describe('LocalAnalyticsPlugin', () => {
       expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held')).sort()).toEqual(
         [`${SID}.otel_metrics.ndjson.held`, `${B}.otel_metrics.ndjson.held`, `${C}.otel_metrics.ndjson.held`].sort()
       );
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([]);
       expect(lines(SID, 'metrics')).toEqual([{ resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [a] }] }] }]);
       expect(lines(B, 'metrics')).toEqual([{ resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [b] }] }] }]);
       expect(lines(C, 'metrics')).toEqual([{ resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [unknownKind] }, emptyScope] }] }]);
