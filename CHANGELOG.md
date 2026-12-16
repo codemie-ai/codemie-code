@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 - On a machine with the local folder, `codemie proxy doctor`, `codemie doctor` and `codemie proxy status` count the sessions of the lookback in one row (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`) in place of one row per session, in `proxy doctor --json` too; `proxy doctor --verbose` adds the rows per session and `codemie proxy analytics status` keeps its list; when a part of the local sessions cannot be read (the sync settings, a target's last-sent marker, the local spool or the move markers), `codemie proxy analytics status` fails with that error and exits 1, and `--json` prints no document (until now an unreadable settings file, marker or spool listing read as empty)
 - When the sync email changes, `codemie analytics sync run` logs `warn sync email changed from <old> to <new>: …` and `codemie analytics sync status` prints the same sentence until a run delivers under the new email; the sessions of the lookback go out under the new email
+- `codemie install codex` installs Codex CLI 0.175.0, and `codemie-codex` requires at least 0.154.0
 
 ### Fixed
 
@@ -45,6 +46,7 @@ All notable changes to this project are documented in this file, following [Keep
 - `codemie analytics sync uninstall` no longer reports a scheduled job as removed when the OS refused to stop it: the summary names the job as not removed with the OS's message and the command exits 1; only the names of the jobs left or not checked stay in the sync settings file, so running the uninstall again finds them, and `codemie analytics sync install` over such a job stops and asks to run the uninstall again
 - `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
 - `npm install -g @codemieai/code` no longer prints `ERESOLVE overriding peer dependency` warnings for `quickjs-wasi`, and the PAC (system proxy auto-config) evaluation runs on the `quickjs-wasi` version `pac-resolver` asks for
+- `codemie-codex` and `codemie-codex-acp` start on Codex CLI 0.175 instead of exiting with ``unknown configuration field `stream_max_retries` ``: the retry limits are set on the CodeMie model provider, where Codex reads them, and the `max_output_tokens` setting, which Codex does not have, is no longer passed
 
 ## [0.17.7] - 2026-12-09
 
