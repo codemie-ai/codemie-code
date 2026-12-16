@@ -1911,12 +1911,13 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       expect(forwardedEvents()[0]['command_name']).toBe('');
     });
 
-    it('leaves no marker for an mcp_prompt expansion', async () => {
+    it('keeps the command name of an mcp_prompt expansion, which is no skill dispatch', async () => {
       await run(expansion('p1').replace('slash_command', 'mcp_prompt'));
+      expect(forwardedEvents()).toEqual([]);
       forwardOtlpEventsToSpool.mockClear();
-      await run(promptEvent('/simplify hello', { prompt_id: 'p1' }));
+      await run(promptEvent('/mcp__server__prompt args', { prompt_id: 'p1' }));
 
-      expect(forwardedEvents()[0]['command_name']).toBe('');
+      expect(forwardedEvents()[0]['command_name']).toBe('mcp__server__prompt');
     });
 
     it('does not change the agent.skill.dispatch payload of the expansion', async () => {

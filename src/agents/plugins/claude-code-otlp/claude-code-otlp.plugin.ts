@@ -620,12 +620,13 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   private async onUserPromptExpansion(hookInput: UserPromptExpansionHookInput): Promise<ClaudeForwardDecision> {
+    // UserPromptSubmit runs in another process: leave it the proof that Claude Code expanded a command.
+    // An MCP prompt typed as `/mcp__server__prompt` is a command too, though it is no skill dispatch.
+    await recordCommandExpansion(hookInput.session_id, hookInput.prompt_id);
+
     if (hookInput.expansion_type !== 'slash_command') {
       return { decision: 'forward', payload: [] };
     }
-
-    // UserPromptSubmit runs in another process: leave it the proof that Claude Code expanded a command.
-    await recordCommandExpansion(hookInput.session_id, hookInput.prompt_id);
 
     return {
       decision: 'forward',
