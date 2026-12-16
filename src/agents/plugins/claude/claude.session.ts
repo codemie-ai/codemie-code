@@ -168,6 +168,8 @@ export class ClaudeSessionAdapter implements SessionAdapter {
    * record already names. Sorted by time; empty when none.
    */
   async locateTranscript(record: Session): Promise<string[]> {
+    // Only an ACP run has no hook to name its transcript; a plain claude record keeps its hook-driven path
+    if (record.agentName !== 'claude-acp') return [];
     const projectsDir = this.getProjectsDir();
     const encoded = encodeClaudeProjectDir(record.workingDirectory);
     const dir = projectsDir ? join(projectsDir, encoded) : undefined;

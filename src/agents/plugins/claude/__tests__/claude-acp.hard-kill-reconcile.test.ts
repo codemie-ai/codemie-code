@@ -142,6 +142,18 @@ describe('hard-killed claude-acp record at the next start', () => {
     expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 7, removed: 2 });
   });
 
+  it('finalizes a stranded plain claude record without metrics, as on main, whatever transcripts sit in its project dir', async () => {
+    strandedRecord(SESSION_ID, cwd, { agentName: 'claude' });
+    placeTranscript('terminal.jsonl');
+
+    await startPass();
+
+    expect(existsSync(join(sessionsDir, `${SESSION_ID}.json`))).toBe(false);
+    const done = JSON.parse(readFileSync(join(sessionsDir, `completed_${SESSION_ID}.json`), 'utf-8'));
+    expect(done.status).toBe('completed');
+    expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 0, removed: 0 });
+  });
+
   it('leaves the record of a live owner and other ids untouched', async () => {
     strandedRecord(OTHER_ID, cwd, { ownerPid: process.pid, ownerStartedAt: processStartedAt(), startTime: Date.now() - HOUR });
     const path = join(sessionsDir, `${OTHER_ID}.json`);
