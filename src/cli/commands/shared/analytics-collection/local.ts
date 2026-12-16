@@ -5,13 +5,17 @@
  */
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { excludedSessionsRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-exclusion-mark.js';
+import { getErrorMessage } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { excludedSessionsRoot } from '@/agents/core/analytics-exclusion-mark.js';
 import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
 import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from '../../proxy/daemon-lock.js';
 import { clearState, CONNECTION_FILE, readState, stopDaemon, type DaemonState } from '../../proxy/daemon-manager.js';
-import { ensureLocalOtlpProxy, restartLocalDaemon, startLocalDaemon } from '../../proxy/local-daemon.js';
+import { forgetStartFailure } from '../../proxy/daemon-process.js';
+import { ensureLocalOtlpProxy, restartLocalDaemon, startLocalDaemon, startLogPath } from '../../proxy/local-daemon.js';
 import { parsePortOption } from '../../proxy/start.js';
 import type { AnalyticsIntake } from './destination.js';
 import { LocalPolicy } from './local-policy.js';
@@ -19,12 +23,9 @@ import { withLocalSpool } from './local-spool.js';
 import { readBackgroundChoice, storedDestinationPath } from './stored-destination.js';
 import type { AnalyticsCollection } from './types.js';
 
-/** The collections `localCollection` made: what `isLocalCollection` answers for. */
-const made = new WeakSet<AnalyticsCollection>();
-
 /** Whether `collection` is the local one, as `backgroundCollection()` answers it. */
 export function isLocalCollection(collection: AnalyticsCollection): boolean {
-  return made.has(collection);
+  return collection.kind === 'local';
 }
 
 /** Whether the machine's background collection is still the local one: asked again under the daemon lock. */
@@ -45,8 +46,11 @@ function printRunning(state: DaemonState): void {
 
 /**
  * The leftovers of the local folder, inside one hold of the daemon lock: a daemon whose state says `local` stopped and
- * its state file removed, the half-done moves settled (a marker that cannot be is removed), the local spool removed.
- * The analytics folder stays. Answers whether a local daemon state or the local spool was there.
+ * its state file removed, the half-done moves settled (a marker that cannot be is removed), the local spool, the
+ * failed-start record and the start log removed (a record or log that cannot be removed is logged as a warning and the
+ * teardown goes on). The analytics folder stays. Answers whether a local daemon state or
+ * the local spool was there.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function removeLocalLeftovers(): Promise<boolean> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
@@ -59,6 +63,12 @@ export async function removeLocalLeftovers(): Promise<boolean> {
     await withLocalSpool(resolveMarkers);
     if (existsSync(localSpoolRoot())) found = true;
     await rm(localSpoolRoot(), { recursive: true, force: true });
+    await forgetStartFailure();
+    try {
+      await rm(startLogPath(), { force: true });
+    } catch (err) {
+      logger.warn('[proxy-daemon] the start log was not removed', ...sanitizeLogArgs({ err: getErrorMessage(err) }));
+    }
     return found;
   });
 }
@@ -124,7 +134,8 @@ export function localCollection(): AnalyticsCollection {
   let folder: Promise<Map<string, number> | null> | undefined;
   const listing = (): Promise<Map<string, number> | null> =>
     (folder ??= import('./local-lines.js').then(({ folderSessions }) => folderSessions()));
-  const collection: AnalyticsCollection = {
+  return {
+    kind: 'local',
     hookPolicy: () => new LocalPolicy(),
     destination: async () => null,
     noProjectDestination: 'The background destination is the local folder: the background proxy sends nothing to a CodeMie project.',
@@ -156,6 +167,4 @@ export function localCollection(): AnalyticsCollection {
       },
     },
   };
-  made.add(collection);
-  return collection;
 }

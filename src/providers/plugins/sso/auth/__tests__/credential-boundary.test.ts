@@ -4,8 +4,9 @@
  *
  * Two guards keep that true: the ESLint `no-restricted-syntax` rule in eslint.config.mjs, and the
  * absence of any other code that builds paths to the encrypted credential files directly. The
- * Claude statusline is the one accepted exception: it runs as a standalone script outside the CLI
- * process and applies the shared `selectRecord`/`toSSOAuth` to what it reads.
+ * Claude statusline and the codemie-analytics skill script (`analytics-cli.js`) are the accepted
+ * exceptions: each runs as a standalone script outside the CLI process, so it reads the credential
+ * files itself.
  *
  * The scan covers every non-test source file under src/ (.ts, .js, .mjs, .cjs), which includes the
  * standalone scripts kept there (the statusline, the skill scripts). Comments are removed with the
@@ -132,15 +133,6 @@ const ALLOWED = [
   'src/providers/plugins/sso/auth/',
   'src/providers/plugins/jwt/',
   'src/agents/plugins/claude/plugin/statusline.ts',
-];
-
-/**
- * Files that read the credential store directly and are NOT accepted: each is a known defect, kept
- * here so the scan stays green for everything else. The test fails when one stops reading the files,
- * so the entry is removed (or moved to ALLOWED by decision) together with the fix.
- */
-const KNOWN_DEFECT = [
-  // The JWT-only analytics-skill defect: reads only the cookie record, never the JWT record.
   'src/agents/plugins/claude/plugin/skills/codemie-analytics/scripts/analytics-cli.js',
 ];
 
@@ -199,7 +191,7 @@ describe('SSO credential boundary', () => {
   }, 60_000);
 
   // @case sso-plugin-authenticate-requests-with_TC_004
-  it('only the credential store, the SSO auth module, the JWT provider and the statusline name the credential files', () => {
+  it('only the credential store, the SSO auth module, the JWT provider, the statusline and the analytics skill script name the credential files', () => {
     // Each sample is scanned as every source kind the scan reads; the value is the matched lines.
     const samples: Array<[string, number[]]> = [
       // Found: a path segment in a literal, however it is built.
@@ -246,9 +238,6 @@ describe('SSO credential boundary', () => {
     }
 
     const violations = references.filter((ref) => !isAllowed(ref.file) && !isNotAPath(ref));
-    // No file outside the boundary other than a known defect.
-    expect(violations.filter((ref) => !KNOWN_DEFECT.includes(ref.file)).map(location)).toEqual([]);
-    // Every known defect is still violating: a fix must remove its entry above.
-    expect([...new Set(violations.map((ref) => ref.file))].sort()).toEqual([...KNOWN_DEFECT].sort());
+    expect(violations.map(location)).toEqual([]);
   });
 });

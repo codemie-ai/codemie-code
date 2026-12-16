@@ -51,10 +51,29 @@ export interface SessionReport {
   failed?: true;
 }
 
+/** How many lines are in each state; a state no line is in is absent, as is a line with no state. */
+export function sessionCountsByState<S extends string>(lines: readonly { state: S | null }[]): Partial<Record<S, number>> {
+  const counts: Partial<Record<S, number>> = {};
+  for (const { state } of lines) {
+    if (state) counts[state] = (counts[state] ?? 0) + 1;
+  }
+  return counts;
+}
+
 const CONNECT_COMMAND = 'codemie proxy connect';
 const CONSENT_COMMAND = 'codemie proxy analytics consent grant';
 const RESEND_COMMAND = 'codemie proxy analytics resend';
 const RESTART_COMMAND = 'codemie proxy restart';
+
+/**
+ * The work-consent fix, shared by the session lines, doctor's `On hold` row and `analytics health`. `text` carries the
+ * resend step that follows a yes; `command` is the one literal command to run first. Typed structurally (the contract's
+ * `Fix`), so this module imports nothing from the contract, which imports it.
+ */
+export const WORK_CONSENT_FIX: { readonly text: string; readonly command: string } = {
+  text: `${CONSENT_COMMAND}, then ${RESEND_COMMAND} once a yes stands`,
+  command: CONSENT_COMMAND,
+};
 
 /** Stop codes the backend (or its response) caused; any other code, or an unreadable marker, is a local stop. */
 const BACKEND_STOP_CODES: readonly StopReason[] = ['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'];
@@ -76,7 +95,7 @@ const HOLD_ROWS: Record<HoldReason, HoldRow> = {
   work_consent_required: () => ({
     state: 'waiting_consent',
     reason: 'work_consent_required',
-    command: `${CONSENT_COMMAND}, then ${RESEND_COMMAND} once a yes stands`,
+    command: WORK_CONSENT_FIX.text,
   }),
   publication_stopped: ({ stopCode }) =>
     stopCode !== undefined && BACKEND_STOP_CODES.includes(stopCode)

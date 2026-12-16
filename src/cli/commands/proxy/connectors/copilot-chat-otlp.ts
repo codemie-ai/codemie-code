@@ -11,8 +11,7 @@
 
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import {
   applyEdits,
   modify,
@@ -24,7 +23,7 @@ import {
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { getCodemiePath } from '@/utils/paths.js';
+import { getCodemiePath, pathUnderHome } from '@/utils/paths.js';
 import { parseHookCommandHead } from '@/utils/hook-command.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import {
@@ -83,9 +82,8 @@ export function getCopilotChatHookFilePath(): string {
 
 /** Hook-file path relative to the home directory with `/` separators, or undefined outside the home. */
 function hookFilePathUnderHome(): string | undefined {
-  const relativeToHome = relative(homedir(), getCopilotChatHookFilePath());
-  if (relativeToHome === '' || relativeToHome.startsWith('..') || isAbsolute(relativeToHome)) return undefined;
-  return relativeToHome.split(sep).join('/');
+  const shown = pathUnderHome(getCopilotChatHookFilePath());
+  return shown.startsWith('~/') ? shown.slice(2) : undefined;
 }
 
 /**
@@ -95,8 +93,7 @@ function hookFilePathUnderHome(): string | undefined {
  * which VS Code will not load, so that fallback is reported by `writeCopilotChatOtlpConfig`.
  */
 export function getCopilotChatHookFileLocationKey(): string {
-  const underHome = hookFilePathUnderHome();
-  return underHome === undefined ? getCopilotChatHookFilePath() : `~/${underHome}`;
+  return pathUnderHome(getCopilotChatHookFilePath());
 }
 
 /** Keys earlier CodeMie versions wrote (absolute path, then `/`-prefixed home-relative); VS Code loads neither. */

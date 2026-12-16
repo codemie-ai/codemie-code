@@ -16,6 +16,7 @@ import {
   stopDaemon,
   writeState,
   type DaemonState,
+  type StopDaemonOptions,
 } from './daemon-manager.js';
 import { startTargetOf, type RestartableState } from './cold-start-target.js';
 import { DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
@@ -65,14 +66,19 @@ export async function modelFromState(state: DaemonState): Promise<string | undef
  * `port`. The sync URLs are the stored destination's when one is stored (`daemonAnalyticsOf`; an unreadable one throws
  * before anything is stopped); the project stays the state's. No config of the working directory is read. The stopped daemon deletes its own state file, so the state
  * is written back before the spawn: a start cut between the two leaves the state of a dead daemon, from which the
- * next start comes back. The record gets nothing but its port.
+ * next start comes back. The record gets nothing but its port. `unprovenPause` (the hook's start) is passed to the stop.
  * Called under the daemon lock.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function startFromState(state: RestartableState, port: number): Promise<DaemonState> {
+export async function startFromState(
+  state: RestartableState,
+  port: number,
+  { unprovenPause }: Pick<StopDaemonOptions, 'unprovenPause'> = {}
+): Promise<DaemonState> {
   const model = await modelFromState(state);
   // The sync URLs are the stored destination's when one is stored; the state's own otherwise.
   const analytics = await daemonAnalyticsOf({ ssoConfig: { apiUrl: state.syncApiUrl }, codeMieUrl: state.syncCodeMieUrl });
-  await stopDaemon();
+  await stopDaemon({ unprovenPause });
   await writeState(state);
   const started = await spawnDaemon({
     targetUrl: state.targetUrl,
@@ -158,7 +164,7 @@ async function startDaemon(
   stopOlder: boolean
 ): Promise<void> {
   const requested = buildRequestedConfig(name, config, projectBinding, port);
-  if (stopOlder) await stopDaemon();
+  if (stopOlder) await stopDaemon({ unprovenPause: true });
   const { state: live, startedInThisRun } = await ensureDaemon(requested, config, false, false, true, true);
   if (!startedInThisRun) await seedConnectionRecord(live);
   await refreshClaudeCodeOtlpEndpoint(live);
@@ -183,6 +189,7 @@ async function startDaemon(
  * stop the start: the daemon holds its port and answers 401 until the user signs in, and then swaps
  * the real proxy in by itself. A lock still held after its budget throws to the caller, which goes
  * on without the daemon.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureOtlpProxy(agentName: string, event?: string): Promise<void> {
   const acceptOlder =
@@ -209,7 +216,7 @@ export async function ensureOtlpProxy(agentName: string, event?: string): Promis
     }
     if (target.kind === 'state') {
       logger.info(`[ensureOtlpProxy] starting the proxy from its last state (profile: ${target.profile})`);
-      await startFromState(target.state as RestartableState, port);
+      await startFromState(target.state as RestartableState, port, { unprovenPause: true });
       return;
     }
     // Not adopted above, so a daemon still alive here is an older one this event does not accept.
