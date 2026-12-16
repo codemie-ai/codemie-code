@@ -2,7 +2,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -73,11 +73,13 @@ describe('sessionOtelExpected', () => {
     const id = `s${n++}`;
     const file = join(state.root, `${id}.hooks.ndjson`);
     // Another process is mid-append: the half line would not parse and, read as a line, would expect OTEL for good.
-    await writeFile(file, line('copilot-cli-otlp') + '{"agentName":"copilot-cli-ot');
+    // Appends only, as in the spool: a rewrite of the same size within one mtime tick would hit the negative cache.
+    const whole = line('copilot-cli-otlp');
+    await writeFile(file, whole + whole.slice(0, 20));
     expect(await sessionOtelExpected(id)).toBe(false);
-    await writeFile(file, line('copilot-cli-otlp') + line('copilot-cli-otlp'));
+    await appendFile(file, whole.slice(20));
     expect(await sessionOtelExpected(id)).toBe(false);
-    await writeFile(file, line('copilot-cli-otlp') + line('claude-code-otlp'));
+    await appendFile(file, line('claude-code-otlp'));
     expect(await sessionOtelExpected(id)).toBe(true);
   });
   it('keeps the wait, uncached, while the file holds nothing but an unfinished line', async () => {
