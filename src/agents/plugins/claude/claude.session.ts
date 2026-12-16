@@ -63,7 +63,7 @@ async function transcriptEntrypoint(path: string): Promise<string | undefined> {
   }
 }
 
-/** The transcript paths named by CodeMie records other than `sessionId`. */
+/** The transcript paths named by CodeMie records and ownership markers of sessions other than `sessionId`. */
 async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
   const claimed = new Set<string>();
   const sessionsDir = getCodemiePath('sessions');
@@ -75,6 +75,11 @@ async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
   }
   for (const name of names) {
     try {
+      if (name.endsWith('-codemie-marker.json')) {
+        const marker = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as { transcriptPath?: string; codemieSessionId?: string };
+        if (marker.transcriptPath && marker.codemieSessionId !== sessionId) claimed.add(marker.transcriptPath);
+        continue;
+      }
       const other = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as Session;
       const file = other.correlation?.agentSessionFile;
       if (file && other.sessionId !== sessionId) claimed.add(file);

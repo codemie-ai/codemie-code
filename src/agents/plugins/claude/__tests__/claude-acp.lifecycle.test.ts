@@ -5,7 +5,7 @@
  * @group unit
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, utimesSync, existsSync, readFileSync, realpathSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, utimesSync, existsSync, readFileSync, readdirSync, realpathSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -121,5 +121,29 @@ describe('claude-acp lifecycle', () => {
     expect(lineTotals()).toEqual({ added: 14, removed: 4 });
     await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
     expect(lineTotals()).toEqual({ added: 14, removed: 4 });
+  });
+
+  it('marks every transcript of the run as CodeMie-owned, so the ownership index and later lookups skip them', async () => {
+    const second = join(root, 'second.jsonl');
+    writeFileSync(second, readFileSync(FIXTURE, 'utf-8').replace(/uuid-/g, 'uuid-b-').replace(/msg_bdrk_/g, 'msg_bdrk_b').replace(/toolu_bdrk_/g, 'toolu_bdrk_b'));
+    const one = placeTranscript('one.jsonl', FIXTURE, Date.now() - 60_000);
+    const two = placeTranscript('two.jsonl', second, Date.now());
+    await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+
+    const sessionsDir = join(root, 'codemie', 'sessions');
+    const markers = readdirSync(sessionsDir)
+      .filter((name) => name.endsWith('-codemie-marker.json'))
+      .map((name) => JSON.parse(readFileSync(join(sessionsDir, name), 'utf-8')) as { transcriptPath: string; codemieSessionId: string; codemieAgent: string });
+    expect(markers.map((m) => m.transcriptPath).sort()).toEqual([one, two]);
+    expect(markers.every((m) => m.codemieSessionId === SESSION_ID && m.codemieAgent === 'claude-acp')).toBe(true);
+
+    const { realNativeDeps } = await import('@/cli/commands/analytics/native-loader.js');
+    expect(realNativeDeps.hasOwnershipMarker(one)).toBe(true);
+    expect(realNativeDeps.hasOwnershipMarker(two)).toBe(true);
+
+    // Another record whose window covers both transcripts must not take them again
+    const { ClaudeSessionAdapter } = await import('../claude.session.js');
+    const other = { sessionId: '00000000-0000-4000-8000-0000000000d5', agentName: 'claude-acp', provider: 'ai-run-sso', startTime: RECORD_START, workingDirectory: cwd, status: 'active' as const, activeDurationMs: 0, correlation: { status: 'pending' as const, retryCount: 0 } };
+    expect(await new ClaudeSessionAdapter(ClaudePluginMetadata).locateTranscript(other)).toEqual([]);
   });
 });

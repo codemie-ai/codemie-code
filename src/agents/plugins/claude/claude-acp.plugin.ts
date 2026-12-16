@@ -6,6 +6,7 @@ import {recordTranscriptCorrelation} from '../../core/session/no-transcript-corr
 import {wrapperOwnerFromEnv} from '../../../utils/processes.js';
 import {logger} from '../../../utils/logger.js';
 import type {Session} from '../../core/session/types.js';
+import {writeOwnershipMarker, isExternalOrigin} from '../../core/session/session-origin-audit.js';
 import {basename} from 'path';
 
 /**
@@ -59,6 +60,11 @@ async function processLocatedTranscripts(record: Session | null, sessionId: stri
     } catch (error) {
       logger.error(`[claude-acp] Transcript processing failed (non-blocking): ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  // Every transcript of the run is CodeMie's, not only the correlated first one; an external-resume
+  // record never stamps its transcripts (they would be re-adopted into the analytics ownership index)
+  if (!isExternalOrigin(record)) {
+    for (const transcript of transcripts) writeOwnershipMarker(transcript, sessionId, env.CODEMIE_AGENT || 'claude-acp');
   }
 }
 
