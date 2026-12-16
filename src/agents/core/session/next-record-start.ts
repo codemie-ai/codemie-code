@@ -174,14 +174,15 @@ export async function nextRecordStarts(records: Session[]): Promise<Map<string, 
 
 /**
  * The earliest `startTime` of a LATER record of the same agent in the same working directory (by
- * realpath), else undefined: the bound of a record that names no transcript.
+ * realpath), else undefined: the bound of a record that names no transcript. With `anyAgent`, a
+ * later record of any agent in that directory bounds it.
  */
-export async function nextRecordStartInDirectory(record: Session): Promise<number | undefined> {
+export async function nextRecordStartInDirectory(record: Session, options: { anyAgent?: boolean } = {}): Promise<number | undefined> {
   if (!record.workingDirectory || typeof record.startTime !== 'number') return undefined;
   const directory = safeRealpath(record.workingDirectory);
 
   const { sessionId, startTime } = record;
   return earliestLaterStart({ sessionId, startTime }, await scanRecords(startTime), async (other) =>
-    other.agentName === record.agentName && !!other.workingDirectory && safeRealpath(other.workingDirectory) === directory
+    (options.anyAgent || other.agentName === record.agentName) && !!other.workingDirectory && safeRealpath(other.workingDirectory) === directory
   );
 }

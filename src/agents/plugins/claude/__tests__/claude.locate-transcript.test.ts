@@ -139,4 +139,18 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     expect(await adapter().locateTranscript(record())).toEqual([acp, legacy]);
     expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(expect.stringContaining('terminalSkipped=1'));
   });
+
+  it('does not take a transcript that began long after the last recorded activity of a stranded run', async () => {
+    const own = transcript('own.jsonl', minute(6), minute(5));
+    transcript('terminal-style.jsonl', minute(2 * 24 * 60 + 60), minute(2 * 24 * 60));
+    // Started two days before the late transcript, last active half an hour in
+    expect(await adapter().locateTranscript(record({ activityStartedAt: minute(30) }))).toEqual([own]);
+  });
+
+  it('bounds the run at the next record of any agent in the directory', async () => {
+    const inside = transcript('inside.jsonl', minute(5), minute(4));
+    transcript('later.jsonl', minute(12), minute(11));
+    saveRecord(record({ sessionId: '00000000-0000-4000-8000-0000000000b3', agentName: 'claude', startTime: minute(10) }));
+    expect(await adapter().locateTranscript(record())).toEqual([inside]);
+  });
 });

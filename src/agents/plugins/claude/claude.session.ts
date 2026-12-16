@@ -164,7 +164,7 @@ export class ClaudeSessionAdapter implements SessionAdapter {
   /**
    * Find the transcripts of a record that names none, read-only: the `*.jsonl` files of the projects
    * directory of the record's working directory that began within its run window (at or after
-   * its start, before the next record of the same agent in that directory), minus files another
+   * its start, before the next record of any agent in that directory or past its last recorded activity), minus files another
    * record already names. Sorted by time; empty when none.
    */
   async locateTranscript(record: Session): Promise<string[]> {
@@ -187,7 +187,13 @@ export class ClaudeSessionAdapter implements SessionAdapter {
     }
 
     // Stat first: files outside the window are dropped before anything is read
-    const until = await nextRecordStartInDirectory(record);
+    // The run ends at the next record of any agent in this directory, or at its last recorded
+    // activity when it has any beyond its start (a hard-killed run has no end of its own)
+    const nextStart = await nextRecordStartInDirectory(record, { anyAgent: true });
+    const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
+    const lastActivity = await lastRecordedActivityAt(record);
+    const activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
+    const until = nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
     const inWindow: Array<{ path: string; time: number }> = [];
     let outside = 0;
     let terminalSkipped = 0;
