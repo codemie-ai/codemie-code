@@ -167,14 +167,14 @@ describe('the lines of the local folder', () => {
     ]);
   });
 
-  it('doctor: a failed last run is an error row, a partial send too; an old sent run is a warn', async () => {
+  it('doctor: a failed last run stays a warn row (as before the shared grade), a partial send too; an old sent run is a warn', async () => {
     const { localDoctorSections } = await import('../local-lines.js');
     const lastRunRow = async (log: string) =>
       (await localDoctorSections({ ...status(null), readLog: async () => log }))[0].rows.find((r) => r.message.startsWith('Last run (webhook)'));
 
     expect(await lastRunRow('2026-12-09T03:00:05.000Z fail send HTTP 500 target=webhook'))
-      .toMatchObject({ status: 'error', hint: 'Run `codemie analytics sync status`.' });
-    expect(await lastRunRow('2026-12-09T03:00:05.000Z fail export boom (sent 2 files 2048) target=webhook')).toMatchObject({ status: 'error' });
+      .toMatchObject({ status: 'warn', hint: 'Run `codemie analytics sync status`.' });
+    expect(await lastRunRow('2026-12-09T03:00:05.000Z fail export boom (sent 2 files 2048) target=webhook')).toMatchObject({ status: 'warn' });
     expect(await lastRunRow('2026-12-01T03:00:05.000Z ok sent r.json 12 target=webhook')).toMatchObject({ status: 'warn' });
     expect(await lastRunRow('2026-12-09T03:00:05.000Z ok sent r.json 12 target=webhook')).toMatchObject({ status: 'ok' });
   });

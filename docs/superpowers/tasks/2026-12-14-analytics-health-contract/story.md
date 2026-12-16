@@ -44,7 +44,7 @@ The floor band needs a green / amber / red answer for the session's analytics. T
 
 - [ ] AC1: Given a codemie-managed session, when the health command is asked for machine-readable output, then it answers with one result carrying a schema version, the collection mode codemie resolved for that session (OTEL, local, not collected), and per signal (proxy liveness, OTEL delivery, local sync per target) a level ok / warn / error / unknown, a short reason word and, where one exists, the fix command.
 - [ ] AC2: Given OTEL mode, when delivery is healthy and the proxy is up, then the overall level is ok; unhealthy grades as doctor does today (error with a local fix, warn without); unknown stays unknown.
-- [ ] AC3: Given local mode, when the last run of every configured target was sent within one day of its schedule, then the level is ok; a skipped run or no run past its schedule is warn.
+- [ ] AC3: Given local mode, when the last run of every configured target was sent within one day of its schedule, then the level is ok, and so is a recent run that found no sessions in its window; any other skipped run, or no run past its schedule, is warn.
 - [ ] AC4: Given local mode, when the last run of any target failed, or the sync job is not installed, removed or refused by the OS, then the level is error; `codemie doctor` and `codemie analytics sync status` grade it the same.
 - [ ] AC5: Given collection is off on purpose for this session (disabled, project excluded, hooks not installed) or nothing is configured, then the result says not collected with the reason and no error level.
 - [ ] AC6: Given a session billed to a personal Claude subscription whose project has not consented, then the result says held, level warn, with the consent command.

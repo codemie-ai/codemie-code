@@ -23,7 +23,7 @@ import {
   systemdUnits,
   type JobCommand
 } from './generators.js';
-import { QUERY_OPTIONS, attempt, boundedOptions, commandOutput, isTimeout, succeeded } from './exec.js';
+import { attempt, boundedOptions, commandOutput, isTimeout, succeeded } from './exec.js';
 import {
   existsWindows,
   queryWindows,
@@ -116,7 +116,9 @@ export interface Scheduler {
   preflight(): Promise<void>;
   register(cmd: JobCommand, at: string): Promise<RegisterResult>;
   unregister(): Promise<UnregisterResult>;
-  query(): Promise<JobState>;
+  /** Whether the job is enabled. Each OS call is bounded by `timeoutMs` when given (health, doctor, `sync status`):
+   * one that runs out is `unchecked`. Without it the call is unbounded, as the reinstall path needs. */
+  query(timeoutMs?: number): Promise<JobState>;
   /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. Each OS call is bounded by
    * `timeoutMs` when given: one that runs out is `unknown` too. */
   exists(timeoutMs?: number): Promise<TaskPresence>;
@@ -253,9 +255,9 @@ async function register(deps: SchedulerDeps, name: string, cmd: JobCommand, at: 
   }
 }
 
-async function queryDarwin(deps: SchedulerDeps, name: string): Promise<JobState> {
+async function queryDarwin(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   try {
-    return (await deps.exec('launchctl', ['print', darwinDomainTarget(deps, name)], QUERY_OPTIONS)).code === 0 ? 'enabled' : 'disabled';
+    return (await deps.exec('launchctl', ['print', darwinDomainTarget(deps, name)], boundedOptions(timeoutMs))).code === 0 ? 'enabled' : 'disabled';
   } catch (err) {
     return isTimeout(err) ? 'unchecked' : 'disabled';
   }
@@ -269,9 +271,9 @@ function systemdNotFound(result: ExecResult): boolean {
   return result.stdout.trim() === 'not-found' || SYSTEMD_NOT_FOUND.test(commandOutput(result));
 }
 
-async function queryLinux(deps: SchedulerDeps, name: string): Promise<JobState> {
+async function queryLinux(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   try {
-    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)], QUERY_OPTIONS);
+    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)], boundedOptions(timeoutMs));
     const state = result.stdout.trim();
     if (state === 'enabled') return 'enabled';
     if (SYSTEMD_KNOWN_STATES.has(state) || systemdNotFound(result)) return 'disabled';
@@ -281,14 +283,14 @@ async function queryLinux(deps: SchedulerDeps, name: string): Promise<JobState> 
   }
 }
 
-async function query(deps: SchedulerDeps, name: string): Promise<JobState> {
+async function query(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   switch (deps.platform) {
     case 'darwin':
-      return queryDarwin(deps, name);
+      return queryDarwin(deps, name, timeoutMs);
     case 'linux':
-      return queryLinux(deps, name);
+      return queryLinux(deps, name, timeoutMs);
     case 'win32':
-      return queryWindows(deps, name);
+      return queryWindows(deps, name, timeoutMs);
     default:
       return 'disabled';
   }
@@ -407,7 +409,7 @@ export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
     preflight: () => preflight(deps),
     register: (cmd: JobCommand, at: string) => register(deps, name, cmd, at),
     unregister: () => unregister(deps, name),
-    query: () => query(deps, name),
+    query: (timeoutMs?: number) => query(deps, name, timeoutMs),
     exists: (timeoutMs?: number) => exists(deps, name, timeoutMs),
     command: (timeoutMs?: number) => commandOf(deps, name, timeoutMs)
   };

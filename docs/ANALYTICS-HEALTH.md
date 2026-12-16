@@ -59,13 +59,15 @@ Order, worst first: `error` > `warn` > `unknown` > `ok`. The top-level `level` i
 
 | Signal | Modes | Reasons |
 | --- | --- | --- |
-| `proxy` | `otel` | `ok`, `down`, `unauthorized`, `upstream_error`, `foreign_process`, `outdated`, `watcher_unhealthy`, `unchecked`, `timeout`, `other` |
+| `proxy` | `otel` | `ok`, `down`, `unauthorized`, `foreign_process`, `outdated`, `watcher_unhealthy`, `timeout`, `other` |
 | `otel-delivery` | `otel` | `ok`, `credentials_expired`, `auth_rejected`, `identity_mismatch`, `send_failed`, `classification_unreachable`, `classification_unsupported`, `unchecked`, `timeout`, `other` |
 | `local-sync` | `local` | `ok`, `skipped`, `stale`, `not_run_yet`, `failed`, `not_installed`, `disabled`, `refused`, `unchecked`, `timeout`, `other` |
 
 The top-level `reason` is one of the signal reasons or of `ok`, `collection_disabled`, `project_excluded`, `hooks_not_installed`, `not_configured`, `work_consent_required`. A reason outside the vocabulary of its signal is printed as `other`.
 
-`stale`: the last sent run of a target is older than the sync period (24 h) plus a 1 h grace. `unchecked`: the signal could not be checked in this run. `timeout`: it did not finish within the deadline.
+`local-sync` grades a target from its last run line: a sent run (`ok sent …`) or a run that found no sessions in its window (`skip no sessions in window …`) is `ok`, any other skip is `warn` `skipped`, a failed run is `error` `failed`. `stale`: the last sent or skipped run of a target is older than the sync period (24 h) plus a 1 h grace, or no run is recorded past the target's first scheduled time. `unchecked`: the signal could not be checked in this run. `timeout`: it did not finish within the deadline.
+
+In local mode health grades the daily sync job and its run log only. The local daemon the hooks post to (`proxy-daemon --mode local`) is left unchecked: the hooks start it again on their next event.
 
 ## Fixes
 
@@ -73,7 +75,7 @@ A `fix` comes only from this table; `text` is for display and is never run, `com
 
 | Reason | `command` |
 | --- | --- |
-| `down`, `upstream_error`, `foreign_process`, `outdated`, `watcher_unhealthy`, `identity_mismatch` | `codemie proxy restart` |
+| `down`, `foreign_process`, `outdated`, `watcher_unhealthy`, `identity_mismatch` | `codemie proxy restart` |
 | `unauthorized`, `credentials_expired`, `auth_rejected` | `codemie profile login` |
 | `stale`, `not_run_yet` | `codemie analytics sync run` |
 | `failed`, `refused` | `codemie analytics sync status` |

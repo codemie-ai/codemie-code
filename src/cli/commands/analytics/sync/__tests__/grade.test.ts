@@ -36,8 +36,23 @@ describe('gradeTarget', () => {
       level: 'warn', reason: 'stale', fix: fixFor('stale'),
     });
   });
-  it('a skip is warn skipped', () => {
-    expect(grade(run(ago(1000), 'skip no sessions in window'))).toMatchObject({ level: 'warn', reason: 'skipped' });
+  it('a recent "no sessions in window" skip is ok', () => {
+    expect(grade(run(ago(DAY + GRACE_MS), 'skip no sessions in window 2026-12-07..2026-12-14'))).toEqual({ level: 'ok', reason: 'ok' });
+  });
+  it('a "no sessions in window" skip older than period + grace is warn stale', () => {
+    expect(grade(run(ago(DAY + GRACE_MS + 1), 'skip no sessions in window 2026-12-07..2026-12-14'))).toEqual({
+      level: 'warn', reason: 'stale', fix: fixFor('stale'),
+    });
+  });
+  it('any other recent skip is warn skipped', () => {
+    expect(grade(run(ago(1000), 'skip nothing new'))).toMatchObject({ level: 'warn', reason: 'skipped' });
+  });
+  it('any other skip older than period + grace is warn stale', () => {
+    expect(grade(run(ago(DAY + GRACE_MS + 1), 'skip nothing new'))).toMatchObject({ level: 'warn', reason: 'stale' });
+  });
+  it('a skip written by run-sync for an empty window parses and grades ok', () => {
+    const line = formatLogLine(new Date(ago(1000)), 'skip', 'no sessions in window 2026-12-07..2026-12-14', 'webhook');
+    expect(grade(parseLastRun(line, 'webhook'))).toEqual({ level: 'ok', reason: 'ok' });
   });
   it('a fail is error failed', () => {
     expect(grade(run(ago(1000), 'fail send HTTP 500'))).toEqual({ level: 'error', reason: 'failed', fix: fixFor('failed') });

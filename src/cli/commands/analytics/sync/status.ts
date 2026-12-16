@@ -271,7 +271,7 @@ export async function runStatus(deps: StatusDeps): Promise<number> {
   }
 
   const jobName = resolveSchedulerName(settings, process.platform);
-  const enabled: JobState = await deps.schedulerFor(jobName).query();
+  const enabled: JobState = await deps.schedulerFor(jobName).query(QUERY_TIMEOUT_MS);
   const now = deps.now();
   const log = await deps.readLog();
 

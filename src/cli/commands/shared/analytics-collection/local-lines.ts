@@ -23,6 +23,7 @@ import { DEFAULT_LOOKBACK_DAYS } from '../../analytics/sync/config-store.js';
 import type { TargetId } from '../../analytics/sync/run-sync.js';
 import { resolveJobCommand, resolveSchedulerName, type Scheduler } from '../../analytics/sync/scheduler/index.js';
 import { gradeJob } from '../../analytics/sync/grade.js';
+import { QUERY_TIMEOUT_MS } from '../../analytics/sync/scheduler/exec.js';
 import { gradeTargetOf, keptPresence, lastRunText, parseLastRun, type StatusDeps } from '../../analytics/sync/status.js';
 import type { Level } from '../../analytics/health/contract.js';
 import type { SyncSettings } from '../../analytics/sync/types.js';
@@ -133,7 +134,7 @@ const rowStatus = (level: Level): CollectionDoctorRow['status'] => (level === 'u
 async function jobRows(settings: SyncSettings | null, status: StatusDeps): Promise<CollectionDoctorRow[]> {
   const name = resolveSchedulerName(settings ?? {}, process.platform);
   const job: Scheduler = status.schedulerFor(name);
-  const state = settings === null ? 'disabled' : await job.query();
+  const state = settings === null ? 'disabled' : await job.query(QUERY_TIMEOUT_MS);
   // The OS is asked whether the job exists only when it reported it disabled, or when there are no settings.
   const presence = state === 'disabled'
     ? settings === null
@@ -188,11 +189,13 @@ async function deliveryRows(settings: SyncSettings | null, status: StatusDeps): 
   for (const target of targetsOf(settings)) {
     const lastRun = log === null ? null : parseLastRun(log, target);
     const grade = settings === null ? null : await gradeTargetOf(status, settings, lastRun, status.now());
-    const level = grade === null ? 'unknown' : grade.level;
+    // A failed run stays a warning here, as the doctor always drew it, so its exit code and `--json` status keep;
+    // `analytics health` and `sync status` grade it `error`.
+    const level = grade === null ? 'unknown' : grade.level === 'error' ? 'warn' : grade.level;
     rows.push({
       status: rowStatus(level),
       message: `Last run (${target}): ${lastRunText(lastRun)}`,
-      ...(level === 'error' || level === 'warn' ? { hint: STATUS_HINT } : {}),
+      ...(level === 'warn' ? { hint: STATUS_HINT } : {}),
     });
     const marker = await status.readMarker(target, status.now()).catch(() => undefined);
     rows.push(

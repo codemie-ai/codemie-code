@@ -13,6 +13,9 @@ export const GRACE_MS = 3_600_000;
 
 const OK: Grade = { level: 'ok', reason: 'ok' };
 
+/** The outcome of a run that found no sessions in its window (`run-sync.ts#filesLine`). */
+const NO_SESSIONS_SKIP = 'skip no sessions in window';
+
 function grade(level: Grade['level'], reason: string): Grade {
   const fix = fixFor(reason);
   return { level, reason, ...(fix ? { fix } : {}) };
@@ -37,13 +40,13 @@ export function gradeTarget(input: { lastRun: LastRun | null; now: Date; period:
     return firstDue === undefined || now.getTime() <= firstDue.getTime() ? grade('unknown', 'not_run_yet') : grade('warn', 'stale');
   }
   if (lastRun.outcome.startsWith('fail')) return grade('error', 'failed');
-  if (lastRun.outcome.startsWith('skip')) return grade('warn', 'skipped');
-  if (lastRun.outcome.startsWith('ok sent')) {
-    const at = Date.parse(lastRun.at);
-    if (Number.isNaN(at)) return grade('unknown', 'other');
-    return now.getTime() - at <= period + GRACE_MS ? { ...OK } : grade('warn', 'stale');
-  }
-  return grade('unknown', 'other');
+  const skip = lastRun.outcome.startsWith('skip');
+  if (!skip && !lastRun.outcome.startsWith('ok sent')) return grade('unknown', 'other');
+  const at = Date.parse(lastRun.at);
+  if (Number.isNaN(at)) return grade('unknown', 'other');
+  if (now.getTime() - at > period + GRACE_MS) return grade('warn', 'stale');
+  // A recent run that found no sessions in its window did its job: there was nothing to send.
+  return skip && !lastRun.outcome.startsWith(NO_SESSIONS_SKIP) ? grade('warn', 'skipped') : { ...OK };
 }
 
 /**

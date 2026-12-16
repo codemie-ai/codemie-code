@@ -36,7 +36,6 @@ export async function attempt(deps: SchedulerDeps, command: string, args: string
 
 /** The bound of a job-state query: below the 7 s deadline of `codemie analytics health`. */
 export const QUERY_TIMEOUT_MS = 3000;
-export const QUERY_OPTIONS = { timeout: QUERY_TIMEOUT_MS, closeStdin: true, killGraceMs: 500 };
 
 /** The options of a probe bounded to `timeoutMs`, stdin closed; none (unbounded, as before) without a bound. */
 export function boundedOptions(timeoutMs?: number): ExecOptions | undefined {

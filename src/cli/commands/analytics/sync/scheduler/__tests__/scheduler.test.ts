@@ -356,11 +356,22 @@ describe('query', () => {
     }
   });
 
-  it('the query is bounded by a timeout below the health deadline', async () => {
-    const seen: unknown[] = [];
-    const exec = (async (_c: string, _a: string[], options?: unknown) => { seen.push(options); return { code: 0, stdout: 'enabled', stderr: '' }; }) as never;
-    await createScheduler(baseDeps('linux', exec, fakeFs()), SYSTEMD_UNIT_NAME).query();
-    expect(seen[0]).toMatchObject({ timeout: 3000, closeStdin: true });
+  it('a query given a bound passes it to the OS call on every platform', async () => {
+    for (const [platform, name] of [['darwin', LAUNCHD_LABEL], ['linux', SYSTEMD_UNIT_NAME], ['win32', WINDOWS_TASK_NAME]] as const) {
+      const seen: unknown[] = [];
+      const exec = (async (_c: string, _a: string[], options?: unknown) => { seen.push(options); return { code: 0, stdout: 'enabled', stderr: '' }; }) as never;
+      await createScheduler(baseDeps(platform, exec, fakeFs()), name).query(3000);
+      expect(seen[0]).toMatchObject({ timeout: 3000, closeStdin: true });
+    }
+  });
+
+  it('a query without a bound runs the OS call unbounded on every platform (the reinstall path)', async () => {
+    for (const [platform, name] of [['darwin', LAUNCHD_LABEL], ['linux', SYSTEMD_UNIT_NAME], ['win32', WINDOWS_TASK_NAME]] as const) {
+      const seen: unknown[] = [];
+      const exec = (async (_c: string, _a: string[], options?: unknown) => { seen.push(options); return { code: 0, stdout: 'enabled', stderr: '' }; }) as never;
+      await expect(createScheduler(baseDeps(platform, exec, fakeFs()), name).query()).resolves.toBe('enabled');
+      expect(seen[0]).toBeUndefined();
+    }
   });
 
   it('linux: is-enabled printing "not-found" (newer systemd) is disabled, not unchecked', async () => {

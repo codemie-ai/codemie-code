@@ -64,6 +64,12 @@ describe('serializeHealth', () => {
     const out = serializeHealth(result([{ signal: 'proxy', level: 'ok', reason: 'stale' }]));
     expect(out.signals[0].reason).toBe('other');
   });
+  it('has no proxy reason that no grader produces', () => {
+    for (const reason of ['upstream_error', 'unchecked']) {
+      expect(PROXY_REASONS).not.toContain(reason);
+      expect(serializeHealth(result([{ signal: 'proxy', level: 'error', reason }])).signals[0].reason).toBe('other');
+    }
+  });
   it('closes the top-level reason to the top vocabulary or a signal reason', () => {
     const out = serializeHealth(
       result([{ signal: 'proxy', level: 'error', reason: 'down' }], { level: 'error', reason: 'boom at /home/x' })

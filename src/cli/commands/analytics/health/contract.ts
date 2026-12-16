@@ -16,8 +16,7 @@ export type Level = 'ok' | 'warn' | 'error' | 'unknown';
 export type SignalName = 'proxy' | 'otel-delivery' | 'local-sync';
 
 export const PROXY_REASONS = [
-  'ok', 'down', 'unauthorized', 'upstream_error', 'foreign_process', 'outdated', 'watcher_unhealthy',
-  'unchecked', 'timeout', 'other',
+  'ok', 'down', 'unauthorized', 'foreign_process', 'outdated', 'watcher_unhealthy', 'timeout', 'other',
 ] as const;
 
 export const DELIVERY_REASONS_CONTRACT = [
@@ -71,7 +70,6 @@ const SYNC_STATUS: Fix = { text: 'Check the analytics sync status.', command: 'c
 export const FIX_TABLE: Record<string, Fix> = {
   down: RESTART,
   unauthorized: LOGIN,
-  upstream_error: RESTART,
   foreign_process: RESTART,
   outdated: RESTART,
   watcher_unhealthy: RESTART,

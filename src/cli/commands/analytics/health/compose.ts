@@ -164,7 +164,7 @@ function otelSignals(input: HealthInput, deps: HealthDeps, deadline: Deadline): 
 /** The OS job's grade, or null when it is enabled; asked as doctor's job row asks it, every OS call bounded. */
 async function jobGrade(status: StatusDeps, settings: Awaited<ReturnType<StatusDeps['loadSettings']>>): Promise<Grade | null> {
   const job = status.schedulerFor(resolveSchedulerName(settings ?? {}, process.platform));
-  const jobState = settings === null ? 'disabled' : await job.query();
+  const jobState = settings === null ? 'disabled' : await job.query(QUERY_TIMEOUT_MS);
   const presence = jobState === 'disabled'
     ? settings === null ? await keptPresence(status, await status.readSettingsRaw().catch(() => null)) : await job.exists(QUERY_TIMEOUT_MS)
     : 'unknown';
