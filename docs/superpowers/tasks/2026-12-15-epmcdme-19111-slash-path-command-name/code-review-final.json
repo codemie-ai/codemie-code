@@ -1,0 +1,187 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the fix-up (28ef4a92) closing CR-001..CR-004"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001..CR-004 fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fix-up (28ef4a92) closing CR-001..CR-004"
+    }
+  ],
+  "reviewed_head": "28ef4a92ee783315b380cc0240f008fb00c06878",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "The fix correctly stamps empty command_name for `/acme-bank` and `/tmp` prompts, but real commands keep their name only if UserPromptExpansion fires before UserPromptSubmit with a shared prompt_id (also under `claude -p`), which the repo never verifies (acceptance criterion 2 partial). 1 blocking, 3 advisory, 0 deferred, 2 dismissed as noise; the dismissed list is in code-review-dismissed.local.md; blind and verification-gap lenses were not part of the compact profile.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 790,
+      "title": "Command marker relies on unverified hook order and prompt_id",
+      "problem": "onUserPromptSubmit now reports command_name only when consumeCommandExpansion finds a marker that onUserPromptExpansion left for the same session_id and prompt_id. Nothing in the repo shows that UserPromptExpansion runs before UserPromptSubmit, or that prompt_id is present on both (BaseHookInput documents it as absent until the first user input of the process, which could be the first prompt of a `claude -p` run). Only synthetic fixtures with the expansion first exercise the path.",
+      "impact": "If Submit fires first, or prompt_id is missing or differs, every real slash command (for example /simplify) silently loses command_name and its command phrase, with no log line. Reachability unconfirmed, so graded major rather than critical.",
+      "recommendation": "Capture real hook payloads, interactive and `claude -p`, and confirm Expansion precedes Submit with the same prompt_id. If not, replace the Submit-time marker lookup with a signal that does not depend on that order or id instead of reporting '' for every real command.",
+      "status": "fixed",
+      "fix": {
+        "change": "Documented the observed Expansion-before-Submit order (one claude -p bundled-command run) in command-marker.ts and ARCHITECTURE-OTLP-PLUGIN.md; the submit hook now waits up to 250 ms (COMMAND_MARKER_GRACE_MS) for a marker only when the prompt reads as a command; a miss still fails closed",
+        "test": "command-marker.test.ts 'hook order contract' (4 cases); claude-code-otlp.plugin.test.ts 'keeps the command name when the expansion lands just after the submit started' and 'does not wait for a marker when the prompt does not read as a command'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/command-marker.ts",
+      "line": 28,
+      "title": "Strict id pattern disables the marker silently",
+      "problem": "markerName returns undefined when prompt_id is missing or session_id/prompt_id fall outside [A-Za-z0-9_-]{1,128}; record and consume then do nothing and the prompt reads as plain chat.",
+      "impact": "Narrow trigger: documented ids are UUIDs, which match the pattern; reachability unconfirmed for any other id shape. No log line marks the miss.",
+      "recommendation": "Log at debug level when an id is rejected, or derive the file name from a hash of the ids.",
+      "status": "fixed",
+      "fix": {
+        "change": "markerName logs at debug level (no ids) when prompt_id is missing or an id has an unexpected shape",
+        "test": "command-marker.test.ts 'logs at debug level when an id disables the marker (CR-002)'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/command-marker.ts",
+      "line": 81,
+      "title": "Unlink failure hides a real command expansion",
+      "problem": "consumeCommandExpansion awaits unlink after a successful stat; an EPERM/EBUSY/EACCES error lands in the catch and returns false although the marker existed.",
+      "impact": "Narrow trigger (Windows file lock, antivirus scan): a genuine command is reported as plain chat and the marker stays until the next sweep.",
+      "recommendation": "Swallow the unlink error and return true: `await unlink(file).catch(() => undefined); return true;`.",
+      "status": "fixed",
+      "fix": {
+        "change": "takeMarker swallows an unlink failure (debug log) and still reports the command",
+        "test": "command-marker.test.ts 'still reports a command when the marker cannot be removed (CR-003)'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/claude-code-otlp.ts",
+      "line": 177,
+      "title": "Older connections lack the expansion subscription",
+      "problem": "The marker is written only by a UserPromptExpansion hook. A profile connected before that event was subscribed never writes one, so every real command gets an empty command_name.",
+      "impact": "Subscription has been in HOOK_EVENTS since 2026-10-23, so only profiles connected earlier and not reconnected are affected; reachability unconfirmed.",
+      "recommendation": "Note in the CHANGELOG that older connections must re-run proxy connect, or reinstall hooks on upgrade.",
+      "status": "fixed",
+      "fix": {
+        "change": "CHANGELOG fixed-entry and ARCHITECTURE-OTLP-PLUGIN.md state that profiles connected before the UserPromptExpansion subscription must re-run codemie proxy connect; connector behaviour unchanged",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "1. `/acme-bank is full` and `/tmp is full of acme files` under `claude -p` yield empty command_name and prompt_body 'Chatted with the agent'",
+      "status": "pass",
+      "notes": "Stamped '' without a marker; unit tests cover both prompts with reduction on. A real claude -p run was not observed."
+    },
+    {
+      "kind": "spec",
+      "item": "2. A real slash command (UserPromptExpansion fired for the same prompt_id) keeps its command_name",
+      "status": "partial",
+      "notes": "Implemented and unit-tested with a synthetic expansion first; hook order and prompt_id presence under claude -p are not verified."
+    },
+    {
+      "kind": "spec",
+      "item": "3. No marker or unreadable marker fails closed to empty command_name; markers hold no prompt text",
+      "status": "pass",
+      "notes": "command-marker.ts returns false on every error; marker file is empty and named by session and prompt id only."
+    },
+    {
+      "kind": "spec",
+      "item": "4. resolveCommandFields stays pure; agent.skill.dispatch unchanged",
+      "status": "pass",
+      "notes": "prompt-grammar.ts change is a comment only; dispatch payload fields unchanged."
+    },
+    {
+      "kind": "spec",
+      "item": "5. Docs and CHANGELOG describe the rule; report/sync titles out of scope",
+      "status": "pass",
+      "notes": "CHANGELOG, ARCHITECTURE-OTLP-PLUGIN.md and PROXY-AND-ANALYTICS.md updated."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "The fix correctly stamps empty command_name for `/acme-bank` and `/tmp` prompts, but real commands keep their name only if UserPromptExpansion fires before UserPromptSubmit with a shared prompt_id (also under `claude -p`), which the repo never verifies (acceptance criterion 2 partial). 1 blocking, 3 advisory, 0 deferred, 2 dismissed as noise; the dismissed list is in code-review-dismissed.local.md; blind and verification-gap lenses were not part of the compact profile.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}
