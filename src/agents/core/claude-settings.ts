@@ -78,6 +78,26 @@ export async function readSettingsLayer(file: string): Promise<SettingsLayerResu
   return { path: file, state: 'ok', parsed };
 }
 
+/**
+ * The `env` of settings layers merged, `files` lowest precedence first (a later file wins on a name). A layer counts
+ * only when it reads as 'ok' with an `env` object; a string, number or boolean value contributes as its string, any
+ * other value nothing. Never rejects.
+ */
+export async function readSettingsEnv(files: string[]): Promise<Record<string, string>> {
+  const merged: Record<string, string> = {};
+  for (const file of files) {
+    const layer = await readSettingsLayer(file);
+    const env = layer.state === 'ok' ? layer.parsed?.env : undefined;
+    if (!isSettingsObject(env)) continue;
+    for (const [name, value] of Object.entries(env)) {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        merged[name] = String(value);
+      }
+    }
+  }
+  return merged;
+}
+
 /** `managed-settings.d` directories, one beside each managed-settings.json of the platform. */
 export function managedDropInDirs(platform: NodeJS.Platform): string[] {
   return managedSettingsPaths(platform).map((file) => `${posix.dirname(file)}/managed-settings.d`);
