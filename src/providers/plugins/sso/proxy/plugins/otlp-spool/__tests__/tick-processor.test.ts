@@ -633,6 +633,32 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     expect(sent.holds).toBeUndefined();
   });
 
+  it('AC7: a non-OTEL hooks-only session with an evidence hold sends nothing on the first tick, despite having no OTEL to wait for', async () => {
+    vi.resetModules(); // the tests above cache this session id as OTEL-expected, which would keep the gate waiting anyway
+    process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD = 'true';
+    try {
+      const { writeStatus, createStatus } = await import('../session-status.js');
+      const { forwardSession } = await import('../forwarder.js');
+      await evidenceCapable();
+      const event = JSON.stringify({ type: 'agent.tool.end', session_id: SESSION, codemie_project_name: 'A' });
+      await seed({ [`${SESSION}.hooks.ndjson`]: JSON.stringify({ agentName: 'copilot-cli-otlp', evidence_v: 1, hookEvent: event }) + '\n' });
+      await writeStatus(SESSION, createStatus());
+
+      await tick();
+      expect(forwardSession).not.toHaveBeenCalled();
+      const held = await current();
+      expect(held.holds?.session?.reason).toBe('stamp_invalid'); // marked line, no record; stamp_pending needs a session without hooks
+      expect(held.cursors.hooks).toBe(0);
+      expect(held.waitTicks).toBe(0);
+
+      await stamp('A'); // the hold was the only thing in the way: the next tick sends without any wait
+      await tick();
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+    } finally {
+      delete process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD;
+    }
+  });
+
   it('unknown capability (no policy cache) holds a new OTLP-only session stamp_pending too', async () => {
     const { writeStatus, createStatus } = await import('../session-status.js');
     const { forwardSession } = await import('../forwarder.js');
