@@ -555,8 +555,11 @@ function printCurrentReduction(ctx: ReductionContext): void {
   const mainOn = ctx.mainCheckout ? ctx.mainCheckout.state !== 'off' : false;
   const mainPart = ctx.mainCheckout ? ` · main checkout ${mainOn ? 'on' : 'off'}` : '';
   if (ctx.globalOn) {
-    // The project's own flag outlives a later global switch-off, so it is shown here too.
-    const projectPart = ctx.projectIsGlobal ? '' : ` · this project (${ctx.projectName}) ${ctx.projectState === 'off' ? 'off' : 'on'}`;
+    // The project's own flag outlives a later global switch-off, so it is still noted when set.
+    const ownSetting = ctx.projectState === 'on'
+      ? ' · this project also has its own setting'
+      : ctx.projectState === 'unreadable' ? " · this project's setting could not be read" : '';
+    const projectPart = ctx.projectIsGlobal ? '' : `, including this one (${ctx.projectName})${ownSetting}`;
     console.log(chalk.white(`\nCurrent: on for all projects${projectPart}${mainPart}`));
   } else if (ctx.projectIsGlobal) {
     console.log(chalk.white(`\nCurrent: global off${mainPart}`));
