@@ -1766,17 +1766,18 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
   });
 
   it('stamps command_name, story_marker, ticket_mentions and prompt_length', async () => {
-    await plugin.processOtlpEvent(promptEvent('/sdlc-factory:sdlc-standard story: abc-12 and see XYZ-3, abc-12'), {
+    // A bundled command, so the name does not depend on which plugins the machine running the test has installed.
+    await plugin.processOtlpEvent(promptEvent('/simplify story: abc-12 and see XYZ-3, abc-12'), {
       policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
 
     const [forwarded] = forwardedEvents();
-    expect(forwarded['command_name']).toBe('sdlc-factory:sdlc-standard');
+    expect(forwarded['command_name']).toBe('simplify');
     expect(forwarded['story_marker']).toBe('ABC-12');
     expect(forwarded['ticket_mentions']).toEqual(['ABC-12', 'XYZ-3']);
-    expect(forwarded['prompt_length']).toBe('/sdlc-factory:sdlc-standard story: abc-12 and see XYZ-3, abc-12'.length);
+    expect(forwarded['prompt_length']).toBe('/simplify story: abc-12 and see XYZ-3, abc-12'.length);
   });
 
   it('derives prompt_length from the full prompt, not the 200-char prompt_body', async () => {
