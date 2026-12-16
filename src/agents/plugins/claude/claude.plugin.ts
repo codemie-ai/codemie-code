@@ -36,7 +36,7 @@ import {
   healClaudeSettingsHooks,
   isOwnedLocalDaemonOtlpEnv,
 } from '../../../cli/commands/proxy/connectors/claude-code-otlp.js';
-import { managedSettingsPaths, readSettingsEnv, settingsLayerPaths } from '../../core/claude-settings.js';
+import { readManagedSettingsEnv, readSettingsEnv, settingsLayerPaths } from '../../core/claude-settings.js';
 import { hasOwnCollector } from './own-collector.js';
 
 /**
@@ -681,10 +681,10 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // proxy's analytics intake. Delivered by the per-launch --settings file, never the process env: a connected
       // home's ~/.claude/settings.json `env` block beats the process env for all four values, and only --settings
       // beats it. Its signal-specific endpoints are overridden too, or the launch key would reach the user's endpoints.
-      // A collector the user set (in the process env, the user settings or the managed settings file — Claude Code
-      // ignores the exporters of the project layers) is left to the user: no OTel `env` is written. User settings that
-      // hold CodeMie's own local-daemon pair are a connected home, not the user's collector, whatever the managed
-      // settings file or the environment holds.
+      // A collector the user set (in the process env, the user settings or the managed settings — the file, its
+      // drop-in files, the macOS managed plists; Claude Code ignores the exporters of the project layers) is left to
+      // the user: no OTel `env` is written. User settings that hold CodeMie's own local-daemon pair are a connected
+      // home, not the user's collector, whatever the managed settings or the environment hold.
       const sessionTelemetry = sessionProxyTelemetryEnv(env);
       // A JWT launch reports no analytics (the off marker, BaseAgentAdapter.setupProxy): unless the user set their own
       // collector, the same per-launch file turns Claude Code's own OTel export off, or a connected home's user settings
@@ -693,7 +693,7 @@ export const ClaudePluginMetadata: AgentMetadata = {
       let ownCollector = false;
       if (sessionTelemetry || analyticsOff) {
         const userSettings = await readSettingsEnv([settingsLayerPaths(process.cwd(), env)[0]]);
-        const managedSettings = await readSettingsEnv(managedSettingsPaths());
+        const managedSettings = await readManagedSettingsEnv();
         const seen = { ...env, ...userSettings, ...managedSettings };
         ownCollector = hasOwnCollector(seen) && !isOwnedLocalDaemonOtlpEnv(userSettings);
       }

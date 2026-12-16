@@ -79,14 +79,13 @@ export async function readSettingsLayer(file: string): Promise<SettingsLayerResu
 }
 
 /**
- * The `env` of settings layers merged, `files` lowest precedence first (a later file wins on a name). A layer counts
- * only when it reads as 'ok' with an `env` object; a string, number or boolean value contributes as its string, any
- * other value nothing. Never rejects.
+ * The `env` of settings layers already read, merged lowest precedence first (a later layer wins on a name). A layer
+ * counts only when its state is 'ok' with an `env` object; a string, number or boolean value contributes as its
+ * string, any other value nothing.
  */
-export async function readSettingsEnv(files: string[]): Promise<Record<string, string>> {
+export function settingsEnv(layers: SettingsLayerResult[]): Record<string, string> {
   const merged: Record<string, string> = {};
-  for (const file of files) {
-    const layer = await readSettingsLayer(file);
+  for (const layer of layers) {
     const env = layer.state === 'ok' ? layer.parsed?.env : undefined;
     if (!isSettingsObject(env)) continue;
     for (const [name, value] of Object.entries(env)) {
@@ -96,6 +95,13 @@ export async function readSettingsEnv(files: string[]): Promise<Record<string, s
     }
   }
   return merged;
+}
+
+/** `settingsEnv` of `files`, read one after another in the order given, lowest precedence first. Never rejects. */
+export async function readSettingsEnv(files: string[]): Promise<Record<string, string>> {
+  const layers: SettingsLayerResult[] = [];
+  for (const file of files) layers.push(await readSettingsLayer(file));
+  return settingsEnv(layers);
 }
 
 /** `managed-settings.d` directories, one beside each managed-settings.json of the platform. */
@@ -251,4 +257,22 @@ export async function readManagedPlists(
 ): Promise<SettingsLayerResult[]> {
   const files = options.files ?? managedPlistPaths();
   return Promise.all(files.map((file) => readManagedPlist(run, exists, { file, timeoutMs: options.timeoutMs })));
+}
+
+/**
+ * The `env` of Claude Code's whole managed tier, merged as Claude Code merges it, lowest precedence first: the
+ * managed settings file, the `managed-settings.d` drop-ins in name order, then on macOS the device-level and the
+ * per-user managed plist. A source that is absent, malformed or unreadable contributes nothing; never rejects. The
+ * server-managed settings and the Windows registry policy are not read.
+ */
+export async function readManagedSettingsEnv(
+  platform: NodeJS.Platform = process.platform,
+  run: CommandRunner = defaultCommandRunner
+): Promise<Record<string, string>> {
+  const [files, dropIns, plists] = await Promise.all([
+    Promise.all(managedSettingsPaths(platform).map(readSettingsLayer)),
+    readManagedDropIns(platform),
+    platform === 'darwin' ? readManagedPlists(run) : [],
+  ]);
+  return settingsEnv([...files, ...dropIns, ...[...plists].reverse()]);
 }

@@ -47,10 +47,12 @@ vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', async (
 });
 
 const readSettingsEnvMock = vi.hoisted(() => vi.fn());
+const readManagedSettingsEnvMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/agents/core/claude-settings.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/agents/core/claude-settings.js')>()),
   readSettingsEnv: readSettingsEnvMock,
+  readManagedSettingsEnv: readManagedSettingsEnvMock,
 }));
 
 vi.mock('../claude.models.js', async (importOriginal) => {
@@ -63,7 +65,7 @@ import { join } from 'path';
 import * as fsPromises from 'fs/promises';
 import { ClaudePluginMetadata } from '../claude.plugin.js';
 import { CODEMIE_ENV_FIXED_VALUES } from '../../../../cli/commands/proxy/connectors/claude-code-otlp.js';
-import { managedSettingsPaths, settingsLayerPaths } from '@/agents/core/claude-settings.js';
+import { settingsLayerPaths } from '@/agents/core/claude-settings.js';
 import { buildModelPickerOptions } from '../claude.models.js';
 
 describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint refresh', () => {
@@ -78,10 +80,12 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
     userSettingsValues = {};
     managedSettingsValues = {};
     readSettingsEnvMock.mockImplementation(async (files: string[]) => {
-      if (JSON.stringify(files) === JSON.stringify(managedSettingsPaths())) return managedSettingsValues;
-      if (files[0] === settingsLayerPaths(process.cwd(), launchEnv)[0]) return userSettingsValues;
+      if (JSON.stringify(files) === JSON.stringify([settingsLayerPaths(process.cwd(), launchEnv)[0]])) {
+        return userSettingsValues;
+      }
       throw new Error(`readSettingsEnv called with unexpected paths: ${JSON.stringify(files)}`);
     });
+    readManagedSettingsEnvMock.mockImplementation(async () => managedSettingsValues);
   });
 
   afterEach(() => {
@@ -507,19 +511,20 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
         });
       });
 
-      it('SSO, no collector: reads the user layer and the managed file only', async () => {
+      it('SSO, no collector: reads the user layer and the managed settings only', async () => {
         const given = sessionEnv();
 
         const env = await runBeforeRun(given);
 
         const userLayer = settingsLayerPaths(process.cwd(), given);
-        expect(readSettingsEnvMock.mock.calls).toEqual([[[userLayer[0]]], [managedSettingsPaths()]]);
+        expect(readSettingsEnvMock.mock.calls).toEqual([[[userLayer[0]]]]);
+        expect(readManagedSettingsEnvMock).toHaveBeenCalledTimes(1);
         const readPaths = readSettingsEnvMock.mock.calls.flatMap((call) => call[0] as string[]);
         for (const projectOrLocal of userLayer.slice(1, 3)) expect(readPaths).not.toContain(projectOrLocal);
         expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
       });
 
-      it("SSO, the collector in the env, CodeMie's pair in the user settings and an endpoint in the managed file: the session proxy's env is written", async () => {
+      it("SSO, the collector in the env, CodeMie's pair in the user settings and an endpoint in the managed settings: the session proxy's env is written", async () => {
         userSettingsValues = { ...CODEMIE_PAIR };
         managedSettingsValues = { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://m.example:4318' };
 
@@ -528,13 +533,13 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
         expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
       });
 
-      it('SSO, the collector only in the managed file: no env written', async () => {
+      it('SSO, the collector only in the managed settings: no env written', async () => {
         managedSettingsValues = { ...COLLECTOR, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://m.example:4318' };
 
         expectNoEnvWritten(await runBeforeRun(sessionEnv()));
       });
 
-      it("SSO, the collector in the user settings, the managed file's switch 0: the managed file wins and the session proxy's env is written", async () => {
+      it("SSO, the collector in the user settings, the managed settings' switch 0: the managed settings win and the session proxy's env is written", async () => {
         userSettingsValues = COLLECTOR;
         managedSettingsValues = { CLAUDE_CODE_ENABLE_TELEMETRY: '0' };
 
@@ -550,6 +555,7 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
         await runBeforeRun({ ...COLLECTOR });
 
         expect(readSettingsEnvMock).not.toHaveBeenCalled();
+        expect(readManagedSettingsEnvMock).not.toHaveBeenCalled();
         expect(ensureOtlpProxyMock).toHaveBeenCalledTimes(1);
         expect(ensureOtlpProxyMock).toHaveBeenCalledWith('claude');
       });
@@ -560,6 +566,7 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
         await runBeforeRun({ ...COLLECTOR });
 
         expect(readSettingsEnvMock).not.toHaveBeenCalled();
+        expect(readManagedSettingsEnvMock).not.toHaveBeenCalled();
         expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
       });
 
