@@ -13,6 +13,7 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 
+const { logger } = await import('@/utils/logger.js');
 const { ClaudeSessionAdapter } = await import('../claude.session.js');
 const { ClaudePluginMetadata } = await import('../claude.plugin.js');
 
@@ -28,6 +29,18 @@ function transcript(name: string, mtimeMs: number, firstEventMs?: number): strin
   const path = join(projectDir, name);
   writeFileSync(path, firstEventMs === undefined ? '{}\n' : `{"timestamp":"${new Date(firstEventMs).toISOString()}"}\n`);
   utimesSync(path, new Date(mtimeMs), new Date(mtimeMs));
+  return path;
+}
+
+/** A transcript as Claude writes it: a timestamped queue-operation line, then events carrying the entrypoint. */
+function entrypointTranscript(name: string, entrypoint: string | undefined, startMs: number): string {
+  const path = join(projectDir, name);
+  const lines = [
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(startMs).toISOString() }),
+    JSON.stringify({ type: 'user', ...(entrypoint && { entrypoint }), timestamp: new Date(startMs + 1000).toISOString() }),
+  ];
+  writeFileSync(path, lines.join('\n') + '\n');
+  utimesSync(path, new Date(startMs), new Date(startMs));
   return path;
 }
 
@@ -117,5 +130,13 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     expect(await adapter().locateTranscript(record())).toEqual([file]);
     process.env.CLAUDE_CONFIG_DIR = join(root, 'elsewhere');
     expect(await adapter().locateTranscript(record())).toEqual([]);
+  });
+
+  it('skips a transcript written by interactive terminal Claude and logs the skipped count', async () => {
+    const acp = entrypointTranscript('acp.jsonl', 'sdk-cli', minute(2));
+    entrypointTranscript('terminal.jsonl', 'cli', minute(3));
+    const legacy = entrypointTranscript('legacy.jsonl', undefined, minute(4));
+    expect(await adapter().locateTranscript(record())).toEqual([acp, legacy]);
+    expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(expect.stringContaining('terminalSkipped=1'));
   });
 });

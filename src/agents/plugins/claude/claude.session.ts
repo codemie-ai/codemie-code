@@ -45,6 +45,24 @@ async function transcriptStartTime(path: string, fallbackMs: number): Promise<nu
   }
 }
 
+/** How far into a transcript the first `entrypoint` is looked for: it is not on the first line (a queue-operation line comes first). */
+const ENTRYPOINT_SCAN_BYTES = 262144;
+
+/** The `entrypoint` of the first event that carries one ('cli' terminal, 'sdk-cli' ACP); undefined when none. */
+async function transcriptEntrypoint(path: string): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+    const buffer = Buffer.alloc(ENTRYPOINT_SCAN_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return /"entrypoint"\s*:\s*"([^"]+)"/.exec(buffer.toString('utf-8', 0, bytesRead))?.[1];
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
 /** The transcript paths named by CodeMie records other than `sessionId`. */
 async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
   const claimed = new Set<string>();
@@ -170,6 +188,7 @@ export class ClaudeSessionAdapter implements SessionAdapter {
     const until = await nextRecordStartInDirectory(record);
     const inWindow: Array<{ path: string; time: number }> = [];
     let outside = 0;
+    let terminalSkipped = 0;
     for (const name of names) {
       const path = join(dir, name);
       const info = await stat(path).catch(() => null);
@@ -177,6 +196,11 @@ export class ClaudeSessionAdapter implements SessionAdapter {
       const time = await transcriptStartTime(path, info.mtimeMs);
       if (time < record.startTime || (until !== undefined && time >= until)) {
         outside++;
+        continue;
+      }
+      // Interactive terminal Claude shares the project directory; it is never an ACP run's transcript
+      if ((await transcriptEntrypoint(path)) === 'cli') {
+        terminalSkipped++;
         continue;
       }
       inWindow.push({ path, time });
@@ -188,7 +212,7 @@ export class ClaudeSessionAdapter implements SessionAdapter {
       .sort((a, b) => a.time - b.time || a.path.localeCompare(b.path))
       .map(({ path }) => path);
     logger.debug(
-      `[claude-locate] files=${names.length} found=${found.length} outsideWindow=${outside} claimed=${inWindow.length - found.length}`
+      `[claude-locate] files=${names.length} found=${found.length} outsideWindow=${outside} terminalSkipped=${terminalSkipped} claimed=${inWindow.length - found.length}`
     );
     return found;
   }
