@@ -1276,7 +1276,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     const authMethod = env.CODEMIE_AUTH_METHOD?.trim();
     const provider = env.CODEMIE_PROVIDER ? ProviderRegistry.getProvider(env.CODEMIE_PROVIDER) : undefined;
     const isSsoLaunch = provider?.authType === 'sso' && (!authMethod || authMethod === 'sso');
-    const sessionAnalytics = !isSsoLaunch
+    // A JWT launch reports with its own token (the proxy forwards with it): the owner is the token's email claim,
+    // filled in by setupProxy(). A JWT launch with no token starts no proxy, so it never gets here.
+    const isJwtLaunch = authMethod === 'jwt' && Boolean(env.CODEMIE_JWT_TOKEN?.trim());
+    const sessionAnalytics = !isSsoLaunch && !isJwtLaunch
       ? {}
       : {
           analyticsKey: randomBytes(32).toString('hex'),
@@ -1349,6 +1352,32 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
+   * The login of a JWT launch's analytics: the launch's own token, the one its proxy forwards with. The owner is the
+   * token's email claim (`resolveEmailFromCredentials` reads the claim of a JWT login; an explicit token is never probed
+   * against the backend), the environment the target API the proxy sends to, so the forwarder's endpoint check matches
+   * the credential. Both empty when the token names no email. Never throws.
+   */
+  private async jwtAnalyticsLogin(
+    token: string,
+    targetApiUrl: string
+  ): Promise<{ owner: string; environmentUrl: string }> {
+    try {
+      const [{ explicitJwtAuth }, { resolveEmailFromCredentials }] = await Promise.all([
+        import('@/providers/plugins/sso/auth/index.js'),
+        import('@/agents/core/identity-resolver.js'),
+      ]);
+      const credentials = explicitJwtAuth(token, targetApiUrl);
+      return {
+        owner: resolveEmailFromCredentials(credentials).trim(),
+        environmentUrl: credentials.apiUrl?.trim() ?? '',
+      };
+    } catch (error) {
+      logger.debug(`[BaseAgentAdapter] JWT analytics login lookup failed: ${error instanceof Error ? error.name : 'error'}`);
+      return { owner: '', environmentUrl: '' };
+    }
+  }
+
+  /**
    * Centralized proxy setup
    * Works for ALL agents based on their metadata
    */
@@ -1366,9 +1395,15 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       if (config.analyticsDestination) {
         // The environment of a launch is the analytics API base of the login the proxy forwards with: the sync API URL
         // when the profile sets one, else that login's apiUrl (an ai-run-sso profile sets only CODEMIE_URL).
-        const login = await this.sessionAnalyticsLogin(env, config.targetApiUrl);
+        // A JWT launch reports with its own token, so its environment is that token's API base, never a sync URL the
+        // token does not forward to.
+        const jwtToken = config.authMethod === 'jwt' ? config.jwtToken?.trim() : undefined;
+        const login = jwtToken
+          ? await this.jwtAnalyticsLogin(jwtToken, config.targetApiUrl)
+          : await this.sessionAnalyticsLogin(env, config.targetApiUrl);
         config.analyticsDestination.owner = login.owner;
-        config.analyticsDestination.environmentUrl ||= login.environmentUrl;
+        if (jwtToken) config.analyticsDestination.environmentUrl = login.environmentUrl;
+        else config.analyticsDestination.environmentUrl ||= login.environmentUrl;
         // A destination names an environment and an owner. Without either (no stored login, or one that names no
         // owner) this launch carries no session-proxy destination at all: nothing is recorded under an empty owner
         // that no signed-in proxy would ever match, and the connector / background path keeps the session as before.
@@ -1395,10 +1430,11 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       env.CODEMIE_BASE_URL = url;
       env.CODEMIE_API_KEY = 'proxy-handled';
 
-      // The single place a launch learns its session proxy's analytics intake (SSO launches only): the hook path and
+      // The single place a launch learns its session proxy's analytics intake (SSO launches, and JWT launches whose token names an email): the hook path and
       // the agent-specific launchers read these, and add nothing but their own variables afterwards.
       if (config.analyticsKey && config.analyticsDestination) {
-        // A JWT session's off marker inherited from the parent shell would win over this launch's own intake.
+        // An off marker inherited from the parent shell (a JWT launch with no email claim) would win over this
+        // launch's own intake.
         delete env.CODEMIE_SESSION_ANALYTICS_OFF;
         env.CODEMIE_SESSION_ANALYTICS_URL = url;
         env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
@@ -1407,15 +1443,15 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         // reads it).
         env.CODEMIE_SESSION_ANALYTICS_ENV_URL = config.analyticsDestination.environmentUrl;
       } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
-        // A JWT launch has no CodeMie login to report analytics with: the marker stops every hook of this launch
-        // (the connector's included) from sending, and the user is told once. Session sync is untouched.
+        // A JWT launch whose token names no email has no owner to report analytics as: the marker stops every hook of
+        // this launch (the connector's included) from sending, and the user is told once. Session sync is untouched.
         env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
         // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
         // (the ACP variants, whose streams are the protocol's).
         if (!this.metadata.silentMode) {
           process.stderr.write(
             `${chalk.yellow(
-              'Analytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.'
+              'Analytics for this session are not reported: the JWT names no email to report them as. Session sync is unchanged.'
             )}\n`
           );
         }

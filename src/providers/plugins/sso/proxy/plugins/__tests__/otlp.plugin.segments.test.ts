@@ -89,6 +89,27 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
     expect(readStateMock).not.toHaveBeenCalled();
   });
 
+  it('EPMCDME-19005: a JWT session proxy forwards its segment with the launch token, never a stored sync login', async () => {
+    await seed('s-own', DEST);
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    const { explicitJwtAuth } = await import('@/providers/plugins/sso/auth/index.js');
+    // No email claim keeps the legacy wire (no policy fetch); what matters here is which credential is sent.
+    const token = ['{"alg":"none"}', '{"sub":"svc"}'].map((p) => Buffer.from(p).toString('base64url')).join('.') + '.sig';
+    const launchToken = explicitJwtAuth(token, 'https://seg.example.com');
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentialRefresher: { get: () => launchToken },
+      syncCredentialRefresher: { get: () => credentials },
+      config: { authMethod: 'jwt', analyticsKey: 'test-launch-key', analyticsDestination: DEST },
+    } as never);
+
+    await interceptor.onProxyStop?.();
+
+    const headers = fetchMock.mock.calls.map(([, init]) => (init as { headers: Record<string, string> }).headers);
+    expect(headers).toHaveLength(1);
+    expect(headers[0]['authorization']).toBe(`Bearer ${token}`);
+    expect(headers[0]['cookie']).toBeUndefined();
+  });
+
   it('S1 CR-053: a sweep before the first successful tick keeps the undelivered sessions of the proxy\'s own segment', async () => {
     const dir = await seed('s-own', DEST);
     const at = new Date(Date.now() - 91 * 86_400_000); // idle past the evidence idle limit, never delivered
