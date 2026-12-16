@@ -76,7 +76,7 @@ import { readClaudeOrganization } from './event-fields/claude-org.js';
 import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
-import { COMMAND_MARKER_GRACE_MS, consumeCommandExpansion, recordCommandExpansion } from './command-marker.js';
+import { isKnownCommand, recordKnownCommand } from './known-commands.js';
 import { resolveCommandFields } from './event-fields/command-fields.js';
 import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { resolvePromptSource, stripInjectedContext } from './event-fields/prompt-fields.js';
@@ -620,9 +620,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   private async onUserPromptExpansion(hookInput: UserPromptExpansionHookInput): Promise<ClaudeForwardDecision> {
-    // UserPromptSubmit runs in another process: leave it the proof that Claude Code expanded a command.
-    // An MCP prompt typed as `/mcp__server__prompt` is a command too, though it is no skill dispatch.
-    await recordCommandExpansion(hookInput.session_id, hookInput.prompt_id);
+    // Remember the name for later prompts: whether Submit sees a command as one is decided on the name alone.
+    await recordKnownCommand(hookInput.command_name);
 
     if (hookInput.expansion_type !== 'slash_command') {
       return { decision: 'forward', payload: [] };
@@ -786,15 +785,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       const prompt = typeof hookInput.prompt === 'string' ? hookInput.prompt : '';
       const typed = stripInjectedContext(prompt);
       const cleaned = stripPastedContentTags(typed);
-      // A leading slash alone proves nothing (`/tmp is full`): it is a command only once Claude Code
-      // expanded it. Always a string, so the reduction never re-derives a name from the first word.
-      // Only a prompt that reads as a command waits for a marker still being written; plain chat never does.
+      // A leading slash alone proves nothing (`/tmp is full`): the name counts only for a command that
+      // exists (known-commands.ts). Always a string, so the reduction never re-derives a name from the first word.
       const { command_name: typedName } = resolveCommandFields(typed);
-      const isCommand = await consumeCommandExpansion(
-        hookInput.session_id,
-        hookInput.prompt_id,
-        typedName !== '' ? { graceMs: COMMAND_MARKER_GRACE_MS } : {},
-      );
+      const isCommand = typedName !== '' && (await isKnownCommand(typedName, hookInput.cwd));
       return {
         decision: 'forward',
         payload: [{

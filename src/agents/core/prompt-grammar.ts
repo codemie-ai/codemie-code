@@ -66,8 +66,8 @@ export const COMMAND_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
  * event for skill-backed commands stays `agent.skill.dispatch`.
  *
  * The function stays syntactic and does no I/O: `/tmp is full` parses as the command `tmp`.
- * The Claude Code hook therefore counts a prompt as a command only once it has seen
- * `UserPromptExpansion` for the same prompt (`command-marker.ts`) and otherwise reports ''.
+ * The Claude Code hook therefore counts the parsed name only when the command exists
+ * (`known-commands.ts`) and otherwise reports ''.
  */
 export function resolveCommandFields(prompt: string): CommandFields {
   const trimmed = prompt.trimStart();
