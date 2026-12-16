@@ -668,7 +668,9 @@ async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgre
     console.log(chalk.yellow(`! The project config (${ctx.projectConfig}) is not valid JSON, so prompts stay hidden.`));
     console.log(chalk.yellow('  Fix or move the file, then run this step again to turn reduction off.'));
   } else if (!ctx.globalOn) {
-    console.log(chalk.dim('Already off, nothing to change.'));
+    console.log(chalk.dim(ctx.mainCheckout && ctx.mainCheckout.state !== 'off'
+      ? 'Prompts stay hidden through the main checkout.'
+      : 'Already off, nothing to change.'));
   }
   if (ctx.globalOn) {
     await printProjectsStillOn();
