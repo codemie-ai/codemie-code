@@ -4,7 +4,7 @@ import {
   DELIVERY_REASONS_CONTRACT, FIX_TABLE, HOOKS_FIX, LOCAL_SYNC_REASONS, PROXY_REASONS, TOP_REASONS, serializeHealth,
   type HealthResult,
 } from '../contract.js';
-import type { SessionCollectionState } from '../session.js';
+import { sessionCollectionState, type SessionCollectionState, type SessionStateDeps } from '../session.js';
 import type { DaemonState } from '../../../proxy/daemon-manager.js';
 import type { DeliveryHealth } from '../../../proxy/delivery-health.js';
 import type { StatusDeps } from '../../sync/status.js';
@@ -388,5 +388,32 @@ describe('composeHealth — no secrets (AC7)', () => {
       syncStatus: () => status({ loadSettings: async () => settings, readLog: async () => log, schedulerFor: () => scheduler('disabled', 'present') }),
     }));
     assertClean(r);
+  });
+});
+
+describe('composeHealth — a personal-subscription session the background daemon holds', () => {
+  const stateDeps = (state: 'waiting_consent' | 'not_sent'): SessionStateDeps => ({
+    gate: async () => ({ tracked: true }),
+    isConnected: async () => true,
+    connectedConnectors: async () => [CLAUDE_CODE_OTLP_AGENT_NAME],
+    stopReason: async () => undefined,
+    sessionRecord: async () => undefined,
+    consentFor: async () => ({ kind: 'none' as const }),
+    agentSessionId: async () => 'agent-sess-1',
+    daemonSessionLine: async () => (state === 'waiting_consent' ? { state, reason: 'work_consent_required' } : { state }),
+  });
+  const launch = (state: 'waiting_consent' | 'not_sent') =>
+    composeHealth(
+      input({ env: { CODEMIE_PROVIDER: 'anthropic-subscription' }, connector: CLAUDE_CODE_OTLP_AGENT_NAME }),
+      deps({ sessionState: (i) => sessionCollectionState(i, stateDeps(state)) })
+    );
+
+  it('is held, warn, work_consent_required with the consent fix', async () => {
+    expect(await launch('waiting_consent')).toMatchObject({
+      scope: 'session', state: 'held', level: 'warn', reason: 'work_consent_required', fix: WORK_CONSENT_FIX,
+    });
+  });
+  it('is collected when the daemon does not hold it', async () => {
+    expect(await launch('not_sent')).toMatchObject({ scope: 'session', state: 'collected', level: 'ok', reason: 'ok' });
   });
 });

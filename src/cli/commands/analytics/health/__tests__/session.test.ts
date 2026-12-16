@@ -41,6 +41,8 @@ function deps(overrides: Partial<SessionStateDeps> = {}): SessionStateDeps {
     stopReason: vi.fn(async () => undefined),
     sessionRecord: vi.fn(async () => undefined),
     consentFor: vi.fn(async () => ({ kind: 'none' as const })),
+    agentSessionId: vi.fn(async () => undefined),
+    daemonSessionLine: vi.fn(async () => undefined),
     ...overrides,
   };
 }
@@ -219,5 +221,71 @@ describe('sessionCollectionState: held for work consent', () => {
     const d = deps({ sessionRecord: vi.fn(async () => record()) });
     const text = JSON.stringify(await sessionCollectionState(input({ env: SESSION_PROXY_ENV }), d));
     for (const secret of [OWNER, ENV_URL, 'test-key', '127.0.0.1', CWD, 'acme', KEY]) expect(text).not.toContain(secret);
+  });
+});
+
+describe('sessionCollectionState: a personal-subscription session the background daemon holds', () => {
+  /** A personal-subscription launch: no session proxy, reported by the background daemon. */
+  const SUBSCRIPTION_ENV: NodeJS.ProcessEnv = { CODEMIE_PROVIDER: 'anthropic-subscription' };
+  const AGENT_SESSION = 'agent-sess-1';
+  const WAITING = { state: 'waiting_consent' as const, reason: 'work_consent_required' };
+
+  function daemon(line: Awaited<ReturnType<SessionStateDeps['daemonSessionLine']>>, extra: Partial<SessionStateDeps> = {}) {
+    return deps({ agentSessionId: vi.fn(async () => AGENT_SESSION), daemonSessionLine: vi.fn(async () => line), ...extra });
+  }
+
+  it('a daemon line waiting for work consent is held, with the consent fix, read under the agent session id', async () => {
+    const d = daemon(WAITING);
+    const r = await sessionCollectionState(input({ env: SUBSCRIPTION_ENV }), d);
+    expect(r).toEqual({ scope: 'session', state: 'held', reason: 'work_consent_required', fix: WORK_CONSENT_FIX });
+    expect(d.agentSessionId).toHaveBeenCalledWith('sess-1');
+    expect(d.daemonSessionLine).toHaveBeenCalledWith(AGENT_SESSION);
+    expect(d.sessionRecord).not.toHaveBeenCalled();
+    expect(d.stopReason).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['not sent yet', { state: 'not_sent' as const }],
+    ['waiting for login', { state: 'waiting_login' as const }],
+    ['nothing unsent', { state: null }],
+    ['not queued', undefined],
+  ])('a daemon line %s is collected', async (_name, line) => {
+    expect((await sessionCollectionState(input({ env: SUBSCRIPTION_ENV }), daemon(line))).state).toBe('collected');
+  });
+  it('without a correlated agent session id the daemon is not read', async () => {
+    const d = daemon(WAITING, { agentSessionId: vi.fn(async () => undefined) });
+    expect((await sessionCollectionState(input({ env: SUBSCRIPTION_ENV }), d)).state).toBe('collected');
+    expect(d.daemonSessionLine).not.toHaveBeenCalled();
+  });
+  it('an unreadable daemon queue is not held', async () => {
+    const d = daemon(WAITING, {
+      daemonSessionLine: vi.fn(async () => {
+        throw new Error('EACCES /home/dev/.codemie/spool');
+      }),
+    });
+    expect((await sessionCollectionState(input({ env: SUBSCRIPTION_ENV }), d)).state).toBe('collected');
+  });
+  it('an unreadable session record is not held', async () => {
+    const d = daemon(WAITING, {
+      agentSessionId: vi.fn(async () => {
+        throw new Error('EACCES /home/dev/.codemie/sessions');
+      }),
+    });
+    expect((await sessionCollectionState(input({ env: SUBSCRIPTION_ENV }), d)).state).toBe('collected');
+  });
+  it('a connector that does not collect answers first: the daemon is not read', async () => {
+    const d = daemon(WAITING, { gate: vi.fn(async () => ({ tracked: false, reason: 'project-excluded' })) });
+    expect((await sessionCollectionState(input({ env: SUBSCRIPTION_ENV }), d)).state).toBe('not-collected');
+    expect(d.daemonSessionLine).not.toHaveBeenCalled();
+  });
+  it('a session-proxy launch never reads the daemon', async () => {
+    const d = daemon(WAITING);
+    expect((await sessionCollectionState(input({ env: SESSION_PROXY_ENV }), d)).state).toBe('collected');
+    expect(d.agentSessionId).not.toHaveBeenCalled();
+    expect(d.daemonSessionLine).not.toHaveBeenCalled();
+  });
+  it('machine scope never reads the daemon', async () => {
+    const d = daemon(WAITING);
+    expect((await sessionCollectionState(input({ env: SUBSCRIPTION_ENV, sessionId: undefined }), d)).state).toBe('collected');
+    expect(d.daemonSessionLine).not.toHaveBeenCalled();
   });
 });

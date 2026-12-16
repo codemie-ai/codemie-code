@@ -13,6 +13,9 @@ import { evaluateCopilotAnalyticsGate } from '@/agents/core/copilot-analytics-ga
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { destinationFromEnv } from '../../shared/analytics-collection/destination.js';
 import { ANALYTICS_CONNECTORS, listActiveAnalyticsConnectors } from '../../proxy/analytics-connectors.js';
+import { projectSessionLine } from '../../proxy/session-lines.js';
+import type { SessionLine } from '../../proxy/session-state.js';
+import { SessionStore } from '@/agents/core/session/SessionStore.js';
 import type { AnalyticsConnectorId } from '../../proxy/analytics-targets.js';
 import { fixFor, type Fix, type HealthResult, type TOP_REASONS } from './contract.js';
 
@@ -58,6 +61,10 @@ export interface SessionStateDeps {
   sessionRecord(key: string): Promise<EvidenceRecord | undefined>;
   /** The work consent for this owner, backend and project in `cwd`. */
   consentFor(scope: ConsentScope, cwd: string): Promise<ConsentLookup>;
+  /** The agent's own session id for a CodeMie session (its record's correlation); undefined with none. */
+  agentSessionId(sessionId: string): Promise<string | undefined>;
+  /** The background daemon's line for an agent session id, as `proxy analytics status` lists it; undefined with none. */
+  daemonSessionLine(agentSessionId: string): Promise<Pick<SessionLine, 'state' | 'reason'> | undefined>;
 }
 
 export const defaultSessionStateDeps: SessionStateDeps = {
@@ -79,6 +86,11 @@ export const defaultSessionStateDeps: SessionStateDeps = {
     return found && (found.kind === 'created' || found.kind === 'existing') ? found.record : undefined;
   },
   consentFor: lookupConsent,
+  async agentSessionId(sessionId) {
+    const id = (await new SessionStore().loadSession(sessionId))?.correlation?.agentSessionId?.trim();
+    return id && id !== 'unknown' ? id : undefined;
+  },
+  daemonSessionLine: projectSessionLine,
 };
 
 /**
@@ -131,11 +143,28 @@ function sessionKey(env: NodeJS.ProcessEnv, sessionId: string): string | undefin
 }
 
 /**
- * Whether the session is held for work consent: its stop marker says so, else a subscription without consent in `cwd`.
- * Only a session-proxy launch can be held (personal-subscription sessions run through the session proxy); any other
- * launch has no record key and is never held.
+ * Whether the background daemon holds the launch's session for work consent: its line, under the agent's session id
+ * the CodeMie record correlates, waits for consent. The state comes from the table `proxy analytics status` uses. Any
+ * read failure, or no line, is not held.
+ */
+async function daemonHeldForConsent(sessionId: string, deps: SessionStateDeps): Promise<boolean> {
+  try {
+    const agentSessionId = await deps.agentSessionId(sessionId);
+    if (!agentSessionId) return false;
+    const line = await deps.daemonSessionLine(agentSessionId);
+    return line?.state === 'waiting_consent' && line.reason === 'work_consent_required';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the session is held for work consent. A session-proxy launch: its stop marker says so, else a subscription
+ * without consent in `cwd`. Any other launch (a personal subscription reported by the background daemon): the daemon's
+ * line for the session waits for consent.
  */
 async function heldForConsent(input: SessionStateInput, sessionId: string, deps: SessionStateDeps): Promise<boolean> {
+  if (destinationFromEnv(input.env)?.source !== 'session-proxy') return daemonHeldForConsent(sessionId, deps);
   const key = sessionKey(input.env, sessionId);
   if (!key) return false;
   try {
