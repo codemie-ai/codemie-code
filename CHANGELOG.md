@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Fixed
 
+- Claude Code prompts that start with a one-part path such as `/tmp` or `/acme-bank` are no longer sent with the folder name as `command_name` or in the reduced prompt; they are sent as "Chatted with the agent", and a command counts only when Claude Code expanded it; a profile connected before the `UserPromptExpansion` hook was subscribed (before 2026-10-23) never reports a command, so run `codemie proxy connect` again on such a machine
 - On a machine with the local folder, a repeated or late Copilot CLI session end is no longer stored a second time and adds no summary, and the usage rows and summary rebuilt from the folder carry the session id and the developer's identity
 - On a machine with the local folder, Copilot CLI and Copilot Chat no longer block a prompt or a tool call when the local proxy does not take the event: the event is dropped with one line in the CodeMie log; the block texts of an internal error name the log file and `codemie proxy doctor`, and `codemie proxy doctor` reports a local proxy that failed to start, with its reason and log, while hooks wait 30 s before starting it again
 - `codemie analytics` and `codemie analytics sync run` no longer read a `~/.codemie/sessions` that cannot be listed as empty: `codemie analytics` fails with the error, and the run's line is `fail export JSON report not built …` with the marker kept and exit 1

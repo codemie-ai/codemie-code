@@ -152,7 +152,7 @@ How individual values are reduced:
 | `main`, `master`, `develop`, `dev`, `qa`, `test`, `testing`, `perf`, `stage`, `staging`, `prod` | sent as they are, when the whole branch name is exactly one of these |
 | The project path | the folder name in the local report |
 
-Look-alikes are not kept: `/usr/bin/node`, `#fff` and `# Plan` are not read as a command or a reference, though a word such as `step-2` is read as a ticket key. Ticket attribution is computed from the raw prompt and branch **before** reduction, so it is the same with reduction on or off.
+Look-alikes are not kept: `/usr/bin/node`, `#fff` and `# Plan` are not read as a command or a reference, though a word such as `step-2` is read as a ticket key. In Claude Code a prompt starts with a command only when Claude Code expanded it as one: `/tmp is full of acme files` or `/acme-bank is full` as a first word is sent as `Chatted with the agent`, with an empty command name. Report titles in the local report have no such signal, so a title that starts with `/tmp ...` can still read as a command there. Ticket attribution is computed from the raw prompt and branch **before** reduction, so it is the same with reduction on or off.
 
 **Turn it on.** Run `codemie setup`; the last step is **Analytics privacy**. It shows what is sent and hidden and the current setting, then asks "Hide prompts in analytics?":
 
