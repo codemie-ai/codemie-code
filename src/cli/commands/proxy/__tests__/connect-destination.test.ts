@@ -218,9 +218,9 @@ describe('resolveConnectDestination — no destination stored', () => {
     expect(r?.destination).toEqual(WORK_DESTINATION);
   });
 
-  it('a connection record without a destination, another SSO-backed profile active, no terminal: the record\'s profile, no prompt (AC18 as narrowed by EPMCDME-19029)', async () => {
+  it('a connection record without a destination, another SSO-backed profile active, no terminal: the record\'s profile, no prompt (AC18, narrowed to runs without a terminal)', async () => {
     const s = await arrange({ profiles: ['work', 'prod'], record: 'prod' });
-    // EPMCDME-19029: with another SSO-backed profile active, only a run without a terminal keeps the record unasked.
+    // With another SSO-backed profile active, only a run without a terminal keeps the record unasked.
     const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
     vi.mocked(isNonInteractiveEnvironment).mockReturnValueOnce(true);
     const { resolveConnectDestination } = await import('../connect-destination.js');
@@ -234,7 +234,7 @@ describe('resolveConnectDestination — no destination stored', () => {
     expect(s.deprecate).not.toHaveBeenCalled();
   });
 
-  it('a connection record without a destination, another SSO-backed profile active, in a terminal: asks; keeping the record\'s profile goes on as AC18 (EPMCDME-19029)', async () => {
+  it('a connection record without a destination, another SSO-backed profile active, in a terminal: asks; keeping the record\'s profile goes on as AC18', async () => {
     const s = await arrange({ profiles: ['work', 'prod'], record: 'prod' });
     s.prompt.mockResolvedValueOnce({ profile: 'prod' });
     const { resolveConnectDestination } = await import('../connect-destination.js');
@@ -603,10 +603,10 @@ describe('resolveConnectDestination — a connection record naming a profile thi
   it.each([
     ['no destination stored', false, false],
     ['the profile found in the global config and not SSO-backed', true, true],
-  ])('%s (no terminal without a destination, EPMCDME-19029): the not-SSO-backed error', async (_label, stored, found) => {
+  ])('%s (no terminal, no destination): the not-SSO-backed error', async (_label, stored, found) => {
     if (stored) await store(WORK_DESTINATION);
     await arrangeGone();
-    // EPMCDME-19029: with another SSO-backed profile active, only a run without a terminal keeps the record unasked.
+    // With another SSO-backed profile active, only a run without a terminal keeps the record unasked.
     const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
     if (!stored) vi.mocked(isNonInteractiveEnvironment).mockReturnValueOnce(true);
     if (found) {
@@ -624,7 +624,7 @@ describe('resolveConnectDestination — a connection record naming a profile thi
     );
   });
 
-  it('no destination stored, in a terminal: asks; keeping the recorded profile gives the not-SSO-backed error (EPMCDME-19029)', async () => {
+  it('no destination stored, in a terminal: asks; keeping the recorded profile gives the not-SSO-backed error', async () => {
     const s = await arrangeGone();
     s.prompt.mockResolvedValueOnce({ profile: 'gone' });
     const { resolveConnectDestination } = await import('../connect-destination.js');
@@ -639,7 +639,7 @@ describe('resolveConnectDestination — a connection record naming a profile thi
     );
   });
 
-  it('a destination stored, another SSO-backed profile active with a proxy running on it: the profile built from the destination, a note, no prompt (EPMCDME-19029)', async () => {
+  it('a destination stored, another SSO-backed profile active with a proxy running on it: the profile built from the destination, a note, no prompt', async () => {
     await store(WORK_DESTINATION);
     const s = await arrangeGone();
     const { readState, isDaemonAlive } = await import('../daemon-manager.js');
@@ -986,7 +986,7 @@ describe('over the local folder', () => {
   });
 });
 
-describe('activeSsoProfile (EPMCDME-19029)', () => {
+describe('activeSsoProfile', () => {
   it('no active profile name: null, nothing loaded', async () => {
     await arrange();
     const { ConfigLoader } = await import('@/utils/config.js');
@@ -1027,7 +1027,7 @@ describe('activeSsoProfile (EPMCDME-19029)', () => {
   });
 });
 
-describe('chooseConnectProfile — a recorded profile other than the SSO-backed active one (EPMCDME-19029)', () => {
+describe('chooseConnectProfile — a recorded profile other than the SSO-backed active one', () => {
   /** `work` active, `prod` recorded, in a terminal, no daemon running unless `daemon` names its profile. */
   async function arrangeStale(opts: { profiles?: string[]; daemon?: string; tty?: boolean } = {}) {
     const s = await arrange({ profiles: opts.profiles ?? ['work', 'prod'], active: 'work', record: 'prod' });
@@ -1092,13 +1092,38 @@ describe('chooseConnectProfile — a recorded profile other than the SSO-backed 
     ]);
   });
 
-  it.each(['ExitPromptError', 'AbortPromptError'])('the list closed with Ctrl+C (%s): no profile was chosen, nothing changed', async (name) => {
+  // Expected to fail: Ctrl+C at the profile list exits silently. Installed inquirer never rejects on
+  // Ctrl+C; it closes the prompt and re-raises SIGINT on the process (process.kill(process.pid, 'SIGINT'))
+  // and its promise never settles. connect installs no SIGINT listener around the list, so nothing says
+  // "No profile was chosen. Nothing was changed." Remove `.fails` once connect owns SIGINT at the list.
+  it.fails('the list closed with Ctrl+C (SIGINT re-raised, prompt never settles): no profile was chosen, nothing changed', async () => {
     const s = await arrangeStale();
-    s.prompt.mockRejectedValueOnce(Object.assign(new Error('User force closed the prompt'), { name }));
+    // Deliver the re-raised SIGINT only to listeners added during this test, never to the runner's own.
+    const runnerListeners = new Set(process.listeners('SIGINT'));
+    const kill = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === process.pid && signal === 'SIGINT') {
+        for (const listener of process.listeners('SIGINT')) {
+          if (!runnerListeners.has(listener)) (listener as (signal: NodeJS.Signals) => void)('SIGINT');
+        }
+      }
+      return true;
+    }) as typeof process.kill);
+    s.prompt.mockImplementationOnce((() => {
+      setImmediate(() => process.kill(process.pid, 'SIGINT'));
+      return new Promise<never>(() => undefined);
+    }) as unknown as typeof s.prompt);
     const { chooseConnectProfile } = await import('../connect-destination.js');
     const { ConfigurationError } = await import('@/utils/errors.js');
 
-    const error = await chooseConnectProfile({ yes: false }).catch((e: unknown) => e);
+    // Bounded: a connect still waiting on the never-settling list after 1s is the defect, not a hang.
+    const stillWaiting = Symbol('still waiting at the profile list');
+    let timer: NodeJS.Timeout | undefined;
+    const error = await Promise.race([
+      chooseConnectProfile({ yes: false }).catch((e: unknown) => e),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(stillWaiting), 1000); }),
+    ]);
+    clearTimeout(timer);
+    kill.mockRestore();
 
     expect(error).toBeInstanceOf(ConfigurationError);
     expect((error as Error).message).toBe('No profile was chosen. Nothing was changed.');
@@ -1236,9 +1261,21 @@ describe('chooseConnectProfile — a recorded profile other than the SSO-backed 
 
     expect(s.prompt).toHaveBeenCalledTimes(1);
   });
+
+  // @case TC-001
+  it('--profile names a third profile: it is used over the record and the active profile, no list, no note', async () => {
+    const s = await arrangeStale({ profiles: ['work', 'prod', 'other'] });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false, profile: 'other' });
+
+    expect(s.prompt).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ profileSource: 'explicit', config: { name: 'other' } });
+    expect(r.recordNote).toBeUndefined();
+  });
 });
 
-describe('recordedProfileHint (EPMCDME-19029)', () => {
+describe('recordedProfileHint', () => {
   it('no note: empty', async () => {
     const { recordedProfileHint } = await import('../connect-destination.js');
 

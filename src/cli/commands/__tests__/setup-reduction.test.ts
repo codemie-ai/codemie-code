@@ -238,7 +238,7 @@ describe('runAnalyticsReductionStep', () => {
     expect(connectTargets.mock.calls[0][0].aggregates).toEqual(['claude-otlp']);
   });
 
-  it('the reconnect keeps the recorded profile and never asks which profile to use (EPMCDME-19029)', async () => {
+  it('the reconnect keeps the recorded profile and never asks which profile to use', async () => {
     isProtobuf.mockResolvedValue(true);
     prompt.mockResolvedValueOnce({ reduction: 'global' }).mockResolvedValueOnce({ reconnect: true });
     await runAnalyticsReductionStep();

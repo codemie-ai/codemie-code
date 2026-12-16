@@ -372,7 +372,7 @@ describe('promptAnalyticsConfirmation', () => {
   });
 });
 
-describe('buildAnalyticsConfirmationMessage — profile hint (EPMCDME-19029)', () => {
+describe('buildAnalyticsConfirmationMessage — profile hint', () => {
   it('appends the hint to the Using profile header line', () => {
     const lines = plainLines(buildAnalyticsConfirmationMessage(options({ kind: 'absent' }, { profileHint: '(from the existing proxy connection)' })));
 

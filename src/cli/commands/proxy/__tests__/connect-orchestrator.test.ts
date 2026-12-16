@@ -2045,7 +2045,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(lines).toEqual(['Using profile: p']);
     });
 
-    describe('a recorded profile kept over another SSO-backed active profile (EPMCDME-19029)', () => {
+    describe('a recorded profile kept over another SSO-backed active profile', () => {
       async function withStaleRecord(): Promise<void> {
         const { ConfigLoader } = await import('../../../../utils/config.js');
         const { readConnectionRecord } = await import('../daemon-manager.js');
