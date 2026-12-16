@@ -1355,7 +1355,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
    * The login of a JWT launch's analytics: the launch's own token, the one its proxy forwards with. The owner is the
    * token's email claim (`resolveEmailFromCredentials` reads the claim of a JWT login; an explicit token is never probed
    * against the backend), the environment the target API the proxy sends to, so the forwarder's endpoint check matches
-   * the credential. Both empty when the token names no email. Never throws.
+   * the credential. Both empty when the token names neither an email nor a username. Never throws.
    */
   private async jwtAnalyticsLogin(
     token: string,
@@ -1433,7 +1433,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       // The single place a launch learns its session proxy's analytics intake (SSO launches, and JWT launches whose token names an email): the hook path and
       // the agent-specific launchers read these, and add nothing but their own variables afterwards.
       if (config.analyticsKey && config.analyticsDestination) {
-        // An off marker inherited from the parent shell (a JWT launch with no email claim) would win over this
+        // An off marker inherited from the parent shell (a JWT launch whose token names no email or username) would win over this
         // launch's own intake.
         delete env.CODEMIE_SESSION_ANALYTICS_OFF;
         env.CODEMIE_SESSION_ANALYTICS_URL = url;
@@ -1443,15 +1443,15 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         // reads it).
         env.CODEMIE_SESSION_ANALYTICS_ENV_URL = config.analyticsDestination.environmentUrl;
       } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
-        // A JWT launch whose token names no email has no owner to report analytics as: the marker stops every hook of
-        // this launch (the connector's included) from sending, and the user is told once. Session sync is untouched.
+        // A JWT launch with no owner to report analytics as (its token names no email or username, or the token is only
+        // in the credential store, which buildProxyConfig does not read): the marker stops every hook of this launch (the connector's included) from sending, and the user is told once. Session sync is untouched.
         env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
         // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
         // (the ACP variants, whose streams are the protocol's).
         if (!this.metadata.silentMode) {
           process.stderr.write(
             `${chalk.yellow(
-              'Analytics for this session are not reported: the JWT names no email to report them as. Session sync is unchanged.'
+              'Analytics for this session are not reported: no email or username could be read from the launch\'s JWT. Session sync is unchanged.'
             )}\n`
           );
         }
