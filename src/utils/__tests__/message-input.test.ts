@@ -100,6 +100,45 @@ describe('message-input', () => {
       await expect(readMessageFile(path, 16)).rejects.toThrow(/16/);
     });
 
+    it('reads multibyte text of every UTF-8 width, including 4-byte characters', async () => {
+      const { readMessageFile } = await load();
+      const path = join(dir, 'widths.md');
+      const text = 'é € 世界 😀';
+      await writeFile(path, text, 'utf8');
+
+      await expect(readMessageFile(path, 1024)).resolves.toBe(text);
+    });
+
+    it('reads a BOM-prefixed file with multibyte text and strips only the BOM', async () => {
+      const { readMessageFile } = await load();
+      const path = join(dir, 'bom-multibyte.md');
+      await writeFile(path, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('世界 😀', 'utf8')]));
+
+      await expect(readMessageFile(path, 1024)).resolves.toBe('世界 😀');
+    });
+
+    it.each([
+      ['Latin-1 text', Buffer.from([0x68, 0xe9, 0x6c, 0x6c, 0x6f])],
+      ['a lone continuation byte', Buffer.from([0x68, 0x80, 0x69])],
+      ['a truncated multibyte sequence', Buffer.from([0x68, 0xe2, 0x82])],
+      ['an overlong encoding', Buffer.from([0xc0, 0xaf])],
+      ['a UTF-16 surrogate encoded in UTF-8', Buffer.from([0xed, 0xa0, 0x80])],
+      ['UTF-16LE text with a BOM', Buffer.from('﻿hello', 'utf16le')],
+      ['UTF-16BE text with a BOM', Buffer.from([0xfe, 0xff, 0x00, 0x68, 0x00, 0x69])],
+      ['ASCII-only UTF-16LE text without a BOM', Buffer.from('hello', 'utf16le')],
+      ['text containing a NUL byte', Buffer.from('he\u0000llo', 'utf8')],
+    ])('rejects %s with an encoding error that names the file', async (_label, bytes) => {
+      const { readMessageFile } = await load();
+      const path = join(dir, 'bad-encoding.md');
+      await writeFile(path, bytes);
+
+      const pending = readMessageFile(path, 1024);
+
+      await expect(pending).rejects.toBeInstanceOf(CodeMieError);
+      await expect(pending).rejects.toThrow(/not valid UTF-8/);
+      await expect(pending).rejects.toThrow(path);
+    });
+
     it('counts bytes, not characters, against the cap', async () => {
       const { readMessageFile } = await load();
       const path = join(dir, 'multibyte.md');
@@ -200,6 +239,59 @@ describe('message-input', () => {
       stream.end();
 
       await expect(pending).resolves.toBe('€!');
+    });
+
+    it('resolves BOM-prefixed multibyte text with the BOM stripped', async () => {
+      const { readMessageStdin } = await load();
+      const stream = new PassThrough();
+
+      const pending = readMessageStdin({ maxBytes: 1024, idleTimeoutMs: 30_000, isTTY: false, stream });
+      stream.write(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('世界 😀', 'utf8')]));
+      stream.end();
+
+      await expect(pending).resolves.toBe('世界 😀');
+    });
+
+    it('decodes a 4-byte character split across three chunks intact', async () => {
+      const { readMessageStdin } = await load();
+      const stream = new PassThrough();
+      const emoji = Buffer.from('😀', 'utf8');
+
+      const pending = readMessageStdin({ maxBytes: 1024, idleTimeoutMs: 30_000, isTTY: false, stream });
+      stream.write(emoji.subarray(0, 1));
+      stream.write(emoji.subarray(1, 3));
+      stream.write(emoji.subarray(3));
+      stream.end();
+
+      await expect(pending).resolves.toBe('😀');
+    });
+
+    it.each([
+      ['Latin-1 text', Buffer.from([0x68, 0xe9, 0x6c, 0x6c, 0x6f])],
+      ['UTF-16LE text with a BOM', Buffer.from('﻿hello', 'utf16le')],
+      ['ASCII-only UTF-16LE text without a BOM', Buffer.from('hello', 'utf16le')],
+      ['text containing a NUL byte', Buffer.from('he\u0000llo', 'utf8')],
+    ])('rejects %s with an encoding error that names stdin', async (_label, bytes) => {
+      const { readMessageStdin } = await load();
+      const stream = new PassThrough();
+
+      const pending = readMessageStdin({ maxBytes: 1024, idleTimeoutMs: 30_000, isTTY: false, stream });
+      stream.write(bytes);
+      stream.end();
+
+      await expect(pending).rejects.toBeInstanceOf(CodeMieError);
+      await expect(pending).rejects.toThrow(/message from stdin is not valid UTF-8/);
+    });
+
+    it('rejects a multibyte character cut off by the end of the stream', async () => {
+      const { readMessageStdin } = await load();
+      const stream = new PassThrough();
+
+      const pending = readMessageStdin({ maxBytes: 1024, idleTimeoutMs: 30_000, isTTY: false, stream });
+      stream.write(Buffer.from('€', 'utf8').subarray(0, 2));
+      stream.end();
+
+      await expect(pending).rejects.toThrow(/not valid UTF-8/);
     });
 
     it('rejects when the stream closes before it ends', async () => {

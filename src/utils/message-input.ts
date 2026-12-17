@@ -6,6 +6,7 @@
  */
 
 import { open, stat } from 'fs/promises';
+import { isUtf8 } from 'buffer';
 import { logger } from '@/utils/logger.js';
 import { ConfigurationError } from '@/utils/errors.js';
 
@@ -60,7 +61,7 @@ export async function readMessageFile(path: string, maxBytes: number): Promise<s
       chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
     }
     logger.debug('Read message file', { path, bytes: total });
-    return decodeText(Buffer.concat(chunks));
+    return decodeText(Buffer.concat(chunks), `file ${path}`);
   } finally {
     await handle.close();
   }
@@ -141,7 +142,11 @@ export function readMessageStdin(opts: ReadMessageStdinOptions): Promise<string>
     const onEnd = (): void => {
       cleanup();
       logger.debug('Read message from stdin', { bytes: total });
-      resolve(decodeText(Buffer.concat(chunks)));
+      try {
+        resolve(decodeText(Buffer.concat(chunks), 'stdin'));
+      } catch (error) {
+        reject(error);
+      }
     };
 
     const onError = (error: Error): void => {
@@ -166,9 +171,19 @@ export function readMessageStdin(opts: ReadMessageStdinOptions): Promise<string>
   });
 }
 
-/** Decode UTF-8 and drop a leading byte-order mark that Windows editors and shells add. */
-function decodeText(bytes: Buffer): string {
+/** Strict UTF-8 decode minus a leading BOM; NUL is refused because ASCII-only UTF-16 would otherwise pass as UTF-8. */
+function decodeText(bytes: Buffer, source: string): string {
+  if (!isUtf8(bytes) || bytes.includes(0)) {
+    throw encodingError(source);
+  }
   return bytes.toString('utf8').replace(/^\uFEFF/, '');
+}
+
+function encodingError(source: string): ConfigurationError {
+  return new ConfigurationError(
+    `The message from ${source} is not valid UTF-8 text, so nothing was sent. ` +
+    'Only UTF-8 (with or without a BOM) is supported; re-save the text as UTF-8.'
+  );
 }
 
 function notRegularFileError(path: string): ConfigurationError {
