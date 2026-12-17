@@ -693,7 +693,11 @@ original with its previous profile and UUID.
 
 A switch removes the launch's `--profile`, `--provider`, `--base-url`,
 `--api-key`, `--jwt-token` and `--model` (`-m`) options from the restarted
-session, so the new profile supplies them.
+session, so the new profile supplies them. A stream-JSON switch also removes the
+launch's `--fallback-model`, and filters its `--settings` (inline JSON or file)
+as described under Stream-JSON sessions. A settings file is left untouched; the
+restarted Claude gets a private filtered copy. A switch is refused when a
+`--settings` value cannot be read as JSON.
 
 **Privacy:** The selected provider receives earlier conversation context,
 which can include file contents. Switching does not change the default
@@ -705,8 +709,11 @@ The slash command `/codemie-switch-profile <profile>` works for initialized sess
 with stream-JSON input and output and an explicit UUID (`--session-id` or
 `--resume`). The stream keeps reporting the original UUID after a switch, so
 the client needs no change. Flag settings the client applied during the session
-are replayed to the restarted Claude, except the settings `model` and the `env`
-keys that bind a model, endpoint or credential to the previous profile.
+are replayed to the restarted Claude, except what binds a model, endpoint or
+credential to the previous profile: the settings `model`, `fallbackModel`,
+`modelOverrides`, `availableModels`, `apiKeyHelper`, `awsAuthRefresh` and
+`awsCredentialExport`, and the matching `env` keys (`ANTHROPIC_*`, provider
+selection, and Bedrock, AWS and Google credentials). `AWS_REGION` is kept.
 
 To switch one of these sessions from another terminal, run:
 

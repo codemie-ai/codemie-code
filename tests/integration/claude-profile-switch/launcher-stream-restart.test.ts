@@ -22,13 +22,17 @@ type Frame = Record<string, any>;
 
 // Announces and answers with its own current id: --session-id when forked, else --resume.
 const FAKE_ENTRY = `
-const { appendFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync, statSync } = require('node:fs');
 const { createInterface } = require('node:readline');
 const record = process.env.TEST_RECORD;
 const argv = process.argv.slice(2);
 const value = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
 const session = value('--session-id') || value('--resume');
-appendFileSync(record, JSON.stringify({ start: true, session, argv }) + '\\n');
+// What a settings file passed to this child holds while it runs.
+const path = value('--settings');
+const settingsFile = path && existsSync(path)
+  ? { mode: statSync(path).mode & 0o777, content: JSON.parse(readFileSync(path, 'utf8')) } : undefined;
+appendFileSync(record, JSON.stringify({ start: true, session, argv, settingsFile }) + '\\n');
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
   const message = JSON.parse(line);
@@ -256,11 +260,12 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   });
 
   it.each([
-    ['without an explicit override', ['--model', 'v'], ['--profile', 'b']],
-    ['with an explicit override', ['--provider', 'ollama', '--model', 'v'], []],
-  ])('restarts the previous child after a failed switch on a reopen %s', async (_case, extraArgs, prepended) => {
-    failSwitchTo('a');
-    const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello', '/codemie-switch-profile a'], undefined, extraArgs);
+    ['without an explicit override', ['--model', 'v'], ['--profile', 'b'], 'a'],
+    ['with an explicit override', ['--provider', 'ollama', '--model', 'v'], [], 'a'],
+    ['with an explicit --profile', ['--profile', 'a'], [], 'c'],
+  ])('restarts the previous child after a failed switch on a reopen %s', async (_case, extraArgs, prepended, target) => {
+    failSwitchTo(target);
+    const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello', '/codemie-switch-profile ' + target], undefined, extraArgs);
     expect(run.outbound.filter(f => f.type === 'result').map(f => f.is_error ?? false)).toEqual([false, true]);
     expect(run.starts).toHaveLength(3);
     const expected = [...prepended, '--input-format', 'stream-json', '--output-format', 'stream-json', ...extraArgs];
@@ -283,8 +288,11 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     env: {
       ANTHROPIC_BASE_URL: 'u', ANTHROPIC_API_KEY: 'k', ANTHROPIC_MODEL: 'm', CLAUDE_CODE_USE_BEDROCK: '1',
       CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1', CLAUDE_CODE_SUBAGENT_MODEL: 'm', CLAUDE_CODE_OAUTH_TOKEN: 't',
-      AWS_BEARER_TOKEN_BEDROCK: 't', MY_FLAG: '1', AWS_REGION: 'r',
+      AWS_BEARER_TOKEN_BEDROCK: 't', AWS_ACCESS_KEY_ID: 'k', AWS_SECRET_ACCESS_KEY: 's', AWS_SESSION_TOKEN: 't',
+      AWS_PROFILE: 'p', GOOGLE_APPLICATION_CREDENTIALS: '/g', MY_FLAG: '1', AWS_REGION: 'r',
     },
+    apiKeyHelper: 'h', awsAuthRefresh: 'r', awsCredentialExport: 'e', modelOverrides: { a: 'b' },
+    availableModels: ['m1'], fallbackModel: 'm2',
   };
   const applySettings = {
     type: 'control_request', request_id: 'flags-1',
@@ -315,6 +323,50 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     expect(replayedSettings(run)).toEqual([filtered, filtered]);
     expect(run.seen.filter(e => e.line.request_id === 'codemie-switch-apply_flag_settings').map(e => e.session))
       .toEqual([run.starts[1].session, run.starts[1].session]);
+  });
+
+  const launchSettings = JSON.stringify(flagSettings);
+  const keptSettings = { permissions: { allow: ['Read'] }, env: { MY_FLAG: '1', AWS_REGION: 'r' } };
+  const optionValues = (argv: string[], flag: string) => argv.flatMap((arg, i) =>
+    arg === flag ? [argv[i + 1]] : arg.startsWith(flag + '=') ? [arg.slice(flag.length + 1)] : []);
+
+  it.each([
+    [['--settings', launchSettings, '--fallback-model', 'f']],
+    [['--settings=' + launchSettings, '--fallback-model=f']],
+  ])('switches without the profile bindings of inline launch settings and fallback model (%#)', async (extraArgs) => {
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined, extraArgs);
+    const argv: string[] = run.starts[1].argv;
+    expect(optionValues(argv, '--settings').map(value => JSON.parse(value))).toEqual([keptSettings]);
+    expect(argv.join(' ')).not.toContain('--fallback-model');
+  });
+
+  it('switches with a private filtered copy of a launch settings file and removes it at exit', async () => {
+    const dir = mkdtempSync(join('/tmp', 'cmsr-'));
+    dirs.push(dir);
+    const file = join(dir, 'settings.json');
+    writeFileSync(file, launchSettings);
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined, ['--settings', file]);
+    const [copy] = optionValues(run.starts[1].argv, '--settings');
+    expect(copy).not.toBe(file);
+    expect(run.starts[1].settingsFile).toEqual({ mode: 0o600, content: keptSettings });
+    expect(existsSync(copy)).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe(launchSettings);
+  });
+
+  it('drops launch settings that hold only profile bindings', async () => {
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined,
+      ['--settings', JSON.stringify({ model: 'm', env: { ANTHROPIC_API_KEY: 'k' } })]);
+    expect(run.starts[1].argv).not.toContain('--settings');
+  });
+
+  it('refuses a switch over unreadable launch settings and keeps the session', async () => {
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b', 'again'], undefined,
+      ['--settings', '{"env":{"ANTHROPIC_API_KEY":"leaked"']);
+    expect(run.starts).toHaveLength(1);
+    const failed = run.outbound.filter(f => f.type === 'result' && f.is_error);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].errors[0]).toMatch(/--settings/);
+    expect(failed[0].errors[0]).not.toContain('leaked');
   });
 
   /** A socket file with nobody behind it: what a launcher killed hard leaves in the state folder. */

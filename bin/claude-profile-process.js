@@ -1,0 +1,58 @@
+// What the stream and terminal launchers share: the command, the child environment and profile validation.
+import { once } from 'node:events';
+import { STREAM_COMMAND_NAME } from './claude-profile-commands.js';
+
+export const childMode = 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD';
+export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export const command = {
+  name: STREAM_COMMAND_NAME,
+  argumentHint: '<profile>',
+  description: 'Resume this session with another CodeMie profile and share its context with that provider.',
+};
+
+/**
+ * @param {unknown} name
+ * @returns {boolean} whether the value can be a profile name on a command line
+ */
+export function isProfileName(name) {
+  return typeof name === 'string' && name !== '' && !name.startsWith('-') && !/[\u0000-\u001f]/.test(name);
+}
+
+/**
+ * @param {string} name
+ * @returns {Promise<void>}
+ * @throws {Error} when the name is invalid or names no profile in this workspace or the global config
+ */
+export async function validateProfile(name) {
+  if (!isProfileName(name)) {
+    throw new Error('Expected a CodeMie profile name.');
+  }
+  const { ConfigLoader } = await import('../dist/utils/config.js');
+  const { findNearestConfigDir } = await import('../dist/agents/core/event-fields/identity-fields.js');
+  const workspace = await findNearestConfigDir(process.cwd());
+  if (!await ConfigLoader.getProfile(name, workspace)) {
+    throw new Error('CodeMie profile does not exist in this workspace or global config.');
+  }
+}
+
+/**
+ * @param {string} [forkId] session id of a native fork
+ * @returns {NodeJS.ProcessEnv} the environment of a launched Claude child
+ */
+export function launchEnv(forkId) {
+  // A native fork carries the conversation while giving both telemetry and hooks
+  // a new UUID. Ordinary --resume and user-initiated forks get no special handling.
+  const env = { ...process.env, [childMode]: '1' };
+  delete env.CODEMIE_CLAUDE_PROFILE_FORK;
+  if (forkId) env.CODEMIE_CLAUDE_PROFILE_FORK = forkId;
+  return env;
+}
+
+/**
+ * @param {import('node:child_process').ChildProcess} child
+ * @returns {Promise<number>} the exit code, 1 when the child ended on a signal
+ */
+export async function waitForExit(child) {
+  const [code] = await once(child, 'close');
+  return code ?? 1;
+}

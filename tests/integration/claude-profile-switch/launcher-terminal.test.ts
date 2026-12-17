@@ -94,7 +94,7 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher tempo
     vi.resetModules();
     const { handleClaudeProfileSwitch } = await import(LAUNCHER);
     try {
-      expect(await handleClaudeProfileSwitch(entry, [])).toBe(true);
+      expect(await handleClaudeProfileSwitch(entry, ['--profile', 'a', '--model', 'v'])).toBe(true);
     } finally {
       log.mockRestore();
     }
@@ -151,6 +151,14 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher tempo
     expect(pluginDirs(second)).toHaveLength(1);
     expect(second.env.CODEMIE_CLAUDE_PROFILE_FORK).toBe(forkId);
     expect(second.env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD).toBe('1');
+  });
+
+  it('restarts without the launch model and profile overrides', () => {
+    expect(runs[0].argv).toEqual(expect.arrayContaining(['--profile', 'a', '--model', 'v']));
+    const args = runs[1].argv;
+    expect(args.filter(arg => ['--model', '-m', 'v', 'a'].includes(arg) || arg.startsWith('--model='))).toEqual([]);
+    expect(args.filter(arg => arg === '--profile')).toHaveLength(1);
+    expect(args[args.indexOf('--profile') + 1]).toBe('b');
   });
 
   it('keeps one plugin dir after the second switch and resolves when run 3 exits', () => {
