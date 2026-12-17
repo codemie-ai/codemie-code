@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- `codemie-claude` no longer overrides a Claude Code OpenTelemetry collector of your own: with `CLAUDE_CODE_ENABLE_TELEMETRY` on, an `otlp` exporter and an OTLP address (or a protocol for the default local one) set in the environment, in `~/.claude/settings.json` or in the managed settings (the file, its drop-in files or the macOS managed preferences), the launch writes no OpenTelemetry settings and Claude Code exports its logs, metrics and traces there with your resource attributes, as with CLI 0.17.5; CodeMie still gets the session's metrics, conversation and hook events, and no Claude Code telemetry for such a session; a machine set up by `codemie proxy connect --claude-otlp` or `codemie analytics sync install` reports to CodeMie as before ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code))
+- A `codemie-claude` launch on an SSO profile keeps sending Claude Code's telemetry to CodeMie when the environment sets a per-signal protocol such as `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=grpc`: the launch names the protocol for each signal itself
+
 ## [0.17.9] - 2026-12-16
 
 ### Added
