@@ -185,6 +185,20 @@ export function splitOverrides(args) {
   return { rest, named };
 }
 
+// Settings env keys that bind a model, endpoint or credential to the profile they were sent under.
+const profileBoundEnv = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_SKIP_\w+_AUTH$|CLAUDE_CODE_SUBAGENT_MODEL$|CLAUDE_CODE_OAUTH_TOKEN$|AWS_BEARER_TOKEN_BEDROCK$)/;
+
+// A copy of a replayed request without the previous profile's model, endpoint and credential.
+function withoutProfileSettings(message) {
+  if (!message.request.settings) return message;
+  const settings = { ...message.request.settings };
+  delete settings.model;
+  if (settings.env) {
+    settings.env = Object.fromEntries(Object.entries(settings.env).filter(([key]) => !profileBoundEnv.test(key)));
+  }
+  return { ...message, request: { ...message.request, settings } };
+}
+
 // A launcher that was killed hard (a force-quit, a crash, a power loss) leaves its socket file behind, and
 // listening on a path that exists fails. A file nobody answers on is stale and goes; one that answers belongs to
 // a launcher that is still running this session, which must not be taken over.
@@ -214,7 +228,11 @@ async function runSwitchable(entry, args, id) {
       typeof selection.sessionId === 'string' && uuid.test(selection.sessionId))) {
     throw new Error('Invalid saved profile selection: ' + paths.profile);
   }
-  let profile = selection?.profile;
+  // An explicit profile or provider override on the launch wins over the saved profile.
+  const named = splitOverrides(args).named;
+  const explicit = ['profile', 'provider', 'baseUrl', 'apiKey', 'jwtToken'].some((key) => named.has(key));
+  // The launch arguments of the running selection: what a failed switch restarts.
+  let running = selection && !explicit ? ['--profile', selection.profile, ...args] : args;
   let activeId = selection?.sessionId ?? id;
   let busy = true;
   let inputClosed = false;
@@ -231,12 +249,9 @@ async function runSwitchable(entry, args, id) {
     'set_prompt_suggestions_paused', 'set_flag_settings', 'apply_flag_settings',
   ]);
 
-  function start(nextProfile, resume, forkId) {
+  function start(launchArgs, resume, forkId) {
     const nativeId = forkId ?? activeId;
-    const flags = nextProfile ? ['--profile', '--model'] : [];
-    if (resume) flags.push('--session-id', '--resume', '-r');
-    const options = withoutOptions(args, flags);
-    if (nextProfile) options.unshift('--profile', nextProfile);
+    const options = resume ? withoutOptions(launchArgs, ['--session-id', '--resume', '-r']) : [...launchArgs];
     if (resume) options.push('--resume', activeId);
     if (forkId) options.push('--fork-session', '--session-id', forkId);
     const provider = spawnClaude(entry, options, forkId);
@@ -302,7 +317,7 @@ async function runSwitchable(entry, args, id) {
     child.process.stdin.write(line + '\n');
   }
 
-  async function restoreSettings() {
+  async function restoreSettings(newProfile) {
     for (const [subtype, saved] of settings) {
       const requestId = 'codemie-switch-' + subtype;
       let timer;
@@ -311,7 +326,8 @@ async function runSwitchable(entry, args, id) {
         replay.set(requestId, (error) => error ? reject(error) : resolve());
       });
       try {
-        child.process.stdin.write(JSON.stringify({ ...saved, request_id: requestId }) + '\n');
+        const request = newProfile ? withoutProfileSettings(saved) : saved;
+        child.process.stdin.write(JSON.stringify({ ...request, request_id: requestId }) + '\n');
         await Promise.race([reply, child.exited.then(() => {
           throw new Error('Claude exited while restoring its stream settings.');
         })]);
@@ -337,18 +353,19 @@ async function runSwitchable(entry, args, id) {
       child.process.stdin.end();
       await child.exited;
       const forkId = randomUUID();
-      child = start(nextProfile, true, forkId);
-      await restoreSettings();
+      const selected = ['--profile', nextProfile, ...splitOverrides(args).rest];
+      child = start(selected, true, forkId);
+      await restoreSettings(true);
       const temporary = paths.profile + '.next';
       await writeFile(temporary, JSON.stringify({ profile: nextProfile, sessionId: forkId }), { mode: 0o600 });
       await rename(temporary, paths.profile);
       activeId = forkId;
-      profile = nextProfile;
+      running = selected;
     } catch (error) {
       child.process.stdin.end();
       await child.exited.catch(() => {});
       try {
-        child = start(profile, true);
+        child = start(running, true);
         await restoreSettings();
       } catch {
         finish(1);
@@ -400,7 +417,7 @@ async function runSwitchable(entry, args, id) {
   await claimSocket(paths.socket);
   server.listen(paths.socket);
   await once(server, 'listening');
-  child = start(profile, activeId !== id);
+  child = start(running, activeId !== id);
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   input.on('line', (line) => {
     if (switching) queued.push(line);

@@ -34,6 +34,11 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
   const message = JSON.parse(line);
   appendFileSync(record, JSON.stringify({ session, line: message }) + '\\n');
   if (message.type === 'control_request') {
+    // A switch to the profile named here fails while its child restores the stream settings.
+    if (message.request_id.startsWith('codemie-switch-') && value('--profile') && value('--profile') === process.env.TEST_FAIL_PROFILE) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id } });
+      return;
+    }
     out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [] } } });
   } else if (message.type === 'user') {
     out({ type: 'result', subtype: 'success', session_id: session, result: 'ok' });
@@ -55,8 +60,8 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  /** One launcher lifetime: optional pre-written selection, then each text sent as a user message. */
-  async function lifetime(id: string, selection: string | undefined, texts: string[], prepare?: (stateDir: string) => Promise<void>, extraArgs: string[] = []) {
+  /** One launcher lifetime: optional pre-written selection, then each step: a text sent as a user message, or a control frame. */
+  async function lifetime(id: string, selection: string | undefined, steps: Array<string | Frame>, prepare?: (stateDir: string) => Promise<void>, extraArgs: string[] = []) {
     const dir = mkdtempSync(join('/tmp', 'cmsr-'));
     dirs.push(dir);
     const record = join(dir, 'record.jsonl');
@@ -64,7 +69,7 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
     writeFileSync(entry, FAKE_ENTRY);
     writeFileSync(join(dir, 'codemie-cli.config.json'), JSON.stringify({
       version: 2, activeProfile: 'a',
-      profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' } },
+      profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' }, c: { name: 'c', provider: 'ollama' } },
     }));
     if (selection !== undefined) {
       mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
@@ -114,12 +119,19 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
         launcher.then(() => undefined),
         until(() => outbound.some(f => f.type === 'control_response'), 'initialize response'),
       ]);
-      for (const [index, text] of texts.entries()) {
+      let sent = 0;
+      for (const step of steps) {
+        if (typeof step !== 'string') {
+          send(step);
+          await until(() => outbound.some(f => f.response?.request_id === step.request_id), 'response ' + step.request_id);
+          continue;
+        }
+        sent += 1;
         send({
           type: 'user', session_id: id, parent_tool_use_id: null,
-          message: { role: 'user', content: [{ type: 'text', text }] },
+          message: { role: 'user', content: [{ type: 'text', text: step }] },
         });
-        await until(() => results().length === index + 1, 'result ' + (index + 1));
+        await until(() => results().length === sent, 'result ' + sent);
       }
       stdin.end();
       expect(await launcher).toBe(true);
@@ -195,6 +207,105 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
     expect(run.outbound.filter(f => f.type === 'result' && !f.local_command)).toHaveLength(3);
     expect(JSON.parse(readFileSync(run.profileFile, 'utf8'))).toEqual({ profile: 'a', sessionId: fork2 });
   });
+  const selectionOfB = (fork: string) => JSON.stringify({ profile: 'b', sessionId: fork }, null, 2);
+
+  /** A child's launch arguments without the ones that only say which session to open. */
+  const overrides = (argv: string[]) => argv.filter((arg, i) =>
+    !['--resume', '--session-id', '--fork-session'].includes(arg) && !['--resume', '--session-id'].includes(argv[i - 1]));
+
+  function failSwitchTo(profile: string) {
+    if (!('TEST_FAIL_PROFILE' in saved)) saved.TEST_FAIL_PROFILE = process.env.TEST_FAIL_PROFILE;
+    process.env.TEST_FAIL_PROFILE = profile;
+  }
+
+  it('reopens with an explicit --profile without applying or rewriting the saved selection', async () => {
+    const id = randomUUID();
+    const fork = randomUUID();
+    const run = await lifetime(id, selectionOfB(fork), ['hello'], undefined, ['--profile', 'a']);
+    const argv: string[] = run.starts[0].argv;
+    expect(overrides(argv)).toEqual(['--input-format', 'stream-json', '--output-format', 'stream-json', '--profile', 'a']);
+    expect(argv.join(' ')).toContain(`--resume ${fork}`);
+    expect(readFileSync(run.profileFile, 'utf8')).toBe(selectionOfB(fork));
+  });
+
+  it.each([
+    [['--model', 'v']], [['--model=v']], [['-m', 'v']], [['-mX']], [['-smX']], [['-sm', 'v']],
+  ])('reopens with %j on top of the saved profile', async (override) => {
+    const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello'], undefined, override);
+    const argv: string[] = run.starts[0].argv;
+    expect(argv.slice(0, 2)).toEqual(['--profile', 'b']);
+    expect(argv.join(' ')).toContain(override.join(' '));
+  });
+
+  it.each(['--provider', '--base-url', '--api-key', '--jwt-token'].flatMap(flag => [[[flag, 'v']], [[flag + '=v']]]))(
+    'reopens with %j without the saved profile', async (override) => {
+      const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello'], undefined, override);
+      const argv: string[] = run.starts[0].argv;
+      expect(argv).not.toContain('--profile');
+      expect(argv.join(' ')).toContain(override.join(' '));
+    });
+
+  it('drops every launch override from a switched child and keeps the rest', async () => {
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined, [
+      '--profile', 'a', '--provider', 'p', '--base-url=u', '--api-key', 'k', '--jwt-token=j',
+      '--model', 'm1', '-m', 'm2', '-sm', 'v', '--timeout', '9',
+    ]);
+    expect(overrides(run.starts[1].argv)).toEqual([
+      '--profile', 'b', '--input-format', 'stream-json', '--output-format', 'stream-json', '-s', '--timeout', '9',
+    ]);
+  });
+
+  it.each([
+    ['without an explicit override', ['--model', 'v'], ['--profile', 'b']],
+    ['with an explicit override', ['--provider', 'ollama', '--model', 'v'], []],
+  ])('restarts the previous child after a failed switch on a reopen %s', async (_case, extraArgs, prepended) => {
+    failSwitchTo('a');
+    const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello', '/codemie-switch-profile a'], undefined, extraArgs);
+    expect(run.outbound.filter(f => f.type === 'result').map(f => f.is_error ?? false)).toEqual([false, true]);
+    expect(run.starts).toHaveLength(3);
+    const expected = [...prepended, '--input-format', 'stream-json', '--output-format', 'stream-json', ...extraArgs];
+    expect(overrides(run.starts[0].argv)).toEqual(expected);
+    expect(overrides(run.starts[2].argv)).toEqual(expected);
+  });
+
+  it('restarts the switched child after a later switch fails', async () => {
+    failSwitchTo('c');
+    const run = await lifetime(randomUUID(), undefined,
+      ['hello', '/codemie-switch-profile b', '/codemie-switch-profile c'], undefined, ['--model', 'v']);
+    expect(run.starts).toHaveLength(4);
+    expect(overrides(run.starts[3].argv)).toEqual(overrides(run.starts[1].argv));
+    expect(run.starts[3].argv.join(' ')).toContain(`--resume ${run.starts[1].session}`);
+    expect(JSON.parse(readFileSync(run.profileFile, 'utf8'))).toEqual({ profile: 'b', sessionId: run.starts[1].session });
+  });
+
+  const flagSettings = {
+    model: 'm1', permissions: { allow: ['Read'] },
+    env: {
+      ANTHROPIC_BASE_URL: 'u', ANTHROPIC_API_KEY: 'k', ANTHROPIC_MODEL: 'm', CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1', CLAUDE_CODE_SUBAGENT_MODEL: 'm', CLAUDE_CODE_OAUTH_TOKEN: 't',
+      AWS_BEARER_TOKEN_BEDROCK: 't', MY_FLAG: '1', AWS_REGION: 'r',
+    },
+  };
+  const applySettings = {
+    type: 'control_request', request_id: 'flags-1',
+    request: { subtype: 'apply_flag_settings', settings: flagSettings },
+  };
+  const replayedSettings = (run: Awaited<ReturnType<typeof lifetime>>) => run.seen
+    .filter(e => e.line.request_id === 'codemie-switch-apply_flag_settings')
+    .map(e => e.line.request.settings);
+
+  it('replays flag settings to a new profile without the previous profile bindings', async () => {
+    const run = await lifetime(randomUUID(), undefined, ['hello', applySettings, '/codemie-switch-profile b']);
+    expect(replayedSettings(run)).toEqual([{ permissions: { allow: ['Read'] }, env: { MY_FLAG: '1', AWS_REGION: 'r' } }]);
+  });
+
+  it('replays flag settings unchanged when a failed switch restarts the previous profile', async () => {
+    failSwitchTo('b');
+    const run = await lifetime(randomUUID(), undefined, ['hello', applySettings, '/codemie-switch-profile b'], undefined, ['--profile', 'a']);
+    // The failing child stops at the replayed initialize, so only the restarted one gets the flag settings.
+    expect(replayedSettings(run)).toEqual([flagSettings]);
+  });
+
   /** A socket file with nobody behind it: what a launcher killed hard leaves in the state folder. */
   async function leaveStaleSocket(path: string) {
     const holder = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(path)}, () => console.log('up'))`],
