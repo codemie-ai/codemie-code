@@ -618,6 +618,20 @@ The script is deployed to `~/.claude/codemie-budget-status.js` and registered as
 
 **Updating an installed statusline.** The deployed script is a copy, so it does not change by itself when the CLI is upgraded. Every time you launch Claude Code through CodeMie (for example `codemie-claude`), the CLI compares `~/.claude/codemie-budget-status.js` with the bundle shipped in the installed CLI version and rewrites it when they differ, so the next managed launch after an upgrade picks up the new segment automatically. This refresh only rewrites the script: it never installs a statusline that is not there and never edits `~/.claude/settings.json`. A plain `claude` launch does not trigger it, and you can force an update at any time with `codemie install statusline`.
 
+## Orca Plugin
+
+The npm package bundles an [Orca](https://github.com/stablyai/orca) plugin, `codemie-budget`, that shows CodeMie budgets, analytics and profiles inside Orca. Install it from the CLI:
+
+```bash
+codemie orca-plugin install   # install the bundled plugin into Orca
+codemie orca-plugin update    # move an installed plugin to the bundled version
+codemie orca-plugin status    # read-only: installed, up to date or not
+```
+
+The plugin updates together with the CLI: after `codemie self-update`, run `codemie orca-plugin update`. Orca asks for approval of the plugin's background worker when it needs to; the CLI shows Orca's message and never approves on its own. It asks you to confirm, and without a terminal it needs `--yes`. If the plugin is already installed from another folder, the CLI asks before replacing it with the bundled copy.
+
+When Orca is installed, an interactive `codemie` start also offers to install or update the plugin. Declining is remembered until the bundled plugin changes. Turn the offer off with `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1`. Orca is found on `PATH` or through `ORCA_CLI_COMMAND`.
+
 ## Commands
 
 The CodeMie CLI has a rich set of commands for managing agents, configuration, and more.
@@ -640,6 +654,7 @@ codemie sdk <resource>   # Manage CodeMie platform assets (assistants, workflows
 codemie skill <cmd>      # Manage skills for CodeMie agents (list, validate, reload)
 codemie skills <cmd>     # Discover/install agent skills via skills.sh + EPAM catalog
 codemie plugin <cmd>     # Manage native plugins (Anthropic format)
+codemie orca-plugin <cmd> # Install and update the bundled Orca plugin (install, update, status)
 codemie mcp add          # Add an MCP server to an agent config
 codemie mcp-proxy <url>  # Stdio-to-HTTP MCP proxy with OAuth
 codemie proxy <cmd>      # Manage the local CodeMie proxy and its integrations
