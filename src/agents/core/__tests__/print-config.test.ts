@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { writeFileSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -112,8 +112,23 @@ describe('extractGeneratedConfig', () => {
 
   it('dry-run view redacts user-supplied secret-like keys without writing stdout notices', () => {
     const env = { ...BASE, OPENCODE_CONFIG_CONTENT: '{"myApiKey":"s3cr3t","nested":{"token":"t"}}' } as NodeJS.ProcessEnv;
-    const printed = JSON.stringify(redactSecrets(extractGeneratedConfig(env)));
-    expect(printed).not.toContain('s3cr3t');
-    expect(() => JSON.parse(printed)).not.toThrow();
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      const printed = JSON.stringify(redactSecrets(extractGeneratedConfig(env)));
+      expect(printed).not.toContain('s3cr3t');
+      expect(JSON.parse(printed)).toEqual({
+        myApiKey: '***REDACTED***',
+        nested: { token: '***REDACTED***' },
+      });
+      expect(stdoutSpy).not.toHaveBeenCalled();
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(infoSpy).not.toHaveBeenCalled();
+    } finally {
+      stdoutSpy.mockRestore();
+      logSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
   });
 });

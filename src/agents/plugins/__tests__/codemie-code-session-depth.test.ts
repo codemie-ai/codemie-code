@@ -1,5 +1,5 @@
 /**
- * subagent_depth >= 2 injection for the built-in codemie-code agent (EPMCDME-16949).
+ * subagent_depth >= 2 injection for the built-in codemie-code agent.
  *
  * @group unit
  */

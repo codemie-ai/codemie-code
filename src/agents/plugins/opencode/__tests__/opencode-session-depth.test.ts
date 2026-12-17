@@ -1,5 +1,5 @@
 /**
- * subagent_depth >= 2 injection for opencode and opencode-acp (EPMCDME-16949).
+ * subagent_depth >= 2 injection for opencode and opencode-acp.
  *
  * @group unit
  */
