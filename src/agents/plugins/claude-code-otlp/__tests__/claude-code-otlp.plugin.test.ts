@@ -1841,17 +1841,22 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     let fakeHome = '';
     let realHome: string | undefined;
     let realUserProfile: string | undefined;
+    let realClaudeConfigDir: string | undefined;
     beforeEach(() => {
       project = mkdtempSync(join(tmpdir(), 'claude-cmd-project-'));
       fakeHome = mkdtempSync(join(tmpdir(), 'claude-cmd-home-'));
       realHome = process.env.HOME;
       realUserProfile = process.env.USERPROFILE;
+      realClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
       process.env.HOME = fakeHome;
       process.env.USERPROFILE = fakeHome;
+      // The user folder is CLAUDE_CONFIG_DIR when set (the unit project sets it), else ~/.claude: drop it so ~ decides.
+      delete process.env.CLAUDE_CONFIG_DIR;
     });
     afterEach(() => {
       if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
       if (realUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = realUserProfile;
+      if (realClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = realClaudeConfigDir;
       rmSync(project, { recursive: true, force: true });
       rmSync(fakeHome, { recursive: true, force: true });
     });

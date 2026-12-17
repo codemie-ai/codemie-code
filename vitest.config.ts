@@ -1,6 +1,7 @@
 import { defineConfig, defineProject } from 'vitest/config';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { unitClientHomeEnv } from './tests/setup/unit-client-home.js';
 
 const agentMaxWorkers = (() => {
   const n = parseInt(process.env.CI_AGENT_MAX_WORKERS ?? '', 10);
@@ -40,7 +41,10 @@ export default defineConfig({
           isolate: true,
           // Drop inherited CODEMIE_*/ANTHROPIC_* (e.g. from a codemie-claude session)
           setupFiles: ['./tests/setup/clean-env.ts'],
-          env: testEnv,
+          // Every home-family variable points at a temporary folder, so no test reaches the developer's real client
+          // configuration; the guard creates that folder and fails the run when a real client file gains a test's path.
+          globalSetup: ['./tests/setup/real-home-guard.ts'],
+          env: { ...testEnv, ...unitClientHomeEnv },
           coverage: {
             provider: 'v8',
             reporter: ['text', 'json', 'html'],
