@@ -447,8 +447,9 @@ async function appendPass(pass: TranscriptPass, envelope: CoworkEnvelope, cursor
   await pass.finalize(true);
 }
 
+/** Cowork has no OTEL stream, so its lines carry `otel: false`: the proxy forwards them without waiting. */
 function spoolLines(events: Record<string, unknown>[]): string {
-  return events.map((event) => JSON.stringify({ agentName: CLAUDE_CODE_OTLP_AGENT_NAME, hookEvent: JSON.stringify(event) }) + '\n').join('');
+  return events.map((event) => JSON.stringify({ agentName: CLAUDE_CODE_OTLP_AGENT_NAME, otel: false, hookEvent: JSON.stringify(event) }) + '\n').join('');
 }
 
 /** `size:mtime` of a readable regular file; throws for anything else, so a broken session is reported. */

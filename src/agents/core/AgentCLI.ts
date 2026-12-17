@@ -13,7 +13,7 @@ import { JWTTemplate } from '../../providers/plugins/jwt/jwt.template.js';
 import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
-import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
+import { isNonInteractiveEnvironment, isMsgraphHeadlessLaunch, MSGRAPH_HEADLESS_ENV } from '../../utils/interactive.js';
 import { BUILTIN_AGENT_NAME } from '../registry.js';
 import { resolveAgentReplacement } from '../../cli/commands/shared/agent-replacement.js';
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
@@ -471,6 +471,13 @@ export class AgentCLI {
       // and writes the one unowned warning (stderr) when no prompt was possible.
       finalizeLaunchIdentity(launchIdentity, providerEnv);
       providerEnv.CODEMIE_CLI_VERSION = this.version;
+
+      // Runs nobody can answer (--task, --silent, CODEMIE_NO_PROMPTS=1, the agent's -p print mode or its batch
+      // subcommand) refuse msgraph `--yes` writes. A value the user already set, 0 included, is inherited, so
+      // nothing is assigned over it (AC30).
+      if (isMsgraphHeadlessLaunch(options, args, this.adapter.metadata?.batchSubcommands) && !process.env[MSGRAPH_HEADLESS_ENV]) {
+        providerEnv[MSGRAPH_HEADLESS_ENV] = '1';
+      }
 
       // Record where the model came from. Plugin-side model resolution (e.g. the Claude
       // plugin's live-catalog refresh) otherwise cannot tell a value the user typed seconds

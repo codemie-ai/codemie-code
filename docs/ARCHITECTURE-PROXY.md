@@ -945,6 +945,8 @@ The OTLP plugin (`otlp.plugin.ts`) receives Claude Code OTel data and hook event
 
 **OTEL-only invariant.** The OTel environment is global, so untracked sessions still export OTEL data to the daemon, but they never receive hooks data. The completeness gate (`otlp-spool/completeness-gate.ts`) only sends sessions that have hooks data; an OTEL-only session gets `wait` and, once `waitTicks >= OTLP_SEND_MAX_ATTEMPTS` (limit resolved by `hooksOnlyWaitTicks()` in `otlp-spool/spool-config.ts`), `skip`. On `skip` the tick processor advances the OTEL cursors to EOF without sending. No code path may send OTEL-only data without first adding daemon-side project filtering. A Claude Desktop Cowork session is not such a session: the Desktop daemon writes its plugin events into the `hooks` stream itself (§6.12.3), gated by the analytics switch and the excluded folders instead of the hook-time allowlist.
 
+**Hooks-only forwarding.** The gate takes an `otelExpected` input. It is false when every hook line names an `agentName` outside `OTEL_EXPECTING_AGENT_NAMES` (`src/agents/plugins/claude-code-otlp/claude-code-otlp.constants.ts`, currently `claude-code-otlp` only); the tick processor computes it with `sessionOtelExpected` (`otlp-spool/session-otel-expected.ts`), which reads the whole hooks file, complete lines only (an unterminated last line may be another process's append in flight, so it is ignored, and a file holding only such a line keeps the wait for that tick, uncached). A hook line with no readable `agentName` (bare or unparseable) counts as OTEL-expected, which keeps the wait (fail-safe, a deliberate spec amendment); a line marked `otel: false` (written by the Cowork producer, which has no OTEL stream) is not expected. A read error other than a missing file also keeps the wait and is never cached; a not-expected result is cached per hooks file size and mtime. A mixed session that first shows only non-OTEL lines is forwarded at once, and a later claude-code-otlp line makes the next batches wait on their own (accepted split). A hooks-only session with `otelExpected=false` is forwarded on the first tick (no `waitTicks`) when `OTLP_ALLOW_HOOKS_ONLY_FORWARD` is on; an OTEL-expecting one still waits `hooksOnlyWaitTicks()` ticks. The other no-wait route is the hooks prefix sealed while the session was bound. OTEL-only sessions are still never forwarded.
+
 **Who stamps what.** The hook process (`OtlpAgentAdapter`) stamps every event field: type, truncation, common, agent and context fields (identity, project, CLI version), `schema_version`, `event_id`, `timestamp`. The daemon spool (`otlp.plugin.ts`) only stores the line. The forwarder (`otlp-spool/forwarder.ts`) only forwards it: it owns `baseUrl` and the credentials, and reads nothing from an event except `type` to detect a session end. See [ARCHITECTURE-OTLP-PLUGIN.md](ARCHITECTURE-OTLP-PLUGIN.md). Restart the daemon after upgrading.
 
 **Deletion timeline for untracked data**
@@ -1012,7 +1014,7 @@ The daemon and the record change inside one hold of that lock (`proxy-daemon.loc
 - Final sync operations complete
 - Force-drain keep-alive sockets, then close the HTTP server
 
-**Self-Healing (daemon mode)**: `ProxyWatcher` (`src/cli/commands/proxy/watcher.ts`) deep-checks the daemon every 30s via `/health`; on failure it restarts the proxy in-process on the same pinned port (up to 3 attempts) before giving up and recording `health: 'unhealthy'` in the daemon state file. See §9.1.
+**Self-Healing (daemon mode)**: `ProxyWatcher` (`src/cli/commands/proxy/watcher.ts`) deep-checks the daemon every 30s via `/health`; on failure it restarts the proxy in-process on the same pinned port (up to 3 attempts) before giving up and recording `health: 'unhealthy'` in the daemon state file. The daemon also records `health: 'unhealthy'` with a `healthReason` while an in-process restart runs (`the in-process restart is in progress`) and when one ends with no listener (`the in-process restart failed: …`); a successful start clears it. See §9.1.
 
 **Error Recovery**: Structured error responses
 
@@ -1184,20 +1186,36 @@ src/providers/plugins/sso/session/
    │   reads the daemon alive when its pid runs and started within 60 s of the
    │   state's `startedAt` (Windows: the pid alone), or, failing that start check,
    │   when the shallow `/health` on the state's port answers with that port and
-   │   the state's pid
+   │   the state's pid. On Windows a stop signals only a daemon its `/health`
+   │   proves, asked before each signal (5 s deadline): a pid that is not the
+   │   daemon is a stale state, cleared with no signal; one not proven (no
+   │   answer within 5 s, a failed request named in the error, the port
+   │   refusing while the state records a restart in progress or a failed
+   │   restart, or, after the SIGTERM, refusing, no answer or a failed request
+   │   while the pid is still alive) gets no signal, keeps its state and
+   │   makes the stop fail with an error naming the pid and the cause; after
+   │   two refusals the stop re-reads the state: a missing state is stale, a
+   │   state it cannot read is not proven; a pid
+   │   gone after the SIGTERM ends the stop; a hook repeats such a failure
+   │   for 30 s from `proxy-daemon-unproven.json` instead of asking again
    ├─ Start DesktopTelemetryRuntime, which also runs the Cowork event producer
    │   (§6.12.3); it takes sessions while Claude Desktop's applied config points at
    │   this daemon and finishes the ones it is collecting either way. A daemon started anew asks for the port the clients were connected
    │   with; the restart of a running daemon keeps the port that daemon holds. A
    │   daemon of an older CLI is replaced on its port by connect, start, restart
-   │   and a hook's cold start. A daemon whose state lacks the consent protocol
-   │   marker (`consentProtocol`), or has a lower one, counts as older even at
-   │   the same version
+   │   and a hook's cold start (on Windows only once its `/health` proves it; a
+   │   daemon not proven is not replaced and the command fails). A daemon whose
+   │   state lacks the consent protocol marker (`consentProtocol`), or has a
+   │   lower one, counts as older even at the same version
    ├─ Start ProxyWatcher: deep-checks /health every 30s, restarts the proxy
    │   in-process on the SAME pinned port (up to 3 attempts) on failure,
-   │   records health: 'unhealthy' in the state file if it gives up
+   │   records health: 'unhealthy' in the state file if it gives up (the
+   │   daemon also records it while a restart runs and when one leaves no
+   │   listener)
    └─ Register SIGTERM/SIGINT handlers that stop the watcher, telemetry
-       runtime, and proxy, then delete the state file
+       runtime, and proxy, then delete the state file; on Windows a SIGTERM
+       from `process.kill` ends the process without running them (Node's
+       `process` docs), so the stop clears the state itself
 
 4. Proxy returns URL
    └─ http://localhost:PORT or http://127.0.0.1:PORT (daemon binds 127.0.0.1
@@ -1327,7 +1345,7 @@ src/providers/plugins/sso/session/
 
 **Problem**: Daemon restarts repeatedly / marked unhealthy
 **Diagnosis**: Check `ProxyWatcher` log lines and the daemon state file's `healthReason`
-**Solution**: After 3 failed restarts the watcher gives up rather than looping forever — investigate the underlying upstream/auth failure before forcing another daemon start
+**Solution**: After 3 failed restarts the watcher gives up rather than looping forever — investigate the underlying upstream/auth failure before forcing another daemon start. A `healthReason` of `the in-process restart failed: …` is written at the first restart that leaves no listener; on Windows such a daemon is not stopped by `proxy stop` / `restart` (its identity is not proven): end its `node.exe` in Task Manager or restart Windows, then run the command again
 
 **Problem**: Plugin error breaking proxy
 **Diagnosis**: Check logs for plugin name

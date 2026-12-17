@@ -76,6 +76,7 @@ import { readClaudeOrganization } from './event-fields/claude-org.js';
 import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
+import { isKnownCommand, recordKnownCommand } from './known-commands.js';
 import { resolveCommandFields } from './event-fields/command-fields.js';
 import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { resolvePromptSource, stripInjectedContext } from './event-fields/prompt-fields.js';
@@ -619,6 +620,9 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   private async onUserPromptExpansion(hookInput: UserPromptExpansionHookInput): Promise<ClaudeForwardDecision> {
+    // Remember the name for later prompts: whether Submit sees a command as one is decided on the name alone.
+    await recordKnownCommand(hookInput.command_name);
+
     if (hookInput.expansion_type !== 'slash_command') {
       return { decision: 'forward', payload: [] };
     }
@@ -781,13 +785,17 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       const prompt = typeof hookInput.prompt === 'string' ? hookInput.prompt : '';
       const typed = stripInjectedContext(prompt);
       const cleaned = stripPastedContentTags(typed);
+      // A leading slash alone proves nothing (`/tmp is full`): the name counts only for a command that
+      // exists (known-commands.ts). Always a string, so the reduction never re-derives a name from the first word.
+      const { command_name: typedName } = resolveCommandFields(typed);
+      const isCommand = typedName !== '' && (await isKnownCommand(typedName, hookInput.cwd));
       return {
         decision: 'forward',
         payload: [{
           ...hookInput,
           ...parsePromptFields(typed),
           prompt_length: prompt.length,
-          ...resolveCommandFields(typed),
+          command_name: isCommand ? typedName : '',
           ...(cleaned !== prompt && { prompt: cleaned }),
           prompt_source: resolvePromptSource(prompt),
         }],

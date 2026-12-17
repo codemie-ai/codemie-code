@@ -19,6 +19,7 @@ import { parseDateOnly } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
 import { createViewCommand } from './view/view-command.js';
+import { createHealthCommand } from './health/command.js';
 import type { AnalyticsSource } from './sources/types.js';
 import { ConfigLoader } from '../../../utils/config.js';
 import { parseDuration } from './date-args.js';
@@ -122,6 +123,9 @@ export function createAnalyticsCommand(): Command {
   // action of its own, no `--from/--to/--last`): everything lives in its four subcommands
   // below.
   command.addCommand(createSyncCommand());
+
+  // `codemie analytics health --json` — the versioned health of this session's analytics, for other programs.
+  command.addCommand(createHealthCommand());
 
   return command;
 }
