@@ -107,9 +107,18 @@ function optionValue(args, flags) {
   }
 }
 
-function spawnClaude(entry, cliArgs) {
+// A native fork carries the conversation while giving both telemetry and hooks
+// a new UUID. Ordinary --resume and user-initiated forks get no special handling.
+function launchEnv(forkId) {
+  const env = { ...process.env, [childMode]: '1' };
+  delete env.CODEMIE_CLAUDE_PROFILE_FORK;
+  if (forkId) env.CODEMIE_CLAUDE_PROFILE_FORK = forkId;
+  return env;
+}
+
+function spawnClaude(entry, cliArgs, forkId) {
   return spawn(process.execPath, [entry, ...cliArgs], {
-    env: { ...process.env, [childMode]: '1' },
+    env: launchEnv(forkId),
     stdio: ['pipe', 'pipe', 'inherit'],
   });
 }
@@ -140,7 +149,11 @@ function withoutOptions(options, flags) {
 async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  let profile = await readOptional(paths.profile);
+  const saved = await readOptional(paths.profile);
+  const selection = saved && frame(saved);
+  // Older selections contained just the profile name.
+  let profile = selection?.profile ?? saved;
+  let activeId = uuid.test(selection?.sessionId) ? selection.sessionId : id;
   let busy = true;
   let inputClosed = false;
   let switching = false;
@@ -156,13 +169,15 @@ async function runSwitchable(entry, args, id) {
     'set_prompt_suggestions_paused', 'set_flag_settings', 'apply_flag_settings',
   ]);
 
-  function start(nextProfile, resume) {
+  function start(nextProfile, resume, forkId) {
+    const nativeId = forkId ?? activeId;
     const flags = nextProfile ? ['--profile', '--model'] : [];
     if (resume) flags.push('--session-id', '--resume', '-r');
     const options = withoutOptions(args, flags);
     if (nextProfile) options.unshift('--profile', nextProfile);
-    if (resume) options.push('--resume', id);
-    const provider = spawnClaude(entry, options);
+    if (resume) options.push('--resume', activeId);
+    if (forkId) options.push('--fork-session', '--session-id', forkId);
+    const provider = spawnClaude(entry, options, forkId);
     provider.stdin.on('error', (error) => {
       if (error.code !== 'EPIPE') console.error(error.message);
     });
@@ -193,6 +208,12 @@ async function runSwitchable(entry, args, id) {
         message.slash_commands.push(command.name);
         line = JSON.stringify(message);
       }
+      // Keep the original stream handle stable across native forks. Only
+      // translate the transport envelope, never message or tool content.
+      if (nativeId !== id && message?.session_id === nativeId) {
+        message.session_id = id;
+        line = JSON.stringify(message);
+      }
       if (message?.type === 'result') busy = false;
       process.stdout.write(line + '\n');
     });
@@ -212,6 +233,10 @@ async function runSwitchable(entry, args, id) {
     }
     if (message?.type === 'user') busy = true;
     if (message?.type === 'control_request') controls.set(message.request_id, message);
+    if (activeId !== id && message?.session_id === id) {
+      message.session_id = activeId;
+      line = JSON.stringify(message);
+    }
     child.process.stdin.write(line + '\n');
   }
 
@@ -249,11 +274,13 @@ async function runSwitchable(entry, args, id) {
     try {
       child.process.stdin.end();
       await child.exited;
-      child = start(nextProfile, true);
+      const forkId = randomUUID();
+      child = start(nextProfile, true, forkId);
       await restoreSettings();
       const temporary = paths.profile + '.next';
-      await writeFile(temporary, nextProfile, { mode: 0o600 });
+      await writeFile(temporary, JSON.stringify({ profile: nextProfile, sessionId: forkId }), { mode: 0o600 });
       await rename(temporary, paths.profile);
+      activeId = forkId;
       profile = nextProfile;
     } catch (error) {
       child.process.stdin.end();
@@ -310,7 +337,7 @@ async function runSwitchable(entry, args, id) {
 
   server.listen(paths.socket);
   await once(server, 'listening');
-  child = start(profile, false);
+  child = start(profile, activeId !== id);
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   input.on('line', (line) => {
     if (switching) queued.push(line);
@@ -400,17 +427,19 @@ async function runTerminal(entry, args) {
     process.on('SIGHUP', stop);
     process.on('SIGINT', stop);
     let options = args;
+    let forkId;
     while (true) {
       next = undefined;
       child = spawn(process.execPath, [entry, ...options, '--settings', settings, '--add-dir', skills], {
         stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-        env: { ...process.env, [childMode]: '1', CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
+        env: { ...launchEnv(forkId), CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
       });
       const code = await waitForExit(child);
       if (stopped || !next) return code;
       options = withoutOptions(args, ['--profile', '--model', '-m', '--session-id', '--resume', '-r'])
         .filter(arg => arg !== '-c' && arg !== '--continue');
-      options.push('--profile', next.profile, '--resume', next.id);
+      forkId = randomUUID();
+      options.push('--profile', next.profile, '--resume', next.id, '--fork-session', '--session-id', forkId);
       console.log('Resuming Claude with CodeMie profile ' + next.profile + '…');
     }
   } finally {

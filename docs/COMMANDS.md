@@ -670,12 +670,13 @@ After a completed reply, enter the following in the session:
 ```
 
 The launcher validates the profile and restarts Claude in the same terminal
-with `--resume`. Claude may ask to add the command directory again. If Claude
-detects a different account, review the history-sharing prompt. Choosing to
-copy creates a new session UUID and leaves the original with its account.
-The next switch uses the current copy, including messages sent since the last
-switch. If you exit instead, you can resume the original with its previous
-profile and UUID.
+with `--resume --fork-session`. Claude may ask to add the command directory
+again. Every switch creates a new Claude session UUID that carries the
+conversation, and the original session stays untouched with its previous
+profile. CodeMie analytics count only what happens after the switch, not the
+inherited history. The next switch forks from the current copy, including
+messages sent since the last switch. If you exit instead, you can resume the
+original with its previous profile and UUID.
 
 **Privacy:** The selected provider receives earlier conversation context,
 which can include file contents. Switching does not change the default
@@ -685,7 +686,9 @@ CodeMie profile or other active sessions.
 
 The same slash command works for initialized sessions
 with stream-JSON input and output and an explicit UUID (`--session-id` or
-`--resume`). To switch one of these sessions from another terminal, run:
+`--resume`). The stream keeps reporting the original UUID after a switch, so
+the client needs no change. The launcher remembers the current fork: restarting
+it with the same UUID continues the latest copy with its profile. To switch one of these sessions from another terminal, run:
 
 ```bash
 codemie-claude switch-profile <claude-session-uuid> <profile>

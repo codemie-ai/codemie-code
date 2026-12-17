@@ -188,7 +188,7 @@ async function readAgentIds(parentPath: string): Promise<string[]> {
   }
 }
 
-async function readInherited(parentPath: string): Promise<Inherited> {
+export async function readInherited(parentPath: string): Promise<Inherited> {
   return { uuids: await readUuids(parentPath), agentIds: await readAgentIds(parentPath) };
 }
 
