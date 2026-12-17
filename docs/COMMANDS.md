@@ -660,17 +660,22 @@ codemie-claude --profile personal
 ```
 
 The launcher loads a temporary plugin named `codemie-cli` with `--plugin-dir`
-to provide the slash command for this session, and removes it on exit. Plain
-`claude` sessions and one-shot tasks stay unchanged.
+and removes it on exit. The plugin provides the slash command and carries the
+`UserPromptSubmit` hook that performs the switch (in `hooks/hooks.json`; the
+launcher passes no `--settings` for it). Plain `claude` sessions and one-shot
+tasks stay unchanged.
 
 The `codemie-cli` plugin is separate from the installed `codemie` plugin;
 merging the skill into `codemie` was considered and rejected. Tested with
 Claude 2.1.351 (as reported by the requester). The `SessionStart` hook of a
 forked session was observed with `source` `fork` and the new session id on
 Claude 2.1.351 in headless mode (`claude -p`); analytics also accept `resume`
-when the id matches the launcher's fork. Unverified until the end-to-end run:
-that two `--plugin-dir` flags work together, that no trust dialog appears,
-that the hook fires, and the `SessionStart` source in an interactive terminal.
+when the id matches the launcher's fork. On 2026-12-17, a hook in a
+`--plugin-dir` plugin was verified to fire and block on real Claude 2.1.351 in
+headless `-p` mode; an interactive run was not covered. Unverified until the
+end-to-end run: that two `--plugin-dir` flags work together, that no trust
+dialog appears, that the hook fires in an interactive terminal, and the
+`SessionStart` source there.
 
 After a completed reply, enter the following in the session:
 
@@ -686,6 +691,10 @@ inherited history. The next switch forks from the current copy, including
 messages sent since the last switch. If you exit instead, you can resume the
 original with its previous profile and UUID.
 
+A switch removes the launch's `--profile`, `--provider`, `--base-url`,
+`--api-key`, `--jwt-token` and `--model` (`-m`) options from the restarted
+session, so the new profile supplies them.
+
 **Privacy:** The selected provider receives earlier conversation context,
 which can include file contents. Switching does not change the default
 CodeMie profile or other active sessions.
@@ -695,14 +704,59 @@ CodeMie profile or other active sessions.
 The slash command `/codemie-switch-profile <profile>` works for initialized sessions
 with stream-JSON input and output and an explicit UUID (`--session-id` or
 `--resume`). The stream keeps reporting the original UUID after a switch, so
-the client needs no change. The launcher remembers the current fork: restarting
-it with the same UUID continues the latest copy with its profile. To switch one of these sessions from another terminal, run:
+the client needs no change. Flag settings the client applied during the session
+are replayed to the restarted Claude, except the settings `model` and the `env`
+keys that bind a model, endpoint or credential to the previous profile.
+
+To switch one of these sessions from another terminal, run:
 
 ```bash
 codemie-claude switch-profile <claude-session-uuid> <profile>
 ```
 
 The UUID-based command applies only to stream-JSON sessions.
+
+#### Reopening a switched stream-JSON session
+
+After a switch, restarting the launcher with the original UUID always resumes
+the saved fork. What the new launch names decides the profile:
+
+| New launch has | Launch options | Saved profile |
+|----------------|----------------|---------------|
+| `--profile` | passed as given | ignored |
+| `--provider`, `--base-url`, `--api-key` or `--jwt-token`, no `--profile` | passed as given | not prepended |
+| model override only (`--model`, `-m`) | passed as given | prepended; the model applies on top |
+| none of these | passed as given | prepended |
+
+An explicit choice lasts for that launch only, because only a switch writes the
+saved selection. A later plain reopen therefore sends the turns made under an
+explicit profile to the last switched one. A client that passes a key or token
+on every launch must pass `--profile` with it.
+
+The fork counts as a CodeMie session once CodeMie has recorded its session
+start. If there is no such record (for example, the CodeMie hooks did not run),
+reopening is treated like resuming an external session. A stream-JSON launch is
+non-interactive, so it exits with code 1 and reports
+`Session <fork-uuid> was not created through CodeMie` and
+`Non-interactive mode: resume blocked`. To continue the conversation, run
+`codemie-claude --profile <profile> --resume <fork-uuid>` in a terminal and
+answer `y`, or use `claude --resume <fork-uuid>` without CodeMie. A session
+confirmed this way is not tracked by CodeMie, and non-interactive reopens of it
+stay blocked.
+
+#### Rolling back to a version without profile switching
+
+A version without switching does not know about the fork, so reopening the
+original UUID continues the original session. Before rolling back:
+
+1. Read `$CODEMIE_HOME/claude-profile-switch/<original-uuid>.profile`
+   (`CODEMIE_HOME` defaults to `~/.codemie`) and note `profile` and `sessionId`.
+2. After rolling back, run `codemie-claude --profile <profile> --resume <sessionId>`
+   with the usual stream options.
+
+The file survives a rollback and is the only pointer to the fork. Deleting it,
+for example to clear an `Invalid saved profile selection` error, loses the fork
+id.
 
 ### Resuming a Session (`--resume`)
 
